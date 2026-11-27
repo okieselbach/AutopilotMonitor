@@ -22,7 +22,7 @@ export function SidebarToggle() {
     <button
       type="button"
       onClick={cycleCollapseState}
-      className="hidden md:flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-gray-500 hover:bg-gray-200 hover:text-gray-700 transition-colors"
+      className="hidden md:flex h-9 w-9 shrink-0 items-center justify-center rounded-md border border-gray-300 text-gray-600 hover:bg-gray-100 hover:text-gray-900 transition-colors"
       title={label}
       aria-label={label}
     >

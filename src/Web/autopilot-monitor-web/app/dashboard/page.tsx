@@ -92,19 +92,17 @@ function HomeContent() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // The side effects stay out of the state updater: Next routes history.replaceState through its
+  // router, and an updater runs while React renders, so a router update from there lands in render.
   const toggleFullWidth = useCallback(() => {
-    setFullWidth((prev) => {
-      const next = !prev;
-      try { localStorage.setItem(FULL_WIDTH_STORAGE_KEY, next ? "1" : "0"); } catch { /* ignore */ }
-      if (typeof window !== "undefined") {
-        const url = new URL(window.location.href);
-        if (next) url.searchParams.set("span", "full");
-        else url.searchParams.delete("span");
-        window.history.replaceState(null, "", url.toString());
-      }
-      return next;
-    });
-  }, []);
+    const next = !fullWidth;
+    setFullWidth(next);
+    try { localStorage.setItem(FULL_WIDTH_STORAGE_KEY, next ? "1" : "0"); } catch { /* ignore */ }
+    const url = new URL(window.location.href);
+    if (next) url.searchParams.set("span", "full");
+    else url.searchParams.delete("span");
+    window.history.replaceState(null, "", url.toString());
+  }, [fullWidth]);
 
   const mainClassName = fullWidth
     ? "w-full px-4 sm:px-6 lg:px-8 py-4"

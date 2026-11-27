@@ -901,7 +901,7 @@ export function SessionTable({
               })}
             </tr>
           </thead>
-          <tbody className={`divide-y divide-gray-100 ${selecting ? "select-none" : ""}`}>
+          <tbody className={`divide-y divide-gray-200 ${selecting ? "select-none" : ""}`}>
             {paginatedSessions.length === 0 ? (
               <tr>
                 <td colSpan={colSpan} className="px-6 py-8 text-center text-gray-500">

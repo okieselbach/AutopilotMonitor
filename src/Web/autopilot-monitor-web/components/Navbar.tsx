@@ -159,7 +159,8 @@ export default function Navbar() {
   if (!isAdminOrOperator && !isViewer && !hasGlobalScope) {
     return (
       <nav className="bg-gray-50 border-b border-gray-200 sticky top-[var(--view-as-offset)] z-30">
-        <div className="px-3">
+        {/* 10 px on the left centers the 36 px sidebar switch over the 56 px icon rail below it. */}
+        <div className="pl-2.5 pr-3">
           <div className="flex justify-between h-14">
             <div className="flex items-center gap-2.5">
               <SidebarToggle />
@@ -209,7 +210,8 @@ export default function Navbar() {
 
   return (
     <nav className="bg-gray-50 border-b border-gray-200 sticky top-[var(--view-as-offset)] z-30">
-      <div className="px-3">
+      {/* 10 px on the left centers the 36 px sidebar switch over the 56 px icon rail below it. */}
+      <div className="pl-2.5 pr-3">
         <div className="flex justify-between h-14">
           {/* Logo and Title */}
           <div className="flex items-center gap-2.5">
