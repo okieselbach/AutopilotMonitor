@@ -11,6 +11,7 @@ import { trustedRoute } from '@/lib/routes';
 import { leaveOrAsk } from '@/lib/unsavedChanges';
 import { usePathname, useRouter } from 'next/navigation';
 import { BrandMark } from './BrandMark';
+import { SidebarToggle } from './SidebarToggle';
 import { UserAvatar } from './UserAvatar';
 import { trackEvent } from '@/lib/appInsights';
 import { useAdminMode } from '@/hooks/useAdminMode';
@@ -157,10 +158,11 @@ export default function Navbar() {
   // scope → gets the full navbar.
   if (!isAdminOrOperator && !isViewer && !hasGlobalScope) {
     return (
-      <nav className="bg-white border-b border-gray-200 shadow-sm sticky top-[var(--view-as-offset)] z-30">
+      <nav className="bg-gray-50 border-b border-gray-200 sticky top-[var(--view-as-offset)] z-30">
         <div className="px-3">
           <div className="flex justify-between h-14">
-            <div className="flex items-center">
+            <div className="flex items-center gap-2.5">
+              <SidebarToggle />
               <NavLink href="/progress" className="flex items-center space-x-2.5">
                 <BrandMark className="w-6 h-6" />
                 <span className="text-[15px] font-bold tracking-tight text-gray-900 dark:text-gray-100">
@@ -206,25 +208,24 @@ export default function Navbar() {
   }
 
   return (
-    <nav className="bg-white border-b border-gray-200 shadow-sm sticky top-[var(--view-as-offset)] z-30">
+    <nav className="bg-gray-50 border-b border-gray-200 sticky top-[var(--view-as-offset)] z-30">
       <div className="px-3">
         <div className="flex justify-between h-14">
           {/* Logo and Title */}
-          <div className="flex items-center">
+          <div className="flex items-center gap-2.5">
+            <SidebarToggle />
             <NavLink href="/" className="flex items-center space-x-2.5">
               <BrandMark className="w-6 h-6" />
-              <span className="flex flex-col justify-center">
-                <span className="text-[15px] font-bold tracking-tight leading-tight text-gray-900 dark:text-gray-100">
-                  <span className="hidden lg:inline">Autopilot Monitor</span>
-                  <span className="hidden md:inline lg:hidden">AP Monitor</span>
-                  <span className="md:hidden">AP Mon</span>
-                </span>
-                {showCommunityTag && (
-                  <span className="hidden lg:block text-[10px] font-medium leading-tight tracking-tight text-gray-500 dark:text-gray-400">
-                    Community Edition
-                  </span>
-                )}
+              <span className="text-base font-bold tracking-tight leading-tight text-gray-900 dark:text-gray-100">
+                <span className="hidden lg:inline">Autopilot Monitor</span>
+                <span className="hidden md:inline lg:hidden">AP Monitor</span>
+                <span className="md:hidden">AP Mon</span>
               </span>
+              {showCommunityTag && (
+                <span className="hidden lg:inline-flex rounded-full border border-gray-300 px-1.5 py-px text-xs font-medium text-gray-600">
+                  Community Edition
+                </span>
+              )}
             </NavLink>
           </div>
 

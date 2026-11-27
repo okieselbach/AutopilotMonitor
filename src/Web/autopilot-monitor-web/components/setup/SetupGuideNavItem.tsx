@@ -44,7 +44,7 @@ export function SetupGuideNavItem({ iconsOnly, onNavigate }: { iconsOnly: boolea
 
   return (
     <li>
-      <button type="button" onClick={open} className={`${base} w-full text-left px-3 py-1.5`}>
+      <button type="button" onClick={open} className={`${base} w-full text-left px-2 py-1.5`}>
         <RocketIcon className="w-4 h-4" />
         <span className="truncate font-medium">Setup guide</span>
         <span className="ml-auto text-xs tabular-nums text-green-700/80 dark:text-green-400/80">{progress}</span>

@@ -34,9 +34,14 @@ describe("StatsCard", () => {
   });
 
   it("colors only an alert red and a muted value gray", () => {
-    expect(render({ alert: true })).toContain("text-2xl font-semibold text-red-600");
-    expect(render({ muted: true })).toContain("text-2xl font-semibold text-gray-500");
-    expect(render()).toContain("text-2xl font-semibold text-gray-900");
+    expect(render({ alert: true })).toContain("text-2xl font-semibold tabular-nums text-red-600");
+    expect(render({ muted: true })).toContain("text-2xl font-semibold tabular-nums text-gray-500");
+    expect(render()).toContain("text-2xl font-semibold tabular-nums text-gray-900");
+  });
+
+  it("draws the icon only beside an alert value, so color is never the only signal", () => {
+    expect(render({ alert: true, icon: "failed" })).toMatch(/<dd [^>]*>.*<svg /);
+    expect(render({ icon: "failed" })).not.toContain("<svg");
   });
 
   it("renders description parts as wrapping units with a hidden separator for screen readers", () => {
@@ -59,18 +64,21 @@ describe("StatsRow", () => {
   });
   const renderRow = (stats: StatSpec[]) => renderToStaticMarkup(createElement(StatsRow, { stats }));
 
-  it("lays six cards out by the row's own width (globals.css) and five by the window", () => {
+  it("lays six cells out by the row's own width (globals.css) and five by the window, on one surface", () => {
+    const panel = '<div class="stats-wide"><div class="overflow-hidden rounded-lg bg-white shadow">';
     const six = renderRow(["a", "b", "c", "d", "e", "f"].map((t) => spec(t)));
-    expect(six).toContain('<div class="stats-wide"><div class="stats-grid-6">');
+    expect(six).toContain(`${panel}<div class="stats-grid-6">`);
     const five = renderRow(["a", "b", "c", "d", "e"].map((t) => spec(t)));
-    expect(five).toContain('<div class="stats-wide"><div class="grid grid-cols-2 gap-5 lg:grid-cols-5">');
+    expect(five).toContain(`${panel}<div class="grid grid-cols-2 lg:grid-cols-5">`);
   });
 
-  it("prints the unit inline on the card and small in the compact cell", () => {
+  it("prints a percent sign at the value's size and any other unit small, in the panel and the compact cell", () => {
     const html = renderRow([spec("Success Rate", { value: "94", unit: "%" }), spec("Median Duration", { value: "38", unit: "min" })]);
-    expect(html).toContain("text-2xl font-semibold text-gray-900\">94%</dd>");
-    expect(html).toContain("text-2xl font-semibold text-gray-900\">38 min</dd>");
-    expect(html).toMatch(/38<span class="[^"]*">min<\/span>/);
+    const wide = html.slice(0, html.indexOf('class="stats-compact"'));
+    expect(wide).toContain("<span>94%</span>");
+    expect(wide).toMatch(/<span>38<span class="[^"]*text-sm[^"]*">min<\/span><\/span>/);
+    const compact = html.slice(html.indexOf('class="stats-compact"'));
+    expect(compact).toMatch(/38<span class="[^"]*">min<\/span>/);
   });
 
   it("gives the compact cell the short label, the note and the alert or muted tone", () => {

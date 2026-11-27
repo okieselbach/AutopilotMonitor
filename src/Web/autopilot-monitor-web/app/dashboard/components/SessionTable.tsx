@@ -17,6 +17,7 @@ import {
   parseSessionSearchQuery,
 } from "../lib/sessionSearchQuery";
 import { SessionStatusBadge } from "@/components/SessionStatusBadge";
+import { startedLabel } from "../lib/startedLabel";
 import { BLOCKED_ICON_PATH, sessionBlockOf, sessionBlockTooltip } from "@/lib/sessionBlock";
 import { TenantFilterBar } from "./TenantFilterBar";
 import type { DeleteTarget } from "../hooks/useDeleteSession";
@@ -58,6 +59,18 @@ const ALL_COLUMNS: ColumnDef[] = [
 ];
 
 const STORAGE_KEY = "sessionTable_visibleColumns";
+
+/** Search operators shown as marks inside the empty search field (lib/sessionSearchQuery.ts parses them). */
+const SEARCH_OPERATOR_HINTS = ["model=", "manufacturer=", "-term", ">30"] as const;
+
+// Toolbar actions are tertiary: plain text buttons, a tint only while their mode is on.
+const TOOL_BUTTON = "inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-sm font-medium transition-colors";
+const TOOL_BUTTON_IDLE = "text-gray-600 hover:bg-gray-100 hover:text-gray-900";
+const TOOL_BUTTON_ON = "text-blue-700 bg-blue-50 hover:bg-blue-100";
+const PAGER_BUTTON = "px-3 py-1.5 rounded-md border border-gray-300 bg-white text-sm font-medium text-gray-700 hover:bg-gray-50 transition-colors disabled:opacity-50 disabled:cursor-not-allowed";
+
+/** Context labels beside the status (join type, profile, device kind): neutral outline, never a state color. */
+const CONTEXT_PILL = "px-2 inline-flex items-center gap-1 text-xs leading-[18px] font-medium rounded-full border border-gray-300 bg-gray-50 text-gray-600";
 
 function getInitialVisibleColumns(): Set<string> {
   if (typeof window !== "undefined") {
@@ -436,12 +449,14 @@ export function SessionTable({
   };
 
   return (
-    <div className="mt-4 bg-white shadow rounded-lg p-6">
-      <div className="flex items-center justify-between mb-4 gap-3 flex-wrap">
-        <h2 className="text-xl font-semibold text-gray-900">
-          Sessions ({sessions.length}{hasMore ? '+' : ''})
+    <div className="mt-4 bg-white shadow rounded-lg">
+      <div className="px-6 pt-5">
+      <div className="flex items-center justify-between mb-3 gap-3 flex-wrap">
+        <h2 className="text-base font-semibold text-gray-900">
+          Sessions{" "}
+          <span className="font-normal text-gray-500">{sessions.length}{hasMore ? '+' : ''}</span>
           {filteredSessions.length !== sessions.length && (
-            <span className="text-sm text-gray-500 ml-2">
+            <span className="text-sm font-normal text-gray-500 ml-2">
               ({filteredSessions.length} filtered)
             </span>
           )}
@@ -457,18 +472,6 @@ export function SessionTable({
             </span>
           )}
 
-          {/* Page Size Selector */}
-          <select
-            value={sessionsPerPage}
-            onChange={(e) => onSessionsPerPageChange(Number(e.target.value))}
-            className="px-2 py-1.5 rounded-lg text-xs font-medium text-gray-600 bg-gray-100 hover:bg-gray-200 border border-gray-200 transition-colors cursor-pointer focus:outline-none focus:ring-2 focus:ring-green-500"
-            title="Sessions per page"
-          >
-            {[5, 10, 15, 20, 50, 100].map((n) => (
-              <option key={n} value={n}>{n} per page</option>
-            ))}
-          </select>
-
           {/* Select mode toggle — admin only, because every bulk action needs the admin actions */}
           {adminMode && (
             <button
@@ -476,12 +479,7 @@ export function SessionTable({
                 if (selecting) { exitSelectMode(); return; }
                 trackEvent("session_select_mode_entered", {});
                 setSelectMode(true);
-              }}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors ${
-                selecting
-                  ? "text-blue-700 bg-blue-50 border-blue-200 hover:bg-blue-100"
-                  : "text-gray-600 bg-gray-100 hover:bg-gray-200 border-gray-200"
-              }`}
+              }}              className={`${TOOL_BUTTON} ${selecting ? TOOL_BUTTON_ON : TOOL_BUTTON_IDLE}`}
               title={selecting ? "Leave selection mode" : "Select multiple sessions to delete or block them at once"}
               aria-pressed={selecting}
             >
@@ -494,12 +492,7 @@ export function SessionTable({
 
           {/* Full-width toggle */}
           <button
-            onClick={onToggleFullWidth}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors ${
-              fullWidth
-                ? "text-blue-700 bg-blue-50 border-blue-200 hover:bg-blue-100"
-                : "text-gray-600 bg-gray-100 hover:bg-gray-200 border-gray-200"
-            }`}
+            onClick={onToggleFullWidth}            className={`${TOOL_BUTTON} ${fullWidth ? TOOL_BUTTON_ON : TOOL_BUTTON_IDLE}`}
             title={fullWidth ? "Switch to default width" : "Expand to full width"}
             aria-pressed={fullWidth}
           >
@@ -520,8 +513,7 @@ export function SessionTable({
           {/* Column Selector */}
           <div className="relative" ref={columnSelectorRef}>
             <button
-              onClick={() => setShowColumnSelector(!showColumnSelector)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium text-gray-600 bg-gray-100 hover:bg-gray-200 border border-gray-200 transition-colors"
+              onClick={() => setShowColumnSelector(!showColumnSelector)}              className={`${TOOL_BUTTON} ${TOOL_BUTTON_IDLE}`}
               title="Configure visible columns"
             >
               <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -574,10 +566,14 @@ export function SessionTable({
       )}
 
       {/* Search Input with Fuzzy Suggestions */}
-      <div className="mb-4 relative" ref={searchDropdownRef}>
+      <div className="mb-3 relative" ref={searchDropdownRef}>
+        <svg className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2} aria-hidden="true">
+          <path strokeLinecap="round" strokeLinejoin="round" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
+        </svg>
         <input
           type="text"
-          placeholder="Search by device, serial, model, status, session ID, country, or duration (>30) — narrow with model=, manufacturer=, -term"
+          aria-label="Search sessions. Narrow with model=, manufacturer=, -term, or a duration such as >30"
+          placeholder="Search by device, serial, model, status, session ID or country"
           value={searchQuery}
           onChange={(e) => {
             onSearchQueryChange(e.target.value);
@@ -613,15 +609,22 @@ export function SessionTable({
               }
             }
           }}
-          className="w-full px-4 py-2 pr-10 border border-gray-300 rounded-lg text-gray-900 placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-green-500 focus:border-green-500 transition-colors"
+          className="w-full pl-9 pr-10 py-2 border border-gray-300 rounded-lg text-base sm:text-sm text-gray-900 placeholder-gray-500 focus:outline-none focus:ring-2 focus:ring-green-500 focus:border-green-500 transition-colors"
         />
+        {!searchQuery && (
+          <span className="pointer-events-none absolute inset-y-0 right-3 hidden lg:flex items-center gap-1.5 font-mono text-xs text-gray-500" aria-hidden="true">
+            {SEARCH_OPERATOR_HINTS.map((hint) => (
+              <span key={hint} className="rounded bg-gray-100 px-1.5 py-0.5">{hint}</span>
+            ))}
+          </span>
+        )}
         {searchQuery && (
           <button
             onClick={() => {
               onSearchQueryChange("");
               setShowSearchSuggestions(false);
             }}
-            className="absolute right-3 top-2.5 text-gray-400 hover:text-gray-600 transition-colors"
+            className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600 transition-colors"
             title="Clear search"
           >
             <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -723,16 +726,15 @@ export function SessionTable({
       {/* Status Filter Badges */}
       <div className="mb-4 flex items-center gap-2 flex-wrap">
         {(["Succeeded", "InProgress", "Pending", "Stalled", "AwaitingUser", "Failed", "Incomplete"] as const).map((status) => {
-          const config: Record<string, { bg: string; bgActive: string; text: string; label: string }> = {
-            Succeeded: { bg: "bg-green-50 text-green-700 border-green-200 hover:bg-green-100", bgActive: "bg-green-600 text-white border-green-600", text: "text-green-600", label: "Succeeded" },
-            InProgress: { bg: "bg-blue-50 text-blue-700 border-blue-200 hover:bg-blue-100", bgActive: "bg-green-600 text-white border-blue-600", text: "text-blue-600", label: "In Progress" },
-            Pending: { bg: "bg-amber-50 text-amber-700 border-amber-200 hover:bg-amber-100", bgActive: "bg-amber-500 text-white border-amber-500", text: "text-amber-600", label: "Pending" },
-            Stalled: { bg: "bg-orange-50 text-orange-700 border-orange-200 hover:bg-orange-100", bgActive: "bg-orange-600 text-white border-orange-600", text: "text-orange-600", label: "Stalled" },
-            // Non-terminal reclassification state (Device Setup done, waiting on user) — sky, mirrors SessionStatusBadge.
-            AwaitingUser: { bg: "bg-sky-50 text-sky-700 border-sky-200 hover:bg-sky-100", bgActive: "bg-sky-600 text-white border-sky-600", text: "text-sky-600", label: "Awaiting User" },
-            Failed: { bg: "bg-red-50 text-red-700 border-red-200 hover:bg-red-100", bgActive: "bg-red-600 text-white border-red-600", text: "text-red-600", label: "Failed" },
-            // Terminal but NOT a failure (went silent, no completion) — neutral slate, clearly not red.
-            Incomplete: { bg: "bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100", bgActive: "bg-slate-600 text-white border-slate-600", text: "text-slate-600", label: "Incomplete" },
+          // Dot and active tint mirror SessionStatusBadge.
+          const config: Record<string, { dot: string; active: string; label: string }> = {
+            Succeeded: { dot: "bg-green-600", active: "bg-green-50 text-green-800 border-green-300 dark:text-green-300", label: "Succeeded" },
+            InProgress: { dot: "bg-blue-600", active: "bg-blue-50 text-blue-800 border-blue-300 dark:text-blue-300", label: "In Progress" },
+            Pending: { dot: "bg-amber-500", active: "bg-amber-50 text-amber-800 border-amber-300 dark:text-amber-300", label: "Pending" },
+            Stalled: { dot: "bg-orange-600", active: "bg-orange-50 text-orange-800 border-orange-300 dark:text-orange-300", label: "Stalled" },
+            AwaitingUser: { dot: "bg-sky-600", active: "bg-sky-50 text-sky-800 border-sky-300 dark:text-sky-300", label: "Awaiting User" },
+            Failed: { dot: "bg-red-600", active: "bg-red-50 text-red-800 border-red-300 dark:text-red-300", label: "Failed" },
+            Incomplete: { dot: "bg-slate-500", active: "bg-slate-100 text-slate-700 border-slate-300 dark:text-slate-300", label: "Incomplete" },
           };
           const c = config[status];
           const count = statusCounts[status] ?? 0;
@@ -740,13 +742,14 @@ export function SessionTable({
           return (
             <button
               key={status}
-              onClick={() => { if (!isActive) trackEvent("session_filter_applied", { filterType: "status", value: status }); onStatusFilterChange(isActive ? null : status); }}
-              className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold border transition-colors cursor-pointer ${isActive ? c.bgActive : c.bg}`}
+              onClick={() => { if (!isActive) trackEvent("session_filter_applied", { filterType: "status", value: status }); onStatusFilterChange(isActive ? null : status); }}              aria-pressed={isActive}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium border transition-colors cursor-pointer ${
+                isActive ? c.active : `bg-white border-gray-200 hover:bg-gray-50 ${count === 0 ? "text-gray-500" : "text-gray-700"}`
+              }`}
             >
+              <span className={`h-2 w-2 rounded-full ${c.dot}`} aria-hidden="true" />
               {c.label}
-              <span className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold leading-none ${isActive ? "bg-white/25" : "bg-black/5"}`}>
-                {count}
-              </span>
+              <span className={`tabular-nums ${isActive ? "" : "text-gray-500"}`}>{count}</span>
             </button>
           );
         })}
@@ -837,9 +840,11 @@ export function SessionTable({
         </div>
       )}
 
-      <div className="overflow-x-auto">
+      </div>
+
+      <div className="overflow-x-auto border-t border-gray-200">
         <table className="min-w-full divide-y divide-gray-200">
-          <thead className="bg-gray-50">
+          <thead>
             <tr>
               {selecting && (
                 <th scope="col" className="w-8 pl-4 pr-1 py-3">
@@ -865,6 +870,7 @@ export function SessionTable({
                       direction={sortDirection}
                       onSort={onSort}
                       className={["eventCount", "duration", "started", "country", "apiLatency", "connection", "agentVersion", "osName", "osBuild", "osDisplayVersion", "osEdition", "osLanguage", "groupTag"].includes(col.key) ? "px-3" : undefined}
+                      align={col.key === "eventCount" || col.key === "duration" ? "right" : undefined}
                       filterKey={col.filterKey}
                       filterValues={col.filterKey ? uniqueValuesByField[col.filterKey] : undefined}
                       activeFilter={col.filterKey ? columnFilters[col.filterKey] : undefined}
@@ -895,7 +901,7 @@ export function SessionTable({
               })}
             </tr>
           </thead>
-          <tbody className={`bg-white divide-y divide-gray-200 ${selecting ? "select-none" : ""}`}>
+          <tbody className={`divide-y divide-gray-100 ${selecting ? "select-none" : ""}`}>
             {paginatedSessions.length === 0 ? (
               <tr>
                 <td colSpan={colSpan} className="px-6 py-8 text-center text-gray-500">
@@ -931,7 +937,7 @@ export function SessionTable({
                 } ${selecting && !selectable ? "cursor-default" : "cursor-pointer"}`}
               >
                 {selecting && (
-                  <td className="w-8 pl-4 pr-1 py-4">
+                  <td className="w-8 pl-4 pr-1 py-3">
                     <input
                       type="checkbox"
                       checked={isSelected}
@@ -968,58 +974,73 @@ export function SessionTable({
         </table>
       </div>
 
-      {/* Pagination Controls — single Prev/Next surface that transparently fetches
-          the next server batch when the user pages past locally-loaded sessions.
-          Renders whenever there's somewhere to navigate (more local pages OR more
-          on the server). */}
-      {(totalPages > 1 || hasMore) && (
-        <div className="mt-4 flex items-center justify-between gap-3">
-          {/* On phones the page info and "Load all" stack vertically so the link sits
-              far left on its own line — not right next to the Previous button where
-              it gets tapped by accident. */}
-          <div className="flex flex-col items-start gap-1 sm:flex-row sm:items-center sm:gap-3">
-            <span className="text-sm text-gray-700">
-              Page {currentPage} of {totalPages}{hasMore ? '+' : ''} ({sortedSessions.length}{hasMore ? '+' : ''} total sessions)
-            </span>
-            {hasMore && (
-              <button
-                onClick={() => {
-                  trackEvent("session_load_all_clicked", { loadedSessions: sessions.length });
-                  onLoadAll();
-                }}
-                disabled={loadingMore}
-                className="whitespace-nowrap text-sm font-medium text-green-700 hover:text-green-800 hover:underline transition-colors disabled:opacity-50 disabled:cursor-not-allowed disabled:no-underline"
-                title="Fetch all remaining sessions from the server so sorting and filters cover everything"
-              >
-                {loadingAll ? "Loading all..." : "Load all"}
-              </button>
-            )}
-          </div>
-          <div className="flex shrink-0 gap-2">
-            <button
-              onClick={onPreviousPage}
-              disabled={currentPage === 1 || loadingMore}
-              className="px-4 py-2 bg-gray-200 text-gray-700 rounded-md hover:bg-gray-300 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-            >
-              <span className="sm:hidden">← Prev.</span>
-              <span className="hidden sm:inline">← Previous</span>
-            </button>
-            <button
-              onClick={onNextPage}
-              disabled={(currentPage >= totalPages && !hasMore) || loadingMore}
-              className="px-4 py-2 bg-green-600 text-white rounded-md hover:bg-green-700 transition-colors disabled:opacity-50 disabled:cursor-not-allowed inline-flex items-center gap-2"
-            >
-              {loadingMore && (
-                <svg className="animate-spin h-4 w-4" viewBox="0 0 24 24">
-                  <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" fill="none" />
-                  <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
-                </svg>
+      {/* Footer — the page size, plus a single Prev/Next surface that transparently fetches the next
+          server batch when the user pages past locally-loaded sessions. Paging renders whenever there's
+          somewhere to navigate (more local pages OR more on the server); the page size always does. */}
+      <div className="px-6 py-3 border-t border-gray-200 flex items-center justify-between gap-3 flex-wrap">
+        {/* On phones the page info and "Load all" stack vertically so the link sits
+            far left on its own line — not right next to the Previous button where
+            it gets tapped by accident. */}
+        <div className="flex flex-col items-start gap-1 sm:flex-row sm:items-center sm:gap-3">
+          {(totalPages > 1 || hasMore) && (
+            <>
+              <span className="text-sm text-gray-600">
+                Page {currentPage} of {totalPages}{hasMore ? '+' : ''} ({sortedSessions.length}{hasMore ? '+' : ''} total sessions)
+              </span>
+              {hasMore && (
+                <button
+                  onClick={() => {
+                    trackEvent("session_load_all_clicked", { loadedSessions: sessions.length });
+                    onLoadAll();
+                  }}
+                  disabled={loadingMore}
+                  className="whitespace-nowrap text-sm font-medium text-green-700 hover:text-green-800 hover:underline transition-colors disabled:opacity-50 disabled:cursor-not-allowed disabled:no-underline"
+                  title="Fetch all remaining sessions from the server so sorting and filters cover everything"
+                >
+                  {loadingAll ? "Loading all..." : "Load all"}
+                </button>
               )}
-              Next →
-            </button>
-          </div>
+            </>
+          )}
         </div>
-      )}
+        <div className="flex shrink-0 items-center gap-2">
+          <select
+            value={sessionsPerPage}
+            onChange={(e) => onSessionsPerPageChange(Number(e.target.value))}
+            className="px-2 py-1.5 rounded-md text-sm text-gray-700 bg-white border border-gray-300 hover:bg-gray-50 transition-colors cursor-pointer focus:outline-none focus:ring-2 focus:ring-green-500"
+            title="Sessions per page"
+          >
+            {[5, 10, 15, 20, 50, 100].map((n) => (
+              <option key={n} value={n}>{n} per page</option>
+            ))}
+          </select>
+          {(totalPages > 1 || hasMore) && (
+            <>
+              <button
+                onClick={onPreviousPage}
+                disabled={currentPage === 1 || loadingMore}
+                className={PAGER_BUTTON}
+              >
+                <span className="sm:hidden">← Prev.</span>
+                <span className="hidden sm:inline">← Previous</span>
+              </button>
+              <button
+                onClick={onNextPage}
+                disabled={(currentPage >= totalPages && !hasMore) || loadingMore}
+                className={`${PAGER_BUTTON} inline-flex items-center gap-2`}
+              >
+                {loadingMore && (
+                  <svg className="animate-spin h-4 w-4" viewBox="0 0 24 24">
+                    <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" fill="none" />
+                    <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
+                  </svg>
+                )}
+                Next →
+              </button>
+            </>
+          )}
+        </div>
+      </div>
     </div>
   );
 }
@@ -1087,7 +1108,7 @@ function SessionCell({
   switch (columnKey) {
     case "device":
       return (
-        <td className="relative px-6 py-4 whitespace-nowrap">
+        <td className="relative px-6 py-3 whitespace-nowrap">
           <RowLinkOverlay href={href} session={session} />
           <div className="text-sm font-medium text-gray-900">
             {session.deviceName || session.serialNumber}
@@ -1101,7 +1122,7 @@ function SessionCell({
     case "tenantId": {
       const tenantDomain = tenantDomainById.get(session.tenantId);
       return (
-        <td className="px-6 py-4 whitespace-nowrap">
+        <td className="px-6 py-3 whitespace-nowrap">
           <button
             onClick={(e) => {
               e.stopPropagation();
@@ -1129,27 +1150,26 @@ function SessionCell({
 
     case "model":
       return (
-        <td className="relative px-6 py-4 whitespace-nowrap">
-          <RowLinkOverlay href={href} session={session} />
-          <div className="text-sm font-medium text-gray-900">
-            {session.manufacturer || "Unknown manufacturer"}
+        <td className="relative px-6 py-3 whitespace-nowrap">
+          <RowLinkOverlay href={href} session={session} />          <div className="text-sm text-gray-700">
+            {session.model || "Unknown model"}
           </div>
           <div className="text-sm text-gray-500">
-            {session.model || "Unknown model"}
+            {session.manufacturer || "Unknown manufacturer"}
           </div>
         </td>
       );
 
     case "status":
       return (
-        <td className="px-6 py-4 whitespace-nowrap">
+        <td className="px-6 py-3 whitespace-nowrap">
           {/* Qualifier pills stack BELOW the status badge (flex-col) so extra badges
               (Hybrid / Self-Deploying / Blocked) never widen the status column. */}
           <div className="flex flex-col items-start gap-1">
             <SessionStatusBadge status={session.status} failureReason={session.failureReason} adminMarkedAction={session.adminMarkedAction} reconcileReason={session.reconcileReason} espSoftFailure={session.espSoftFailure} />
             {session.isHybridJoin && (
               <span
-                className="px-2 inline-flex items-center gap-1 text-xs leading-5 font-semibold rounded-full bg-purple-100 text-purple-800"
+                className={CONTEXT_PILL}
                 title="Hybrid Azure AD Join"
               >
                 Hybrid
@@ -1157,7 +1177,7 @@ function SessionCell({
             )}
             {session.isSelfDeployingProfile && (
               <span
-                className="px-2 inline-flex items-center gap-1 text-xs leading-5 font-semibold rounded-full bg-teal-100 text-teal-800"
+                className={CONTEXT_PILL}
                 title="Self-deploying Autopilot profile (kiosk/shared device)"
               >
                 Self-Deploying
@@ -1165,7 +1185,7 @@ function SessionCell({
             )}
             {session.isCloudPc && (
               <span
-                className="px-2 inline-flex items-center gap-1 text-xs leading-5 font-semibold rounded-full bg-sky-100 text-sky-800"
+                className={CONTEXT_PILL}
                 title="Windows 365 Cloud PC (agent-detected W365 markers)"
               >
                 Cloud PC
@@ -1187,36 +1207,33 @@ function SessionCell({
       );
 
     case "eventCount":
-      return (
-        <td className="relative px-3 py-4 whitespace-nowrap text-sm text-gray-500">
+      return (        <td className="relative px-3 py-3 whitespace-nowrap text-right text-sm tabular-nums text-gray-600">
           <RowLinkOverlay href={href} session={session} />
           {session.eventCount}
         </td>
       );
 
     case "duration":
-      return (
-        <td className="relative px-3 py-4 whitespace-nowrap text-sm text-gray-500">
+      return (        <td className="relative px-3 py-3 whitespace-nowrap text-right text-sm tabular-nums text-gray-600">
           <RowLinkOverlay href={href} session={session} />
           {Math.round((session.durationSeconds ?? 0) / 60)} min
         </td>
       );
 
-    case "started": {
-      // Two-line date/time keeps the column narrow so more columns fit on one page.
-      const started = new Date(session.startedAt);
+    case "started": {      // Two lines keep the column narrow so more columns fit on one page; the tooltip has the full timestamp.
+      const started = startedLabel(session.startedAt);
       return (
-        <td className="relative px-3 py-4 whitespace-nowrap">
+        <td className="relative px-3 py-3 whitespace-nowrap" title={new Date(session.startedAt).toLocaleString()}>
           <RowLinkOverlay href={href} session={session} />
-          <div className="text-sm font-medium text-gray-900">{started.toLocaleDateString()}</div>
-          <div className="text-sm text-gray-500">{started.toLocaleTimeString()}</div>
+          <div className="text-sm text-gray-700">{started.time}</div>
+          <div className="text-sm text-gray-500">{started.day}</div>
         </td>
       );
     }
 
     case "country":
       return (
-        <td className="px-3 py-4 whitespace-nowrap text-sm text-gray-500">
+        <td className="px-3 py-3 whitespace-nowrap text-sm text-gray-500">
           {session.geoCountry ? (
             <span title={[session.geoCity, session.geoRegion, session.geoCountry].filter(Boolean).join(", ")}>
               {session.geoCountry}
@@ -1229,7 +1246,7 @@ function SessionCell({
 
     case "apiLatency":
       return (
-        <td className="px-3 py-4 whitespace-nowrap text-sm text-gray-500">
+        <td className="px-3 py-3 whitespace-nowrap text-sm text-gray-500">
           {(session.avgApiLatencyMs ?? 0) > 0 ? (
             <span title={`Agent→backend HTTP round-trip${session.apiRequestCount ? ` across ${session.apiRequestCount} requests` : ""}`}>
               {Math.round(session.avgApiLatencyMs!)} ms
@@ -1242,7 +1259,7 @@ function SessionCell({
 
     case "connection":
       return (
-        <td className="px-3 py-4 whitespace-nowrap text-sm text-gray-500">
+        <td className="px-3 py-3 whitespace-nowrap text-sm text-gray-500">
           {session.connectionType ? (
             <span title="Active network connection during enrollment (last reported state)">
               {session.connectionType}
@@ -1257,7 +1274,7 @@ function SessionCell({
       const fullVersion = session.agentVersion || "";
       const shortVersion = fullVersion.split("+")[0];
       return (
-        <td className="px-3 py-4 whitespace-nowrap text-sm text-gray-500 font-mono">
+        <td className="px-3 py-3 whitespace-nowrap text-sm text-gray-500 font-mono">
           {shortVersion ? (
             <span title={fullVersion}>{shortVersion}</span>
           ) : (
@@ -1269,7 +1286,7 @@ function SessionCell({
 
     case "osName":
       return (
-        <td className="relative px-3 py-4 whitespace-nowrap text-sm text-gray-500">
+        <td className="relative px-3 py-3 whitespace-nowrap text-sm text-gray-500">
           <RowLinkOverlay href={href} session={session} />
           {session.osName || <span className="text-gray-300">—</span>}
         </td>
@@ -1277,7 +1294,7 @@ function SessionCell({
 
     case "osBuild":
       return (
-        <td className="relative px-3 py-4 whitespace-nowrap text-sm text-gray-500 font-mono">
+        <td className="relative px-3 py-3 whitespace-nowrap text-sm text-gray-500 font-mono">
           <RowLinkOverlay href={href} session={session} />
           {session.osBuild || <span className="text-gray-300">—</span>}
         </td>
@@ -1285,7 +1302,7 @@ function SessionCell({
 
     case "osDisplayVersion":
       return (
-        <td className="relative px-3 py-4 whitespace-nowrap text-sm text-gray-500">
+        <td className="relative px-3 py-3 whitespace-nowrap text-sm text-gray-500">
           <RowLinkOverlay href={href} session={session} />
           {session.osDisplayVersion || <span className="text-gray-300">—</span>}
         </td>
@@ -1293,7 +1310,7 @@ function SessionCell({
 
     case "osEdition":
       return (
-        <td className="relative px-3 py-4 whitespace-nowrap text-sm text-gray-500">
+        <td className="relative px-3 py-3 whitespace-nowrap text-sm text-gray-500">
           <RowLinkOverlay href={href} session={session} />
           {session.osEdition || <span className="text-gray-300">—</span>}
         </td>
@@ -1301,7 +1318,7 @@ function SessionCell({
 
     case "osLanguage":
       return (
-        <td className="relative px-3 py-4 whitespace-nowrap text-sm text-gray-500">
+        <td className="relative px-3 py-3 whitespace-nowrap text-sm text-gray-500">
           <RowLinkOverlay href={href} session={session} />
           {session.osLanguage || <span className="text-gray-300">—</span>}
         </td>
@@ -1309,7 +1326,7 @@ function SessionCell({
 
     case "groupTag":
       return (
-        <td className="relative px-3 py-4 whitespace-nowrap text-sm text-gray-500">
+        <td className="relative px-3 py-3 whitespace-nowrap text-sm text-gray-500">
           <RowLinkOverlay href={href} session={session} />
           {session.autopilotGroupTag || <span className="text-gray-300">—</span>}
         </td>
@@ -1317,7 +1334,7 @@ function SessionCell({
 
     case "actions":
       return (
-        <td className="pl-3 pr-4 py-4 whitespace-nowrap text-right text-sm font-medium">
+        <td className="pl-3 pr-4 py-3 whitespace-nowrap text-right text-sm font-medium">
           <div className="flex items-center justify-end gap-2">
             {globalAdminMode && user?.isGlobalAdmin && !isDeletionPending && !selectMode && (
               <button
@@ -1325,7 +1342,7 @@ function SessionCell({
                   e.stopPropagation();
                   onBlockDevices([{ serialNumber: session.serialNumber, tenantId: session.tenantId, deviceName: session.deviceName || session.serialNumber }]);
                 }}
-                className="text-orange-500 hover:text-orange-700 transition-colors"
+                className="text-gray-400 hover:text-orange-600 transition-colors"
                 title="Block device"
               >
                 <svg className="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -1353,7 +1370,7 @@ function SessionCell({
                   e.stopPropagation();
                   onDeleteSessions([{ sessionId: session.sessionId, tenantId: session.tenantId, deviceName: session.deviceName || session.serialNumber }]);
                 }}
-                className="text-red-600 hover:text-red-900 transition-colors"
+                className="text-gray-400 hover:text-red-600 transition-colors"
                 title="Delete session"
               >
                 <svg className="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -1366,7 +1383,7 @@ function SessionCell({
       );
 
     default:
-      return <td className="px-3 py-4" />;
+      return <td className="px-3 py-3" />;
   }
 }
 
@@ -1384,6 +1401,7 @@ function SortableHeader({
   onFilterToggle,
   onFilterChange,
   filterDropdownRef,
+  align,
 }: {
   column: keyof Session;
   currentSort: keyof Session | null;
@@ -1398,6 +1416,8 @@ function SortableHeader({
   onFilterToggle?: () => void;
   onFilterChange?: (field: keyof Session, values: Set<string>) => void;
   filterDropdownRef?: React.Ref<HTMLDivElement>;
+  /** Numeric columns align right, header included, so the digits line up for comparison. */
+  align?: "right";
 }) {
   const isActive = currentSort === column;
   const hasActiveFilter = activeFilter && activeFilter.size > 0;
@@ -1408,10 +1428,9 @@ function SortableHeader({
   );
 
   return (
-    <th
-      className={`py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider select-none relative ${className ?? "px-6"}`}
+    <th      className={`py-3 ${align === "right" ? "text-right" : "text-left"} text-xs font-medium text-gray-500 uppercase tracking-wider select-none relative ${className ?? "px-6"}`}
     >
-      <div className="flex items-center gap-1">
+      <div className={`flex items-center gap-1 ${align === "right" ? "justify-end" : ""}`}>
         <button
           onClick={() => onSort(column)}
           className="flex items-center gap-1 hover:text-gray-700 transition-colors cursor-pointer"

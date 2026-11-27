@@ -45,7 +45,7 @@ export default function TipOfTheDay() {
 
   return (
     <div
-      className="mt-3 mb-1 flex items-center justify-center gap-2 text-xs text-gray-400 dark:text-gray-500 select-none cursor-pointer"
+      className="mt-3 mb-1 flex items-center justify-center gap-2 text-xs text-gray-500 select-none cursor-pointer"
       onClick={() => setClicks((c) => c + 1)}
     >
       <svg
@@ -62,7 +62,7 @@ export default function TipOfTheDay() {
         />
       </svg>
       <span>
-        <span className="font-medium text-gray-500 dark:text-gray-400">Tip:</span>{" "}
+        <span className="font-semibold text-gray-600">Tip:</span>{" "}
         {tip}
       </span>
     </div>

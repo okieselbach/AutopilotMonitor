@@ -1030,9 +1030,9 @@ html.auth-pending .landing-v2::after {
 
 /* Stat rows of the dashboard and Fleet Health (components/CompactStatPanel.tsx, StatRowSwitch). The row
    is its own size container, so the sidebar state and the full-width layout count: below 553px of row
-   width (a phone) it shows the compact panel, from there the page's cards. The dashboard's six cards
-   take three columns, six from 1126px (a 1440px window with the full sidebar); below 553px a card title
-   would be cut off. Plain CSS in ascending order: Tailwind sorts arbitrary @container variants as text
+   width (a phone) it shows the compact panel, from there the page's cards. The dashboard's six cells
+   share one surface without a gap and take three columns, six from 1126px (a 1440px window with the
+   full sidebar); below 553px a title would be cut off. Plain CSS in ascending order: Tailwind sorts arbitrary @container variants as text
    (1126 before 553), and an earlier column rule then wins at every width. CompactStatPanel.test.ts
    holds the order. */
 .stats-row {
@@ -1043,7 +1043,6 @@ html.auth-pending .landing-v2::after {
 }
 .stats-grid-6 {
   display: grid;
-  gap: 1.25rem;
   grid-template-columns: repeat(3, minmax(0, 1fr));
 }
 @container (min-width: 553px) {

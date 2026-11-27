@@ -27,8 +27,9 @@ function dismiss(): void {
   for (const listener of [...listeners]) listener();
 }
 
-const linkClassName =
-  "underline font-medium hover:text-green-600 dark:hover:text-blue-200";
+// The note is supporting content: links read by weight, only the main ask carries color.
+const linkClassName = "text-gray-700 hover:text-gray-900 hover:underline";
+const askClassName = "text-green-700 hover:text-green-800 hover:underline dark:text-green-400";
 
 export function ActivelyDevelopedBanner() {
   const dismissed = useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot);
@@ -38,25 +39,21 @@ export function ActivelyDevelopedBanner() {
   const trackLink = (link: string) => trackEvent("dev_banner_link_clicked", { link });
 
   return (
-    // Hidden on a phone: seven lines there push the session list a screen down. Feedback and What's new
+    // Hidden on a phone: there it would push the session list down. Feedback and What's new
     // stay in the navbar's overflow menu.
-    <div className="mb-4 bg-blue-50 border border-blue-300 rounded-lg px-4 py-3 hidden sm:flex items-start gap-3 dark:bg-blue-950/30 dark:border-blue-700/50">
-      <svg className="w-4 h-4 text-blue-500 mt-0.5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M7 8h10M7 12h4m1 8l-4-4H5a2 2 0 01-2-2V6a2 2 0 012-2h14a2 2 0 012 2v8a2 2 0 01-2 2h-3l-4 4z" />
-      </svg>
-      <p className="text-sm text-blue-800 dark:text-blue-300">
-        <span className="font-semibold">Actively developed.</span>{" "}
-        Autopilot Monitor recognizes a wide range of deployment scenarios and improves
-        continuously — your reports directly shape it.{" "}
-        If something looks off, check{" "}
+    <div className="mb-4 hidden sm:flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-gray-600">
+      <span>
+        <span className="font-semibold text-gray-900">Actively developed.</span>{" "}
+        Your reports directly shape it.
+      </span>
+      <span className="flex flex-wrap items-center gap-x-4 gap-y-1 font-medium">
         <button
           type="button"
           className={linkClassName}
           onClick={() => { trackLink("whats_new"); whatsNew.open("banner", "platform"); }}
         >
           What&apos;s new
-        </button>{" "}
-        or{" "}
+        </button>
         <a
           href={`${DOCS_URL}/troubleshooting/service-announcements`}
           target="_blank"
@@ -66,16 +63,13 @@ export function ActivelyDevelopedBanner() {
         >
           Service Announcements
         </a>
-        .{" "}
-        Feedback or bug report?{" "}
         <button
           type="button"
-          className={linkClassName}
+          className={askClassName}
           onClick={() => { trackLink("send_feedback"); openFeedbackDialog("banner"); }}
         >
-          Send it right here
+          Send feedback
         </button>
-        , open a{" "}
         <a
           href="https://github.com/okieselbach/AutopilotMonitor/issues"
           target="_blank"
@@ -85,7 +79,6 @@ export function ActivelyDevelopedBanner() {
         >
           GitHub issue
         </a>
-        {" "}or message me on{" "}
         <a
           href="https://www.linkedin.com/in/oliver-kieselbach/"
           target="_blank"
@@ -95,8 +88,7 @@ export function ActivelyDevelopedBanner() {
         >
           LinkedIn
         </a>
-        .
-      </p>
+      </span>
       <button
         type="button"
         onClick={() => {
@@ -105,7 +97,7 @@ export function ActivelyDevelopedBanner() {
         }}
         aria-label="Hide for this browser tab"
         title="Hide for this browser tab"
-        className="ml-auto shrink-0 -mr-1 -mt-1 p-1 rounded text-blue-300 hover:text-blue-600 hover:bg-blue-100 transition-colors dark:text-blue-700 dark:hover:text-blue-300 dark:hover:bg-blue-900/40"
+        className="ml-auto shrink-0 p-1 rounded text-gray-400 hover:text-gray-600 hover:bg-gray-200 transition-colors"
       >
         <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
