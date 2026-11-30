@@ -1,6 +1,7 @@
 using System.Net;
 using AutopilotMonitor.Functions.Helpers;
 using AutopilotMonitor.Functions.Pagination;
+using AutopilotMonitor.Functions.Services;
 using AutopilotMonitor.Shared.DataAccess;
 using AutopilotMonitor.Shared.Models;
 using AutopilotMonitor.Shared.Pagination;
@@ -14,13 +15,16 @@ namespace AutopilotMonitor.Functions.Functions.Sessions
     {
         private readonly ILogger<GetAllSessionsFunction> _logger;
         private readonly ISessionRepository _sessionRepo;
+        private readonly DetectionOptOutService _optOut;
 
         public GetAllSessionsFunction(
             ILogger<GetAllSessionsFunction> logger,
-            ISessionRepository sessionRepo)
+            ISessionRepository sessionRepo,
+            DetectionOptOutService optOut)
         {
             _logger = logger;
             _sessionRepo = sessionRepo;
+            _optOut = optOut;
         }
 
         [Function("GetAllSessions")]
@@ -76,6 +80,8 @@ namespace AutopilotMonitor.Functions.Functions.Sessions
                 var page = await _sessionRepo.GetAllSessionsPageAsync(
                     parsed.FilterTenantId, parsed.Days, parsed.PageSize, azureToken, allowedTenantIds,
                     cancellationToken: req.FunctionContext.CancellationToken);
+                var hidden = await _optOut.HiddenTenantsAsync(req.GetRequestContext(), parsed.FilterTenantId);
+                page = DetectionOptOutService.Without(page, hidden, s => s.TenantId);
 
                 string? nextLink = null;
                 if (!string.IsNullOrEmpty(page.NextRawToken))

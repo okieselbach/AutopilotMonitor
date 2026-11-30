@@ -29,11 +29,11 @@ public class UnmappedSoftwareTests
             new Dictionary<string, object> { ["NormalizedVendor"] = vendor, ["NormalizedProduct"] = product });
 
         /// <summary>Aggregates what a reader of the listed columns gets, over the mappings in service.</summary>
-        public async Task<List<UnmatchedSoftwareItem>> AggregateAsync()
+        public async Task<List<UnmatchedSoftwareItem>> AggregateAsync(IReadOnlySet<string>? hiddenTenantIds = null)
         {
             var mappings = await new CpeMappingStore(Tables.Repo.Object, NullLogger<CpeMappingStore>.Instance).GetAsync();
             var rows = await Tables.Repo.Object.GetAllSoftwareInventoryAsync(UnmappedSoftware.Columns);
-            return UnmappedSoftware.Aggregate(rows, mappings);
+            return UnmappedSoftware.Aggregate(rows, mappings, hiddenTenantIds);
         }
     }
 
@@ -248,5 +248,28 @@ public class UnmappedSoftwareTests
 
         // What the operator's list shows for the program is what a caller looks it up with.
         Assert.Contains(CpeMappingMatcher.SoftwareKey(listed.NormalizedVendor, listed.SoftwareName), keys);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Aggregate_OptedOutTenant_StillCounts_ButNeverSuppliesTheExampleSession(bool hiddenRowFirst)
+    {
+        // Detection-improvement opt-out: the opted-out tenant's row is the newest one, yet the example
+        // session comes from a visible row; frequency and the shown name still include every row.
+        var rig = new Rig();
+        void Visible() => rig.Tables.AddInventory(
+            "northwind", "Northwind Tool 1.0 (x64)", "1.0", sessions: 3,
+            lastSeenUtc: Now.AddDays(-3), lastSessionId: OlderSession);
+        void Hidden() => rig.Tables.AddInventory(
+            "northwind", "Northwind Tool 2.0 (x86)", "2.0", sessions: 4,
+            lastSeenUtc: Now.AddDays(-1), lastSessionId: NewestSession, tenantId: OtherTenant);
+        if (hiddenRowFirst) { Hidden(); Visible(); } else { Visible(); Hidden(); }
+
+        var entry = Assert.Single(await rig.AggregateAsync(new HashSet<string>(StringComparer.OrdinalIgnoreCase) { OtherTenant }));
+
+        Assert.Equal(7, entry.Frequency);
+        Assert.Equal("Northwind Tool 2.0 (x86)", entry.SoftwareName);
+        Assert.Equal(OlderSession, entry.ExampleSessionId);
     }
 }

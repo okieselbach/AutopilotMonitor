@@ -44,6 +44,8 @@ export interface UseSessionDetailReturn {
   setSession: React.Dispatch<React.SetStateAction<Session | null>>;
   sessionTenantId: string | null;
   setSessionTenantId: React.Dispatch<React.SetStateAction<string | null>>;
+  /** Platform roles only: the session's tenant withdrew detection-improvement analysis (support use only). */
+  supportOnly: boolean;
   loading: boolean;
   setLoading: React.Dispatch<React.SetStateAction<boolean>>;
   fetchSessionDetails: () => Promise<void>;
@@ -70,6 +72,7 @@ export function useSessionDetail({
 }: UseSessionDetailParams): UseSessionDetailReturn {
   const [session, setSession] = useState<Session | null>(null);
   const [sessionTenantId, setSessionTenantId] = useState<string | null>(null);
+  const [supportOnly, setSupportOnly] = useState(false);
   const [loading, setLoading] = useState(true);
 
   const sessionRef = useRef<Session | null>(null);
@@ -124,6 +127,7 @@ export function useSessionDetail({
       if (foundSession) {
         setSession(foundSession);
         setSessionTenantId(foundSession.tenantId);
+        setSupportOnly(data.tenantDetectionImprovementOptOut === true);
       }
     } catch (error) {
       if (error instanceof TokenExpiredError) {
@@ -176,6 +180,7 @@ export function useSessionDetail({
     setSession,
     sessionTenantId,
     setSessionTenantId,
+    supportOnly,
     loading,
     setLoading,
     fetchSessionDetails,

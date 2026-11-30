@@ -1,5 +1,6 @@
 using System.Net;
 using AutopilotMonitor.Functions.Helpers;
+using AutopilotMonitor.Functions.Services;
 using AutopilotMonitor.Shared.DataAccess;
 using AutopilotMonitor.Shared.Models;
 using Microsoft.Azure.Functions.Worker;
@@ -13,15 +14,18 @@ namespace AutopilotMonitor.Functions.Functions.Metrics
         private readonly ILogger<GetGlobalGeographicLocationSessionsFunction> _logger;
         private readonly IMaintenanceRepository _maintenanceRepo;
         private readonly IMetricsRepository _metricsRepo;
+        private readonly DetectionOptOutService _optOut;
 
         public GetGlobalGeographicLocationSessionsFunction(
             ILogger<GetGlobalGeographicLocationSessionsFunction> logger,
             IMaintenanceRepository maintenanceRepo,
-            IMetricsRepository metricsRepo)
+            IMetricsRepository metricsRepo,
+            DetectionOptOutService optOut)
         {
             _logger = logger;
             _maintenanceRepo = maintenanceRepo;
             _metricsRepo = metricsRepo;
+            _optOut = optOut;
         }
 
         [Function("GetGlobalGeographicLocationSessions")]
@@ -66,7 +70,8 @@ namespace AutopilotMonitor.Functions.Functions.Metrics
                 var appSummariesTask = _metricsRepo.GetGeoAppInstallSummariesAsync(cutoff, tenantFilter);
                 await Task.WhenAll(sessionsTask, appSummariesTask);
 
-                var sessions = await sessionsTask;
+                var hidden = await _optOut.HiddenTenantsAsync(req.GetRequestContext(), tenantFilter);
+                var sessions = DetectionOptOutService.Without(await sessionsTask, hidden, s => s.TenantId);
                 var filtered = !string.IsNullOrEmpty(locationKey)
                     ? GetGeographicLocationSessionsFunction.FilterSessionsByLocation(sessions, locationKey, groupBy)
                     : GetGeographicLocationSessionsFunction.FilterSessionsByFields(sessions, country!, query["region"], query["city"]);

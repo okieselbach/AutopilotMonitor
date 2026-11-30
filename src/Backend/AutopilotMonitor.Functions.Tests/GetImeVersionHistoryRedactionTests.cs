@@ -311,4 +311,27 @@ public class GetImeVersionHistoryRedactionTests
             MsiBytes = 13_107_200,
             MsiSourceUrl = "https://imeswdb-afd-secondary.manage.microsoft.com/IntuneWindowsAgent.msi",
         };
+
+    /// <summary>
+    /// Detection-improvement opt-out: a Global Admin keeps every row and every other field, but the
+    /// first-seen identifiers of an opted-out tenant are cleared — on a copy, never on the stored entry.
+    /// </summary>
+    [Fact]
+    public void GlobalCaller_OptedOutFirstSeenTenant_LosesOnlyTheFirstSeenIdentity()
+    {
+        var hiddenRow = MakeEntry();
+        var visibleRow = MakeEntry(version: "1.104.102.0");
+        visibleRow.FirstSeenTenantId = "cccccccc-1111-4222-8333-444444444444";
+        var hidden = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { hiddenRow.FirstSeenTenantId.ToUpperInvariant() };
+
+        var payload = GetImeVersionHistoryFunction.BuildResponsePayload([hiddenRow, visibleRow], hasGlobalScope: true, hidden)
+            .Cast<ImeVersionHistoryEntry>().ToList();
+
+        Assert.Equal(string.Empty, payload[0].FirstSeenTenantId);
+        Assert.Equal(string.Empty, payload[0].FirstSeenSessionId);
+        Assert.Equal(hiddenRow.MsiSha256, payload[0].MsiSha256);
+        Assert.Equal(hiddenRow.SessionCount, payload[0].SessionCount);
+        Assert.Same(visibleRow, payload[1]);
+        Assert.Equal("aaaaaaaa-1111-4222-8333-444444444444", hiddenRow.FirstSeenTenantId);
+    }
 }

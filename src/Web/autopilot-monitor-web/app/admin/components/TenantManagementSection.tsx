@@ -703,6 +703,14 @@ function TenantManagementSectionInner({
                                   MCP off
                                 </span>
                               )}
+                              {tenant.detectionImprovementOptOut && (
+                                <span
+                                  className="inline-flex items-center px-2 py-1 rounded-full text-xs font-medium bg-indigo-100 text-indigo-800"
+                                  title={tenant.detectionImprovementOptOutReason || 'Withdrew detection-improvement analysis: left out of cross-tenant views'}
+                                >
+                                  Analysis opt-out
+                                </span>
+                              )}
                               {onWaitlist(tenant, filterCtx) && (
                                 <span className="inline-flex items-center px-2 py-1 rounded-full text-xs font-medium bg-amber-100 text-amber-800">
                                   Waitlist
@@ -1342,6 +1350,41 @@ function TenantManagementSectionInner({
                           onChange={(e) => setEditingTenant({ ...editingTenant, mcpDisabledReason: e.target.value })}
                           placeholder="Optional: shown to every caller that is refused"
                           className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm focus:ring-2 focus:ring-amber-500 focus:border-amber-500"
+                        />
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {/* Detection-improvement opt-out (DPA purpose 4, GA-only field — saved by the modal's generic Save) */}
+                <div className="bg-indigo-50 border border-indigo-200 rounded-lg p-4">
+                  <h3 className="font-semibold text-indigo-900 mb-1">Detection-Improvement Analysis</h3>
+                  <p className="text-xs text-gray-600 mb-3">
+                    Set when the tenant withdraws its instruction for detection-improvement analysis (DPA
+                    purpose 4). Cross-tenant views and MCP queries without a tenant filter then leave its
+                    sessions out. Reads that name the tenant or a session keep working for its support
+                    cases; aggregate figures still count it.
+                  </p>
+                  <div className="space-y-3">
+                    <label className="flex items-center space-x-2 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={editingTenant.detectionImprovementOptOut}
+                        onChange={(e) => setEditingTenant({ ...editingTenant, detectionImprovementOptOut: e.target.checked })}
+                        className="w-4 h-4 text-indigo-600 border-gray-300 rounded focus:ring-indigo-500"
+                      />
+                      <span className="text-sm font-medium text-gray-700">Instruction withdrawn</span>
+                    </label>
+
+                    {editingTenant.detectionImprovementOptOut && (
+                      <div>
+                        <label className="block text-sm font-medium text-gray-700 mb-1">Note</label>
+                        <input
+                          type="text"
+                          value={editingTenant.detectionImprovementOptOutReason || ''}
+                          onChange={(e) => setEditingTenant({ ...editingTenant, detectionImprovementOptOutReason: e.target.value })}
+                          placeholder="Optional: support ticket and date of the withdrawal"
+                          className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500"
                         />
                       </div>
                     )}

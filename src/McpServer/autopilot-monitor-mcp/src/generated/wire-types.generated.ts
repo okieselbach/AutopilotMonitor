@@ -2555,6 +2555,8 @@ export interface GetSessionEventsResponse {
 export interface GetSessionResponse {
   success: boolean;
   session: SessionSummary;
+  /** Platform-role callers only: true when the session's tenant withdrew detection-improvement analysis, so this read serves that tenant's support case only. Absent for every other caller and tenant. */
+  tenantDetectionImprovementOptOut?: boolean;
 }
 
 /** Per-session time-attribution envelope (GetSessionTimeAttribution). A missing breakdown is a NORMAL outcome (pre-feature session, non-terminal, Incomplete — no wall clock). */
@@ -5884,6 +5886,10 @@ export interface TenantConfiguration {
   mcpDisabledReason?: string | null;
   /** How many self-hosted MCP client registrations this tenant may hold. Null = the platform default (one); set by a Global Admin on request, 1-10. Global-Admin-only (TenantConfigPatchService.GaOnlyFields). */
   mcpClientRegistrationLimit?: number | null;
+  /** Operator control: the tenant withdrew its instruction for detection-improvement analysis (DPA purpose 4). Platform-role reads without a tenant filter leave its sessions out (DetectionOptOutService); a read that names the tenant or one of its sessions still works and is marked support-only. Aggregates, retention and maintenance are unaffected. Global Admin only. Default: false */
+  detectionImprovementOptOut: boolean;
+  /** Optional operator note for DetectionImprovementOptOut, e.g. the support ticket and its date. */
+  detectionImprovementOptOutReason?: string | null;
   /** Optional per-tenant override for the device (agent/cert) API rate limit. If null, the effective limit is the global AdminConfiguration.GlobalRateLimitRequestsPerMinute. If set, this value takes precedence. Global-Admin-only (TenantConfigPatchService.GaOnlyFields). */
   customRateLimitRequestsPerMinute?: number | null;
   /** Optional per-tenant override for the user (portal/JWT) API rate limit applied to standard users (Tenant Admins, Operators, Viewers). If null, the effective limit is the global AdminConfiguration.UserRateLimitRequestsPerMinute. Global-Admin-only. Note: Global Admins are rate-limited by the global GlobalAdminRateLimitRequestsPerMinute (cross-tenant), so this override does not apply to them. */

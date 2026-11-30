@@ -166,11 +166,14 @@ describe("SECTION_FIELD_MAP parity", () => {
     // GaOnlyFields (TenantConfigPatchService), camelCased — independent copy.
     const gaOnly = new Set([
       "disabled", "disabledReason", "disabledUntil",
+      "mcpDisabled", "mcpDisabledReason",
+      "detectionImprovementOptOut", "detectionImprovementOptOutReason",
       "allowInsecureAgentRequests", "bootstrapTokenEnabled",
       "unrestrictedModeEnabled", "entraAppRolesEnabled",
       "enableEspContinueAnywayObservation",
       "customRateLimitRequestsPerMinute", "customUserRateLimitRequestsPerMinute",
       "maxNdjsonPayloadSizeMB",
+      "mcpClientRegistrationLimit",
     ]);
     for (const [section, spec] of sections) {
       for (const field of [...spec.fields, ...(spec.alsoWrites ?? [])]) {

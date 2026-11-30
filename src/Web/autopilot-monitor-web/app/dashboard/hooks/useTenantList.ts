@@ -7,6 +7,8 @@ import { cachedAuthFetchJson, TENANT_LIST_TTL_MS } from "@/lib/cachedAuthFetch";
 export interface TenantListItem {
   tenantId: string;
   domainName: string;
+  /** Withdrew detection-improvement analysis: platform scope leaves the tenant's sessions out. */
+  detectionImprovementOptOut?: boolean;
 }
 
 /**
@@ -29,12 +31,17 @@ export function useTenantList(
       }
       try {
         // config/all is a bare array of tenant configurations (deliberately untyped, D-043).
-        const configs = await cachedAuthFetchJson<{ tenantId?: string; domainName?: string }[]>(api.config.all(), getAccessToken, { ttlMs: TENANT_LIST_TTL_MS });
+        type ConfigRow = { tenantId?: string; domainName?: string; detectionImprovementOptOut?: boolean };
+        const configs = await cachedAuthFetchJson<ConfigRow[]>(api.config.all(), getAccessToken, { ttlMs: TENANT_LIST_TTL_MS });
         if (cancelled) return;
         setTenantList(
           configs
-            .filter((c): c is { tenantId: string; domainName: string } => !!c.tenantId && !!c.domainName)
-            .map((c) => ({ tenantId: c.tenantId, domainName: c.domainName }))
+            .filter((c): c is ConfigRow & { tenantId: string; domainName: string } => !!c.tenantId && !!c.domainName)
+            .map((c) => ({
+              tenantId: c.tenantId,
+              domainName: c.domainName,
+              detectionImprovementOptOut: c.detectionImprovementOptOut === true,
+            }))
         );
       } catch {
         // Non-critical — tenant autocomplete just won't work

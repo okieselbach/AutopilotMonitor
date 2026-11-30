@@ -174,6 +174,8 @@ import {
 export const TENANT_SAFE_FIELDS: ReadonlySet<string> = new Set([
   'tenantId', 'domainName', 'planTier', 'trialExpiresUtc', 'trialConsumed',
   'disabled', 'disabledReason',
+  // Withdrew detection-improvement analysis: platform scope leaves the tenant out (DPA purpose 4).
+  'detectionImprovementOptOut',
   'onboardedAt', 'onboardedBy', 'dpaVersion', 'lastUpdated', 'dataRetentionDays',
   'dpaAcceptancePending', 'dpaAcceptedBy', 'dpaAcceptedAt',
   'tenantRegionScope', 'tenantRegionSubScope',

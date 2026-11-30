@@ -1,5 +1,6 @@
 using System.Net;
 using AutopilotMonitor.Functions.Helpers;
+using AutopilotMonitor.Functions.Services;
 using AutopilotMonitor.Shared.DataAccess;
 using AutopilotMonitor.Shared.Models;
 using Microsoft.Azure.Functions.Worker;
@@ -18,11 +19,13 @@ namespace AutopilotMonitor.Functions.Functions.Metrics
     {
         private readonly ILogger<GetImeVersionHistoryFunction> _logger;
         private readonly ISessionRepository _sessionRepo;
+        private readonly DetectionOptOutService _optOut;
 
-        public GetImeVersionHistoryFunction(ILogger<GetImeVersionHistoryFunction> logger, ISessionRepository sessionRepo)
+        public GetImeVersionHistoryFunction(ILogger<GetImeVersionHistoryFunction> logger, ISessionRepository sessionRepo, DetectionOptOutService optOut)
         {
             _logger = logger;
             _sessionRepo = sessionRepo;
+            _optOut = optOut;
         }
 
         [Function("GetImeVersionHistory")]
@@ -35,7 +38,9 @@ namespace AutopilotMonitor.Functions.Functions.Metrics
                 var versions = await _sessionRepo.GetImeVersionHistoryAsync();
 
                 var response = req.CreateResponse(HttpStatusCode.OK);
-                await response.WriteAsJsonAsync(BuildResponsePayload(versions, requestCtx.HasGlobalScope));
+                // The archive has no tenant filter: a platform-role read is always platform scope.
+                var hidden = await _optOut.HiddenTenantsAsync(requestCtx, explicitTenantId: null);
+                await response.WriteAsJsonAsync(BuildResponsePayload(versions, requestCtx.HasGlobalScope, hidden));
                 return response;
             }
             catch (Exception ex)
@@ -53,7 +58,8 @@ namespace AutopilotMonitor.Functions.Functions.Metrics
         /// refactor opens silently.
         ///
         /// FirstSeenTenantId and FirstSeenSessionId name ANOTHER tenant's device and are
-        /// dropped for non-global callers. Version, dates and SessionCount deliberately stay:
+        /// dropped for non-global callers, and for global callers when that tenant withdrew
+        /// detection-improvement analysis (<paramref name="hiddenTenantIds"/>). Version, dates and SessionCount deliberately stay:
         /// the archive is a platform-wide view of Microsoft's IME rollout, and the route is
         /// MemberRead precisely so any tenant member can read that view.
         ///
@@ -69,11 +75,13 @@ namespace AutopilotMonitor.Functions.Functions.Metrics
         /// (<see cref="ImeVersionHistoryEntry"/> / <see cref="ImeVersionHistoryLeanEntry"/>).
         /// </summary>
         public static IReadOnlyList<object> BuildResponsePayload(
-            IEnumerable<ImeVersionHistoryEntry> versions, bool hasGlobalScope)
+            IEnumerable<ImeVersionHistoryEntry> versions, bool hasGlobalScope, IReadOnlySet<string>? hiddenTenantIds = null)
         {
             if (hasGlobalScope)
             {
-                return versions.ToList();
+                return versions
+                    .Select(v => DetectionOptOutService.IsHidden(hiddenTenantIds, v.FirstSeenTenantId) ? v.WithoutFirstSeenIdentity() : v)
+                    .ToList();
             }
 
             return versions

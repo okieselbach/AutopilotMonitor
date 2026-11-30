@@ -18,10 +18,11 @@ namespace AutopilotMonitor.Functions.Services
         private readonly ISessionRepository _sessionRepo;
         private readonly ILogger<PlatformMetricsService> _logger;
 
-        // In-memory per-(days, limit) cache. Different `limit` values produce
+        // In-memory per-(days, limit, hidden) cache. Different `limit` values produce
         // different aggregate stats (different N feeds the averages/percentiles)
-        // so they must not share a cache slot.
-        private static readonly Dictionary<(int days, int limit), (PlatformAgentMetricsResponse metrics, DateTime expiry)> _cachedByKey = new();
+        // so they must not share a cache slot; `hidden` is the detection-improvement
+        // opt-out set the per-session rows were filtered with.
+        private static readonly Dictionary<(int days, int limit, string hidden), (PlatformAgentMetricsResponse metrics, DateTime expiry)> _cachedByKey = new();
         private static readonly TimeSpan CacheDuration = TimeSpan.FromMinutes(5);
         private static readonly object _cacheLock = new object();
 
@@ -50,11 +51,12 @@ namespace AutopilotMonitor.Functions.Services
         /// </summary>
         public async Task<PlatformAgentMetricsResponse> ComputePlatformMetricsAsync(
             int days = DefaultWindowDays,
-            int limit = DefaultSessionLimit)
+            int limit = DefaultSessionLimit,
+            IReadOnlySet<string>? hiddenTenantIds = null)
         {
             days = ClampDays(days);
             limit = ClampLimit(limit);
-            var key = (days, limit);
+            var key = (days, limit, DetectionOptOutService.CacheKey(hiddenTenantIds));
 
             lock (_cacheLock)
             {
@@ -70,7 +72,7 @@ namespace AutopilotMonitor.Functions.Services
             _logger.LogInformation("Computing fresh platform agent metrics for days={Days} limit={Limit}...", days, limit);
             var stopwatch = Stopwatch.StartNew();
 
-            var metrics = await ComputePlatformMetricsInternalAsync(days, limit);
+            var metrics = await ComputePlatformMetricsInternalAsync(days, limit, hiddenTenantIds);
 
             stopwatch.Stop();
             metrics.ComputeDurationMs = (int)stopwatch.ElapsedMilliseconds;
@@ -112,7 +114,8 @@ namespace AutopilotMonitor.Functions.Services
             List<double> LatencyDeltasMs,
             List<Dictionary<string, object>> AgentStartedEvents);
 
-        private async Task<PlatformAgentMetricsResponse> ComputePlatformMetricsInternalAsync(int days, int limit)
+        private async Task<PlatformAgentMetricsResponse> ComputePlatformMetricsInternalAsync(
+            int days, int limit, IReadOnlySet<string>? hiddenTenantIds)
         {
             // Fetch only the newest `limit` sessions in the window. Each session below
             // triggers its own event fetch; the per-session work is bounded by
@@ -140,8 +143,9 @@ namespace AutopilotMonitor.Functions.Services
                 PerSessionFetchConcurrency,
                 session => ProcessSessionAsync(session, latencySampleSessionIds));
 
+            // Opted-out tenants leave the per-session rows only; the aggregates below keep every session.
             var sessionMetrics = perSessionResults
-                .Where(r => r.Metric != null)
+                .Where(r => r.Metric != null && !DetectionOptOutService.IsHidden(hiddenTenantIds, r.Metric.TenantId))
                 .Select(r => r.Metric!)
                 .ToList();
 

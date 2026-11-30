@@ -446,20 +446,25 @@ namespace AutopilotMonitor.Functions.Services
 
         /// <summary>
         /// Columns the typeahead scan projects: the three matched identity fields, Status + StartedAt
-        /// for the result, and RowKey for the SessionId fallback (<see cref="ExtractSessionIdFromIndexRowKey"/>).
+        /// for the result, RowKey for the SessionId fallback (<see cref="ExtractSessionIdFromIndexRowKey"/>)
+        /// and PartitionKey (= tenant id) for the opt-out skip.
         /// internal so <c>QuickSearchProjectionEquivalenceTests</c> derives its keep-set from this
         /// array — dropping a column here immediately fails the equivalence test.
         /// </summary>
         internal static readonly string[] QuickSearchProjection =
-            { "RowKey", "SessionId", "SerialNumber", "DeviceName", "Status", "StartedAt" };
+            { "PartitionKey", "RowKey", "SessionId", "SerialNumber", "DeviceName", "Status", "StartedAt" };
 
         /// <summary>
         /// Lightweight typeahead search: matches SessionId, SerialNumber, or DeviceName.
         /// Supports exact contains match (priority) and fuzzy match (edit distance &lt;= 2).
         /// When tenantId is null, searches across all tenants (Global Admin).
         /// </summary>
-        public async Task<List<QuickSearchResult>> QuickSearchSessionsAsync(string? tenantId, string query, int limit = 10)
+        public async Task<List<QuickSearchResult>> QuickSearchSessionsAsync(
+            string? tenantId, string query, int limit = 10, IReadOnlyCollection<string>? hiddenTenantIds = null)
         {
+            var hidden = hiddenTenantIds is { Count: > 0 }
+                ? new HashSet<string>(hiddenTenantIds, StringComparer.OrdinalIgnoreCase)
+                : null;
             var indexTableClient = _tableServiceClient.GetTableClient(Constants.TableNames.SessionsIndex);
             var exactResults = new List<QuickSearchResult>();
             var fuzzyResults = new List<QuickSearchResult>();
@@ -486,6 +491,8 @@ namespace AutopilotMonitor.Functions.Services
             {
                 if (++scannedRows > QuickSearchMaxScannedRows)
                     break;
+                if (hidden != null && hidden.Contains(entity.PartitionKey))
+                    continue;
 
                 var (sessionId, serial, deviceName) = ReadQuickSearchIdentity(entity);
 

@@ -233,4 +233,30 @@ public class AgentEfficiencyMetricsServiceTests
         Assert.False(first.FromCache);
         Assert.True(second.FromCache);
     }
+
+    [Fact]
+    public async Task Compute_never_names_an_opted_out_tenant_as_offender_but_keeps_its_stats()
+    {
+        // Detection-improvement opt-out: the hidden tenant's session still feeds the percentiles,
+        // but the offender list takes the top sessions of the visible tenants only.
+        const string hiddenTenant = "22222222-2222-2222-2222-222222222222";
+        var (service, repo) = CreateService();
+        var sessions = Enumerable.Range(1, 5).Select(i => MakeSession(i, "2.0.1400")).ToList();
+        sessions[4].TenantId = hiddenTenant;   // the largest working set
+        SetupSessions(repo, sessions);
+        for (var i = 0; i < 5; i++)
+        {
+            SetupEvents(repo, sessions[i].SessionId, Snapshot(cpu: 1, ws: (i + 1) * 100));
+        }
+
+        var result = await service.ComputeAsync(days: 47, limit: 100,
+            hiddenTenantIds: new HashSet<string>(StringComparer.OrdinalIgnoreCase) { hiddenTenant });
+
+        var bucket = result.ByVersion.Single();
+        var wsOffenders = bucket.TopOffenders!.Where(o => o.Dimension == "maxWorkingSetMb").ToList();
+        Assert.Equal(new[] { 400d, 300d, 200d }, wsOffenders.Select(o => o.Value).ToArray());
+        Assert.DoesNotContain(bucket.TopOffenders!, o => o.TenantId == hiddenTenant);
+        Assert.Equal(5, bucket.SessionsWithSnapshots);
+        Assert.Equal(500d, bucket.MaxWorkingSetMb!.Max);
+    }
 }

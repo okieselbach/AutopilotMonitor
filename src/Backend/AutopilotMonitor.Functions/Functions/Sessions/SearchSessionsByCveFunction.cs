@@ -1,6 +1,7 @@
 using System.Net;
 using AutopilotMonitor.Functions.Helpers;
 using AutopilotMonitor.Functions.Pagination;
+using AutopilotMonitor.Functions.Services;
 using AutopilotMonitor.Shared.DataAccess;
 using AutopilotMonitor.Shared.Models;
 using AutopilotMonitor.Shared.Pagination;
@@ -14,11 +15,13 @@ public class SearchSessionsByCveFunction
 {
     private readonly ILogger<SearchSessionsByCveFunction> _logger;
     private readonly ISessionRepository _sessionRepo;
+    private readonly DetectionOptOutService _optOut;
 
-    public SearchSessionsByCveFunction(ILogger<SearchSessionsByCveFunction> logger, ISessionRepository sessionRepo)
+    public SearchSessionsByCveFunction(ILogger<SearchSessionsByCveFunction> logger, ISessionRepository sessionRepo, DetectionOptOutService optOut)
     {
         _logger = logger;
         _sessionRepo = sessionRepo;
+        _optOut = optOut;
     }
 
     [Function("SearchSessionsByCve")]
@@ -88,6 +91,8 @@ public class SearchSessionsByCveFunction
 
             var page = await _sessionRepo.SearchSessionsByCvePageAsync(
                 tenantId, cveId, minCvssScore, overallRisk, pagination.PageSize, azureToken);
+            var hidden = await _optOut.HiddenTenantsAsync(req.GetRequestContext(), tenantId);
+            page = DetectionOptOutService.Without(page, hidden, s => s.TenantId);
 
             string? nextLink = null;
             if (!string.IsNullOrEmpty(page.NextRawToken))

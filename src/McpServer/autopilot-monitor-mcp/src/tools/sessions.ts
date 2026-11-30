@@ -2,7 +2,7 @@ import { McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import { ApiError, apiFetch, buildQuery, jsonBody, DEFAULT_FIRST_PAGE_SIZE, effectivePageSize, enforceDelegatedTenant, enforceDelegatedTenantForPage, followNextLink, pageSizeForCall, pickGlobalOrTenantPath, scanWithTimeoutFallback } from '../client.js';
 import { withToolTelemetry } from '../telemetry.js';
-import { READ_ONLY, MAX_RESULT_SIZE_CHARS, LEAN_EVENT_FIELDS, LEAN_EVENT_OMISSION, leanFieldSelection, SUMMARY_EVENT_FIELDS, toolResultText, SessionIdSchema, isBenignHealthDetectionReport, foreignSuccessRunIds, isCorrectedForeignFailure, tenantIdDescription, pageSizeDescription, CONTINUATION_DESCRIPTION, ContinuationSchema, daysDescription } from './shared.js';
+import { READ_ONLY, MAX_RESULT_SIZE_CHARS, LEAN_EVENT_FIELDS, LEAN_EVENT_OMISSION, leanFieldSelection, SUMMARY_EVENT_FIELDS, toolResultText, SessionIdSchema, isBenignHealthDetectionReport, foreignSuccessRunIds, isCorrectedForeignFailure, tenantIdDescription, pageSizeDescription, CONTINUATION_DESCRIPTION, ContinuationSchema, daysDescription, supportOnlyNotice } from './shared.js';
 import { toolError } from './error-handler.js';
 import { lookupErrorCode } from '../error-code-catalog.js';
 import { withEventTypeNote, assertKnownDevicePropertyKeys } from '../resource-catalog.js';
@@ -281,7 +281,8 @@ export function registerSessionTools(server: McpServer, ga: boolean, delegated: 
         const q = buildQuery({ tenantId } as Record<string, string | undefined>);
         const sessionPromise = apiFetch<GetSessionResponse>(`/api/sessions/${sessionId}${q}`);
         if (!includeAnalysis) {
-          return toolResultText({ session: await sessionPromise, analysis: null }, MAX_RESULT_SIZE_CHARS.small);
+          const sessionOnly = await sessionPromise;
+          return toolResultText({ ...supportOnlyNotice(sessionOnly), session: sessionOnly, analysis: null }, MAX_RESULT_SIZE_CHARS.small);
         }
         // Fetch session + analysis in parallel (was sequential). Substitute
         // {{token}} placeholders so the raw explanation/remediation text never
@@ -294,7 +295,7 @@ export function registerSessionTools(server: McpServer, ga: boolean, delegated: 
             throw err;
           });
         const [sessionData, analysisData] = await Promise.all([sessionPromise, analysisPromise]);
-        return toolResultText({ session: sessionData, analysis: analysisData }, MAX_RESULT_SIZE_CHARS.small);
+        return toolResultText({ ...supportOnlyNotice(sessionData), session: sessionData, analysis: analysisData }, MAX_RESULT_SIZE_CHARS.small);
       } catch (error: unknown) {
         return toolError('get_session', args, error);
       }
@@ -339,6 +340,7 @@ export function registerSessionTools(server: McpServer, ga: boolean, delegated: 
 
         if (!blobName) {
           return toolResultText({
+            ...supportOnlyNotice(sessionResp),
             available: false,
             sessionId,
             reason:
@@ -364,6 +366,7 @@ export function registerSessionTools(server: McpServer, ga: boolean, delegated: 
         const downloadUrl = ticket.url.startsWith('http') ? ticket.url : `${API_BASE_URL}${ticket.url}`;
 
         return toolResultText({
+          ...supportOnlyNotice(sessionResp),
           available: true,
           sessionId,
           tenantId: resolvedTenantId,
@@ -672,6 +675,7 @@ export function registerSessionTools(server: McpServer, ga: boolean, delegated: 
             : null;
 
         const result = {
+          ...supportOnlyNotice(sessionData),
           overview,
           coverage,
           headline: diagnosisData?.headline ?? null,

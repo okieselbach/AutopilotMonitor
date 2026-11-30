@@ -15,15 +15,18 @@ public class QuickSearchSessionsFunction
     private readonly ILogger<QuickSearchSessionsFunction> _logger;
     private readonly ISessionRepository _sessionRepo;
     private readonly RateLimitService _rateLimitService;
+    private readonly DetectionOptOutService _optOut;
 
     public QuickSearchSessionsFunction(
         ILogger<QuickSearchSessionsFunction> logger,
         ISessionRepository sessionRepo,
-        RateLimitService rateLimitService)
+        RateLimitService rateLimitService,
+        DetectionOptOutService optOut)
     {
         _logger = logger;
         _sessionRepo = sessionRepo;
         _rateLimitService = rateLimitService;
+        _optOut = optOut;
     }
 
     [Function("QuickSearchSessions")]
@@ -56,7 +59,8 @@ public class QuickSearchSessionsFunction
             // regular users are scoped to their own tenant.
             string? tenantId = requestCtx.HasGlobalScope ? null : requestCtx.TenantId;
 
-            var results = await _sessionRepo.QuickSearchSessionsAsync(tenantId, q, limit: 10);
+            var hidden = await _optOut.HiddenTenantsAsync(requestCtx, tenantId);
+            var results = await _sessionRepo.QuickSearchSessionsAsync(tenantId, q, limit: 10, hiddenTenantIds: hidden);
 
             return await req.OkAsync(new QuickSearchSessionsResponse
             {

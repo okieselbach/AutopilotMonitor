@@ -537,6 +537,8 @@ describe('list_tenants — extractTenantList keep-list projection', () => {
     dpaAcceptancePending: false,
     dpaAcceptedBy: 'alice@contoso.example.com',
     dpaAcceptedAt: '2026-01-15T00:00:00Z',
+    detectionImprovementOptOut: true,
+    detectionImprovementOptOutReason: 'Ticket 4711, 2026-11-30',
     lastUpdated: '2026-05-01T00:00:00Z',
     dataRetentionDays: 90,
     tenantRegionScope: 'NA',
@@ -562,9 +564,13 @@ describe('list_tenants — extractTenantList keep-list projection', () => {
       'onboardedAt', 'onboardedBy', 'dpaVersion', 'lastUpdated', 'dataRetentionDays',
       'dpaAcceptancePending', 'dpaAcceptedBy', 'dpaAcceptedAt',
       'tenantRegionScope', 'tenantRegionSubScope',
+      'detectionImprovementOptOut',
     ]) {
       expect(t).toHaveProperty(present);
     }
+    // The opt-out flag travels (a fleet sweep must see which tenants platform scope omits); the
+    // operator's note does not.
+    expect(t).not.toHaveProperty('detectionImprovementOptOutReason');
     expect(t.tenantId).toBe('contoso-tenant-id');
     expect(t.planTier).toBe('pro');
   });

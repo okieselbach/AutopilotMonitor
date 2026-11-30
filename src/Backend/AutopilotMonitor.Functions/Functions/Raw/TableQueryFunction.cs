@@ -18,6 +18,7 @@ namespace AutopilotMonitor.Functions.Functions.Raw
     {
         private readonly ILogger<TableQueryFunction> _logger;
         private readonly TableStorageService _storage;
+        private readonly DetectionOptOutService _optOut;
 
         // Tables that must never be exposed: Constants.TableNames.CredentialBearing (push endpoints
         // + key material + hashed secrets — together with the VAPID key a send capability for
@@ -27,10 +28,11 @@ namespace AutopilotMonitor.Functions.Functions.Raw
         internal static readonly HashSet<string> _blacklistedTables =
             new(Constants.TableNames.CredentialBearing, StringComparer.OrdinalIgnoreCase);
 
-        public TableQueryFunction(ILogger<TableQueryFunction> logger, TableStorageService storage)
+        public TableQueryFunction(ILogger<TableQueryFunction> logger, TableStorageService storage, DetectionOptOutService optOut)
         {
             _logger = logger;
             _storage = storage;
+            _optOut = optOut;
         }
 
         /// <summary>
@@ -133,10 +135,15 @@ namespace AutopilotMonitor.Functions.Functions.Raw
                     pageSize: pagination.PageSize,
                     continuation: azureToken);
 
+                // Detection-improvement opt-out: an opted-out tenant's rows leave the page unless the
+                // partition key names that tenant or one of its sessions (the explicit support read).
+                var hidden = await _optOut.HiddenTenantsAsync(req.GetRequestContext(), IdNamedBy(partitionKey));
+                var visible = rawEntities.Where(e => !IsHiddenRow(e, hidden));
+
                 // fields= is not part of the continuation fingerprint; BuildNextLink echoes it, so a
                 // follow-up page keeps the projection.
                 var entities = RawEntityProjection.Project(
-                    rawEntities.Select(RawEntityProjection.ToDictionary), fields);
+                    visible.Select(RawEntityProjection.ToDictionary), fields);
 
                 string? nextLink = null;
                 if (!string.IsNullOrEmpty(nextRawToken))
@@ -206,5 +213,34 @@ namespace AutopilotMonitor.Functions.Functions.Raw
         }
 
         private static string SanitizeOData(string value) => ODataSanitizer.EscapeValue(value);
+
+        /// <summary>
+        /// The tenant or session id a partition key names: the key itself or its <c>{id}_</c> prefix when
+        /// that is a GUID; null for fixed partitions such as <c>reports</c> or <c>global</c>.
+        /// </summary>
+        internal static string? IdNamedBy(string? partitionKey)
+        {
+            if (string.IsNullOrEmpty(partitionKey)) return null;
+            var underscore = partitionKey.IndexOf('_');
+            var head = underscore > 0 ? partitionKey[..underscore] : partitionKey;
+            return Guid.TryParse(head, out _) ? head : null;
+        }
+
+        /// <summary>
+        /// True when a row belongs to a hidden tenant by any of the table key shapes: a TenantId column,
+        /// PartitionKey = tenant, a <c>{tenant}_…</c> composite PartitionKey, or RowKey = tenant.
+        /// </summary>
+        internal static bool IsHiddenRow(TableEntity row, IReadOnlySet<string> hidden)
+        {
+            if (hidden.Count == 0) return false;
+            if (row.TryGetValue("TenantId", out var tenantColumn) && tenantColumn is string tenantId
+                && DetectionOptOutService.IsHidden(hidden, tenantId))
+                return true;
+            var pk = row.PartitionKey ?? string.Empty;
+            var underscore = pk.IndexOf('_');
+            return DetectionOptOutService.IsHidden(hidden, pk)
+                || (underscore > 0 && DetectionOptOutService.IsHidden(hidden, pk[..underscore]))
+                || DetectionOptOutService.IsHidden(hidden, row.RowKey);
+        }
     }
 }

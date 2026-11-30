@@ -59,11 +59,13 @@ namespace AutopilotMonitor.Functions.Services
         public async Task<AgentEfficiencyMetricsResponse> ComputeAsync(
             int days = DefaultWindowDays,
             int limit = DefaultSessionLimit,
-            string? tenantId = null)
+            string? tenantId = null,
+            IReadOnlySet<string>? hiddenTenantIds = null)
         {
             days = Math.Clamp(days, 1, 365);
             limit = Math.Clamp(limit, 1, MaxSessionLimit);
-            var key = (days, limit, tenantId ?? string.Empty);
+            // The opt-out set shapes TopOffenders, so it is part of the key (empty when nothing is hidden).
+            var key = (days, limit, (tenantId ?? string.Empty) + "|" + DetectionOptOutService.CacheKey(hiddenTenantIds));
 
             lock (_cacheLock)
             {
@@ -80,7 +82,7 @@ namespace AutopilotMonitor.Functions.Services
                 days, limit, tenantId ?? "(all)");
             var stopwatch = Stopwatch.StartNew();
 
-            var metrics = await ComputeInternalAsync(days, limit, tenantId);
+            var metrics = await ComputeInternalAsync(days, limit, tenantId, hiddenTenantIds);
 
             stopwatch.Stop();
             metrics.ComputeDurationMs = (int)stopwatch.ElapsedMilliseconds;
@@ -123,7 +125,8 @@ namespace AutopilotMonitor.Functions.Services
             bool SpoolPressure,
             List<Dictionary<string, object>> AgentStartedEvents);
 
-        private async Task<AgentEfficiencyMetricsResponse> ComputeInternalAsync(int days, int limit, string? tenantId)
+        private async Task<AgentEfficiencyMetricsResponse> ComputeInternalAsync(
+            int days, int limit, string? tenantId, IReadOnlySet<string>? hiddenTenantIds)
         {
             var sessionPage = await _sessionRepo.GetAllSessionsPageAsync(
                 tenantIdFilter: tenantId, days: days, pageSize: limit, continuation: null,
@@ -140,7 +143,7 @@ namespace AutopilotMonitor.Functions.Services
 
             var byVersion = perSession
                 .GroupBy(s => s.ResolvedVersion, StringComparer.Ordinal)
-                .Select(g => BuildBucket(g.Key, g.ToList()))
+                .Select(g => BuildBucket(g.Key, g.ToList(), hiddenTenantIds))
                 .OrderByDescending(b => b.SessionsScanned)
                 .ThenBy(b => b.AgentVersion, StringComparer.Ordinal)
                 .ToList();
@@ -150,7 +153,7 @@ namespace AutopilotMonitor.Functions.Services
                 SessionsScanned = allSessions.Count,
                 SessionsWithSnapshots = perSession.Count(s => s.HasSnapshots),
                 ByVersion = byVersion,
-                Overall = BuildBucket(null, perSession)
+                Overall = BuildBucket(null, perSession, hiddenTenantIds)
             };
         }
 
@@ -231,7 +234,8 @@ namespace AutopilotMonitor.Functions.Services
         }
 
         // agentVersion == null builds the cross-version "overall" bucket (version omitted on the wire).
-        private static AgentVersionEfficiency BuildBucket(string? agentVersion, List<SessionEfficiencyData> sessions)
+        private static AgentVersionEfficiency BuildBucket(
+            string? agentVersion, List<SessionEfficiencyData> sessions, IReadOnlySet<string>? hiddenTenantIds)
         {
             var withSnapshots = sessions.Where(s => s.HasSnapshots).ToList();
 
@@ -258,10 +262,12 @@ namespace AutopilotMonitor.Functions.Services
                 CrashRate = AgentMetricsAggregation.AggregateCrashRate(sessions.SelectMany(s => s.AgentStartedEvents))
             };
 
+            // Opted-out tenants never name an offender session; the stats above keep every session.
+            var offenderPool = withSnapshots.Where(s => !DetectionOptOutService.IsHidden(hiddenTenantIds, s.TenantId)).ToList();
             var offenders = new List<EfficiencyOffender>();
-            AddTopOffenders(offenders, withSnapshots, "maxCpuPercent", s => s.MaxCpu);
-            AddTopOffenders(offenders, withSnapshots, "maxWorkingSetMb", s => s.MaxWorkingSetMb);
-            AddTopOffenders(offenders, withSnapshots, "maxHandleCount", s => s.MaxHandles);
+            AddTopOffenders(offenders, offenderPool, "maxCpuPercent", s => s.MaxCpu);
+            AddTopOffenders(offenders, offenderPool, "maxWorkingSetMb", s => s.MaxWorkingSetMb);
+            AddTopOffenders(offenders, offenderPool, "maxHandleCount", s => s.MaxHandles);
             bucket.TopOffenders = offenders.Count > 0 ? offenders : null;
 
             return bucket;

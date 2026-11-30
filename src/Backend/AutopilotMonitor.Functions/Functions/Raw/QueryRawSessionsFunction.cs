@@ -1,6 +1,7 @@
 using System.Net;
 using AutopilotMonitor.Functions.Helpers;
 using AutopilotMonitor.Functions.Pagination;
+using AutopilotMonitor.Functions.Services;
 using AutopilotMonitor.Shared.DataAccess;
 using AutopilotMonitor.Shared.Models;
 using AutopilotMonitor.Shared.Pagination;
@@ -14,11 +15,13 @@ namespace AutopilotMonitor.Functions.Functions.Raw
     {
         private readonly ILogger<QueryRawSessionsFunction> _logger;
         private readonly ISessionRepository _sessionRepo;
+        private readonly DetectionOptOutService _optOut;
 
-        public QueryRawSessionsFunction(ILogger<QueryRawSessionsFunction> logger, ISessionRepository sessionRepo)
+        public QueryRawSessionsFunction(ILogger<QueryRawSessionsFunction> logger, ISessionRepository sessionRepo, DetectionOptOutService optOut)
         {
             _logger = logger;
             _sessionRepo = sessionRepo;
+            _optOut = optOut;
         }
 
         /// <summary>
@@ -146,6 +149,9 @@ namespace AutopilotMonitor.Functions.Functions.Raw
             }
 
             var page = await _sessionRepo.SearchSessionsRawPageAsync(tenantId, filter, pagination.PageSize, azureToken);
+            // SessionsIndex rows: PartitionKey = tenant id.
+            var hidden = await _optOut.HiddenTenantsAsync(req.GetRequestContext(), tenantId);
+            page = DetectionOptOutService.Without(page, hidden, r => r.TryGetValue("PartitionKey", out var pk) ? pk as string : null);
 
             // Raw projection: the rows are the literal SessionsIndex columns. Optional fields= is a
             // pure pass-through (narrow, never silently drop a real column); empty fields= returns

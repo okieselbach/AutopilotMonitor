@@ -196,7 +196,7 @@ public class SessionAnnotationFunctionsTests
             .ReturnsAsync((new List<SessionAnnotation>(), (string?)null));
 
         var function = new ListSessionAnnotationsFunction(
-            NullLogger<ListSessionAnnotationsFunction>.Instance, annotationRepo.Object);
+            NullLogger<ListSessionAnnotationsFunction>.Instance, annotationRepo.Object, OptOutDoubles.None());
 
         var requestCtx = new RequestContext
         {

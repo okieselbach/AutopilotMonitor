@@ -143,6 +143,8 @@
       "mcpDisabled",
       "mcpDisabledReason",
       "mcpClientRegistrationLimit",
+      "detectionImprovementOptOut",
+      "detectionImprovementOptOutReason",
       "customRateLimitRequestsPerMinute",
       "customUserRateLimitRequestsPerMinute",
       "planTier",
@@ -262,6 +264,8 @@
       "mcpDisabled": false,
       "mcpDisabledReason": null,
       "mcpClientRegistrationLimit": null,
+      "detectionImprovementOptOut": false,
+      "detectionImprovementOptOutReason": null,
       "customRateLimitRequestsPerMinute": null,
       "customUserRateLimitRequestsPerMinute": null,
       "planTier": "free",
@@ -12276,6 +12280,15 @@
             "kind": "ref",
             "name": "SessionSummary"
           }
+        },
+        {
+          "name": "tenantDetectionImprovementOptOut",
+          "type": {
+            "kind": "primitive",
+            "name": "boolean"
+          },
+          "optional": true,
+          "doc": "Platform-role callers only: true when the session's tenant withdrew detection-improvement analysis, so this read serves that tenant's support case only. Absent for every other caller and tenant."
         }
       ]
     },
@@ -26920,6 +26933,24 @@
           },
           "optional": true,
           "doc": "How many self-hosted MCP client registrations this tenant may hold. Null = the platform default (one); set by a Global Admin on request, 1-10. Global-Admin-only (TenantConfigPatchService.GaOnlyFields)."
+        },
+        {
+          "name": "detectionImprovementOptOut",
+          "type": {
+            "kind": "primitive",
+            "name": "boolean"
+          },
+          "doc": "Operator control: the tenant withdrew its instruction for detection-improvement analysis (DPA purpose 4). Platform-role reads without a tenant filter leave its sessions out (DetectionOptOutService); a read that names the tenant or one of its sessions still works and is marked support-only. Aggregates, retention and maintenance are unaffected. Global Admin only. Default: false"
+        },
+        {
+          "name": "detectionImprovementOptOutReason",
+          "type": {
+            "kind": "primitive",
+            "name": "string",
+            "nullable": true
+          },
+          "optional": true,
+          "doc": "Optional operator note for DetectionImprovementOptOut, e.g. the support ticket and its date."
         },
         {
           "name": "customRateLimitRequestsPerMinute",

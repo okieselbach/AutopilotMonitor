@@ -23,7 +23,8 @@ public class GetUnmatchedSoftwareFunctionTests
             Function = new GetUnmatchedSoftwareFunction(
                 Tables.Repo.Object,
                 new CpeMappingStore(Tables.Repo.Object, NullLogger<CpeMappingStore>.Instance),
-                NullLogger<GetUnmatchedSoftwareFunction>.Instance);
+                NullLogger<GetUnmatchedSoftwareFunction>.Instance,
+                OptOutDoubles.None());
         }
 
         public MappingTables Tables { get; } = new();

@@ -15,13 +15,16 @@ namespace AutopilotMonitor.Functions.Functions.Metrics
     {
         private readonly ILogger<GetGlobalPlatformMetricsFunction> _logger;
         private readonly PlatformMetricsService _platformMetricsService;
+        private readonly DetectionOptOutService _optOut;
 
         public GetGlobalPlatformMetricsFunction(
             ILogger<GetGlobalPlatformMetricsFunction> logger,
-            PlatformMetricsService platformMetricsService)
+            PlatformMetricsService platformMetricsService,
+            DetectionOptOutService optOut)
         {
             _logger = logger;
             _platformMetricsService = platformMetricsService;
+            _optOut = optOut;
         }
 
         [Function("GetGlobalPlatformMetrics")]
@@ -41,7 +44,9 @@ namespace AutopilotMonitor.Functions.Functions.Metrics
                 // sessions); the service bounds its concurrency internally, and the hard
                 // ceiling of 2000 protects against runaway query strings.
                 var limit = QueryParams.Int(req.Query["limit"], @default: 100, min: 1, max: 2000);
-                var metrics = await _platformMetricsService.ComputePlatformMetricsAsync(days, limit);
+                // No tenant filter on this route: always platform scope.
+                var hidden = await _optOut.HiddenTenantsAsync(req.GetRequestContext(), explicitTenantId: null);
+                var metrics = await _platformMetricsService.ComputePlatformMetricsAsync(days, limit, hidden);
 
                 var response = req.CreateResponse(HttpStatusCode.OK);
                 await response.WriteAsJsonAsync(metrics);

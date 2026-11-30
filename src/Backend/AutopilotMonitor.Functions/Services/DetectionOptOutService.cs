@@ -1,0 +1,57 @@
+using AutopilotMonitor.Functions.Helpers;
+using AutopilotMonitor.Shared.Pagination;
+
+namespace AutopilotMonitor.Functions.Services;
+
+/// <summary>
+/// Detection-improvement opt-out (DPA purpose 4): a tenant that withdrew the instruction is left out of every
+/// platform-role read WITHOUT a tenant filter that returns individual sessions, events or devices. A read that
+/// names the tenant (tenantId) or one of its sessions is the support path and stays unfiltered; delegated (MSP)
+/// and tenant callers are never affected; aggregates are out of scope. Which route belongs to which class is
+/// pinned by DetectionOptOutRouteCoverageTests.
+/// </summary>
+public sealed class DetectionOptOutService
+{
+    private static readonly IReadOnlySet<string> None = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+    private readonly Func<Task<IReadOnlySet<string>>> _snapshot;
+
+    public DetectionOptOutService(TableStorageService storage)
+        : this(storage.GetDetectionOptOutTenantIdsCachedAsync)
+    {
+    }
+
+    /// <summary>Test seam: the opt-out snapshot as a delegate.</summary>
+    internal DetectionOptOutService(Func<Task<IReadOnlySet<string>>> snapshot) => _snapshot = snapshot;
+
+    /// <summary>
+    /// The tenants this read leaves out: the opt-out snapshot for a platform-role caller without an explicit
+    /// tenant filter, otherwise empty. Throws when the snapshot cannot be read, so the read fails closed.
+    /// </summary>
+    public async Task<IReadOnlySet<string>> HiddenTenantsAsync(RequestContext ctx, string? explicitTenantId)
+        => ctx.HasGlobalScope && string.IsNullOrWhiteSpace(explicitTenantId)
+            ? await _snapshot().ConfigureAwait(false)
+            : None;
+
+    /// <summary>True when the tenant withdrew detection-improvement analysis. Throws like <see cref="HiddenTenantsAsync"/>.</summary>
+    public async Task<bool> IsOptedOutAsync(string? tenantId)
+        => !string.IsNullOrEmpty(tenantId) && (await _snapshot().ConfigureAwait(false)).Contains(tenantId);
+
+    public static bool IsHidden(IReadOnlySet<string>? hidden, string? tenantId)
+        => hidden is { Count: > 0 } && !string.IsNullOrEmpty(tenantId) && hidden.Contains(tenantId);
+
+    /// <summary>
+    /// Stable cache-key part for a result computed with <paramref name="hidden"/> applied, so a cached result
+    /// never outlives a flag change (empty string when nothing is hidden).
+    /// </summary>
+    public static string CacheKey(IReadOnlySet<string>? hidden)
+        => hidden is not { Count: > 0 }
+            ? string.Empty
+            : string.Join(",", hidden.Select(t => t.ToLowerInvariant()).OrderBy(t => t, StringComparer.Ordinal));
+
+    public static List<T> Without<T>(IEnumerable<T> rows, IReadOnlySet<string> hidden, Func<T, string?> tenantOf)
+        => hidden.Count == 0 ? rows.ToList() : rows.Where(r => !IsHidden(hidden, tenantOf(r))).ToList();
+
+    /// <summary>Same page minus the hidden tenants' rows; the continuation is kept, so a page may come back short.</summary>
+    public static RawPage<T> Without<T>(RawPage<T> page, IReadOnlySet<string> hidden, Func<T, string?> tenantOf)
+        => hidden.Count == 0 ? page : new RawPage<T>(Without(page.Items, hidden, tenantOf), page.NextRawToken);
+}

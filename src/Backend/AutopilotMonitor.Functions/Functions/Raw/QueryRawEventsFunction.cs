@@ -16,11 +16,13 @@ namespace AutopilotMonitor.Functions.Functions.Raw
     {
         private readonly ILogger<QueryRawEventsFunction> _logger;
         private readonly ISessionRepository _sessionRepo;
+        private readonly DetectionOptOutService _optOut;
 
-        public QueryRawEventsFunction(ILogger<QueryRawEventsFunction> logger, ISessionRepository sessionRepo)
+        public QueryRawEventsFunction(ILogger<QueryRawEventsFunction> logger, ISessionRepository sessionRepo, DetectionOptOutService optOut)
         {
             _logger = logger;
             _sessionRepo = sessionRepo;
+            _optOut = optOut;
         }
 
         /// <summary>
@@ -185,9 +187,13 @@ namespace AutopilotMonitor.Functions.Functions.Raw
             }
 
             var writtenAfterHint = QueryRawEventsPagination.IndexWrittenAfterHint(afterUtc);
+            // Index rows of opted-out tenants are dropped before their events are read.
+            var hidden = await _optOut.HiddenTenantsAsync(req.GetRequestContext(), tenantId);
             var scan = await RawEventsScan.RunAsync(
-                fetchIndexPage: (chunkSize, token) => _sessionRepo.GetEventTypeIndexPageAsync(
-                    tenantId, eventType, source, severity, writtenAfterHint, chunkSize, token),
+                fetchIndexPage: async (chunkSize, token) => DetectionOptOutService.Without(
+                    await _sessionRepo.GetEventTypeIndexPageAsync(
+                        tenantId, eventType, source, severity, writtenAfterHint, chunkSize, token),
+                    hidden, entry => entry.TenantId),
                 fetchSessionEvents: async entry =>
                 {
                     var rows = await _sessionRepo.GetSessionEventsRawByTypeAsync(

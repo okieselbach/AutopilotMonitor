@@ -37,6 +37,10 @@ namespace AutopilotMonitor.Functions.Helpers
             // Operator MCP switch — a flag plus its reason, rendered by the GA tenant list.
             ("mcpDisabled",       c => c.McpDisabled),
             ("mcpDisabledReason", c => c.McpDisabledReason),
+            // Withdrawn detection-improvement analysis (DPA purpose 4) — a flag plus the operator's note;
+            // lets a fleet sweep see which tenants platform scope leaves out.
+            ("detectionImprovementOptOut",       c => c.DetectionImprovementOptOut),
+            ("detectionImprovementOptOutReason", c => c.DetectionImprovementOptOutReason),
             ("onboardedAt",       c => c.OnboardedAt),
             ("onboardedBy",       c => c.OnboardedBy),
             // DPA version accepted at onboarding — a version label, not a secret.

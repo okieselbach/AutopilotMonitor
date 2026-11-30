@@ -50,7 +50,8 @@ export function buildInstructions(deps: ServerDeps, ga: boolean, strictGa: boole
   // model passes tenantId up front instead of discovering it via a tool error. A delegated admin who is
   // also a member of their own home tenant may name it too (routed to the member path), so surface it.
   const scopeLine = ga
-    ? 'Scope: omit tenantId for cross-tenant queries (platform scope); pass tenantId to scope to one tenant.'
+    ? 'Scope: omit tenantId for cross-tenant queries (platform scope); pass tenantId to scope to one tenant. ' +
+      'Platform scope omits tenants flagged detectionImprovementOptOut (list_tenants); support use only.'
     : delegated
       ? 'Scope: delegated (MSP) administrator — every query MUST name a tenant via tenantId (only ' +
         'get_fleet_overview aggregates over all your managed tenants). ' +
@@ -88,7 +89,7 @@ export function buildInstructions(deps: ServerDeps, ga: boolean, strictGa: boole
 }
 
 /**
- * The SDK converts every zod inputSchema with a `$schema` draft URL on top (56 tools = ~3 KB of
+ * The SDK converts every zod inputSchema with a `$schema` draft URL on top (a few KB across the
  * catalog that no host needs; the draft is fixed by the protocol). Wrap the `tools/list` handler
  * the SDK registered and drop the key. Like sortToolCatalog this touches one SDK-internal field
  * (`_requestHandlers`, the plain method → handler map) and nothing else.
