@@ -22,6 +22,9 @@ internal sealed class FakeScriptNameCacheRepository : IScriptNameCacheRepository
     /// <summary>If non-null, the next Delete call throws this exception (one-shot).</summary>
     public Exception? NextDeleteThrows { get; set; }
 
+    /// <summary>If non-null, the next UpsertMany call throws this exception (one-shot).</summary>
+    public Exception? NextUpsertThrows { get; set; }
+
     public Task<IReadOnlyDictionary<ScriptRef, ScriptDisplayNameEntry>> GetManyAsync(
         string tenantId, IReadOnlyCollection<ScriptRef> refs, CancellationToken ct = default)
     {
@@ -38,6 +41,14 @@ internal sealed class FakeScriptNameCacheRepository : IScriptNameCacheRepository
 
     public Task UpsertManyAsync(string tenantId, IReadOnlyCollection<ScriptDisplayNameEntry> entries, CancellationToken ct = default)
     {
+        // Like the table client: a cancelled token writes nothing.
+        ct.ThrowIfCancellationRequested();
+        if (NextUpsertThrows != null)
+        {
+            var ex = NextUpsertThrows;
+            NextUpsertThrows = null;
+            throw ex;
+        }
         foreach (var e in entries)
         {
             Entries[(tenantId, e.Kind, e.ScriptId)] = e;
@@ -53,6 +64,7 @@ internal sealed class FakeScriptNameCacheRepository : IScriptNameCacheRepository
 
     public Task UpsertMetaAsync(ScriptNameCacheMeta meta, CancellationToken ct = default)
     {
+        ct.ThrowIfCancellationRequested();
         Meta[(meta.TenantId, meta.Kind)] = meta;
         return Task.CompletedTask;
     }
