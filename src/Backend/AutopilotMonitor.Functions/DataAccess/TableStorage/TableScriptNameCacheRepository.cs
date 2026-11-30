@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
@@ -66,13 +67,14 @@ public sealed class TableScriptNameCacheRepository : IScriptNameCacheRepository
         SecurityValidator.EnsureValidGuid(tenantId, nameof(tenantId));
         if (entries.Count == 0) return;
 
-        // Sequential upsert keeps semantics simple; cache writes are off the user hot path
-        // (background fill after a Resolver fetch). For the typical 100-row tenant snapshot
-        // this finishes well within a second.
-        foreach (var entry in entries)
+        // The resolver writes inside the request that fetched the names, so a tenant's list goes
+        // out as entity-group transactions (one partition per tenant) instead of one round trip
+        // per row. Last-wins dedup first: a list that changed between two pages can name a script
+        // twice, and a transaction rejects a repeated RowKey as a whole.
+        var (rows, _) = TableBatchDedup.ByRowKey(entries.Select(e => StoreEntry(tenantId, e)));
+        foreach (var actions in TableTransactionBatcher.Split(rows, TableTransactionActionType.UpsertReplace))
         {
-            ct.ThrowIfCancellationRequested();
-            await _tableClient.UpsertEntityAsync(StoreEntry(tenantId, entry), TableUpdateMode.Replace, ct).ConfigureAwait(false);
+            await _tableClient.SubmitTransactionAsync(actions, ct).ConfigureAwait(false);
         }
     }
 

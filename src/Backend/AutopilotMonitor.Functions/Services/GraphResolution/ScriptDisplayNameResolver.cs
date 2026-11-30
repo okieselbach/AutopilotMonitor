@@ -40,6 +40,13 @@ public sealed class ScriptDisplayNameResolver : IScriptDisplayNameResolver
     /// </summary>
     internal static readonly TimeSpan TokenAcquireBudget = TimeSpan.FromSeconds(3);
 
+    /// <summary>
+    /// Deadline of each cache write. The answer is already in hand when it is stored, so the
+    /// write does not run on <see cref="TotalBudget"/>: a list whose last page arrives as that
+    /// budget ends would otherwise never be stored and be pulled again on every view.
+    /// </summary>
+    internal static readonly TimeSpan CacheWriteTimeout = TimeSpan.FromSeconds(2);
+
     private const string GraphBetaBase = Constants.GraphBaseUrl + "/beta";
     private const int PageSize = 100;
 
@@ -189,21 +196,6 @@ public sealed class ScriptDisplayNameResolver : IScriptDisplayNameResolver
                 try
                 {
                     await FullPullAsync(tenantId, kind, ctx.AccessToken, result, budget).ConfigureAwait(false);
-                    try
-                    {
-                        await _cache.UpsertMetaAsync(new ScriptNameCacheMeta
-                        {
-                            TenantId = tenantId,
-                            Kind = kind,
-                            LastFullRefreshAt = _time.GetUtcNow(),
-                        }, budget).ConfigureAwait(false);
-                    }
-                    catch (Exception ex)
-                    {
-                        _logger.LogWarning(ex,
-                            "Script-name cache: meta upsert failed for tenant={Tenant} kind={Kind} (data still cached)",
-                            tenantId, kind);
-                    }
                 }
                 catch (OperationCanceledException)
                 {
@@ -250,14 +242,14 @@ public sealed class ScriptDisplayNameResolver : IScriptDisplayNameResolver
                 var (displayName, notFound) = await FetchSingleAsync(r.Kind, r.Id, ctx.AccessToken, budget).ConfigureAwait(false);
                 if (notFound)
                 {
-                    await WriteCacheEntryAsync(tenantId, r, displayName: null, fileName: null, notFound: true, budget).ConfigureAwait(false);
+                    await WriteCacheEntryAsync(tenantId, r, displayName: null, fileName: null, notFound: true).ConfigureAwait(false);
                 }
                 else
                 {
                     // A 200 answers for good even without a name: cached like the full pull caches it, a nameless
                     // script costs no Graph call on every view until the next full pull.
                     result[r] = displayName;
-                    await WriteCacheEntryAsync(tenantId, r, displayName, fileName: null, notFound: false, budget).ConfigureAwait(false);
+                    await WriteCacheEntryAsync(tenantId, r, displayName, fileName: null, notFound: false).ConfigureAwait(false);
                 }
             }
             catch (OperationCanceledException)
@@ -387,18 +379,24 @@ public sealed class ScriptDisplayNameResolver : IScriptDisplayNameResolver
         // list is incomplete and must not be stored, or the kind counts as fetched for a week.
         if (!string.IsNullOrEmpty(url)) ct.ThrowIfCancellationRequested();
 
-        if (entries.Count > 0)
+        // The list is complete. The entries go first, then the meta row that marks the kind as
+        // fetched: a kind marked without its entries would send a week of views to single lookups.
+        using var writeCts = new CancellationTokenSource(CacheWriteTimeout);
+        try
         {
-            try
+            await _cache.UpsertManyAsync(tenantId, entries, writeCts.Token).ConfigureAwait(false);
+            await _cache.UpsertMetaAsync(new ScriptNameCacheMeta
             {
-                await _cache.UpsertManyAsync(tenantId, entries, ct).ConfigureAwait(false);
-            }
-            catch (Exception ex)
-            {
-                _logger.LogWarning(ex,
-                    "Script-name cache: bulk upsert after full-pull failed for tenant={Tenant} kind={Kind} (results returned in-memory only)",
-                    tenantId, kind);
-            }
+                TenantId = tenantId,
+                Kind = kind,
+                LastFullRefreshAt = _time.GetUtcNow(),
+            }, writeCts.Token).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex,
+                "Script-name cache: storing the full-pull result failed for tenant={Tenant} kind={Kind} (names returned in memory only, the next lookup pulls the list again)",
+                tenantId, kind);
         }
     }
 
@@ -455,8 +453,10 @@ public sealed class ScriptDisplayNameResolver : IScriptDisplayNameResolver
     internal readonly record struct ScriptListItem(string Id, string? DisplayName, string? FileName);
 
     private async Task WriteCacheEntryAsync(
-        string tenantId, ScriptRef r, string? displayName, string? fileName, bool notFound, CancellationToken ct)
+        string tenantId, ScriptRef r, string? displayName, string? fileName, bool notFound)
     {
+        // Own deadline like the list write: the answer counts even when the budget ends right now.
+        using var writeCts = new CancellationTokenSource(CacheWriteTimeout);
         try
         {
             await _cache.UpsertManyAsync(tenantId, new[]
@@ -471,7 +471,7 @@ public sealed class ScriptDisplayNameResolver : IScriptDisplayNameResolver
                     FetchedAt = _time.GetUtcNow(),
                     IsNotFound = notFound,
                 }
-            }, ct).ConfigureAwait(false);
+            }, writeCts.Token).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
