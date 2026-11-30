@@ -24,10 +24,20 @@ updates:
       dotnet-security:
         applies-to: security-updates
         patterns: ['*']
-    # Application Insights 3 is the OpenTelemetry rewrite (no telemetry processors, another sampling
-    # model) and the Functions worker integration still builds on 2.x: a planned migration, not a bump.
     ignore:
+      # Application Insights 3 is the OpenTelemetry rewrite (no telemetry processors, another sampling
+      # model) and the Functions worker integration still builds on 2.x: a planned migration, not a bump.
       - dependency-name: 'Microsoft.ApplicationInsights.WorkerService'
+        update-types: ['version-update:semver-major']
+      # These packages follow the .NET runtime's major. A new major comes in as one tested step with
+      # global.json, the target frameworks and every workflow's dotnet-version, never package by
+      # package: on net10.0 an 11.x package replaces shared-framework assemblies with app-local ones.
+      # A package added later whose version follows the runtime belongs in this list.
+      - dependency-name: 'System.Text.Json'
+        update-types: ['version-update:semver-major']
+      - dependency-name: 'Microsoft.AspNetCore.Authentication.JwtBearer'
+        update-types: ['version-update:semver-major']
+      - dependency-name: 'Microsoft.Extensions.Http.Polly'
         update-types: ['version-update:semver-major']
 
   - package-ecosystem: npm
