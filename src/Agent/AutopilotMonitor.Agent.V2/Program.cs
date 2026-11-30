@@ -350,7 +350,6 @@ namespace AutopilotMonitor.Agent.V2
 
             var awaitEnrollment = args.Contains("--await-enrollment") || awaitConfig != null;
             var rebootOnComplete = args.Contains("--reboot-on-complete");
-            var disableGeoLocation = args.Contains("--disable-geolocation");
             var keepLogFile = args.Contains("--keep-logfile");
             var noCleanup = args.Contains("--no-cleanup");
 
@@ -399,7 +398,6 @@ namespace AutopilotMonitor.Agent.V2
                 AwaitEnrollmentTimeoutMinutes = awaitTimeoutMinutes,
                 TenantIdWaitSeconds = tenantIdWaitSeconds,
                 RebootOnComplete = rebootOnComplete,
-                EnableGeoLocation = !disableGeoLocation,
                 ImeLogPathOverride = imeLogPathOverride,
                 ImeMatchLogPath = imeMatchLogPath,
                 GatherRuleDebugLogPath = gatherDebugLogPath,
@@ -468,7 +466,6 @@ namespace AutopilotMonitor.Agent.V2
             Console.Out.WriteLine("  --keep-logfile                    Preserve log directory after self-destruct cleanup");
             Console.Out.WriteLine("  --no-cleanup                      Disable self-destruct on enrollment completion");
             Console.Out.WriteLine("  --reboot-on-complete              Reboot the device after enrollment completes");
-            Console.Out.WriteLine("  --disable-geolocation             Skip geo-location detection");
             Console.Out.WriteLine();
             Console.Out.WriteLine("Authentication:");
             Console.Out.WriteLine("  --bootstrap-token <TOKEN>         Use bootstrap token auth (pre-MDM OOBE phase)");

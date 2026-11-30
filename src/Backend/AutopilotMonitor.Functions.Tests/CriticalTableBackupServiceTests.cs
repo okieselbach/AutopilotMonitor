@@ -7,6 +7,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Azure;
 using Azure.Data.Tables;
+using AutopilotMonitor.Functions.Helpers;
 using AutopilotMonitor.Functions.Services;
 using AutopilotMonitor.Functions.Services.Backup;
 using AutopilotMonitor.Shared;
@@ -122,6 +123,79 @@ public class CriticalTableBackupServiceTests
         var id = svc.GenerateBackupId();
         Assert.Matches(@"^\d{8}T\d{6}Z_[0-9a-f]{8}$", id);
         Assert.StartsWith("20260522T040000Z_", id);
+        Assert.Equal(new DateTime(2026, 5, 22, 4, 0, 0, DateTimeKind.Utc), CriticalTableBackupService.TryParseBackupStamp(id));
+    }
+
+    // ── Retention pass ──────────────────────────────────────────────────────
+
+    private static readonly DateTime PruneNow = new(2026, 12, 1, 4, 0, 0, DateTimeKind.Utc);
+
+    private static string IdDaysAgo(int days, string suffix = "aaaaaaaa")
+        => PruneNow.AddDays(-days).ToString("yyyyMMddTHHmmssZ", System.Globalization.CultureInfo.InvariantCulture) + "_" + suffix;
+
+    [Fact]
+    public void Prune_DailyBackups_DeletesOnlyRunsOlderThan90Days()
+    {
+        var prefixes = Enumerable.Range(0, 120).Select(d => (IdDaysAgo(d), true)).ToList();
+
+        var expired = CriticalTableBackupService.SelectExpiredBackups(prefixes, PruneNow);
+
+        Assert.Equal(Enumerable.Range(91, 29).Select(d => IdDaysAgo(d)).OrderBy(x => x, StringComparer.Ordinal), expired.OrderBy(x => x, StringComparer.Ordinal));
+        Assert.DoesNotContain(IdDaysAgo(90), expired);
+    }
+
+    [Fact]
+    public void Prune_BackupOutageLongerThanRetention_KeepsTheNewestCompleteRuns()
+    {
+        // The timer stopped 100 days ago: every run is past the limit, yet the last good states stay.
+        var prefixes = Enumerable.Range(100, 10).Select(d => (IdDaysAgo(d), true)).ToList();
+
+        var expired = CriticalTableBackupService.SelectExpiredBackups(prefixes, PruneNow);
+
+        Assert.Equal(10 - DataLifetimes.MinRetainedBackups, expired.Count);
+        Assert.Equal(new[] { IdDaysAgo(109), IdDaysAgo(108), IdDaysAgo(107) }, expired);
+    }
+
+    [Fact]
+    public void Prune_IncompleteRuns_AreDeletedByAgeAndNeverCountAsProtected()
+    {
+        var prefixes = new List<(string, bool)>
+        {
+            (IdDaysAgo(95, "00000001"), false),  // crashed before its manifest, old → deleted
+            (IdDaysAgo(0, "00000002"), false),   // a run in progress right now → kept
+        };
+        // Seven complete runs, all old: none may be displaced by the incomplete ones.
+        prefixes.AddRange(Enumerable.Range(100, 7).Select(d => (IdDaysAgo(d), true)));
+
+        var expired = CriticalTableBackupService.SelectExpiredBackups(prefixes, PruneNow);
+
+        Assert.Equal(new[] { IdDaysAgo(95, "00000001") }, expired);
+    }
+
+    [Fact]
+    public void Prune_IdWithoutStamp_IsNeverSelected()
+    {
+        var prefixes = new List<(string, bool)> { ("manual-copy", true), ("2026", false), (IdDaysAgo(200), true) };
+        var withEightNewer = prefixes.Concat(Enumerable.Range(1, 7).Select(d => (IdDaysAgo(d), true))).ToList();
+
+        var expired = CriticalTableBackupService.SelectExpiredBackups(withEightNewer, PruneNow);
+
+        Assert.Equal(new[] { IdDaysAgo(200) }, expired);
+    }
+
+    [Fact]
+    public async Task Prune_DeletesTheSelectedRunsThroughTheStore_AndReportsCounts()
+    {
+        var store = new FakeBlobStore();
+        store.Prefixes.AddRange(Enumerable.Range(0, 100).Select(d => (IdDaysAgo(d), true)));
+        var svc = new CriticalTableBackupService(
+            new FakeTableStorage(new(), defaultEmpty: true), store, NullLogger<CriticalTableBackupService>.Instance, new FakeClock(PruneNow));
+
+        var result = await svc.PruneExpiredBackupsUnderLeaseAsync(CancellationToken.None);
+
+        Assert.Equal(9, result.DeletedBackups);
+        Assert.Equal(91, result.RemainingBackups);
+        Assert.Equal(Enumerable.Range(91, 9).Select(d => IdDaysAgo(d)).OrderBy(x => x, StringComparer.Ordinal), store.DeletedBackups.OrderBy(x => x, StringComparer.Ordinal));
     }
 
     // ── Fakes ───────────────────────────────────────────────────────────────
@@ -164,6 +238,24 @@ public class CriticalTableBackupServiceTests
         public bool ManifestWritten { get; private set; }
         public readonly List<string> WrittenNdjsonBlobs = new();
         public readonly Dictionary<string, byte[]> NdjsonBytes = new();
+        public readonly List<(string BackupId, bool HasManifest)> Prefixes = new();
+        public readonly List<string> DeletedBackups = new();
+
+        public override async IAsyncEnumerable<(string BackupId, bool HasManifest)> ListAllBackupPrefixesAsync(
+            [EnumeratorCancellation] CancellationToken ct = default)
+        {
+            foreach (var prefix in Prefixes)
+            {
+                await Task.Yield();
+                yield return prefix;
+            }
+        }
+
+        public override Task<int> DeleteBackupAsync(string backupId, CancellationToken ct = default)
+        {
+            DeletedBackups.Add(backupId);
+            return Task.FromResult(1);
+        }
 
         public FakeBlobStore()
             : base(new FakeBlobStorageService(), NullLogger<BlobBackupStore>.Instance)

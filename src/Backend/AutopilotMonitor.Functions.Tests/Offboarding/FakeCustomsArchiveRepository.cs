@@ -89,6 +89,13 @@ internal sealed class FakeCustomsArchiveRepository : ITenantCustomsArchiveReposi
         return Task.FromResult(toDelete.Count);
     }
 
+    public Task<int> DeleteArchivedBeforeAsync(DateTime cutoffUtc, CancellationToken ct = default)
+    {
+        var toDelete = _store.Where(kv => kv.Value.ArchivedAt < cutoffUtc).Select(kv => kv.Key).ToList();
+        foreach (var k in toDelete) _store.Remove(k);
+        return Task.FromResult(toDelete.Count);
+    }
+
     private static TenantOffboardingCustomsArchiveEntry Clone(TenantOffboardingCustomsArchiveEntry e) => new()
     {
         PartitionKey = e.PartitionKey,

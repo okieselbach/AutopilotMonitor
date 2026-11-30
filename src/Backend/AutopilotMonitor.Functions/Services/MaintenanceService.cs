@@ -42,6 +42,8 @@ namespace AutopilotMonitor.Functions.Services
         private readonly IHardwareRejectionNotificationTracker _hardwareRejectionTracker;
         private readonly IRuleSubmissionRepository _ruleSubmissionRepo;
         private readonly IDelegationInvitationRepository _delegationInvitationRepo;
+        private readonly ITenantCustomsArchiveRepository _customsArchiveRepo;
+        private readonly IBootstrapRepository _bootstrapRepo;
         private readonly DataAccess.TableStorage.BackupJobsRepository _backupJobsRepo;
         private readonly OpsEventService _opsEventService;
         private readonly IRuleRepository _ruleRepo;
@@ -79,6 +81,8 @@ namespace AutopilotMonitor.Functions.Services
             IHardwareRejectionNotificationTracker hardwareRejectionTracker,
             IRuleSubmissionRepository ruleSubmissionRepo,
             IDelegationInvitationRepository delegationInvitationRepo,
+            ITenantCustomsArchiveRepository customsArchiveRepo,
+            IBootstrapRepository bootstrapRepo,
             DataAccess.TableStorage.BackupJobsRepository backupJobsRepo,
             OpsEventService opsEventService,
             IRuleRepository ruleRepo,
@@ -110,6 +114,8 @@ namespace AutopilotMonitor.Functions.Services
             _ruleSubmissionRepo = ruleSubmissionRepo;
             _hardwareRejectionTracker = hardwareRejectionTracker;
             _delegationInvitationRepo = delegationInvitationRepo;
+            _customsArchiveRepo = customsArchiveRepo;
+            _bootstrapRepo = bootstrapRepo;
             _backupJobsRepo = backupJobsRepo;
             _opsEventService = opsEventService;
             _ruleRepo = ruleRepo;

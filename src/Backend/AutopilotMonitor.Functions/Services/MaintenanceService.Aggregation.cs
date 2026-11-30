@@ -1175,6 +1175,30 @@ namespace AutopilotMonitor.Functions.Services
                 _logger.LogWarning(ex, "Failed to cleanup old backup job records");
             }
 
+            // Custom rules an offboarded tenant left behind: kept for a return, then deleted. They
+            // never feed the community pool — the trust pages and the Terms state this period.
+            try
+            {
+                var deleted = await _customsArchiveRepo.DeleteArchivedBeforeAsync(now.AddDays(-DataLifetimes.OffboardedCustomRulesDays));
+                if (deleted > 0)
+                    _logger.LogInformation("Offboarding rule archive cleanup: deleted {Count} entries older than {Days} days", deleted, DataLifetimes.OffboardedCustomRulesDays);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Failed to cleanup the offboarding rule archive");
+            }
+
+            // Bootstrap codes: main and lookup rows are deleted 7 days after the code expired
+            // (the repository logs the count). The trust pages state this period.
+            try
+            {
+                await _bootstrapRepo.CleanupExpiredAsync();
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Failed to cleanup expired bootstrap codes");
+            }
+
             // Time-attribution daily aggregates: tenant rows follow the tenant's retention (pruned per
             // tenant by the retention fanout); this pass bounds every partition, the platform rows
             // included, at the route's needs. (SessionTimeBreakdowns needs no age sweep — breakdown

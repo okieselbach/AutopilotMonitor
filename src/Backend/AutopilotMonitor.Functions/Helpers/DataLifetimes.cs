@@ -36,6 +36,25 @@ namespace AutopilotMonitor.Functions.Helpers
         public const int UsageMetricsDays = 180;
 
         /// <summary>
+        /// Critical-table backups (<c>critical-table-backups</c>): a run older than this is deleted by the
+        /// daily backup timer, unless it is one of the <see cref="MinRetainedBackups"/> newest complete runs.
+        /// The trust pages state this period.
+        /// </summary>
+        public const int CriticalTableBackupDays = 90;
+
+        /// <summary>
+        /// The newest complete backups survive the age limit, so a backup outage longer than
+        /// <see cref="CriticalTableBackupDays"/> never deletes the last good state.
+        /// </summary>
+        public const int MinRetainedBackups = 7;
+
+        /// <summary>
+        /// Custom rules an offboarded tenant left in the offboarding archive: kept for a return, then deleted.
+        /// They never feed the community pool. The trust pages and the Terms state this period.
+        /// </summary>
+        public const int OffboardedCustomRulesDays = 90;
+
+        /// <summary>
         /// A tenant's audit trail: its effective retention, never below the floor nor above the ceiling;
         /// 0 (never delete) keeps it to the ceiling.
         /// </summary>

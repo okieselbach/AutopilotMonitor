@@ -99,22 +99,49 @@ namespace AutopilotMonitor.Functions.Functions.Backup
                     if (t.Status == TableBackupStatus.Failed || t.Status == TableBackupStatus.Skipped) failedOrSkipped++;
                 }
 
+                // Retention pass under the same lease, after today's manifest exists. A failure never
+                // changes the backup's outcome; it is logged and carried on the ops event.
+                var (prunedBackups, pruneError) = await PruneExpiredBackupsAsync(hct).ConfigureAwait(false);
+
                 if (result.Outcome == BackupOutcome.Success)
                 {
                     await TryRecordAsync(() => _opsEvents.RecordCriticalTableBackupCompletedAsync(
                         result.Manifest.BackupId, result.Manifest.Tables.Count, durationMs,
-                        Constants.BlobContainers.CriticalTableBackups, result.ManifestBlobName, triggeredBy)).ConfigureAwait(false);
+                        Constants.BlobContainers.CriticalTableBackups, result.ManifestBlobName, triggeredBy,
+                        prunedBackups, pruneError)).ConfigureAwait(false);
                 }
                 else
                 {
                     await TryRecordAsync(() => _opsEvents.RecordCriticalTableBackupPartialAsync(
                         result.Manifest.BackupId, result.Manifest.Tables.Count, failedOrSkipped, durationMs,
-                        Constants.BlobContainers.CriticalTableBackups, result.ManifestBlobName, triggeredBy)).ConfigureAwait(false);
+                        Constants.BlobContainers.CriticalTableBackups, result.ManifestBlobName, triggeredBy,
+                        prunedBackups, pruneError)).ConfigureAwait(false);
                 }
             }
             finally
             {
                 await leaseHolder.DisposeAsync().ConfigureAwait(false);
+            }
+        }
+
+        private async Task<(int? Pruned, string? Error)> PruneExpiredBackupsAsync(CancellationToken ct)
+        {
+            try
+            {
+                var prune = await _backupService.PruneExpiredBackupsUnderLeaseAsync(ct).ConfigureAwait(false);
+                if (prune.DeletedBackups > 0)
+                {
+                    _logger.LogInformation("CriticalTableBackupTimer: deleted {Deleted} expired backup(s), {Remaining} remain",
+                        prune.DeletedBackups, prune.RemainingBackups);
+                }
+                return (prune.DeletedBackups, null);
+            }
+            catch (Exception ex)
+            {
+                // Includes a cancellation (lease lost, host shutdown): today's backup is complete and
+                // its ops event must still be written, so the pass reports instead of throwing.
+                _logger.LogWarning(ex, "CriticalTableBackupTimer: retention pass failed — expired backups stay until the next run");
+                return (null, ex is OperationCanceledException ? "cancelled (maintenance lease lost or host shutdown)" : ex.Message);
             }
         }
 

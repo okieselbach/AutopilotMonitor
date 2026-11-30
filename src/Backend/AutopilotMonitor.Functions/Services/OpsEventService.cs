@@ -774,19 +774,27 @@ namespace AutopilotMonitor.Functions.Services
 
         // ── Critical-Table Backup ─────────────────────────────────────────────
 
-        /// <summary>Backup run finished with all tables successfully captured. Info-level — visible in the timeline, not alertable by default.</summary>
-        public Task RecordCriticalTableBackupCompletedAsync(string backupId, int tableCount, int durationMs, string container, string manifestBlobName, string triggeredBy)
+        /// <summary>
+        /// Backup run finished with all tables successfully captured. Info-level — visible in the timeline, not alertable by default.
+        /// <paramref name="prunedBackups"/>/<paramref name="pruneError"/> carry the timer's retention pass (null when the run did not prune).
+        /// </summary>
+        public Task RecordCriticalTableBackupCompletedAsync(string backupId, int tableCount, int durationMs, string container, string manifestBlobName, string triggeredBy, int? prunedBackups, string? pruneError)
             => WriteAsync(OpsEventCategory.Maintenance, OpsEventTypes.CriticalTableBackupCompleted, OpsEventSeverity.Info,
-                $"Critical-table backup {backupId} completed: {tableCount} tables, {durationMs}ms (triggeredBy={triggeredBy})",
+                $"Critical-table backup {backupId} completed: {tableCount} tables, {durationMs}ms (triggeredBy={triggeredBy}){DescribePrune(prunedBackups, pruneError)}",
                 null, "System.Maintenance",
-                new { backupId, tableCount, durationMs, container, manifestBlobName, triggeredBy });
+                new { backupId, tableCount, durationMs, container, manifestBlobName, triggeredBy, prunedBackups, pruneError });
 
         /// <summary>Backup run wrote a manifest but at least one table Failed or Skipped. Warning-level — operator should inspect manifest perTableFailures.</summary>
-        public Task RecordCriticalTableBackupPartialAsync(string backupId, int totalTables, int failedOrSkipped, int durationMs, string container, string manifestBlobName, string triggeredBy)
+        public Task RecordCriticalTableBackupPartialAsync(string backupId, int totalTables, int failedOrSkipped, int durationMs, string container, string manifestBlobName, string triggeredBy, int? prunedBackups, string? pruneError)
             => WriteAsync(OpsEventCategory.Maintenance, OpsEventTypes.CriticalTableBackupPartial, OpsEventSeverity.Warning,
-                $"Critical-table backup {backupId} PARTIAL: {failedOrSkipped}/{totalTables} tables failed or skipped, manifest written ({durationMs}ms, triggeredBy={triggeredBy})",
+                $"Critical-table backup {backupId} PARTIAL: {failedOrSkipped}/{totalTables} tables failed or skipped, manifest written ({durationMs}ms, triggeredBy={triggeredBy}){DescribePrune(prunedBackups, pruneError)}",
                 null, "System.Maintenance",
-                new { backupId, totalTables, failedOrSkipped, durationMs, container, manifestBlobName, triggeredBy });
+                new { backupId, totalTables, failedOrSkipped, durationMs, container, manifestBlobName, triggeredBy, prunedBackups, pruneError });
+
+        private static string DescribePrune(int? prunedBackups, string? pruneError)
+            => pruneError != null ? $"; retention pass FAILED: {pruneError}"
+             : prunedBackups is { } n ? $"; {n} expired backup(s) deleted"
+             : string.Empty;
 
         /// <summary>Backup run never produced a valid manifest (fatal exception, storage outage). Error-level. Queue-path emits this AFTER 5x retry + poison-move; timer emits immediately.</summary>
         public Task RecordCriticalTableBackupFailedAsync(string? backupId, string errorMessage, string triggeredBy)

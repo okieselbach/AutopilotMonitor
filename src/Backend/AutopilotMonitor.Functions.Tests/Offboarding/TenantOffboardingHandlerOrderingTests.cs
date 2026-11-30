@@ -95,6 +95,20 @@ public class TenantOffboardingHandlerOrderingTests
             "Re-pickup must re-run the SafeWipe phase (idempotent — finds 0 rows the second time)");
     }
 
+    [Fact]
+    public async Task BlobStage_WipesManifestsHostedDiagnosticsAndReportFiles_UnderTheTenantsOwnPrefix()
+    {
+        var harness = Harness.New();
+
+        await harness.Sut.HandleAsync(harness.Envelope());
+
+        // The trust pages promise that offboarding removes hosted diagnostics and support reports;
+        // each wipe is bounded by the tenant's own prefix (folder layout or flat "{tid}_" names).
+        Assert.Contains((Constants.BlobContainers.DeletionManifests, TenantId + "/"), harness.SafeWipeProbe.BlobPrefixWipes);
+        Assert.Contains((Constants.BlobContainers.HostedDiagnostics, TenantId + "/"), harness.SafeWipeProbe.BlobPrefixWipes);
+        Assert.Contains((Constants.BlobContainers.SessionReports, TenantId + "_"), harness.SafeWipeProbe.BlobPrefixWipes);
+    }
+
     // ── Finding 3 — Failed-path ordering ────────────────────────────────────────
 
     [Fact]
@@ -494,7 +508,9 @@ public class TenantOffboardingHandlerOrderingTests
         protected override Task<int> WipeByDiscriminatorAndTenantPropertyCoreAsync(string t, string d, string i, CancellationToken c) { WipeCallCount++; return Task.FromResult(0); }
         protected override Task<int> WipeByTenantIdPropertyCoreAsync(string t, string i, CancellationToken c) { WipeCallCount++; PropertyOnlyWipes.Add(t); return Task.FromResult(0); }
         protected override Task<int> WipeByRowKeyCoreAsync(string t, string rk, string filter, CancellationToken c) { WipeCallCount++; RowKeyWipes.Add(t); RowKeyAnchors.Add((t, rk)); return Task.FromResult(0); }
-        protected override Task<int> WipeBlobsByTenantPrefixCoreAsync(string c, string i, CancellationToken ct) { WipeCallCount++; return Task.FromResult(0); }
+        /// <summary>(container, prefix) pairs of the blob wipes — the names the listing would be bounded by.</summary>
+        public List<(string Container, string Prefix)> BlobPrefixWipes { get; } = new();
+        protected override Task<int> WipeBlobsByPrefixCoreAsync(string c, string i, string prefix, CancellationToken ct) { WipeCallCount++; BlobPrefixWipes.Add((c, prefix)); return Task.FromResult(0); }
     }
 
     private sealed class NoopCustomsArchivingOrderingHandler : TenantOffboardingHandler

@@ -268,6 +268,37 @@ namespace AutopilotMonitor.Functions.Services.Backup
             }
         }
 
+        /// <summary>
+        /// Deletes every blob of one backup run. The manifest goes first: a run that is only half
+        /// deleted must never look complete (the manifest is the backup), and a later prune pass
+        /// removes the rest as an incomplete prefix. Returns the number of blobs deleted.
+        /// </summary>
+        public virtual async Task<int> DeleteBackupAsync(string backupId, CancellationToken ct = default)
+        {
+            if (string.IsNullOrEmpty(backupId) || backupId.Contains('/') || backupId.StartsWith("_lock", StringComparison.Ordinal))
+                throw new ArgumentException("A backup id without path separators is required", nameof(backupId));
+
+            var container = GetContainer();
+            var deleted = 0;
+            var manifest = await container.GetBlobClient(BuildManifestBlobName(backupId))
+                .DeleteIfExistsAsync(cancellationToken: ct).ConfigureAwait(false);
+            if (manifest.Value) deleted++;
+
+            var prefix = backupId + "/";
+            var names = new List<string>();
+            await foreach (var item in container.GetBlobsAsync(BlobTraits.None, BlobStates.None, prefix: prefix, cancellationToken: ct).ConfigureAwait(false))
+            {
+                if (item.Name.StartsWith(prefix, StringComparison.Ordinal)) names.Add(item.Name);
+            }
+            foreach (var name in names)
+            {
+                ct.ThrowIfCancellationRequested();
+                var resp = await container.GetBlobClient(name).DeleteIfExistsAsync(cancellationToken: ct).ConfigureAwait(false);
+                if (resp.Value) deleted++;
+            }
+            return deleted;
+        }
+
         private static async IAsyncEnumerable<string> EnumerateTopLevelPrefixesAsync(
             BlobContainerClient container,
             [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct)

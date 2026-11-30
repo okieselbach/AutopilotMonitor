@@ -368,10 +368,12 @@ namespace AutopilotMonitor.Functions.Services.Backup.Queue
                 await TryRecordOpsEventAsync(() => result.Outcome == BackupOutcome.Success
                     ? _opsEvents.RecordCriticalTableBackupCompletedAsync(
                         result.Manifest.BackupId, result.Manifest.Tables.Count, durationMs,
-                        Constants.BlobContainers.CriticalTableBackups, result.ManifestBlobName, runningJobRequestedBy)
+                        Constants.BlobContainers.CriticalTableBackups, result.ManifestBlobName, runningJobRequestedBy,
+                        prunedBackups: null, pruneError: null)
                     : _opsEvents.RecordCriticalTableBackupPartialAsync(
                         result.Manifest.BackupId, result.Manifest.Tables.Count, failedOrSkipped, durationMs,
-                        Constants.BlobContainers.CriticalTableBackups, result.ManifestBlobName, runningJobRequestedBy))
+                        Constants.BlobContainers.CriticalTableBackups, result.ManifestBlobName, runningJobRequestedBy,
+                        prunedBackups: null, pruneError: null))
                     .ConfigureAwait(false);
             }
 

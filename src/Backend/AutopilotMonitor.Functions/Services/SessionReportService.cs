@@ -67,6 +67,8 @@ namespace AutopilotMonitor.Functions.Services
             // separators / dot segments into the storage URI (cross-container write).
             SecurityValidator.EnsureValidGuid(request.TenantId, nameof(request.TenantId));
             SecurityValidator.EnsureValidGuid(request.SessionId, nameof(request.SessionId));
+            // Lower-case like every tenant key: the offboarding wipe finds report files by this prefix.
+            request.TenantId = request.TenantId.ToLowerInvariant();
 
             var reportId = Guid.NewGuid().ToString("N")[..12];
             var timestamp = DateTime.UtcNow.ToString("yyyyMMdd_HHmmss");
@@ -257,6 +259,8 @@ namespace AutopilotMonitor.Functions.Services
             string submittedBy)
         {
             SecurityValidator.EnsureValidGuid(request.TenantId, nameof(request.TenantId));
+            // Lower-case like every tenant key: the offboarding wipe finds report files by this prefix.
+            request.TenantId = request.TenantId.ToLowerInvariant();
 
             var reportId = Guid.NewGuid().ToString("N")[..12];
             var timestamp = DateTime.UtcNow.ToString("yyyyMMdd_HHmmss");

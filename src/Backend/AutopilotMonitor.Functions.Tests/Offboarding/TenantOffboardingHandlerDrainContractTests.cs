@@ -716,7 +716,7 @@ public class TenantOffboardingHandlerDrainContractTests
             return Task.FromResult(0);
         }
 
-        protected override Task<int> WipeBlobsByTenantPrefixCoreAsync(string containerName, string normalizedTenantId, CancellationToken ct)
+        protected override Task<int> WipeBlobsByPrefixCoreAsync(string containerName, string normalizedTenantId, string prefix, CancellationToken ct)
         {
             WipeCallCount++;
             return Task.FromResult(0);

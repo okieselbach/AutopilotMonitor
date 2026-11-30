@@ -159,7 +159,7 @@ export default function AgentParametersSection({
         <div data-tour="geo-location" className="flex items-center justify-between p-4 rounded-lg border border-gray-200 hover:border-violet-200 transition-colors">
           <div>
             <p className="font-medium text-gray-900">Geo-Location Detection</p>
-            <p className="text-sm text-gray-500">Capture device location, ISP and network info at enrollment start (queries external IP service)</p>
+            <p className="text-sm text-gray-500">Capture the device&apos;s approximate location and public IP address at enrollment start (queries external IP service)</p>
           </div>
           <button onClick={() => setEnableGeoLocation(!enableGeoLocation)}
             className={`relative inline-flex h-6 w-11 flex-shrink-0 items-center rounded-full transition-colors ${enableGeoLocation ? 'bg-violet-500' : 'bg-gray-300'}`}>

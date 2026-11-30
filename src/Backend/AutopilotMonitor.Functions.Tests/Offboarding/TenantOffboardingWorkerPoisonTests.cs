@@ -402,6 +402,6 @@ public class TenantOffboardingWorkerPoisonTests
         protected override Task<int> WipeByCompositePartitionRangeCoreAsync(string t, string i, CancellationToken c) => Task.FromResult(0);
         protected override Task<int> WipeByDiscriminatorAndTenantPropertyCoreAsync(string t, string d, string i, CancellationToken c) => Task.FromResult(0);
         protected override Task<int> WipeByTenantIdPropertyCoreAsync(string t, string i, CancellationToken c) => Task.FromResult(0);
-        protected override Task<int> WipeBlobsByTenantPrefixCoreAsync(string c, string i, CancellationToken ct) => Task.FromResult(0);
+        protected override Task<int> WipeBlobsByPrefixCoreAsync(string c, string i, string prefix, CancellationToken ct) => Task.FromResult(0);
     }
 }

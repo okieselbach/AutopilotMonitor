@@ -1957,8 +1957,9 @@ namespace AutopilotMonitor.Shared
             /// final <c>{backupId}/manifest.json</c>. Maintenance lease sentinel lives
             /// at <c>_lock/maintenance.lock</c> in the same container — coordinates
             /// backup + restore jobs across worker/timer/single-row paths.
-            /// Lifecycle: 90-day delete on prefix <c>critical-table-backups/</c>; account
-            /// settings (Soft-Delete + Versioning) provide defence-in-depth.
+            /// Retention: the daily backup timer deletes runs older than 90 days but keeps the
+            /// newest complete ones (<c>DataLifetimes</c> in the Functions project); there is no
+            /// storage lifecycle rule. Account soft-delete keeps deleted blobs recoverable for a while.
             /// </summary>
             public const string CriticalTableBackups = "critical-table-backups";
 

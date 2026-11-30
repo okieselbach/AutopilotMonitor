@@ -141,6 +141,34 @@ namespace AutopilotMonitor.Functions.DataAccess.TableStorage
             return deleted;
         }
 
+        public async Task<int> DeleteArchivedBeforeAsync(DateTime cutoffUtc, CancellationToken ct = default)
+        {
+            var cutoff = new DateTimeOffset(DateTime.SpecifyKind(cutoffUtc, DateTimeKind.Utc));
+            var filter = TableClient.CreateQueryFilter($"ArchivedAt lt {cutoff}");
+
+            // A transaction holds one partition only, so the expired rows are grouped per run partition.
+            var byPartition = new Dictionary<string, List<TableEntity>>(StringComparer.Ordinal);
+            await foreach (var entity in _tableClient.QueryAsync<TableEntity>(filter, select: new[] { "PartitionKey", "RowKey" }, cancellationToken: ct))
+            {
+                if (!byPartition.TryGetValue(entity.PartitionKey, out var rows))
+                    byPartition[entity.PartitionKey] = rows = new List<TableEntity>();
+                rows.Add(entity);
+            }
+
+            var deleted = 0;
+            foreach (var rows in byPartition.Values)
+            {
+                foreach (var chunk in rows.Chunk(100))
+                {
+                    ct.ThrowIfCancellationRequested();
+                    await _tableClient.SubmitTransactionAsync(
+                        chunk.Select(e => new TableTransactionAction(TableTransactionActionType.Delete, e, ETag.All)), ct);
+                    deleted += chunk.Length;
+                }
+            }
+            return deleted;
+        }
+
         // ── Helpers ────────────────────────────────────────────────────────────
 
         internal static string BuildPartitionKey(string normalizedTenantId, string historyRowKey)

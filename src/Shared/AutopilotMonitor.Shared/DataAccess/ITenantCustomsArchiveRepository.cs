@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
@@ -51,5 +52,12 @@ namespace AutopilotMonitor.Shared.DataAccess
         /// </summary>
         Task<int> DeleteRunAsync(
             string normalizedTenantId, string historyRowKey, CancellationToken ct = default);
+
+        /// <summary>
+        /// Delete every entry archived before <paramref name="cutoffUtc"/>, across all tenants and runs.
+        /// The maintenance sweep that bounds how long an offboarded tenant's custom rules are kept.
+        /// Returns the number of entries deleted.
+        /// </summary>
+        Task<int> DeleteArchivedBeforeAsync(DateTime cutoffUtc, CancellationToken ct = default);
     }
 }
