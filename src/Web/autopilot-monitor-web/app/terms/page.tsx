@@ -3,7 +3,8 @@ import { SiteFooter } from "../../components/SiteFooter";
 import { DOCS_URL } from "@/lib/config";
 
 const LAST_UPDATED = "30 November 2026";
-const DOCS_SECURITY_FAQ = `${DOCS_URL}/trust/security-faq`;
+// Public GitBook path: the "Trust & Security" group publishes under trust-and-security/, not the repo folder trust/.
+const DOCS_SECURITY_FAQ = `${DOCS_URL}/trust-and-security/security-faq`;
 const DOCS_DPA = `${DOCS_URL}/legal/data-privacy-agreement-dpa`;
 const DOCS_PLANS = `${DOCS_URL}/plans`;
 const GITHUB_ADVISORY = "https://github.com/okieselbach/AutopilotMonitor/security/advisories/new";
