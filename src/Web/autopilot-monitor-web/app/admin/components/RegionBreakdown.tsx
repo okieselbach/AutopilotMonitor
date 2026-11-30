@@ -2,12 +2,13 @@ import { Fragment } from "react";
 import type { RegionOverview } from "./tenantRegions";
 
 /**
- * "Europe 412 · North America 63 · … · Not resolved 3": a region overview in one wrapping line, built
+ * "Europe 412 · North America 63 · … · Not in Entra 2 · Not resolved 3": a region overview in one wrapping line, built
  * like the plan line above it (the separators are items of their own, so a wrap keeps them at line ends).
  */
 export function RegionBreakdown({ overview, className = "" }: { overview: RegionOverview; className?: string }) {
   const items = [
     ...overview.regions.map((r) => ({ key: r.code, label: r.label, count: r.count })),
+    ...(overview.notInEntra > 0 ? [{ key: "notfound", label: "Not in Entra", count: overview.notInEntra }] : []),
     ...(overview.unresolved > 0 ? [{ key: "none", label: "Not resolved", count: overview.unresolved }] : []),
   ];
   return (

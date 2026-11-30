@@ -93,15 +93,26 @@ export interface RegionCount {
 export interface RegionOverview {
   /** Every region with at least one tenant, the largest first. */
   regions: RegionCount[];
+  /** Tenants Microsoft Entra no longer knows (D-453): in no region, whatever region they last had. */
+  notInEntra: number;
   /** Tenants whose region has not been looked up yet. */
   unresolved: number;
 }
 
-/** Tenants per region; the sub-scope counts with its region (a GCC tenant is a North American one). */
+/**
+ * Tenants per region; the sub-scope counts with its region (a GCC tenant is a North American one). A tenant
+ * Entra no longer knows counts apart, as the Region filter files it, so regions, notInEntra and unresolved add
+ * up to every tenant passed in.
+ */
 export function regionOverview(tenants: readonly TenantRegionFields[]): RegionOverview {
   const counts = new Map<string, number>();
+  let notInEntra = 0;
   let unresolved = 0;
   for (const t of tenants) {
+    if (t.entraTenantNotFoundSince) {
+      notInEntra++;
+      continue;
+    }
     if (!t.tenantRegionScope) {
       unresolved++;
       continue;
@@ -120,5 +131,5 @@ export function regionOverview(tenants: readonly TenantRegionFields[]): RegionOv
       return { code, label: known?.label ?? code, count, anchor: known?.anchor };
     })
     .sort((a, b) => b.count - a.count || order(a.code) - order(b.code) || a.code.localeCompare(b.code));
-  return { regions, unresolved };
+  return { regions, notInEntra, unresolved };
 }

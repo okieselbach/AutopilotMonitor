@@ -27,7 +27,7 @@ describe("entraTenantCheckNotice", () => {
   it("points to the filter when Entra does not know a tenant", () => {
     expect(entraTenantCheckNotice(answer({ found: 523, notFound: 19, newlyNotFound: 18 }))).toBe(
       "Checked 542 tenant(s) in Microsoft Entra in 6 s: 523 found, 19 not found (18 new).\n" +
-        "Tenant Management lists them under the Region filter \"Not in Entra\".",
+        "Tenant Management shows the 19 not found under the Region filter \"Not in Entra\".",
     );
   });
 

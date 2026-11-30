@@ -173,11 +173,13 @@ describe("customer growth figures", () => {
       { ...row("2026-10-19T09:00:00Z"), tenantRegionScope: "EU" },
       { ...row(null), tenantRegionScope: "NA" },
       { ...row("not-a-date"), tenantRegionScope: null },
+      { ...row("2026-10-20T09:00:00Z"), tenantRegionScope: "EU", entraTenantNotFoundSince: "2026-11-30T14:07:01Z" },
     ];
     const regions = regionOverview(rows.filter(isSignupRow));
-    const mapped = regions.regions.reduce((n, r) => n + r.count, 0) + regions.unresolved;
+    const mapped = regions.regions.reduce((n, r) => n + r.count, 0) + regions.notInEntra + regions.unresolved;
     expect(mapped).toBe(customerGrowth(rows, 30, NOW).total);
     expect(regions.regions.map((r) => [r.code, r.count])).toEqual([["EU", 1], ["NA", 1]]);
+    expect(regions.notInEntra).toBe(1);
     expect(regions.unresolved).toBe(1);
   });
 });

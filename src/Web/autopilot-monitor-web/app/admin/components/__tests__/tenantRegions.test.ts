@@ -87,7 +87,20 @@ describe("regionOverview", () => {
     expect(o.unresolved).toBe(2);
   });
 
+  it("counts a tenant Entra no longer knows apart, out of its last region, as the Region filter files it", () => {
+    const since = "2026-11-30T14:07:01Z";
+    const o = regionOverview([
+      { tenantRegionScope: "NA" },
+      { tenantRegionScope: "NA", entraTenantNotFoundSince: since },
+      { entraTenantNotFoundSince: since },
+      {},
+    ]);
+    expect(o.regions.map((r) => [r.code, r.count])).toEqual([["NA", 1]]);
+    expect(o.notInEntra).toBe(2);
+    expect(o.unresolved).toBe(1);
+  });
+
   it("is empty for no tenants", () => {
-    expect(regionOverview([])).toEqual({ regions: [], unresolved: 0 });
+    expect(regionOverview([])).toEqual({ regions: [], notInEntra: 0, unresolved: 0 });
   });
 });
