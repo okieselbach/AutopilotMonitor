@@ -26,14 +26,17 @@
  * inference.
  *
  * Usage: npx tsx scripts/eval-docs-search.ts [docsDir]
+ * docsDir defaults to an autopilotmonitor-docs clone next to this repository.
  */
 
+import { fileURLToPath } from 'node:url';
 import { loadDocsCorpus } from '../src/docs-corpus.js';
 import { VectorSearchProvider } from '../src/vector-search-provider.js';
 import { extractDistinctiveTerms } from '../src/tools/search.js';
 import type { SearchDocument, SearchResult } from '../src/search-provider.js';
 
-const DOCS_DIR = process.argv[2] ?? 'c:/Code/GitHubRepos/autopilotmonitor-docs';
+const DOCS_DIR =
+  process.argv[2] ?? fileURLToPath(new URL('../../../../../autopilotmonitor-docs', import.meta.url));
 const TOP_K = 3;
 const MIN_SCORE = 0.25;
 
