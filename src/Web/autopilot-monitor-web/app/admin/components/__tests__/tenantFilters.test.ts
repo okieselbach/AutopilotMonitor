@@ -173,6 +173,14 @@ describe("region facet", () => {
     expect(tenantFacetValues(tenant({ tenantRegionScope: null }), ctx()).region).toEqual(["none"]);
   });
 
+  it("files a tenant Entra does not know under Not in Entra, whatever region it last had", () => {
+    const since = "2026-11-30T14:07:01Z";
+    expect(tenantFacetValues(tenant({ entraTenantNotFoundSince: since }), ctx()).region).toEqual(["notfound"]);
+    expect(tenantFacetValues(tenant({ entraTenantNotFoundSince: since, tenantRegionScope: "EU" }), ctx()).region)
+      .toEqual(["notfound"]);
+    expect(activeSelections(filters({ region: ["notfound"] })).map((s) => s.option.label)).toEqual(["Not in Entra"]);
+  });
+
   it("filters and counts like every other facet", () => {
     const list = [
       tenant({ tenantId: "a", tenantRegionScope: "EU", planTier: "pro" }),

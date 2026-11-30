@@ -75,9 +75,33 @@ public class EntraTenantRegionLookupTests
         Assert.Equal(new EntraTenantRegion("NA", null), result.Region);
     }
 
+    // The shape Entra sent on 2026-11-30 for a deleted demo tenant (ids replaced).
+    private const string TenantNotFoundBody =
+        "{\"error\":\"invalid_tenant\",\"error_description\":\"AADSTS90002: Tenant '" + TenantId + "' not found. Check to make sure"
+        + " you have the correct tenant ID and are signing into the correct cloud. Check with your subscription administrator,"
+        + " this may happen if there are no active subscriptions for the tenant. Trace ID: 00000000-0000-0000-0000-000000000001\","
+        + "\"error_codes\":[90002],\"timestamp\":\"2026-11-30 15:04:34Z\",\"error_uri\":\"https://login.microsoftonline.com/error?code=90002\"}";
+
     [Theory]
-    [InlineData(HttpStatusCode.BadRequest, "{\"error\":\"invalid_tenant\",\"error_description\":\"AADSTS90002: Tenant not found.\"}", "HTTP 400")]
+    [InlineData(TenantNotFoundBody)]
+    [InlineData("{\"error\":\"invalid_tenant\",\"error_description\":\"AADSTS90002: Tenant not found.\"}")]
+    public async Task Entra_not_knowing_the_tenant_is_an_answer_not_a_failure(string body)
+    {
+        var (sut, _) = Build(HttpStatusCode.BadRequest, body);
+
+        var result = await sut.LookupAsync(TenantId, CancellationToken.None);
+
+        Assert.True(result.TenantNotFound);
+        Assert.Null(result.Region);
+        Assert.Equal("HTTP 400 AADSTS90002", result.Failure);
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.BadRequest, "{\"error\":\"invalid_request\",\"error_codes\":[900023]}", "HTTP 400 AADSTS900023")]
+    [InlineData(HttpStatusCode.BadRequest, "<html>not json</html>", "HTTP 400")]
     [InlineData(HttpStatusCode.InternalServerError, "busy", "HTTP 500")]
+    [InlineData(HttpStatusCode.ServiceUnavailable, "{\"error_codes\":[90002]}", "HTTP 503 AADSTS90002")]
+    [InlineData(HttpStatusCode.TooManyRequests, "{\"error_codes\":[90002]}", "HTTP 429 AADSTS90002")]
     [InlineData(HttpStatusCode.OK, "<html>not json</html>", "the metadata is no readable JSON object")]
     public async Task An_unusable_answer_is_a_failure_with_its_reason(HttpStatusCode status, string body, string reason)
     {
@@ -85,6 +109,7 @@ public class EntraTenantRegionLookupTests
 
         var result = await sut.LookupAsync(TenantId, CancellationToken.None);
 
+        Assert.False(result.TenantNotFound);
         Assert.Null(result.Region);
         Assert.Equal(reason, result.Failure);
     }
@@ -134,5 +159,19 @@ public class EntraTenantRegionLookupTests
 
         Assert.Equal("NA", row.TenantRegionScope);
         Assert.Null(row.TenantRegionSubScope);
+    }
+
+    [Fact]
+    public void ApplyTo_ends_a_not_found_episode_even_when_the_region_is_unchanged()
+    {
+        var row = new TenantConfiguration
+        {
+            TenantId = TenantId, TenantRegionScope = "EU", EntraTenantNotFoundSince = new DateTime(2026, 11, 30, 14, 0, 0, DateTimeKind.Utc),
+        };
+
+        Assert.True(new EntraTenantRegion("EU", null).ApplyTo(row));
+
+        Assert.Equal("EU", row.TenantRegionScope);
+        Assert.Null(row.EntraTenantNotFoundSince);
     }
 }

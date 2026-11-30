@@ -203,6 +203,10 @@ public class AuthFunction
                 upn, tenantId);
         }
 
+        // Not an onboarding side effect, so outside the participant gate: any token Entra issued for this
+        // tenant proves Entra knows it. Free for every tenant without the mark.
+        await HandleEntraNotFoundClearAsync(tenantConfig, tenantId);
+
         // --- Pure decision logic (tested by AuthFunctionTests) ---
         var decision = BuildAuthResult(
             tenantConfig, isGlobalAdmin, isGlobalReader, isApproved,
@@ -708,6 +712,43 @@ public class AuthFunction
         {
             _logger.LogWarning(ex,
                 "Auth client-id tracking persist failed for tenant {TenantId} — will retry on a later login", tenantId);
+        }
+    }
+
+    /// <summary>
+    /// Ends a "tenant not found" episode (D-453): Entra just issued a token for this tenant, so it knows it.
+    /// The next maintenance run fills a missing region. Cheap pre-filter on the cached view, decision on the
+    /// fresh row; best effort, a failed write never breaks auth/me and a later sign-in retries. Nothing gates
+    /// on the mark, so a sign-in the cached view misses only leaves it for the next one.
+    /// </summary>
+    internal async Task HandleEntraNotFoundClearAsync(TenantConfiguration tenantConfig, string tenantId)
+    {
+        if (tenantConfig.EntraTenantNotFoundSince == null)
+            return;
+
+        try
+        {
+            DateTime? since = null;
+            var update = await _tenantConfigService.UpdateAsync(tenantId, row =>
+            {
+                since = row.EntraTenantNotFoundSince;
+                if (since == null)
+                    return false;
+                row.EntraTenantNotFoundSince = null;
+                return true;
+            }, "auth", "Entra tenant signed in");
+
+            if (update.Status == TenantConfigUpdateStatus.Updated)
+            {
+                _logger.LogWarning(
+                    "Tenant {TenantId} signed in although Entra answered 'tenant not found' since {Since:o}; mark cleared",
+                    tenantId, since);
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex,
+                "Clearing the Entra not-found mark failed for tenant {TenantId}; a later sign-in retries", tenantId);
         }
     }
 

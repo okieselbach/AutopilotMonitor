@@ -172,6 +172,14 @@ namespace AutopilotMonitor.Shared.Models
         public string? TenantRegionSubScope { get; set; }
 
         /// <summary>
+        /// When Microsoft Entra ID first answered that it knows no tenant with this id (AADSTS90002 on
+        /// the sign-in metadata), UTC. Operator metadata like the region: nothing gates on it. System-owned:
+        /// set by the maintenance fill and the Global Admin tenant check, cleared by the next answer with
+        /// metadata or a portal sign-in of the tenant's own users. Null while Entra knows the tenant.
+        /// </summary>
+        public DateTime? EntraTenantNotFoundSince { get; set; }
+
+        /// <summary>
         /// When Microsoft Entra first refused this tenant's app token on an agent request, in the
         /// current episode. Only a suspicion: nothing is shown until
         /// <see cref="GraphAccessRejectionConfirmedAt"/> is set. System-owned, cleared by the next

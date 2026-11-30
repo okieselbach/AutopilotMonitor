@@ -224,6 +224,25 @@ public class ConfigBackupHookTests
     }
 
     [Fact]
+    public async Task NoiseOnlyChange_EntraTenantNotFoundMark_NoSnapshot()
+    {
+        // The mark follows Entra's answer; a Global Admin check can set it on many tenants at once.
+        var stored = StoredConfig();
+        var harness = new Harness(TableConfigRepository.ConvertToTenantTableEntity(stored));
+
+        var incoming = RoundtripClone(stored);
+        incoming.EntraTenantNotFoundSince = DateTime.UtcNow;
+        incoming.LastUpdated = DateTime.UtcNow;
+
+        var saved = await harness.Sut.TryReplaceTenantConfigurationAsync(incoming, "\"etag\"", "maintenance", "Entra tenant not found");
+
+        Assert.True(saved);
+        Assert.Single(harness.Upserts);
+        harness.Backup.Verify(
+            b => b.UpsertAsync(It.IsAny<ConfigBackupEntry>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
     public async Task NoiseOnlyChange_SetupGuideMarkers_NoSnapshot()
     {
         // The setup guide's markers would otherwise push real settings out of the two backup slots.

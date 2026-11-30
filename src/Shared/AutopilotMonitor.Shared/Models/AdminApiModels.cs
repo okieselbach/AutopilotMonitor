@@ -162,6 +162,41 @@ namespace AutopilotMonitor.Shared.Models
     }
 
     /// <summary>
+    /// Response of POST maintenance/entra-tenant-check: what Microsoft Entra's public sign-in metadata
+    /// said about every tenant (offboarding tombstones aside). A tenant Entra does not know (AADSTS90002)
+    /// carries the mark entraTenantNotFoundSince on its configuration; nothing is restricted by it.
+    /// </summary>
+    // Declaration order == wire order.
+    public class CheckEntraTenantsResponse : IApiResponse
+    {
+        /// <summary>Tenants asked; the rest of the rows count as <see cref="Unchecked"/>.</summary>
+        public int Checked { get; set; }
+
+        /// <summary>Tenants Entra answered with metadata; their region was filled or corrected where needed.</summary>
+        public int Found { get; set; }
+
+        /// <summary>Tenants Entra does not know (AADSTS90002), including <see cref="NewlyNotFound"/>.</summary>
+        public int NotFound { get; set; }
+
+        /// <summary>Of <see cref="NotFound"/>: tenants this check marked for the first time.</summary>
+        public int NewlyNotFound { get; set; }
+
+        /// <summary>Marked tenants Entra answered again; their mark was cleared.</summary>
+        public int FoundAgain { get; set; }
+
+        /// <summary>Tenants without an answer (timeout, error status) or whose row could not be written; unchanged.</summary>
+        public int Failed { get; set; }
+
+        /// <summary>Tenants left unasked because the check ran out of time; a later check asks them.</summary>
+        public int Unchecked { get; set; }
+
+        public int DurationMs { get; set; }
+
+        /// <summary>Preformatted ISO-8601 timestamp of this response.</summary>
+        public string CheckedAt { get; set; } = default!;
+    }
+
+    /// <summary>
     /// Response of POST global/session-deletions/maintenance/trigger (202 Accepted): the run is
     /// queued, not done. Its progress surfaces as SessionDeletionMaintenance* ops events.
     /// </summary>

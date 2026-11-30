@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { KNOWN_REGIONS, regionCode, regionFacetValue, regionOverview, regionTitle } from "../tenantRegions";
+import { KNOWN_REGIONS, entraNotFoundPill, regionCode, regionFacetValue, regionOverview, regionTitle } from "../tenantRegions";
 
 describe("regionCode / regionTitle", () => {
   it("shows Microsoft's codes on the pill and the plain words in its tooltip", () => {
@@ -22,6 +22,31 @@ describe("regionCode / regionTitle", () => {
     expect(regionCode({})).toBeNull();
     expect(regionTitle({ tenantRegionScope: null })).toBeNull();
     expect(regionFacetValue({ tenantRegionScope: "" })).toBe("none");
+  });
+});
+
+describe("entraNotFoundPill", () => {
+  const since = "2026-11-30T14:07:01.123Z";
+
+  it("says since when Entra does not know the tenant, the date in UTC as stored", () => {
+    const pill = entraNotFoundPill({ entraTenantNotFoundSince: since });
+    expect(pill?.text).toBe("Entra: not found since 2026-11-30");
+    expect(pill?.title).toBe(
+      "Microsoft Entra answers that it knows no such tenant (AADSTS90002), first seen 2026-11-30 14:07 UTC." +
+        " Nothing is restricted; a sign-in of its users or a check Entra answers clears the mark.",
+    );
+  });
+
+  it("names the last region Entra published, which the mark outranks", () => {
+    const pill = entraNotFoundPill({ entraTenantNotFoundSince: since, tenantRegionScope: "NA", tenantRegionSubScope: "GCC" });
+    expect(pill?.title).toContain("Last known region: North America (US Government Community Cloud).");
+    expect(regionFacetValue({ entraTenantNotFoundSince: since, tenantRegionScope: "EU" })).toBe("notfound");
+  });
+
+  it("is nothing while Entra knows the tenant", () => {
+    expect(entraNotFoundPill({ tenantRegionScope: "EU" })).toBeNull();
+    expect(entraNotFoundPill({ entraTenantNotFoundSince: null })).toBeNull();
+    expect(regionFacetValue({ entraTenantNotFoundSince: null, tenantRegionScope: "EU" })).toBe("EU");
   });
 });
 
@@ -62,7 +87,20 @@ describe("regionOverview", () => {
     expect(o.unresolved).toBe(2);
   });
 
+  it("counts a tenant Entra no longer knows apart, out of its last region, as the Region filter files it", () => {
+    const since = "2026-11-30T14:07:01Z";
+    const o = regionOverview([
+      { tenantRegionScope: "NA" },
+      { tenantRegionScope: "NA", entraTenantNotFoundSince: since },
+      { entraTenantNotFoundSince: since },
+      {},
+    ]);
+    expect(o.regions.map((r) => [r.code, r.count])).toEqual([["NA", 1]]);
+    expect(o.notInEntra).toBe(2);
+    expect(o.unresolved).toBe(1);
+  });
+
   it("is empty for no tenants", () => {
-    expect(regionOverview([])).toEqual({ regions: [], unresolved: 0 });
+    expect(regionOverview([])).toEqual({ regions: [], notInEntra: 0, unresolved: 0 });
   });
 });

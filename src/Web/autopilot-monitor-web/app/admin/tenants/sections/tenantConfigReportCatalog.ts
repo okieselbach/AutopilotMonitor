@@ -106,6 +106,7 @@ export const TENANT_FIELDS: Record<keyof TenantConfiguration, TenantRow | Exclud
   onboardedBy: { section: "Tenant Status", label: "Onboarded By", informational: true },
   tenantRegionScope: { section: "Tenant Status", label: "Entra Region", informational: true },
   tenantRegionSubScope: { section: "Tenant Status", label: "Entra Region Sub-Scope", informational: true },
+  entraTenantNotFoundSince: { section: "Tenant Status", label: "Entra Tenant Not Found Since", kind: "date", informational: true },
   dpaVersion: { section: "Tenant Status", label: "DPA Version", informational: true },
   dpaAcceptancePending: { section: "Tenant Status", label: "DPA Acceptance Pending", informational: true },
   dpaAcceptedBy: { section: "Tenant Status", label: "DPA Accepted By", informational: true },

@@ -1,10 +1,10 @@
+using System.Collections.Concurrent;
 using AutopilotMonitor.Functions.Functions.Admin;
 using AutopilotMonitor.Functions.Services;
 using AutopilotMonitor.Shared.DataAccess;
 using AutopilotMonitor.Shared.Models;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 
 namespace AutopilotMonitor.Functions.Tests;
@@ -12,7 +12,8 @@ namespace AutopilotMonitor.Functions.Tests;
 /// <summary>
 /// The maintenance run fills the Entra region of every tenant row without one: the backfill of the tenants
 /// that existed before, and a first login whose lookup did not answer. It never throws, writes through the
-/// one conditional write path and stops at its run budget.
+/// one conditional write path and stops at its run budget. Entra's "tenant not found" becomes a mark on the
+/// row; only a change of the mark is logged (D-453), and the Global Admin check asks about every tenant.
 /// </summary>
 public class TenantRegionMaintenanceTests
 {
@@ -25,8 +26,13 @@ public class TenantRegionMaintenanceTests
     private readonly Mock<IConfigRepository> _repo = new();
     private readonly Mock<TenantConfigurationService> _configs;
     private readonly Mock<IEntraTenantRegionLookup> _lookup = new();
-    private readonly TestTimeProvider _time = new(new DateTimeOffset(2026, 11, 20, 10, 0, 0, TimeSpan.Zero));
-    private readonly List<string> _asked = new();
+    private static readonly DateTimeOffset Now = new(2026, 11, 20, 10, 0, 0, TimeSpan.Zero);
+    private static readonly DateTime MarkedAt = new(2026, 11, 18, 8, 0, 0, DateTimeKind.Utc);
+    private static readonly EntraTenantRegionLookupResult Unknown = EntraTenantRegionLookupResult.NotFound("HTTP 400 AADSTS90002");
+
+    private readonly Mock<ILogger<TenantRegionMaintenance>> _log = new();
+    private readonly TestTimeProvider _time = new(Now);
+    private readonly ConcurrentQueue<string> _asked = new();
     private readonly TenantRegionMaintenance _sut;
 
     public TenantRegionMaintenanceTests()
@@ -36,20 +42,32 @@ public class TenantRegionMaintenanceTests
         { CallBase = false };
         _lookup
             .Setup(x => x.LookupAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
-            .Callback<string, CancellationToken>((tenantId, _) => _asked.Add(tenantId))
+            .Callback<string, CancellationToken>((tenantId, _) => _asked.Enqueue(tenantId))
             .ReturnsAsync(EntraTenantRegionLookupResult.Found(new EntraTenantRegion("EU", null)));
-        _sut = new TenantRegionMaintenance(
-            _repo.Object, _configs.Object, _lookup.Object, NullLogger<TenantRegionMaintenance>.Instance, _time);
+        _sut = new TenantRegionMaintenance(_repo.Object, _configs.Object, _lookup.Object, _log.Object, _time);
     }
 
-    private static TenantConfiguration Row(string tenantId, int onboardedDaysAgo, string? region = null)
+    private static TenantConfiguration Row(string tenantId, int onboardedDaysAgo, string? region = null, DateTime? notFoundSince = null)
     {
         var row = TenantConfiguration.CreateDefault(tenantId);
         row.DomainName = $"t{tenantId[0]}.example.com";
         row.OnboardedAt = new DateTime(2026, 11, 20, 0, 0, 0, DateTimeKind.Utc).AddDays(-onboardedDaysAgo);
         row.TenantRegionScope = region;
+        row.EntraTenantNotFoundSince = notFoundSince;
         return row;
     }
+
+    private void Answer(string tenantId, EntraTenantRegionLookupResult result) =>
+        _lookup
+            .Setup(x => x.LookupAsync(tenantId, It.IsAny<CancellationToken>()))
+            .Callback<string, CancellationToken>((asked, _) => _asked.Enqueue(asked))
+            .ReturnsAsync(result);
+
+    /// <summary>How many warnings contain <paramref name="text"/>: worker logs reach App Insights only from Warning.</summary>
+    private int Warnings(string text) => _log.Invocations.Count(i =>
+        i.Method.Name == nameof(ILogger.Log)
+        && i.Arguments[0] is LogLevel.Warning
+        && i.Arguments[2]?.ToString()?.Contains(text, StringComparison.Ordinal) == true);
 
     /// <summary>The scan sees <paramref name="rows"/>; each row also backs the conditional write of its tenant.</summary>
     private Dictionary<string, StoredTenantConfig> Stored(params TenantConfiguration[] rows)
@@ -118,16 +136,157 @@ public class TenantRegionMaintenanceTests
     public async Task A_lookup_without_answer_writes_nothing_and_the_run_goes_on()
     {
         var stores = Stored(Row(NewTenant, 1), Row(OldTenant, 300));
-        _lookup
-            .Setup(x => x.LookupAsync(NewTenant, It.IsAny<CancellationToken>()))
-            .Callback<string, CancellationToken>((tenantId, _) => _asked.Add(tenantId))
-            .ReturnsAsync(EntraTenantRegionLookupResult.Failed("timed out"));
+        Answer(NewTenant, EntraTenantRegionLookupResult.Failed("timed out"));
 
         var filled = await _sut.RunAsync();
 
         Assert.Equal(1, filled);
         Assert.Empty(stores[NewTenant].Writes);
         Assert.Equal("EU", Assert.Single(stores[OldTenant].Writes).Row.TenantRegionScope);
+    }
+
+    [Fact]
+    public async Task Lookups_without_answer_are_one_summary_line_per_run()
+    {
+        Stored(Row(NewTenant, 1), Row(OldTenant, 300));
+        Answer(NewTenant, EntraTenantRegionLookupResult.Failed("timed out"));
+        Answer(OldTenant, EntraTenantRegionLookupResult.Failed("HTTP 503"));
+
+        await _sut.RunAsync();
+
+        Assert.Equal(1, Warnings("2 of 2 tenant(s) without answer"));
+        Assert.Equal(1, _log.Invocations.Count(i => i.Method.Name == nameof(ILogger.Log)));
+    }
+
+    // ---- Entra's "tenant not found" (D-453) ---------------------------------------------------
+
+    [Fact]
+    public async Task A_tenant_Entra_does_not_know_is_marked_once_with_one_warning()
+    {
+        var stores = Stored(Row(NewTenant, 1));
+        Answer(NewTenant, Unknown);
+
+        var filled = await _sut.RunAsync();
+
+        Assert.Equal(0, filled);
+        var (written, source, reason) = Assert.Single(stores[NewTenant].Writes);
+        Assert.Equal(Now.UtcDateTime, written.EntraTenantNotFoundSince);
+        Assert.Null(written.TenantRegionScope);
+        Assert.Equal(("maintenance", "Entra tenant not found"), (source, reason));
+        Assert.Equal(1, Warnings("marked not found"));
+        Assert.Equal(0, Warnings("without answer"));
+    }
+
+    [Fact]
+    public async Task The_timer_run_never_asks_about_a_marked_tenant()
+    {
+        // Settled until it answers in a check or one of its users signs in: no lookup, no failed dependency, no log.
+        var stores = Stored(Row(NewTenant, 1, notFoundSince: MarkedAt), Row(OldTenant, 300));
+
+        await _sut.RunAsync();
+
+        Assert.Equal(new[] { OldTenant }, _asked);
+        Assert.Empty(stores[NewTenant].Writes);
+        Assert.Equal(0, Warnings("Entra"));
+    }
+
+    [Fact]
+    public async Task A_mark_set_since_the_scan_is_kept_and_not_logged_again()
+    {
+        // The scan saw no mark, but a check marked the tenant meanwhile: the fresh row decides.
+        var stores = Stored(Row(NewTenant, 1));
+        stores[NewTenant].Row!.EntraTenantNotFoundSince = MarkedAt;
+        Answer(NewTenant, Unknown);
+
+        await _sut.RunAsync();
+
+        Assert.Empty(stores[NewTenant].Writes);
+        Assert.Equal(MarkedAt, stores[NewTenant].Row!.EntraTenantNotFoundSince);
+        Assert.Equal(0, Warnings("marked not found"));
+    }
+
+    [Fact]
+    public async Task Check_asks_every_tenant_and_counts_what_Entra_answered()
+    {
+        var tombstone = Row(Tombstone, 1);
+        tombstone.Disabled = true;
+        tombstone.DisabledReason = TenantOffboardFunction.OffboardingDisabledReason;
+        var stores = Stored(
+            Row(NewTenant, 1),                                         // found, region filled
+            Row(OldTenant, 300),                                        // newly unknown to Entra
+            Row(FilledTenant, 2, region: "NA", notFoundSince: MarkedAt),  // still unknown: nothing new
+            Row(ThirdTenant, 3),                                        // no answer
+            tombstone);
+        Answer(OldTenant, Unknown);
+        Answer(FilledTenant, Unknown);
+        Answer(ThirdTenant, EntraTenantRegionLookupResult.Failed("timed out"));
+
+        var result = await _sut.CheckAllTenantsAsync();
+
+        Assert.Equal(new EntraTenantCheckResult(4, 1, 2, 1, 0, 1, 0, 0), result);
+        Assert.Equal(new[] { NewTenant, OldTenant, FilledTenant, ThirdTenant }, _asked.Order());
+        Assert.Equal("EU", Assert.Single(stores[NewTenant].Writes).Row.TenantRegionScope);
+        Assert.Equal(Now.UtcDateTime, Assert.Single(stores[OldTenant].Writes).Row.EntraTenantNotFoundSince);
+        Assert.Empty(stores[FilledTenant].Writes);
+        Assert.Empty(stores[ThirdTenant].Writes);
+        Assert.Empty(stores[Tombstone].Writes);
+        Assert.Equal(1, Warnings("marked not found"));
+        Assert.Equal(1, Warnings("1 of 4 tenant(s) without answer"));
+    }
+
+    [Fact]
+    public async Task Check_ends_the_episode_of_a_tenant_that_answers_again()
+    {
+        var stores = Stored(Row(FilledTenant, 2, region: "EU", notFoundSince: MarkedAt));
+
+        var result = await _sut.CheckAllTenantsAsync();
+
+        Assert.Equal(1, result!.FoundAgain);
+        var written = Assert.Single(stores[FilledTenant].Writes).Row;
+        Assert.Null(written.EntraTenantNotFoundSince);
+        Assert.Equal("EU", written.TenantRegionScope);
+        Assert.Equal(1, Warnings("again"));
+    }
+
+    [Fact]
+    public async Task Check_counts_the_rest_as_unchecked_once_its_budget_is_spent()
+    {
+        var rows = new[] { Row(NewTenant, 1), Row(OldTenant, 2), Row(ThirdTenant, 3) };
+        Stored(rows);
+        // The scan itself outlasts the budget: no tenant is asked, all three count as unchecked.
+        _repo.Setup(r => r.GetAllTenantConfigurationsAsync())
+            .Callback(() => _time.SetUtcNow(Now + TenantRegionMaintenance.CheckBudget))
+            .ReturnsAsync(() => rows.Select(ConfigRepoMockExtensions.Clone).ToList());
+
+        var result = await _sut.CheckAllTenantsAsync();
+
+        Assert.Equal((0, 3), (result!.Checked, result.Unchecked));
+        Assert.Empty(_asked);
+        Assert.Equal(1, Warnings("3 tenant(s) left unchecked"));
+    }
+
+    [Fact]
+    public async Task A_second_check_on_the_same_instance_is_refused_while_the_first_runs()
+    {
+        Stored(Row(NewTenant, 1));
+        var entered = new TaskCompletionSource();
+        var release = new TaskCompletionSource<EntraTenantRegionLookupResult>();
+        _lookup
+            .Setup(x => x.LookupAsync(NewTenant, It.IsAny<CancellationToken>()))
+            .Returns(() =>
+            {
+                entered.TrySetResult();
+                return release.Task;
+            });
+
+        var first = _sut.CheckAllTenantsAsync();
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.Null(await _sut.CheckAllTenantsAsync());
+
+        release.SetResult(EntraTenantRegionLookupResult.Found(new EntraTenantRegion("EU", null)));
+        Assert.Equal(1, (await first)!.Found);
+        Assert.NotNull(await _sut.CheckAllTenantsAsync());
     }
 
     [Fact]
@@ -167,7 +326,7 @@ public class TenantRegionMaintenanceTests
             .Setup(x => x.LookupAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
             .Callback<string, CancellationToken>((tenantId, _) =>
             {
-                _asked.Add(tenantId);
+                _asked.Enqueue(tenantId);
                 _time.SetUtcNow(_time.GetUtcNow().AddSeconds(61));
             })
             .ReturnsAsync(EntraTenantRegionLookupResult.Found(new EntraTenantRegion("EU", null)));

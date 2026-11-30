@@ -323,6 +323,7 @@ public class TenantConfigPatchServiceTests
     [InlineData("setupGuideDismissedBy")]
     [InlineData("tenantRegionScope")]
     [InlineData("tenantRegionSubScope")]
+    [InlineData("entraTenantNotFoundSince")]
     public async Task Patch_DeniedField_Returns400WithFieldName(string field)
     {
         var harness = new Harness(Stored());

@@ -130,6 +130,7 @@
       "lastAuthClientIdSince",
       "tenantRegionScope",
       "tenantRegionSubScope",
+      "entraTenantNotFoundSince",
       "graphAccessRejectedSince",
       "graphAccessRejectedCode",
       "graphAccessRejectionConfirmedAt",
@@ -251,6 +252,7 @@
       "lastAuthClientIdSince": null,
       "tenantRegionScope": null,
       "tenantRegionSubScope": null,
+      "entraTenantNotFoundSince": null,
       "graphAccessRejectedSince": null,
       "graphAccessRejectedCode": null,
       "graphAccessRejectionConfirmedAt": null,
@@ -5909,6 +5911,83 @@
             "kind": "primitive",
             "name": "number"
           }
+        }
+      ]
+    },
+    "CheckEntraTenantsResponse": {
+      "kind": "object",
+      "doc": "Response of POST maintenance/entra-tenant-check: what Microsoft Entra's public sign-in metadata said about every tenant (offboarding tombstones aside). A tenant Entra does not know (AADSTS90002) carries the mark entraTenantNotFoundSince on its configuration; nothing is restricted by it.",
+      "fields": [
+        {
+          "name": "checked",
+          "type": {
+            "kind": "primitive",
+            "name": "number"
+          },
+          "doc": "Tenants asked; the rest of the rows count as Unchecked."
+        },
+        {
+          "name": "found",
+          "type": {
+            "kind": "primitive",
+            "name": "number"
+          },
+          "doc": "Tenants Entra answered with metadata; their region was filled or corrected where needed."
+        },
+        {
+          "name": "notFound",
+          "type": {
+            "kind": "primitive",
+            "name": "number"
+          },
+          "doc": "Tenants Entra does not know (AADSTS90002), including NewlyNotFound."
+        },
+        {
+          "name": "newlyNotFound",
+          "type": {
+            "kind": "primitive",
+            "name": "number"
+          },
+          "doc": "Of NotFound: tenants this check marked for the first time."
+        },
+        {
+          "name": "foundAgain",
+          "type": {
+            "kind": "primitive",
+            "name": "number"
+          },
+          "doc": "Marked tenants Entra answered again; their mark was cleared."
+        },
+        {
+          "name": "failed",
+          "type": {
+            "kind": "primitive",
+            "name": "number"
+          },
+          "doc": "Tenants without an answer (timeout, error status) or whose row could not be written; unchanged."
+        },
+        {
+          "name": "unchecked",
+          "type": {
+            "kind": "primitive",
+            "name": "number"
+          },
+          "doc": "Tenants left unasked because the check ran out of time; a later check asks them."
+        },
+        {
+          "name": "durationMs",
+          "type": {
+            "kind": "primitive",
+            "name": "number"
+          }
+        },
+        {
+          "name": "checkedAt",
+          "type": {
+            "kind": "primitive",
+            "name": "string"
+          },
+          "doc": "Preformatted ISO-8601 timestamp of this response."
         }
       ]
     },
@@ -26807,6 +26886,16 @@
           },
           "optional": true,
           "doc": "Microsoft's tenant_region_sub_scope next to TenantRegionScope: set only for US government community tenants (for example GCC), null otherwise. System-owned."
+        },
+        {
+          "name": "entraTenantNotFoundSince",
+          "type": {
+            "kind": "primitive",
+            "name": "string",
+            "nullable": true
+          },
+          "optional": true,
+          "doc": "When Microsoft Entra ID first answered that it knows no tenant with this id (AADSTS90002 on the sign-in metadata), UTC. Operator metadata like the region: nothing gates on it. System-owned: set by the maintenance fill and the Global Admin tenant check, cleared by the next answer with metadata or a portal sign-in of the tenant's own users. Null while Entra knows the tenant."
         },
         {
           "name": "graphAccessRejectedSince",

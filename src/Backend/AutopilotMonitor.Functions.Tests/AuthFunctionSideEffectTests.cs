@@ -531,6 +531,75 @@ public class AuthFunctionSideEffectTests
         Assert.Empty(_store.Writes);
     }
 
+    // -------------------------------------------------------------------------
+    // HandleEntraNotFoundClearAsync — a token Entra issued for the tenant proves
+    // Entra knows it, so a sign-in ends a "tenant not found" episode (D-453).
+    // -------------------------------------------------------------------------
+
+    private static readonly DateTime NotFoundSince = new(2026, 11, 30, 14, 7, 0, DateTimeKind.Utc);
+
+    [Fact]
+    public async Task HandleEntraNotFoundClear_SignInEndsTheEpisode()
+    {
+        var cached = DefaultConfig();
+        cached.DomainName = "contoso.com";
+        cached.EntraTenantNotFoundSince = NotFoundSince;
+        _store.Row = ConfigRepoMockExtensions.Clone(cached);
+
+        await _sut.HandleEntraNotFoundClearAsync(cached, TenantId);
+
+        var (written, source, reason) = Assert.Single(_store.Writes);
+        Assert.Null(written.EntraTenantNotFoundSince);
+        Assert.Equal(("auth", "Entra tenant signed in"), (source, reason));
+    }
+
+    [Fact]
+    public async Task HandleEntraNotFoundClear_FreshRowAlreadyCleared_DoesNotWrite()
+    {
+        // Another instance's sign-in or a check cleared it; the cached view is behind.
+        var cached = DefaultConfig();
+        cached.DomainName = "contoso.com";
+        cached.EntraTenantNotFoundSince = NotFoundSince;
+        var fresh = DefaultConfig();
+        fresh.DomainName = "contoso.com";
+        _store.Row = fresh;
+
+        await _sut.HandleEntraNotFoundClearAsync(cached, TenantId);
+
+        Assert.Empty(_store.Writes);
+    }
+
+    [Fact]
+    public async Task HandleEntraNotFoundClear_UnmarkedTenant_IsAZeroIoNoOp()
+    {
+        var cached = DefaultConfig();
+        cached.DomainName = "contoso.com";
+
+        await _sut.HandleEntraNotFoundClearAsync(cached, TenantId);
+
+        _tenantConfigMock.Verify(x => x.UpdateAsync(It.IsAny<string>(), It.IsAny<Func<TenantConfiguration, bool>>(),
+            It.IsAny<string>(), It.IsAny<string>()), Times.Never);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GetCurrentUser_SignInOfATenantEntraHadNotFound_ClearsTheMark(bool external)
+    {
+        // Not an onboarding side effect: a guest's token proves the tenant exists just as well.
+        var config = DefaultConfig();
+        config.DomainName = "contoso.com";
+        config.EntraTenantNotFoundSince = NotFoundSince;
+        ArrangeAuthMe(config, exists: true, approved: true);
+        _store.Row = ConfigRepoMockExtensions.Clone(config);
+        var (req, ctx) = BuildRequest(SignedIn(external));
+
+        await _sut.GetCurrentUser(req, ctx);
+
+        Assert.Single(_store.Writes, w => w.Reason == "Entra tenant signed in");
+        Assert.Null(_store.Row!.EntraTenantNotFoundSince);
+    }
+
     private const string CurrentDpa = AutopilotMonitor.Shared.Constants.CurrentDpaVersion;
 
     [Fact]
@@ -1200,8 +1269,12 @@ public class AuthFunctionSideEffectTests
         viewed.DomainName = "fabrikam.example";
         viewed.CompanyName = "Fabrikam";
         viewed.DpaAcceptancePending = true;
+        // Marked in both tenants: viewing proves nothing about either, so neither mark may clear (D-453).
+        viewed.EntraTenantNotFoundSince = NotFoundSince;
         var home = DefaultConfig();
         home.DomainName = null!;
+        home.EntraTenantNotFoundSince = NotFoundSince;
+        _store.Row = ConfigRepoMockExtensions.Clone(home);
         _tenantConfigMock.Setup(x => x.TryGetConfigurationAsync(ViewedTenantId)).ReturnsAsync((viewed, true));
         _tenantConfigMock.Setup(x => x.TryGetConfigurationAsync(TenantId)).ReturnsAsync((home, true));
         var viewedStore = _tenantConfigMock.StubWrites(ViewedTenantId, row: viewed);

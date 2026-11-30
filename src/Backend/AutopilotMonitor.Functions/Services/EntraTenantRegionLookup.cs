@@ -5,6 +5,7 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using AutopilotMonitor.Functions.Helpers;
+using AutopilotMonitor.Functions.Security;
 using AutopilotMonitor.Shared;
 using AutopilotMonitor.Shared.Models;
 
@@ -14,30 +15,44 @@ namespace AutopilotMonitor.Functions.Services
     public sealed record EntraTenantRegion(string Scope, string? SubScope)
     {
         /// <summary>
-        /// The one mutation every writer applies: false (declined) when the row already holds this pair.
+        /// The one mutation every writer applies. An answer with metadata proves Entra knows the tenant,
+        /// so it also ends a "tenant not found" episode. False (declined) when the row already holds this
+        /// pair and no episode is open.
         /// </summary>
         public bool ApplyTo(TenantConfiguration row)
         {
             if (string.Equals(row.TenantRegionScope, Scope, StringComparison.Ordinal)
-                && string.Equals(row.TenantRegionSubScope, SubScope, StringComparison.Ordinal))
+                && string.Equals(row.TenantRegionSubScope, SubScope, StringComparison.Ordinal)
+                && row.EntraTenantNotFoundSince == null)
                 return false;
             row.TenantRegionScope = Scope;
             row.TenantRegionSubScope = SubScope;
+            row.EntraTenantNotFoundSince = null;
             return true;
         }
     }
 
-    /// <summary>A lookup's answer: the region, or why there is none.</summary>
-    public sealed record EntraTenantRegionLookupResult(EntraTenantRegion? Region, string? Failure)
+    /// <summary>
+    /// A lookup's answer: the region; Entra's statement that it knows no such tenant
+    /// (<see cref="TenantNotFound"/>, AADSTS90002); or why there is no answer. <see cref="Failure"/>
+    /// carries the reason for the log in both of the latter cases.
+    /// </summary>
+    public sealed record EntraTenantRegionLookupResult(EntraTenantRegion? Region, string? Failure, bool TenantNotFound = false)
     {
         public static EntraTenantRegionLookupResult Found(EntraTenantRegion region) => new(region, null);
+
+        /// <summary>An answer, not a failure to get one: Entra says the tenant does not exist.</summary>
+        public static EntraTenantRegionLookupResult NotFound(string reason) => new(null, reason, TenantNotFound: true);
 
         public static EntraTenantRegionLookupResult Failed(string reason) => new(null, reason);
     }
 
     public interface IEntraTenantRegionLookup
     {
-        /// <summary>Never throws: a timeout, an error status or an unusable body come back as a failure.</summary>
+        /// <summary>
+        /// Never throws: a timeout, an error status or an unusable body come back as a failure, Entra's
+        /// AADSTS90002 as <see cref="EntraTenantRegionLookupResult.NotFound"/>.
+        /// </summary>
         Task<EntraTenantRegionLookupResult> LookupAsync(string tenantId, CancellationToken cancellationToken);
     }
 
@@ -68,10 +83,10 @@ namespace AutopilotMonitor.Functions.Services
             {
                 using var response = await _httpClientFactory.CreateClient()
                     .GetAsync(MetadataUrl(id), cancellationToken).ConfigureAwait(false);
-                if (!response.IsSuccessStatusCode)
-                    return EntraTenantRegionLookupResult.Failed($"HTTP {(int)response.StatusCode}");
-
                 var body = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+                if (!response.IsSuccessStatusCode)
+                    return ReadRefusal((int)response.StatusCode, body);
+
                 return ReadRegion(body) is { } region
                     ? EntraTenantRegionLookupResult.Found(region)
                     : EntraTenantRegionLookupResult.Failed("the metadata carries no usable tenant_region_scope");
@@ -88,6 +103,20 @@ namespace AutopilotMonitor.Functions.Services
             {
                 return EntraTenantRegionLookupResult.Failed(ex.GetType().Name);
             }
+        }
+
+        /// <summary>
+        /// An error status with Entra's code in the reason. Only the 400 naming AADSTS90002 (Entra's
+        /// <c>invalid_tenant</c>) is the tenant-not-found answer; anything else (a 5xx, a throttle, another
+        /// code) says nothing about the tenant and stays a failure.
+        /// </summary>
+        internal static EntraTenantRegionLookupResult ReadRefusal(int statusCode, string? body)
+        {
+            var refusal = EntraTokenRejection.Parse(statusCode, body);
+            var reason = refusal.ErrorCode is { } code ? $"HTTP {statusCode} {code}" : $"HTTP {statusCode}";
+            return statusCode == 400 && refusal.IsTenantNotFound
+                ? EntraTenantRegionLookupResult.NotFound(reason)
+                : EntraTenantRegionLookupResult.Failed(reason);
         }
 
         /// <summary>
