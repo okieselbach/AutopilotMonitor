@@ -60,6 +60,9 @@ const OPS_EVENT_TYPES: Record<string, string[]> = {
     // The nightly run created automatic CPE mappings (program name is exactly an NVD product
     // name). Info, one per run with the names, so each new mapping can be looked over.
     "CpeAutoMappingsCreated",
+    // A check of the tenants against Microsoft Entra (D-453): every "Check Now", and the 2-hourly
+    // region fill when it changed a not-found mark. Info, with counts and the tenants concerned.
+    "EntraTenantCheckCompleted",
     "MaintenanceCompleted",
     "MaintenanceFailed",
     // Soft watchdog (Warning): a maintenance run completed but exceeded the 10min threshold and is

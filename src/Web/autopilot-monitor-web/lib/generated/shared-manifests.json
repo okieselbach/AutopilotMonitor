@@ -662,6 +662,7 @@
     "VulnerabilityDataSyncDegraded",
     "CpeMappingUnavailable",
     "CpeAutoMappingsCreated",
+    "EntraTenantCheckCompleted",
     "DeviceBlocked",
     "VersionBlocked",
     "SessionTenantConflict",

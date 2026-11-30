@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -9,9 +11,16 @@ using Microsoft.Extensions.Logging;
 
 namespace AutopilotMonitor.Functions.Services
 {
-    /// <summary>What the Global Admin tenant check found; <see cref="Unchecked"/> tenants were left when the budget ran out.</summary>
+    /// <summary>A tenant a check changed the not-found mark of, as the ops event names it.</summary>
+    public sealed record EntraTenantRef(string TenantId, string? Domain);
+
+    /// <summary>
+    /// What a check against Entra found; <see cref="Unchecked"/> tenants were left when the budget ran out. The two
+    /// lists name the tenants behind <see cref="NewlyNotFound"/> and <see cref="FoundAgain"/>.
+    /// </summary>
     public sealed record EntraTenantCheckResult(
-        int Checked, int Found, int NotFound, int NewlyNotFound, int FoundAgain, int Failed, int Unchecked, long DurationMs);
+        int Checked, int Found, int NotFound, int NewlyNotFound, int FoundAgain, int Failed, int Unchecked, long DurationMs,
+        IReadOnlyList<EntraTenantRef> NewlyNotFoundTenants, IReadOnlyList<EntraTenantRef> FoundAgainTenants);
 
     /// <summary>
     /// Keeps what Microsoft Entra's public sign-in metadata says about each tenant on its row: the region, and
@@ -20,6 +29,7 @@ namespace AutopilotMonitor.Functions.Services
     /// gets its region with the first login); <see cref="CheckAllTenantsAsync"/> is the Global Admin button that
     /// asks about every tenant. Only a change of what the row says is logged: the timer lands on a fresh
     /// instance almost every run, so the stored mark is what keeps a dead tenant from repeating its warning (D-453).
+    /// Every check writes an <c>EntraTenantCheckCompleted</c> ops event; the fill writes one only when it changed a mark.
     /// </summary>
     public class TenantRegionMaintenance
     {
@@ -35,10 +45,14 @@ namespace AutopilotMonitor.Functions.Services
         internal const int CheckParallelism = 8;
 
         private const string BackupSource = "maintenance";
+        private const string FillTrigger = "maintenance run";
+        private const string FillTriggeredBy = "System.Maintenance";
+        private const string CheckTrigger = "Check Now";
 
         private readonly IConfigRepository _configRepository;
         private readonly TenantConfigurationService _tenantConfigService;
         private readonly IEntraTenantRegionLookup _lookup;
+        private readonly OpsEventService _opsEvents;
         private readonly ILogger<TenantRegionMaintenance> _logger;
         private readonly TimeProvider _time;
 
@@ -49,8 +63,9 @@ namespace AutopilotMonitor.Functions.Services
             IConfigRepository configRepository,
             TenantConfigurationService tenantConfigService,
             IEntraTenantRegionLookup lookup,
+            OpsEventService opsEvents,
             ILogger<TenantRegionMaintenance> logger)
-            : this(configRepository, tenantConfigService, lookup, logger, TimeProvider.System)
+            : this(configRepository, tenantConfigService, lookup, opsEvents, logger, TimeProvider.System)
         {
         }
 
@@ -58,12 +73,14 @@ namespace AutopilotMonitor.Functions.Services
             IConfigRepository configRepository,
             TenantConfigurationService tenantConfigService,
             IEntraTenantRegionLookup lookup,
+            OpsEventService opsEvents,
             ILogger<TenantRegionMaintenance> logger,
             TimeProvider time)
         {
             _configRepository = configRepository;
             _tenantConfigService = tenantConfigService;
             _lookup = lookup;
+            _opsEvents = opsEvents;
             _logger = logger;
             _time = time;
         }
@@ -109,15 +126,22 @@ namespace AutopilotMonitor.Functions.Services
             }
 
             LogFailures(tally);
+            // Silent unless a mark changed: the fill runs every 2 hours and mostly finds nothing to do.
+            if (tally.NewlyNotFound + tally.FoundAgain > 0)
+            {
+                await _opsEvents.RecordEntraTenantCheckCompletedAsync(
+                    ResultOf(tally, unasked: 0, started), FillTrigger, FillTriggeredBy).ConfigureAwait(false);
+            }
             return tally.RegionsWritten;
         }
 
         /// <summary>
         /// The Global Admin check: asks Entra about every tenant row except the offboarding tombstone, marked ones
         /// included, <see cref="CheckParallelism"/> at a time within <see cref="CheckBudget"/>. Null while a check
-        /// already runs on this instance. A failing scan throws to the caller; a failing tenant only counts.
+        /// already runs on this instance. A failing scan throws to the caller; a failing tenant only counts. Every
+        /// check writes its ops event, so the operator reads afterwards what it did and who asked.
         /// </summary>
-        public async Task<EntraTenantCheckResult?> CheckAllTenantsAsync()
+        public async Task<EntraTenantCheckResult?> CheckAllTenantsAsync(string triggeredBy)
         {
             if (Interlocked.Exchange(ref _checkRunning, 1) == 1)
                 return null;
@@ -151,15 +175,20 @@ namespace AutopilotMonitor.Functions.Services
                 }
 
                 LogFailures(tally);
-                return new EntraTenantCheckResult(
-                    tally.Checked, tally.Found, tally.NotFound, tally.NewlyNotFound, tally.FoundAgain, tally.Failed, unasked,
-                    (long)(_time.GetUtcNow() - started).TotalMilliseconds);
+                var result = ResultOf(tally, unasked, started);
+                await _opsEvents.RecordEntraTenantCheckCompletedAsync(result, CheckTrigger, triggeredBy).ConfigureAwait(false);
+                return result;
             }
             finally
             {
                 Volatile.Write(ref _checkRunning, 0);
             }
         }
+
+        private EntraTenantCheckResult ResultOf(Tally tally, int unasked, DateTimeOffset started) => new(
+            tally.Checked, tally.Found, tally.NotFound, tally.NewlyNotFound, tally.FoundAgain, tally.Failed, unasked,
+            (long)(_time.GetUtcNow() - started).TotalMilliseconds,
+            tally.NewlyNotFoundTenants, tally.FoundAgainTenants);
 
         private static bool IsLiveRow(TenantConfiguration c)
             => !string.IsNullOrEmpty(c.TenantId) && !TenantOffboardFunction.IsOffboardingTombstone(c);
@@ -193,7 +222,7 @@ namespace AutopilotMonitor.Functions.Services
                     tally.CountRegionWritten();
                     if (endedEpisode is { } since)
                     {
-                        tally.CountFoundAgain();
+                        tally.CountFoundAgain(scanned);
                         _logger.LogWarning(
                             "Entra knows tenant {TenantId} again (not found since {Since:o}); mark cleared", tenantId, since);
                     }
@@ -211,7 +240,7 @@ namespace AutopilotMonitor.Functions.Services
                     if (update.Status != TenantConfigUpdateStatus.Updated)
                         return;
 
-                    tally.CountNewlyNotFound();
+                    tally.CountNewlyNotFound(scanned);
                     _logger.LogWarning(
                         "Entra does not know tenant {TenantId} ({Reason}); marked not found", tenantId, lookup.Failure);
                 }
@@ -259,6 +288,8 @@ namespace AutopilotMonitor.Functions.Services
             private int _foundAgain;
             private int _failed;
             private int _regionsWritten;
+            private readonly ConcurrentQueue<EntraTenantRef> _newlyNotFoundTenants = new();
+            private readonly ConcurrentQueue<EntraTenantRef> _foundAgainTenants = new();
             private string? _firstFailedTenant;
             private string? _firstFailure;
             private Exception? _firstException;
@@ -270,6 +301,8 @@ namespace AutopilotMonitor.Functions.Services
             public int FoundAgain => Volatile.Read(ref _foundAgain);
             public int Failed => Volatile.Read(ref _failed);
             public int RegionsWritten => Volatile.Read(ref _regionsWritten);
+            public IReadOnlyList<EntraTenantRef> NewlyNotFoundTenants => _newlyNotFoundTenants.ToArray();
+            public IReadOnlyList<EntraTenantRef> FoundAgainTenants => _foundAgainTenants.ToArray();
             public string? FirstFailedTenant => Volatile.Read(ref _firstFailedTenant);
             public string? FirstFailure => Volatile.Read(ref _firstFailure);
             public Exception? FirstException => Volatile.Read(ref _firstException);
@@ -277,8 +310,17 @@ namespace AutopilotMonitor.Functions.Services
             public void CountChecked() => Interlocked.Increment(ref _checked);
             public void CountFound() => Interlocked.Increment(ref _found);
             public void CountNotFound() => Interlocked.Increment(ref _notFound);
-            public void CountNewlyNotFound() => Interlocked.Increment(ref _newlyNotFound);
-            public void CountFoundAgain() => Interlocked.Increment(ref _foundAgain);
+            public void CountNewlyNotFound(TenantConfiguration row)
+            {
+                Interlocked.Increment(ref _newlyNotFound);
+                _newlyNotFoundTenants.Enqueue(new EntraTenantRef(row.TenantId, row.DomainName));
+            }
+
+            public void CountFoundAgain(TenantConfiguration row)
+            {
+                Interlocked.Increment(ref _foundAgain);
+                _foundAgainTenants.Enqueue(new EntraTenantRef(row.TenantId, row.DomainName));
+            }
             public void CountRegionWritten() => Interlocked.Increment(ref _regionsWritten);
 
             public void CountFailed(string tenantId, string reason, Exception? exception)

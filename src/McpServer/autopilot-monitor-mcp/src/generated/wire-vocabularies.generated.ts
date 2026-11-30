@@ -99,6 +99,7 @@ export const OPS_EVENT_TYPES = [
   "VulnerabilityDataSyncDegraded",
   "CpeMappingUnavailable",
   "CpeAutoMappingsCreated",
+  "EntraTenantCheckCompleted",
   "DeviceBlocked",
   "VersionBlocked",
   "SessionTenantConflict",

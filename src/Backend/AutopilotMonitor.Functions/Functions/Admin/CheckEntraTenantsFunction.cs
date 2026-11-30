@@ -1,11 +1,8 @@
 using System;
-using System.Collections.Generic;
 using System.Threading.Tasks;
 using AutopilotMonitor.Functions.Helpers;
 using AutopilotMonitor.Functions.Services;
-using AutopilotMonitor.Functions.Telemetry;
 using AutopilotMonitor.Shared.Models;
-using Microsoft.ApplicationInsights;
 using Microsoft.Azure.Functions.Worker;
 using Microsoft.Azure.Functions.Worker.Http;
 using Microsoft.Extensions.Logging;
@@ -17,21 +14,16 @@ namespace AutopilotMonitor.Functions.Functions.Admin
     /// about every tenant and records the answer on each row (region; the not-found mark of D-453). Manual on
     /// purpose, no schedule. Synchronous: about 550 tenants take seconds at <see cref="TenantRegionMaintenance.CheckParallelism"/>
     /// lookups at once, bounded by <see cref="TenantRegionMaintenance.CheckBudget"/>; 409 while a check runs on
-    /// this instance. Global Admin only.
+    /// this instance. What it did lands in the <c>EntraTenantCheckCompleted</c> ops event. Global Admin only.
     /// </summary>
     public class CheckEntraTenantsFunction
     {
         private readonly TenantRegionMaintenance _tenantRegion;
-        private readonly TelemetryClient? _telemetryClient;
         private readonly ILogger<CheckEntraTenantsFunction> _logger;
 
-        public CheckEntraTenantsFunction(
-            TenantRegionMaintenance tenantRegion,
-            TelemetryClient? telemetryClient,
-            ILogger<CheckEntraTenantsFunction> logger)
+        public CheckEntraTenantsFunction(TenantRegionMaintenance tenantRegion, ILogger<CheckEntraTenantsFunction> logger)
         {
             _tenantRegion = tenantRegion;
-            _telemetryClient = telemetryClient;
             _logger = logger;
         }
 
@@ -42,21 +34,10 @@ namespace AutopilotMonitor.Functions.Functions.Admin
             try
             {
                 // Deliberately without the caller's cancellation: a closed tab must not cut the check off halfway.
-                var result = await _tenantRegion.CheckAllTenantsAsync();
+                var triggeredBy = TenantHelper.GetUserIdentifier(req);
+                var result = await _tenantRegion.CheckAllTenantsAsync(triggeredBy);
                 if (result == null)
                     return await req.ConflictAsync("A tenant check against Microsoft Entra is already running");
-
-                _telemetryClient.TrackEventUnsampled("EntraTenantCheckCompleted", new Dictionary<string, string>
-                {
-                    { "checked", result.Checked.ToString() },
-                    { "found", result.Found.ToString() },
-                    { "notFound", result.NotFound.ToString() },
-                    { "newlyNotFound", result.NewlyNotFound.ToString() },
-                    { "foundAgain", result.FoundAgain.ToString() },
-                    { "failed", result.Failed.ToString() },
-                    { "unchecked", result.Unchecked.ToString() },
-                    { "durationMs", result.DurationMs.ToString() },
-                });
 
                 return await req.OkAsync(ToResponse(result, DateTime.UtcNow));
             }
