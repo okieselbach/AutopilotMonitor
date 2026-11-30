@@ -17,13 +17,16 @@ namespace AutopilotMonitor.Functions.Functions.Metrics
     {
         private readonly ILogger<GetGlobalAgentEfficiencyFunction> _logger;
         private readonly AgentEfficiencyMetricsService _efficiencyService;
+        private readonly DetectionOptOutService _optOut;
 
         public GetGlobalAgentEfficiencyFunction(
             ILogger<GetGlobalAgentEfficiencyFunction> logger,
-            AgentEfficiencyMetricsService efficiencyService)
+            AgentEfficiencyMetricsService efficiencyService,
+            DetectionOptOutService optOut)
         {
             _logger = logger;
             _efficiencyService = efficiencyService;
+            _optOut = optOut;
         }
 
         [Function("GetGlobalAgentEfficiency")]
@@ -51,7 +54,8 @@ namespace AutopilotMonitor.Functions.Functions.Metrics
                     tenantId = parsedTenant.ToString();
                 }
 
-                var metrics = await _efficiencyService.ComputeAsync(days, limit, tenantId);
+                var hidden = await _optOut.HiddenTenantsAsync(req.GetRequestContext(), tenantId);
+                var metrics = await _efficiencyService.ComputeAsync(days, limit, tenantId, hidden);
 
                 var response = req.CreateResponse(HttpStatusCode.OK);
                 await response.WriteAsJsonAsync(metrics);

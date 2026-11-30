@@ -72,6 +72,20 @@ export function leanFieldSelection(
  * siblings (errorCode/errorText on the key events), requested as `data.<key>` slices so the
  * backend never ships the full payload for a summary that drops it anyway.
  */
+/**
+ * Detection-improvement opt-out (DPA purpose 4): the backend marks a session whose tenant withdrew the
+ * instruction (platform roles only). Spread first into a session tool's result so the notice leads it.
+ */
+export function supportOnlyNotice(resp: { tenantDetectionImprovementOptOut?: boolean } | null | undefined): { notice?: string } {
+  return resp?.tenantDetectionImprovementOptOut
+    ? {
+        notice:
+          "Support only: this tenant withdrew the instruction for detection-improvement analysis (DPA purpose 4). " +
+          "Use this session only for that tenant's own support case, never to develop rules, IME log patterns or the decision engine.",
+      }
+    : {};
+}
+
 export const SUMMARY_EVENT_FIELDS =
   'eventType,severity,source,phase,timestamp,message,sequence,' +
   'data.scriptType,data.script_type,data.scriptPart,data.script_part,data.result,' +

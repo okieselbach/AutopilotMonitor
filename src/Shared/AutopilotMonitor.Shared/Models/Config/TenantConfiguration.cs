@@ -262,6 +262,20 @@ namespace AutopilotMonitor.Shared.Models
         /// </summary>
         public int? McpClientRegistrationLimit { get; set; } = null;
 
+        /// <summary>
+        /// Operator control: the tenant withdrew its instruction for detection-improvement analysis (DPA
+        /// purpose 4). Platform-role reads without a tenant filter leave its sessions out (DetectionOptOutService);
+        /// a read that names the tenant or one of its sessions still works and is marked support-only.
+        /// Aggregates, retention and maintenance are unaffected. Global Admin only.
+        /// Default: false
+        /// </summary>
+        public bool DetectionImprovementOptOut { get; set; } = false;
+
+        /// <summary>
+        /// Optional operator note for <see cref="DetectionImprovementOptOut"/>, e.g. the support ticket and its date.
+        /// </summary>
+        public string? DetectionImprovementOptOutReason { get; set; }
+
         // ===== SECURITY SETTINGS =====
 
         /// <summary>
@@ -1146,6 +1160,8 @@ namespace AutopilotMonitor.Shared.Models
                 McpDisabled = false,
                 McpDisabledReason = null,
                 McpClientRegistrationLimit = null,
+                DetectionImprovementOptOut = false,
+                DetectionImprovementOptOutReason = null,
                 CustomRateLimitRequestsPerMinute = null,
                 CustomUserRateLimitRequestsPerMinute = null,
                 ManufacturerWhitelist = "Dell*,HP*,Lenovo*,Microsoft Corporation",

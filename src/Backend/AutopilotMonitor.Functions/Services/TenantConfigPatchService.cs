@@ -20,10 +20,10 @@ namespace AutopilotMonitor.Functions.Services
     public enum TenantConfigCallerTier
     {
         GlobalAdmin,
-        // Phase 2 (not wired yet): tenant admins / delegated (MSP) admins get the stricter
-        // deny-list that additionally blocks the GA-only toggles. The lists and tests exist
-        // now so the later rollout is a policy-catalog flip, not new logic.
+        // Every non-GA caller of the field PATCH: the stricter deny-list that additionally
+        // blocks the GA-only toggles (GaOnlyFields).
         TenantAdmin,
+        // Reserved for the delegated (MSP) scoped-write phase; not wired yet.
         DelegatedAdmin,
     }
 
@@ -144,13 +144,14 @@ namespace AutopilotMonitor.Functions.Services
         }
 
         /// <summary>
-        /// Additional deny-list for non-GA tiers (phase 2): the GA-only toggles the PUT
-        /// endpoint silently reverts for tenant admins are an explicit 400 here.
+        /// Additional deny-list for the non-GA tiers: a GA-only toggle in a tenant admin's patch is an
+        /// explicit 400.
         /// </summary>
         internal static readonly HashSet<string> GaOnlyFields = new(StringComparer.OrdinalIgnoreCase)
         {
             "Disabled", "DisabledReason", "DisabledUntil",
             "McpDisabled", "McpDisabledReason",
+            "DetectionImprovementOptOut", "DetectionImprovementOptOutReason",
             "AllowInsecureAgentRequests", "BootstrapTokenEnabled",
             "UnrestrictedModeEnabled", "EntraAppRolesEnabled",
             "EnableEspContinueAnywayObservation",
@@ -177,6 +178,8 @@ namespace AutopilotMonitor.Functions.Services
             "SetupGuideSettingsReviewedAt", "SetupGuideHardwareReviewedAt", "SetupGuideDismissedAt", "SetupGuideDismissedBy",
             "PlanTier", "TrialExpiresUtc", "TrialStartedUtc", "TrialConsumed", "TrialGrantedBy",
             "ProDowngradedUtc", "MaxDelegatedTenantsOverride", "McpUsagePlanOverride", "PayingCustomer",
+            // A withdrawn detection-improvement instruction must never come back with an old snapshot.
+            "DetectionImprovementOptOut", "DetectionImprovementOptOutReason",
         };
 
         private static readonly Dictionary<string, PropertyInfo> ModelProperties =

@@ -328,4 +328,60 @@ public class CrossTenantFanOutTests
         var page = Page<TableEntity>.FromValues(entities, continuationToken: null, new Mock<Response>().Object);
         return AsyncPageable<TableEntity>.FromPages(new[] { page });
     }
+
+    // ── detection-improvement opt-out ─────────────────────────────────────────
+
+    [Fact]
+    public async Task OptOutSnapshot_ReadsOnlyFlaggedConfigRows_CaseInsensitive_AndIsCached()
+    {
+        var config = MockTableClientReturning(ConfigRow(TenantB));
+        var storage = BuildStorage(config, MockTableClientReturning(), MockTableClientReturning(), apps: new Mock<TableClient>());
+
+        var first = await storage.GetDetectionOptOutTenantIdsCachedAsync();
+        var again = await storage.GetDetectionOptOutTenantIdsCachedAsync();
+
+        Assert.Equal("RowKey eq 'config' and DetectionImprovementOptOut eq true", Assert.Single(config.Filters));
+        Assert.Equal(new[] { "PartitionKey" }, Assert.Single(config.Selects));
+        Assert.Same(first, again);
+        Assert.True(first.Contains(TenantB.ToUpperInvariant()));
+        Assert.False(first.Contains(TenantA));
+    }
+
+    [Fact]
+    public async Task OptOutSnapshot_StorageFailure_IsNotCached()
+    {
+        var calls = 0;
+        var config = new RecordingTableClient();
+        config.Setup(c => c.QueryAsync<TableEntity>(
+                It.IsAny<string>(), It.IsAny<int?>(), It.IsAny<IEnumerable<string>>(), It.IsAny<CancellationToken>()))
+            .Returns(() => ++calls == 1
+                ? throw new RequestFailedException("storage down")
+                : AsAsyncPageable(new[] { ConfigRow(TenantB) }));
+        var storage = BuildStorage(config, MockTableClientReturning(), MockTableClientReturning(), apps: new Mock<TableClient>());
+
+        await Assert.ThrowsAsync<RequestFailedException>(() => storage.GetDetectionOptOutTenantIdsCachedAsync());
+        Assert.True((await storage.GetDetectionOptOutTenantIdsCachedAsync()).Contains(TenantB));
+    }
+
+    [Fact]
+    public async Task QuickSearch_SkipsRowsOfHiddenTenants_AndProjectsThePartitionKey()
+    {
+        var index = MockTableClientReturning(DeviceRow(TenantA, "s1", "LAPTOP-7"), DeviceRow(TenantB, "s2", "LAPTOP-8"));
+        var storage = BuildStorage(MockTableClientReturning(), MockTableClientReturning(), index, apps: new Mock<TableClient>());
+
+        var everyone = await storage.QuickSearchSessionsAsync(tenantId: null, "laptop");
+        var visible = await storage.QuickSearchSessionsAsync(tenantId: null, "laptop",
+            hiddenTenantIds: new HashSet<string>(StringComparer.OrdinalIgnoreCase) { TenantB.ToUpperInvariant() });
+
+        Assert.Equal(2, everyone.Count);
+        Assert.Equal("s1", Assert.Single(visible).SessionId);
+        Assert.All(index.Selects, s => Assert.Contains("PartitionKey", s));
+    }
+
+    private static TableEntity DeviceRow(string tenantId, string sessionId, string deviceName)
+    {
+        var row = IndexRow(tenantId, sessionId, SessionStatus.InProgress, durationSeconds: null);
+        row["DeviceName"] = deviceName;
+        return row;
+    }
 }

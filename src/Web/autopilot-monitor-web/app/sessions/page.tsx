@@ -629,6 +629,11 @@ function SessionDetailContent() {
 
       <main className="max-w-7xl mx-auto py-6 px-4 sm:px-6 lg:px-8">
         <div className="px-4 py-6 sm:px-0">
+          {/* Platform roles: the tenant withdrew detection-improvement analysis (DPA purpose 4). */}
+          {detail.supportOnly && (
+            <p className="mb-4 text-sm text-gray-600">Support only: this tenant withdrew detection-improvement analysis.</p>
+          )}
+
           {/* Session Info Card */}
           {session && (
             <div id="section-session-info">

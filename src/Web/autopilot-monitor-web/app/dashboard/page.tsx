@@ -18,6 +18,7 @@ import { GraphAccessBanner } from "./components/GraphAccessBanner";
 import { AddOnPermissionBanner } from "./components/AddOnPermissionBanner";
 import { SessionTable } from "./components/SessionTable";
 import { TenantFilterBar } from "./components/TenantFilterBar";
+import { OptOutScopeNote } from "./components/OptOutScopeNote";
 import { DeleteConfirmModal, BlockConfirmModal } from "./components/ConfirmationModals";
 import TipOfTheDay from "./components/TipOfTheDay";
 import { useAdminMode } from "@/hooks/useAdminMode";
@@ -174,6 +175,14 @@ function HomeContent() {
     return delegatedScopedTenantList(
       rawTenantList, user?.delegatedTenantIds, user?.tenantId, upnDomain(user?.upn), !!user?.role);
   }, [rawTenantList, isDelegated, hasGlobalScope, user?.delegatedTenantIds, user?.tenantId, user?.upn, user?.role]);
+  // Platform scope (GA/Reader) leaves these tenants' sessions out (backend, DPA purpose 4); a delegated
+  // caller's view is never filtered, so it gets no note.
+  const optedOutTenantIds = useMemo(
+    () => new Set(hasGlobalScope && crossTenant
+      ? rawTenantList.filter((t) => t.detectionImprovementOptOut).map((t) => t.tenantId.toLowerCase())
+      : []),
+    [rawTenantList, hasGlobalScope, crossTenant],
+  );
   // Single tenantId -> domain source for the table's Tenant column AND the search box, so a
   // domain that is visible in the list is also searchable.
   const tenantDomainById = useMemo(
@@ -596,6 +605,8 @@ function HomeContent() {
           />
 
           <TipOfTheDay />
+
+          <OptOutScopeNote optedOutTenantIds={optedOutTenantIds} appliedTenantId={submittedTenantIdFilter} />
 
           {/* Zero sessions in a cross-tenant view: keep the tenant filter on screen so a
               GA/MSP admin drilling through tenants can clear it or type the next tenant

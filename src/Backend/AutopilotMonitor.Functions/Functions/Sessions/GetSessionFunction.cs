@@ -1,5 +1,6 @@
 using System.Net;
 using AutopilotMonitor.Functions.Helpers;
+using AutopilotMonitor.Functions.Services;
 using AutopilotMonitor.Shared.DataAccess;
 using AutopilotMonitor.Shared.Models;
 using Microsoft.Azure.Functions.Worker;
@@ -12,13 +13,16 @@ namespace AutopilotMonitor.Functions.Functions.Sessions
     {
         private readonly ILogger<GetSessionFunction> _logger;
         private readonly ISessionRepository _sessionRepo;
+        private readonly DetectionOptOutService _optOut;
 
         public GetSessionFunction(
             ILogger<GetSessionFunction> logger,
-            ISessionRepository sessionRepo)
+            ISessionRepository sessionRepo,
+            DetectionOptOutService optOut)
         {
             _logger = logger;
             _sessionRepo = sessionRepo;
+            _optOut = optOut;
         }
 
         [Function("GetSession")]
@@ -51,7 +55,11 @@ namespace AutopilotMonitor.Functions.Functions.Sessions
                 return await req.OkAsync(new GetSessionResponse
                 {
                     Success = true,
-                    Session = session
+                    Session = session,
+                    // A read by id is the support path: platform roles get the session, marked support-only
+                    // when its tenant withdrew detection-improvement analysis.
+                    TenantDetectionImprovementOptOut =
+                        requestCtx.HasGlobalScope && await _optOut.IsOptedOutAsync(effectiveTenantId) ? true : null,
                 });
             }
             catch (Exception ex)

@@ -1,4 +1,5 @@
 using System.Net;
+using System.Security.Claims;
 using System.Text;
 using System.Text.Json;
 using AutopilotMonitor.Functions.Helpers;
@@ -18,9 +19,11 @@ namespace AutopilotMonitor.Functions.Tests;
 /// </summary>
 internal static class EndpointHarness
 {
+    /// <param name="requestContext">Overrides the default tenant-admin context (e.g. a Global Admin); the
+    /// request then also carries an authenticated principal with that context's tenant as <c>tid</c>.</param>
     public static (HttpRequestData Req, FunctionContext Context) Request(
         string tenantId, string upn = "admin@contoso.com", string? jsonBody = null, string queryString = "",
-        IDictionary<string, string>? headers = null)
+        IDictionary<string, string>? headers = null, RequestContext? requestContext = null)
     {
         var services = new ServiceCollection();
         services.AddOptions();
@@ -29,7 +32,7 @@ internal static class EndpointHarness
 
         var items = new Dictionary<object, object>
         {
-            ["RequestContext"] = new RequestContext
+            ["RequestContext"] = requestContext ?? new RequestContext
             {
                 TenantId = tenantId,
                 TargetTenantId = tenantId,
@@ -38,6 +41,11 @@ internal static class EndpointHarness
                 UserRole = Constants.TenantRoles.Admin,
             },
         };
+        if (requestContext != null)
+        {
+            items["ClaimsPrincipal"] = new ClaimsPrincipal(new ClaimsIdentity(
+                new[] { new Claim("tid", requestContext.TenantId), new Claim("upn", requestContext.UserPrincipalName) }, "TestAuth"));
+        }
         var context = new Mock<FunctionContext>();
         context.SetupGet(c => c.Items).Returns(items);
         context.SetupGet(c => c.InstanceServices).Returns(provider);

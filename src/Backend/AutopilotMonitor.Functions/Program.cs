@@ -158,6 +158,7 @@ builder.Services.AddMemoryCache();
 builder.Services.AddHttpClient();
 builder.Services.AddSingleton<ResiliencePolicies>();
 builder.Services.AddSingleton<TableStorageService>();
+builder.Services.AddSingleton<DetectionOptOutService>();
 // Per-instance caps on rule work a caller starts synchronously, each with an ops event when it is
 // hit: logparser pattern tests (D-379), analyze dry-runs and "Analyze now" rebuilds (D-410).
 builder.Services.AddSingleton<AutopilotMonitor.Functions.Functions.Rules.TestLogPatternGate>();

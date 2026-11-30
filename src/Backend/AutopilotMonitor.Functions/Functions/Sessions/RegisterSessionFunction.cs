@@ -40,6 +40,7 @@ namespace AutopilotMonitor.Functions.Functions.Sessions
         private readonly AdminConfigurationService _adminConfigService;
         private readonly SessionOwnerBindingObserver _ownerBinding;
         private readonly OpsEventService _opsEvents;
+        private readonly DetectionOptOutService _optOut;
 
         public RegisterSessionFunction(
             ILogger<RegisterSessionFunction> logger,
@@ -58,7 +59,8 @@ namespace AutopilotMonitor.Functions.Functions.Sessions
             NotificationChannelDispatcher channelDispatcher,
             SessionDeletionGuard deletionGuard,
             SessionOwnerBindingObserver ownerBinding,
-            OpsEventService opsEvents)
+            OpsEventService opsEvents,
+            DetectionOptOutService optOut)
         {
             _logger = logger;
             _sessionRepo = sessionRepo;
@@ -77,6 +79,7 @@ namespace AutopilotMonitor.Functions.Functions.Sessions
             _deletionGuard = deletionGuard;
             _ownerBinding = ownerBinding;
             _opsEvents = opsEvents;
+            _optOut = optOut;
         }
 
         [Function("RegisterSession")]
@@ -296,12 +299,18 @@ namespace AutopilotMonitor.Functions.Functions.Sessions
                 Arguments = new[] { messagePayload }
             };
 
-            // 2. Global Admins notification (cross-tenant visibility)
-            var globalAdminMessage = new SignalRMessageAction(Constants.SignalRMessages.NewSession)
+            var signalRMessages = new List<SignalRMessageAction> { tenantMessage };
+
+            // 2. Global Admins notification (cross-tenant visibility), unless the tenant withdrew
+            //    detection-improvement analysis — the platform-scope dashboard leaves it out.
+            if (await BroadcastToGlobalAdminsAsync(_optOut, registration.TenantId, _logger))
             {
-                GroupName = "global-admins",
-                Arguments = new[] { messagePayload }
-            };
+                signalRMessages.Add(new SignalRMessageAction(Constants.SignalRMessages.NewSession)
+                {
+                    GroupName = "global-admins",
+                    Arguments = new[] { messagePayload }
+                });
+            }
 
             // Opt-in "Enrollment Started" webhook (Teams/Slack). Fired once per real start:
             // fresh registration OR WhiteGlove Part 2 resume (suppressible via NotifyOnWhiteGloveResume).
@@ -315,10 +324,27 @@ namespace AutopilotMonitor.Functions.Functions.Sessions
             return new RegisterSessionOutput
             {
                 HttpResponse = response,
-                SignalRMessages = new[] { tenantMessage, globalAdminMessage }
+                SignalRMessages = signalRMessages
                     .Concat(supersededMessages)
                     .ToArray()
             };
+        }
+
+        /// <summary>
+        /// False for a tenant that withdrew detection-improvement analysis. An unreadable opt-out set also
+        /// skips the broadcast (it only feeds the live dashboard); the registration never fails on it.
+        /// </summary>
+        internal static async Task<bool> BroadcastToGlobalAdminsAsync(DetectionOptOutService optOut, string tenantId, ILogger logger)
+        {
+            try
+            {
+                return !await optOut.IsOptedOutAsync(tenantId);
+            }
+            catch (Exception ex)
+            {
+                logger.LogWarning(ex, "Opt-out set unreadable; new session of tenant {TenantId} not broadcast to global-admins", tenantId);
+                return false;
+            }
         }
 
         /// <summary>

@@ -3,6 +3,7 @@ using System.Linq;
 using System.Net;
 using AutopilotMonitor.Functions.Helpers;
 using AutopilotMonitor.Functions.Pagination;
+using AutopilotMonitor.Functions.Services;
 using AutopilotMonitor.Shared.DataAccess;
 using AutopilotMonitor.Shared.Models;
 using Microsoft.Azure.Functions.Worker;
@@ -21,13 +22,16 @@ namespace AutopilotMonitor.Functions.Functions.Annotations
     {
         private readonly ILogger<ListSessionAnnotationsFunction> _logger;
         private readonly ISessionAnnotationRepository _annotationRepo;
+        private readonly DetectionOptOutService _optOut;
 
         public ListSessionAnnotationsFunction(
             ILogger<ListSessionAnnotationsFunction> logger,
-            ISessionAnnotationRepository annotationRepo)
+            ISessionAnnotationRepository annotationRepo,
+            DetectionOptOutService optOut)
         {
             _logger = logger;
             _annotationRepo = annotationRepo;
+            _optOut = optOut;
         }
 
         [Function("ListSessionAnnotations")]
@@ -65,6 +69,8 @@ namespace AutopilotMonitor.Functions.Functions.Annotations
                     parsed.FilterTenantId, parsed.Lane, parsed.Verdict, parsed.RuleId, parsed.Query,
                     parsed.DateFrom, parsed.DateTo, parsed.PageSize, azureToken,
                     excludeGlobalAdminLane: !requestCtx.HasGlobalScope);
+                var hidden = await _optOut.HiddenTenantsAsync(requestCtx, parsed.FilterTenantId);
+                items = DetectionOptOutService.Without(items, hidden, a => a.TenantId);
 
                 string? nextLink = null;
                 if (!string.IsNullOrEmpty(nextRawToken))

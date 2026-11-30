@@ -83,6 +83,8 @@ describe('2026-07-28 (modern) client', () => {
     try {
       expect(client.getInstructions()).toContain('as a Global Admin you additionally have tenant-configuration write tools');
       expect(client.getInstructions()).toContain('omit tenantId for cross-tenant queries');
+      // Detection-improvement opt-out: the model learns once that platform scope omits flagged tenants.
+      expect(client.getInstructions()).toContain('detectionImprovementOptOut');
       // Hosts (VS Code) render description/websiteUrl in their server list —
       // without them the server shows up as "No description provided".
       expect(client.getServerVersion()).toEqual({
@@ -198,6 +200,7 @@ describe('role tailoring is identical across eras (privilege-leak guard)', () =>
       try {
         expect(client.getInstructions()).toContain('READ-ONLY');
         expect(client.getInstructions()).not.toContain('cross-tenant');
+        expect(client.getInstructions()).not.toContain('detectionImprovementOptOut');
       } finally {
         await client.close();
       }

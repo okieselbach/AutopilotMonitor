@@ -1,5 +1,6 @@
 using System.Net;
 using AutopilotMonitor.Functions.Helpers;
+using AutopilotMonitor.Functions.Services;
 using AutopilotMonitor.Shared.DataAccess;
 using AutopilotMonitor.Shared.Models;
 using Microsoft.Azure.Functions.Worker;
@@ -21,15 +22,18 @@ namespace AutopilotMonitor.Functions.Functions.Apps
         private readonly ILogger<GetGlobalAppSessionsFunction> _logger;
         private readonly IMetricsRepository _metricsRepo;
         private readonly ISessionRepository _sessionRepo;
+        private readonly DetectionOptOutService _optOut;
 
         public GetGlobalAppSessionsFunction(
             ILogger<GetGlobalAppSessionsFunction> logger,
             IMetricsRepository metricsRepo,
-            ISessionRepository sessionRepo)
+            ISessionRepository sessionRepo,
+            DetectionOptOutService optOut)
         {
             _logger = logger;
             _metricsRepo = metricsRepo;
             _sessionRepo = sessionRepo;
+            _optOut = optOut;
         }
 
         [Function("GetGlobalAppSessions")]
@@ -70,6 +74,9 @@ namespace AutopilotMonitor.Functions.Functions.Apps
                     appName, userEmail, scopedTenantId ?? "<all>");
 
                 var summaries = await AppsAnalyticsHelper.LoadSummariesAsync(_metricsRepo, scopedTenantId, days);
+                // Before paging, so total/offset count only visible rows and no hidden session is read.
+                var hidden = await _optOut.HiddenTenantsAsync(req.GetRequestContext(), scopedTenantId);
+                summaries = DetectionOptOutService.Without(summaries, hidden, s => s.TenantId);
                 var body = await AppsAnalyticsHelper.BuildSessionsResponseAsync(
                     summaries, _sessionRepo, appName, source, days,
                     statusFilter, modelFilter, versionFilter, offset, limit);

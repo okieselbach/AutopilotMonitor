@@ -781,6 +781,15 @@ namespace AutopilotMonitor.Shared.Models
         /// <summary>Size of the archived installer in bytes.</summary>
         public long? MsiBytes { get; set; }
 
+        /// <summary>Copy without the first-seen session identity; every other field is kept as is.</summary>
+        public ImeVersionHistoryEntry WithoutFirstSeenIdentity()
+        {
+            var copy = (ImeVersionHistoryEntry)MemberwiseClone();
+            copy.FirstSeenSessionId = string.Empty;
+            copy.FirstSeenTenantId = string.Empty;
+            return copy;
+        }
+
         /// <summary>The URL the installer was downloaded from (CSP-reported or one of the distribution hosts).</summary>
         public string? MsiSourceUrl { get; set; }
     }
@@ -871,6 +880,11 @@ namespace AutopilotMonitor.Shared.Models
     {
         public bool Success { get; set; }
         public SessionSummary Session { get; set; } = default!;
+        /// <summary>
+        /// Platform-role callers only: true when the session's tenant withdrew detection-improvement analysis,
+        /// so this read serves that tenant's support case only. Absent for every other caller and tenant.
+        /// </summary>
+        public bool? TenantDetectionImprovementOptOut { get; set; }
     }
 
     /// <summary>

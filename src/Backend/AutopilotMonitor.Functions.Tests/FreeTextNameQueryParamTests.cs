@@ -119,7 +119,7 @@ public class FreeTextNameQueryParamTests
     {
         var analytics = new GetGlobalAppAnalyticsFunction(
             NullLogger<GetGlobalAppAnalyticsFunction>.Instance, MetricsWith(name), Sessions(), RegressionTracker());
-        var sessions = new GetGlobalAppSessionsFunction(NullLogger<GetGlobalAppSessionsFunction>.Instance, MetricsWith(name), Sessions());
+        var sessions = new GetGlobalAppSessionsFunction(NullLogger<GetGlobalAppSessionsFunction>.Instance, MetricsWith(name), Sessions(), OptOutDoubles.None());
         var query = $"?appName={encoded}&days=30&tenantId={TenantId}";
 
         var analyticsRes = await analytics.Run(EndpointHarness.Request(TenantId, queryString: query).Req);
@@ -134,7 +134,7 @@ public class FreeTextNameQueryParamTests
     {
         var analytics = new GetAppAnalyticsFunction(
             NullLogger<GetAppAnalyticsFunction>.Instance, MetricsWith("x"), Sessions(), RegressionTracker());
-        var globalSessions = new GetGlobalAppSessionsFunction(NullLogger<GetGlobalAppSessionsFunction>.Instance, MetricsWith("x"), Sessions());
+        var globalSessions = new GetGlobalAppSessionsFunction(NullLogger<GetGlobalAppSessionsFunction>.Instance, MetricsWith("x"), Sessions(), OptOutDoubles.None());
 
         Assert.Equal(HttpStatusCode.BadRequest, (await analytics.Run(MemberRequest("?days=30"))).StatusCode);
         Assert.Equal(HttpStatusCode.BadRequest,

@@ -140,6 +140,13 @@ describe("matchesTenantFilters", () => {
     expect(onWaitlist(suspended, waitlisted)).toBe(true);
   });
 
+  it("marks a tenant that withdrew detection-improvement analysis", () => {
+    const t = tenant({ detectionImprovementOptOut: true, validateAutopilotDevice: true });
+    expect(tenantFacetValues(t, ctx()).status).toEqual(["ready", "analysis-opt-out"]);
+    expect(matchesTenantFilters(t, filters({ status: ["analysis-opt-out"] }), ctx())).toBe(true);
+    expect(matchesTenantFilters(tenant(), filters({ status: ["analysis-opt-out"] }), ctx())).toBe(false);
+  });
+
   it("classifies the app registration through the context", () => {
     const newApp = tenant({ homedAppClientId: PRIMARY });
     const legacyApp = tenant({ homedAppClientId: null });

@@ -244,4 +244,34 @@ public class PlatformMetricsServiceWindowTests
         Assert.Equal("System.NullReferenceException", Assert.Single(result.CrashRate.TopExceptions).ExceptionType);
         Assert.Equal(21, result.SessionsScanned);
     }
+
+    [Fact]
+    public async Task ComputePlatformMetrics_leaves_opted_out_tenants_out_of_the_session_rows_only()
+    {
+        // Detection-improvement opt-out: the per-session rows drop the hidden tenant, the scan count keeps
+        // it, and a different opt-out set is a different cache slot.
+        const string hiddenTenant = "22222222-2222-2222-2222-222222222222";
+        var (service, repo) = CreateService();
+        var visible = MakeSession(1);
+        var hidden = MakeSession(2);
+        hidden.TenantId = hiddenTenant;
+        repo
+            .Setup(r => r.GetAllSessionsPageAsync(It.IsAny<string?>(), It.IsAny<int?>(), It.IsAny<int>(), It.IsAny<string?>(), It.IsAny<IReadOnlyCollection<string>?>(), It.IsAny<IEnumerable<string>?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new RawPage<SessionSummary>(new List<SessionSummary> { visible, hidden }, null));
+        repo
+            .Setup(r => r.GetSessionEventsAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<int>()))
+            .ReturnsAsync(new List<EnrollmentEvent>
+            {
+                MakeEvent("agent_metrics_snapshot", new Dictionary<string, object> { ["agent_cpu_percent"] = 3.5, ["agent_working_set_mb"] = 90.0 })
+            });
+
+        var all = await service.ComputePlatformMetricsAsync(days: 83, limit: 50);
+        var withoutHidden = await service.ComputePlatformMetricsAsync(days: 83, limit: 50,
+            hiddenTenantIds: new HashSet<string>(StringComparer.OrdinalIgnoreCase) { hiddenTenant.ToUpperInvariant() });
+
+        Assert.Equal(2, all.Sessions.Count);
+        Assert.Equal(visible.SessionId, Assert.Single(withoutHidden.Sessions).SessionId);
+        Assert.Equal(2, withoutHidden.SessionsScanned);
+        Assert.False(withoutHidden.FromCache);
+    }
 }

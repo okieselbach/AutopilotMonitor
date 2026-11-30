@@ -1,6 +1,7 @@
 using System.Net;
 using AutopilotMonitor.Functions.Helpers;
 using AutopilotMonitor.Functions.Pagination;
+using AutopilotMonitor.Functions.Services;
 using AutopilotMonitor.Shared.DataAccess;
 using AutopilotMonitor.Shared.Models;
 using AutopilotMonitor.Shared.Pagination;
@@ -14,11 +15,13 @@ public class SearchSessionsFunction
 {
     private readonly ILogger<SearchSessionsFunction> _logger;
     private readonly ISessionRepository _sessionRepo;
+    private readonly DetectionOptOutService _optOut;
 
-    public SearchSessionsFunction(ILogger<SearchSessionsFunction> logger, ISessionRepository sessionRepo)
+    public SearchSessionsFunction(ILogger<SearchSessionsFunction> logger, ISessionRepository sessionRepo, DetectionOptOutService optOut)
     {
         _logger = logger;
         _sessionRepo = sessionRepo;
+        _optOut = optOut;
     }
 
     [Function("SearchSessions")]
@@ -98,6 +101,8 @@ public class SearchSessionsFunction
 
             var page = await _sessionRepo.SearchSessionsPageAsync(
                 tenantId, filter, pagination.PageSize, azureToken);
+            var hidden = await _optOut.HiddenTenantsAsync(req.GetRequestContext(), tenantId);
+            page = DetectionOptOutService.Without(page, hidden, s => s.TenantId);
 
             // Optional field projection — when the LLM only needs a few columns
             // (e.g. for counting / aggregation), this prunes the wire payload by

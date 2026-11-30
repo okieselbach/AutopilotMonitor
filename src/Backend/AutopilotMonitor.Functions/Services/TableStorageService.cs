@@ -128,6 +128,36 @@ namespace AutopilotMonitor.Functions.Services
             return configured.Where(enrolled.Contains).ToList();
         }
 
+        // ===== DETECTION-IMPROVEMENT OPT-OUT SNAPSHOT (platform-scope reads) =====
+        //
+        // Tenants whose configuration row carries DetectionImprovementOptOut. DetectionOptOutService leaves
+        // them out of platform-role reads without a tenant filter. Never applied to the tenant snapshots
+        // above or to GetAllTenantIdsAsync: retention and maintenance must keep covering these tenants.
+        // Same TTL as the tenant snapshot, so a flipped flag reaches every instance within one TTL.
+        // Storage failures are never cached — the factory throws and the caller fails closed.
+        private readonly SingleFlightCache<IReadOnlySet<string>> _detectionOptOutCache = new();
+
+        /// <summary>Cached ids of the tenants that withdrew detection-improvement analysis (see the note above).</summary>
+        internal Task<IReadOnlySet<string>> GetDetectionOptOutTenantIdsCachedAsync()
+            => _detectionOptOutCache.GetOrAddAsync(TenantIdCacheKey, TenantIdCacheTtl, ct => QueryDetectionOptOutTenantIdsAsync(ct));
+
+        private async Task<IReadOnlySet<string>> QueryDetectionOptOutTenantIdsAsync(CancellationToken cancellationToken)
+        {
+            var tableClient = _tableServiceClient.GetTableClient(Constants.TableNames.TenantConfiguration);
+            var query = tableClient.QueryAsync<TableEntity>(
+                filter: $"RowKey eq 'config' and {nameof(TenantConfiguration.DetectionImprovementOptOut)} eq true",
+                select: new[] { "PartitionKey" },
+                cancellationToken: cancellationToken);
+
+            var tenantIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            await foreach (var entity in query)
+            {
+                tenantIds.Add(entity.PartitionKey);
+            }
+
+            return tenantIds;
+        }
+
         /// <summary>
         /// Applies the delegated ("MSP") bound to a tenant-id set. Null bound = unchanged. Comparison
         /// is case-insensitive because AllowedTenantIds is lowercased while the config PartitionKey

@@ -351,7 +351,10 @@ namespace AutopilotMonitor.Shared.DataAccess
             DateTime? writtenAfterUtc, int pageSize, string? continuation);
 
         // --- Search ---
-        Task<List<QuickSearchResult>> QuickSearchSessionsAsync(string? tenantId, string query, int limit = 10);
+        /// <param name="hiddenTenantIds">Tenants whose rows the scan skips (detection-improvement opt-out on a
+        /// platform-scope search); null or empty skips none.</param>
+        Task<List<QuickSearchResult>> QuickSearchSessionsAsync(
+            string? tenantId, string query, int limit = 10, IReadOnlyCollection<string>? hiddenTenantIds = null);
 
         /// <summary>
         /// Session search behind the <c>/api/search/sessions</c> + <c>/api/global/search/sessions</c>

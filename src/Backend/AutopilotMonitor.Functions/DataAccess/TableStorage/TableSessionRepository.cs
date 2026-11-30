@@ -263,8 +263,9 @@ namespace AutopilotMonitor.Functions.DataAccess.TableStorage
             DateTime? writtenAfterUtc, int pageSize, string? continuation)
             => _storage.GetEventTypeIndexPageAsync(tenantId, eventType, source, severity, writtenAfterUtc, pageSize, continuation);
 
-        public Task<List<QuickSearchResult>> QuickSearchSessionsAsync(string? tenantId, string query, int limit = 10)
-            => _storage.QuickSearchSessionsAsync(tenantId, query, limit);
+        public Task<List<QuickSearchResult>> QuickSearchSessionsAsync(
+            string? tenantId, string query, int limit = 10, IReadOnlyCollection<string>? hiddenTenantIds = null)
+            => _storage.QuickSearchSessionsAsync(tenantId, query, limit, hiddenTenantIds);
 
         public Task<RawPage<SessionSummary>> SearchSessionsPageAsync(string? tenantId, SessionSearchFilter filter, int pageSize, string? continuation)
             => _storage.SearchSessionsPageAsync(tenantId, filter, pageSize, continuation);
