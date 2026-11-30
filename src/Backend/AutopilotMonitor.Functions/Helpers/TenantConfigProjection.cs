@@ -59,6 +59,8 @@ namespace AutopilotMonitor.Functions.Helpers
             // The region Microsoft Entra publishes for the tenant: a continent code, not a secret.
             ("tenantRegionScope",    c => c.TenantRegionScope),
             ("tenantRegionSubScope", c => c.TenantRegionSubScope),
+            // When Entra began answering "tenant not found" (AADSTS90002): a timestamp, not a secret.
+            ("entraTenantNotFoundSince", c => c.EntraTenantNotFoundSince),
             // Graph access state: two timestamps and a Microsoft error code, not secrets.
             ("graphAccessRejectedSince", c => c.GraphAccessRejectedSince),
             ("graphAccessRejectedCode", c => c.GraphAccessRejectedCode),

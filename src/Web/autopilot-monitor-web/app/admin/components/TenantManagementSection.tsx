@@ -52,7 +52,7 @@ import {
   type TenantFilters,
 } from "./tenantFilters";
 import { TenantFilterChips, TenantFilterMenu } from "./TenantFilterMenu";
-import { regionCode, regionOverview, regionTitle, type TenantRegionFields } from "./tenantRegions";
+import { entraNotFoundPill, regionCode, regionOverview, regionTitle, type TenantRegionFields } from "./tenantRegions";
 import { RegionBreakdown } from "./RegionBreakdown";
 import { ModalPortal } from "@/components/ModalPortal";
 
@@ -86,16 +86,20 @@ function HomingBadge({ clientId }: { clientId?: string | null }) {
   );
 }
 
-/** The tenant's Entra region as a neutral context pill (D-100); nothing until the region is known. */
+/**
+ * The tenant's Entra region as a neutral context pill (D-100); nothing until the region is known. While Entra
+ * does not know the tenant the same pill says so instead (D-453).
+ */
 function RegionPill({ tenant }: { tenant: TenantRegionFields }) {
-  const code = regionCode(tenant);
+  const notFound = entraNotFoundPill(tenant);
+  const code = notFound?.text ?? regionCode(tenant);
   if (!code) return null;
   // A fixed height keeps the outline pill as high as the filled badges beside it at any zoom
   // (the browser rounds a 1px border to device pixels).
   return (
     <span
       className="inline-flex h-6 items-center px-2 rounded-full text-xs font-medium border border-gray-300 bg-gray-100 text-gray-600"
-      title={regionTitle(tenant) ?? undefined}
+      title={notFound?.title ?? regionTitle(tenant) ?? undefined}
     >
       {code}
     </span>

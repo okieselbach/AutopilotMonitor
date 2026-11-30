@@ -245,6 +245,35 @@ public class TenantConfigTableSerializationTests
     }
 
     [Fact]
+    public void Roundtrip_EntraTenantNotFoundSince_SurvivesStoreAndMap()
+    {
+        var since = new DateTime(2026, 11, 30, 14, 7, 1, DateTimeKind.Utc);
+        var config = new TenantConfiguration
+        {
+            TenantId = TenantId,
+            DomainName = "contoso.com",
+            UpdatedBy = "admin@contoso.com",
+            EntraTenantNotFoundSince = since
+        };
+
+        var mapped = TableConfigRepository.ConvertFromTenantTableEntity(
+            TableConfigRepository.ConvertToTenantTableEntity(config));
+
+        Assert.Equal(since, mapped.EntraTenantNotFoundSince);
+    }
+
+    [Fact]
+    public void Map_LegacyRow_WithoutEntraTenantNotFoundColumn_ReadsNull()
+    {
+        // Every row written before the mark existed lacks the column: null = Entra knows the tenant.
+        var entity = new TableEntity(TenantId, "config") { { "DomainName", "fabrikam.com" } };
+
+        var mapped = TableConfigRepository.ConvertFromTenantTableEntity(entity);
+
+        Assert.Null(mapped.EntraTenantNotFoundSince);
+    }
+
+    [Fact]
     public void Roundtrip_GraphAccessFields_SurviveStoreAndMap()
     {
         var since = new DateTime(2026, 11, 2, 8, 0, 0, DateTimeKind.Utc);

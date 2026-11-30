@@ -65,7 +65,8 @@ namespace AutopilotMonitor.Functions.Services
                     // A cached token proves nothing either way: only a fresh answer may decide.
                     _graphTokenService.InvalidateTenant(config.TenantId);
                     using var budget = new CancellationTokenSource(AttemptBudget);
-                    await _graphTokenService.GetAccessTokenForAgentValidationAsync(config.TenantId, budget.Token).ConfigureAwait(false);
+                    // The fresh row decides whether a refusal is news: a confirmed code repeated writes no warning.
+                    await _graphTokenService.RecheckAgentAccessAsync(config, budget.Token).ConfigureAwait(false);
                 }
                 catch (Exception ex)
                 {

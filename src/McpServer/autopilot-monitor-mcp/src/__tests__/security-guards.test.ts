@@ -543,6 +543,7 @@ describe('list_tenants — extractTenantList keep-list projection', () => {
     dataRetentionDays: 90,
     tenantRegionScope: 'NA',
     tenantRegionSubScope: 'GCC',
+    entraTenantNotFoundSince: '2026-11-30T14:07:01Z',
     // ── sensitive / must NOT leak ──
     teamsWebhookUrl: 'https://contoso.webhook.office.com/secret-token',
     webhookUrl: 'https://example.com/hook?key=supersecret',
@@ -563,7 +564,7 @@ describe('list_tenants — extractTenantList keep-list projection', () => {
       'tenantId', 'domainName', 'planTier', 'disabled',
       'onboardedAt', 'onboardedBy', 'dpaVersion', 'lastUpdated', 'dataRetentionDays',
       'dpaAcceptancePending', 'dpaAcceptedBy', 'dpaAcceptedAt',
-      'tenantRegionScope', 'tenantRegionSubScope',
+      'tenantRegionScope', 'tenantRegionSubScope', 'entraTenantNotFoundSince',
       'detectionImprovementOptOut',
     ]) {
       expect(t).toHaveProperty(present);

@@ -115,7 +115,7 @@ namespace AutopilotMonitor.Functions.Services
             "DpaAcceptancePending", "DpaAcceptedBy", "DpaAcceptedAt",
             "SetupGuideSettingsReviewedAt", "SetupGuideHardwareReviewedAt", "SetupGuideDismissedAt", "SetupGuideDismissedBy",
             "HomedAppClientId", "LastAuthClientId", "LastAuthClientIdSince",
-            "TenantRegionScope", "TenantRegionSubScope",
+            "TenantRegionScope", "TenantRegionSubScope", "EntraTenantNotFoundSince",
             "GraphAccessRejectedSince", "GraphAccessRejectedCode", "GraphAccessRejectionConfirmedAt",
             "IntuneDeviceBindingPermissionMissingSince", "IntuneDeviceBindingPermissionMissingConfirmedAt",
             "CloudPcPermissionMissingSince", "CloudPcPermissionMissingConfirmedAt",
@@ -169,7 +169,7 @@ namespace AutopilotMonitor.Functions.Services
         internal static readonly HashSet<string> RevertProtectedFields = new(StringComparer.OrdinalIgnoreCase)
         {
             "HomedAppClientId", "LastAuthClientId", "LastAuthClientIdSince",
-            "TenantRegionScope", "TenantRegionSubScope",
+            "TenantRegionScope", "TenantRegionSubScope", "EntraTenantNotFoundSince",
             "GraphAccessRejectedSince", "GraphAccessRejectedCode", "GraphAccessRejectionConfirmedAt",
             "IntuneDeviceBindingPermissionMissingSince", "IntuneDeviceBindingPermissionMissingConfirmedAt",
             "CloudPcPermissionMissingSince", "CloudPcPermissionMissingConfirmedAt",
@@ -532,6 +532,7 @@ namespace AutopilotMonitor.Functions.Services
             "HomedAppClientId" => "system-owned — written only by the app-homing flow",
             "LastAuthClientId" or "LastAuthClientIdSince" => "system-owned auth provenance",
             "TenantRegionScope" or "TenantRegionSubScope" => "system-owned — the region Microsoft Entra publishes for the tenant",
+            "EntraTenantNotFoundSince" => "system-owned — when Microsoft Entra began answering that it knows no such tenant",
             "GraphAccessRejectedSince" or "GraphAccessRejectedCode" or "GraphAccessRejectionConfirmedAt"
                 => "system-owned — follows what Microsoft Entra answers for the tenant's app token",
             "IntuneDeviceBindingPermissionMissingSince" or "IntuneDeviceBindingPermissionMissingConfirmedAt"

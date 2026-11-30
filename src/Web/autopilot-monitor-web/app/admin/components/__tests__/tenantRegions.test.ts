@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { KNOWN_REGIONS, regionCode, regionFacetValue, regionOverview, regionTitle } from "../tenantRegions";
+import { KNOWN_REGIONS, entraNotFoundPill, regionCode, regionFacetValue, regionOverview, regionTitle } from "../tenantRegions";
 
 describe("regionCode / regionTitle", () => {
   it("shows Microsoft's codes on the pill and the plain words in its tooltip", () => {
@@ -22,6 +22,31 @@ describe("regionCode / regionTitle", () => {
     expect(regionCode({})).toBeNull();
     expect(regionTitle({ tenantRegionScope: null })).toBeNull();
     expect(regionFacetValue({ tenantRegionScope: "" })).toBe("none");
+  });
+});
+
+describe("entraNotFoundPill", () => {
+  const since = "2026-11-30T14:07:01.123Z";
+
+  it("says since when Entra does not know the tenant, the date in UTC as stored", () => {
+    const pill = entraNotFoundPill({ entraTenantNotFoundSince: since });
+    expect(pill?.text).toBe("Entra: not found since 2026-11-30");
+    expect(pill?.title).toBe(
+      "Microsoft Entra answers that it knows no such tenant (AADSTS90002), first seen 2026-11-30 14:07 UTC." +
+        " Nothing is restricted; a sign-in of its users or a check Entra answers clears the mark.",
+    );
+  });
+
+  it("names the last region Entra published, which the mark outranks", () => {
+    const pill = entraNotFoundPill({ entraTenantNotFoundSince: since, tenantRegionScope: "NA", tenantRegionSubScope: "GCC" });
+    expect(pill?.title).toContain("Last known region: North America (US Government Community Cloud).");
+    expect(regionFacetValue({ entraTenantNotFoundSince: since, tenantRegionScope: "EU" })).toBe("notfound");
+  });
+
+  it("is nothing while Entra knows the tenant", () => {
+    expect(entraNotFoundPill({ tenantRegionScope: "EU" })).toBeNull();
+    expect(entraNotFoundPill({ entraTenantNotFoundSince: null })).toBeNull();
+    expect(regionFacetValue({ entraTenantNotFoundSince: null, tenantRegionScope: "EU" })).toBe("EU");
   });
 });
 

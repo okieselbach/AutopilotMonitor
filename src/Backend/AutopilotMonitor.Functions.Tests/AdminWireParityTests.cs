@@ -1,3 +1,4 @@
+using AutopilotMonitor.Functions.Functions.Admin;
 using AutopilotMonitor.Functions.Services;
 using AutopilotMonitor.Shared.DataAccess;
 using AutopilotMonitor.Shared.Models;
@@ -469,6 +470,30 @@ public class AdminWireParityTests
                 TargetDate = "2026-08-29",
                 AggregateOnly = true
             });
+    }
+
+    // ---- CheckEntraTenants ---------------------------------------------------------------
+
+    [Fact]
+    public void CheckEntraTenantsResponse_matches_the_check_summary_shape()
+    {
+        var checkedAt = new DateTime(2026, 11, 30, 15, 30, 0, DateTimeKind.Utc);
+        var result = new EntraTenantCheckResult(541, 520, 19, 18, 1, 2, 1, 6_412);
+
+        AssertParity(
+            new
+            {
+                @checked = 541,
+                found = 520,
+                notFound = 19,
+                newlyNotFound = 18,
+                foundAgain = 1,
+                failed = 2,
+                @unchecked = 1,
+                durationMs = 6_412,
+                checkedAt = "2026-11-30T15:30:00.0000000Z"
+            },
+            CheckEntraTenantsFunction.ToResponse(result, checkedAt));
     }
 
     // ---- CustomsArchive (list runs / list entries / get entry / delete run) --------------

@@ -178,7 +178,7 @@ export const TENANT_SAFE_FIELDS: ReadonlySet<string> = new Set([
   'detectionImprovementOptOut',
   'onboardedAt', 'onboardedBy', 'dpaVersion', 'lastUpdated', 'dataRetentionDays',
   'dpaAcceptancePending', 'dpaAcceptedBy', 'dpaAcceptedAt',
-  'tenantRegionScope', 'tenantRegionSubScope',
+  'tenantRegionScope', 'tenantRegionSubScope', 'entraTenantNotFoundSince',
 ]);
 
 /**

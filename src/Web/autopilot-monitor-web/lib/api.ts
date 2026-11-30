@@ -877,6 +877,7 @@ export const api = {
   maintenance: {
     trigger: (date?: string) =>
       `${API_BASE_URL}/api/maintenance/trigger${qs({ date })}`,
+    entraTenantCheck: () => `${API_BASE_URL}/api/maintenance/entra-tenant-check`,
   },
 
   // ── Health ────────────────────────────────────────────────────────────────

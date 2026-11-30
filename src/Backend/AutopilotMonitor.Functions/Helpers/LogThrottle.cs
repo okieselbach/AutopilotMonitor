@@ -6,6 +6,8 @@ namespace AutopilotMonitor.Functions.Helpers;
 /// Lets one log line per key through per interval, for request paths that would otherwise repeat it on every
 /// call (worker traces reach App Insights at Warning+ only, so a polled or hot path must not flood them).
 /// Process-local and bounded: past <c>maxKeys</c> the memory is dropped, which at worst repeats a line early.
+/// Never for a timer or queue job: a 2-hourly run lands on a fresh Flex instance almost every time (measured
+/// 2026-11-30: 120 runs, 120 instances), so the memory never holds there; gate repeats on stored state (D-453).
 /// </summary>
 public sealed class LogThrottle
 {

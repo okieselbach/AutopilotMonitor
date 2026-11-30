@@ -8,12 +8,16 @@ namespace AutopilotMonitor.Functions.Security
     /// <summary>
     /// Microsoft Entra's answer when it refuses an app token: the HTTP status plus the AADSTS code
     /// from the response body. Only a client error is a rejection; a 5xx, a throttle or a network
-    /// failure says nothing about the tenant and never becomes one.
+    /// failure says nothing about the tenant and never becomes one. The OpenID discovery document
+    /// answers a refused request with the same body shape, so the region lookup reads it here too.
     /// </summary>
     public sealed record EntraTokenRejection(int StatusCode, string? ErrorCode, string? Description)
     {
         /// <summary>The app has no service principal in the tenant: its enterprise application was removed.</summary>
         public const string ServicePrincipalMissingCode = "AADSTS7000229";
+
+        /// <summary>Entra knows no tenant with the requested id or domain.</summary>
+        public const string TenantNotFoundCode = "AADSTS90002";
 
         /// <summary>
         /// Not a refusal in Entra's words but the same lockout: a token without any application role,
@@ -35,7 +39,10 @@ namespace AutopilotMonitor.Functions.Security
         public bool IsOurCredential =>
             ErrorCode != null && OurCredentialCodes.Contains(ErrorCode, StringComparer.OrdinalIgnoreCase);
 
-        /// <summary>Reads the code and the description from a token error body; a body that is not JSON keeps only the status.</summary>
+        public bool IsTenantNotFound =>
+            string.Equals(ErrorCode, TenantNotFoundCode, StringComparison.OrdinalIgnoreCase);
+
+        /// <summary>Reads the code and the description from an Entra error body; a body that is not JSON keeps only the status.</summary>
         public static EntraTokenRejection Parse(int statusCode, string? body)
         {
             var json = TryParseObject(body);

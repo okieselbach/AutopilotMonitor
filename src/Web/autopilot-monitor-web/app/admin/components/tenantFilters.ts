@@ -49,6 +49,7 @@ export interface TenantFilterFields {
   validateCloudPcDevice?: boolean;
   validateIntuneDeviceBinding?: boolean;
   tenantRegionScope?: string | null;
+  entraTenantNotFoundSince?: string | null;
 }
 
 export interface TenantFilterContext {
@@ -144,6 +145,7 @@ export const FACETS: readonly FacetDefinition[] = [
     options: [
       ...KNOWN_REGIONS.filter((r) => r.anchor).map((r) => ({ value: r.code, label: r.label, badgeClass: GRAY })),
       { value: "other", label: "Other", badgeClass: GRAY },
+      { value: "notfound", label: "Not in Entra", badgeClass: GRAY },
       { value: "none", label: "Not resolved", badgeClass: GRAY },
     ],
   },

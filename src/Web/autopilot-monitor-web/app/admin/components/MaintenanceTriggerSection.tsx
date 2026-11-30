@@ -1,12 +1,13 @@
 "use client";
 
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { api } from "@/lib/api";
 import { ApiError, apiErrorText, fetchJson, fetchOk } from "@/lib/apiClient";
 import { CONFIG_PATH_PREFIX, invalidateCachedAuthFetch } from "@/lib/cachedAuthFetch";
 import { parseOpsDetails, useOpsRunStatus, type OpsRunLifecycle } from "@/hooks/useOpsRunStatus";
 import { SectionCardHeader } from "@/components/SectionCardHeader";
-import type { GetLatestVersionsResponse } from "@/lib/generated/wire-types.generated";
+import type { CheckEntraTenantsResponse, GetLatestVersionsResponse } from "@/lib/generated/wire-types.generated";
+import { entraTenantCheckNotice } from "./entraTenantCheckResult";
 
 const LIFECYCLE: OpsRunLifecycle = {
   category: "Maintenance",
@@ -18,6 +19,9 @@ const LIFECYCLE: OpsRunLifecycle = {
 // A run takes a few minutes; while one is active the status line follows it on its own.
 const POLL_WHILE_ACTIVE_MS = 15_000;
 
+// The Entra check runs inside the request: seconds as a rule, at most its 100 s budget on the backend.
+const ENTRA_CHECK_TIMEOUT_MS = 150_000;
+
 interface MaintenanceTriggerSectionProps {
   getAccessToken: () => Promise<string | null>;
   setError: (error: string | null) => void;
@@ -27,6 +31,50 @@ interface MaintenanceTriggerSectionProps {
 function formatRunDuration(durationMs: number | undefined): string {
   if (typeof durationMs !== "number") return "";
   return durationMs < 60_000 ? ` in ${Math.round(durationMs / 1000)} s` : ` in ${Math.round(durationMs / 60_000)} min`;
+}
+
+interface MaintenanceActionCardProps {
+  title: string;
+  children: ReactNode;
+  busy: boolean;
+  busyLabel: string;
+  label: string;
+  /** SVG path of the button icon (24×24 outline). */
+  iconPath: string;
+  onRun: () => void;
+}
+
+/** One synchronous maintenance action: what it does on the left, its button on the right. */
+function MaintenanceActionCard({ title, children, busy, busyLabel, label, iconPath, onRun }: MaintenanceActionCardProps) {
+  return (
+    <div className="bg-white dark:bg-gray-700 border border-purple-300 dark:border-purple-600 rounded-lg p-4">
+      <div className="flex items-start justify-between gap-4">
+        <div className="flex-1">
+          <p className="text-sm font-semibold text-purple-900 dark:text-purple-100 mb-1">{title}</p>
+          <p className="text-xs text-gray-600 dark:text-gray-400">{children}</p>
+        </div>
+        <button
+          onClick={onRun}
+          disabled={busy}
+          className="flex-shrink-0 px-4 py-2 bg-white dark:bg-gray-600 border border-purple-400 dark:border-purple-500 text-purple-700 dark:text-purple-200 rounded-lg hover:bg-purple-50 dark:hover:bg-gray-500 disabled:opacity-50 disabled:cursor-not-allowed transition-all text-sm font-medium flex items-center space-x-2"
+        >
+          {busy ? (
+            <>
+              <div className="animate-spin rounded-full h-4 w-4 border-b-2 border-purple-600"></div>
+              <span>{busyLabel}</span>
+            </>
+          ) : (
+            <>
+              <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d={iconPath} />
+              </svg>
+              <span>{label}</span>
+            </>
+          )}
+        </button>
+      </div>
+    </div>
+  );
 }
 
 export function MaintenanceTriggerSection({
@@ -40,6 +88,7 @@ export function MaintenanceTriggerSection({
   // (react-hooks/purity) and the cap doesn't need a live midnight rollover.
   const [maxMaintenanceDate] = useState(() => new Date(Date.now() - 86400000).toISOString().split('T')[0]);
   const [refreshingVersions, setRefreshingVersions] = useState(false);
+  const [checkingEntra, setCheckingEntra] = useState(false);
   const { status: runStatus, refresh: refreshRunStatus } = useOpsRunStatus(getAccessToken, setError, LIFECYCLE, POLL_WHILE_ACTIVE_MS);
   const runActive = runStatus.kind === "active";
 
@@ -64,6 +113,33 @@ export function MaintenanceTriggerSection({
       setError(apiErrorText(err, "Failed to refresh latest versions"));
     } finally {
       setRefreshingVersions(false);
+    }
+  };
+
+  const handleCheckEntraTenants = async () => {
+    try {
+      setCheckingEntra(true);
+      setError(null);
+      setSuccessMessage(null);
+
+      const result = await fetchJson<CheckEntraTenantsResponse>(api.maintenance.entraTenantCheck(), getAccessToken, {
+        method: "POST",
+        signal: AbortSignal.timeout(ENTRA_CHECK_TIMEOUT_MS),
+      });
+      setSuccessMessage(entraTenantCheckNotice(result));
+
+      setTimeout(() => setSuccessMessage(null), 20_000);
+    } catch (err) {
+      // 409 = a check is already running on that instance, which is not an error for the operator.
+      if (err instanceof ApiError && err.status === 409) {
+        setSuccessMessage("A tenant check against Microsoft Entra is already running.");
+        setTimeout(() => setSuccessMessage(null), 5000);
+        return;
+      }
+      console.error("Error checking tenants in Microsoft Entra:", err);
+      setError(apiErrorText(err, "Failed to check the tenants in Microsoft Entra"));
+    } finally {
+      setCheckingEntra(false);
     }
   };
 
@@ -172,38 +248,29 @@ export function MaintenanceTriggerSection({
             </p>
           </div>
         </div>
-        <div className="bg-white dark:bg-gray-700 border border-purple-300 dark:border-purple-600 rounded-lg p-4">
-          <div className="flex items-start justify-between gap-4">
-            <div className="flex-1">
-              <p className="text-sm font-semibold text-purple-900 dark:text-purple-100 mb-1">
-                Refresh Latest Agent / Bootstrap Version Cache
-              </p>
-              <p className="text-xs text-gray-600 dark:text-gray-400">
-                Bypasses the 12h in-memory cache and re-fetches <code className="text-xs bg-purple-50 dark:bg-gray-800 px-1 py-0.5 rounded">version.json</code> from blob storage.
-                Use this immediately after publishing a new agent or bootstrap script build to see the new version in session badges.
-              </p>
-            </div>
-            <button
-              onClick={handleRefreshLatestVersions}
-              disabled={refreshingVersions}
-              className="flex-shrink-0 px-4 py-2 bg-white dark:bg-gray-600 border border-purple-400 dark:border-purple-500 text-purple-700 dark:text-purple-200 rounded-lg hover:bg-purple-50 dark:hover:bg-gray-500 disabled:opacity-50 disabled:cursor-not-allowed transition-all text-sm font-medium flex items-center space-x-2"
-            >
-              {refreshingVersions ? (
-                <>
-                  <div className="animate-spin rounded-full h-4 w-4 border-b-2 border-purple-600"></div>
-                  <span>Reloading...</span>
-                </>
-              ) : (
-                <>
-                  <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
-                  </svg>
-                  <span>Reload Now</span>
-                </>
-              )}
-            </button>
-          </div>
-        </div>
+        <MaintenanceActionCard
+          title="Refresh Latest Agent / Bootstrap Version Cache"
+          busy={refreshingVersions}
+          busyLabel="Reloading..."
+          label="Reload Now"
+          iconPath="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"
+          onRun={handleRefreshLatestVersions}
+        >
+          Bypasses the 12h in-memory cache and re-fetches <code className="text-xs bg-purple-50 dark:bg-gray-800 px-1 py-0.5 rounded">version.json</code> from blob storage.
+          Use this immediately after publishing a new agent or bootstrap script build to see the new version in session badges.
+        </MaintenanceActionCard>
+        <MaintenanceActionCard
+          title="Check Tenants in Microsoft Entra"
+          busy={checkingEntra}
+          busyLabel="Checking..."
+          label="Check Now"
+          iconPath="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"
+          onRun={handleCheckEntraTenants}
+        >
+          Asks Microsoft Entra&apos;s public sign-in metadata about every tenant. A tenant Entra no longer knows (AADSTS90002) is
+          marked &quot;not found&quot; in Tenant Management (Region filter &quot;Not in Entra&quot;); nothing is restricted. The mark clears
+          by itself when the tenant answers in a later check or one of its users signs in. Usually takes a few seconds.
+        </MaintenanceActionCard>
         <div className="flex items-center justify-between gap-4 pt-2">
           <p className={`text-sm ${runStatus.kind === "failed" ? "text-red-700 dark:text-red-300" : "text-purple-900 dark:text-gray-200"}`}>
             {runStatus.kind === "active" && (

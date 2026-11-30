@@ -1,5 +1,6 @@
 using AutopilotMonitor.Functions.Services.GraphResolution;
 using AutopilotMonitor.Shared;
+using AutopilotMonitor.Shared.Models;
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
@@ -136,26 +137,51 @@ namespace AutopilotMonitor.Functions.Security
             return result;
         }
 
-        public virtual async Task<GraphTokenResult> GetAccessTokenAsync(string tenantId, CancellationToken ct = default)
+        public virtual Task<GraphTokenResult> GetAccessTokenAsync(string tenantId, CancellationToken ct = default)
+            => GetAccessTokenCoreAsync(tenantId, isKnownRefusal: null, ct);
+
+        /// <param name="isKnownRefusal">
+        /// Recognises a refusal the tenant row already records as confirmed: it writes no warning, because it
+        /// tells nothing new (D-453). Null everywhere but the maintenance recheck.
+        /// </param>
+        private async Task<GraphTokenResult> GetAccessTokenCoreAsync(
+            string tenantId, Func<EntraTokenRejection, bool>? isKnownRefusal, CancellationToken ct)
         {
             // Resolve which app registration acts for this tenant FIRST — the cache key includes
             // the resolved client id, so a tenant flipped between apps can never be served a token
             // minted under the other app.
             var credentials = await ResolveCredentialsAsync(tenantId);
-            var result = await GetAccessTokenWithCredentialsAsync(tenantId, credentials, ct);
+            var result = await GetAccessTokenWithCredentialsAsync(tenantId, credentials, isKnownRefusal, ct);
             if (result.IsFreshlyMinted && TryGetApplicationRoles(result.AccessToken, out var roles))
                 await _accessHealth.RecordMintedAsync(tenantId, roles);
             return result;
         }
 
         /// <summary>
-        /// <see cref="GetAccessTokenAsync"/> for the device validators of the agent routes and the
-        /// maintenance recheck, the only callers whose rejection counts as evidence of lost access.
-        /// The consent flows in the portal see 401s as a matter of course while a consent propagates.
+        /// <see cref="GetAccessTokenAsync"/> for the device validators of the agent routes, whose
+        /// rejection counts as evidence of lost access (as does the maintenance recheck's,
+        /// <see cref="RecheckAgentAccessAsync"/>). The consent flows in the portal see 401s as a
+        /// matter of course while a consent propagates.
         /// </summary>
         public async Task<GraphTokenResult> GetAccessTokenForAgentValidationAsync(string tenantId, CancellationToken ct = default)
+            => await RecordAgentOutcomeAsync(tenantId, await GetAccessTokenAsync(tenantId, ct));
+
+        /// <summary>
+        /// The 2-hourly maintenance recheck of a tenant with a Graph access suspicion. Counts like an agent
+        /// request, but a refusal that repeats the code the row already records as confirmed writes no
+        /// warning: it lands on a fresh instance almost every run, so a per-instance window never held, and
+        /// the confirmed episode already carries the code (D-403, D-453). A different code is news and logs.
+        /// </summary>
+        public async Task<GraphTokenResult> RecheckAgentAccessAsync(TenantConfiguration row, CancellationToken ct)
         {
-            var result = await GetAccessTokenAsync(tenantId, ct);
+            Func<EntraTokenRejection, bool>? isKnownRefusal = row.GraphAccessRejectionConfirmedAt == null
+                ? null
+                : refusal => string.Equals(refusal.ErrorCode, row.GraphAccessRejectedCode, StringComparison.OrdinalIgnoreCase);
+            return await RecordAgentOutcomeAsync(row.TenantId, await GetAccessTokenCoreAsync(row.TenantId, isKnownRefusal, ct));
+        }
+
+        private async Task<GraphTokenResult> RecordAgentOutcomeAsync(string tenantId, GraphTokenResult result)
+        {
             var refusal = result.Rejection
                 ?? (result.IsFreshlyMinted && !TryGetApplicationRoles(result.AccessToken, out _) ? EntraTokenRejection.NoApplicationRole : null);
             if (refusal != null)
@@ -191,11 +217,11 @@ namespace AutopilotMonitor.Functions.Security
         public virtual Task<GraphTokenResult> GetAccessTokenForAppAsync(
             string tenantId, EntraAppCredentials credentials, CancellationToken ct = default)
         {
-            return GetAccessTokenWithCredentialsAsync(tenantId, credentials, ct);
+            return GetAccessTokenWithCredentialsAsync(tenantId, credentials, isKnownRefusal: null, ct);
         }
 
         private async Task<GraphTokenResult> GetAccessTokenWithCredentialsAsync(
-            string tenantId, EntraAppCredentials credentials, CancellationToken ct)
+            string tenantId, EntraAppCredentials credentials, Func<EntraTokenRejection, bool>? isKnownRefusal, CancellationToken ct)
         {
             var clientId = credentials.ClientId;
             var clientSecret = credentials.ClientSecret;
@@ -245,7 +271,7 @@ namespace AutopilotMonitor.Functions.Security
                     return GraphTokenResult.Success(tokenAfterWait);
                 }
 
-                return await AcquireTokenViaClientCredentialsAsync(tenantId, clientId, clientSecret, ct);
+                return await AcquireTokenViaClientCredentialsAsync(tenantId, clientId, clientSecret, isKnownRefusal, ct);
             }
             finally
             {
@@ -259,7 +285,7 @@ namespace AutopilotMonitor.Functions.Security
         /// a tenant that loses consent re-acquires (and fails) on the next request after expiry.
         /// </summary>
         private async Task<GraphTokenResult> AcquireTokenViaClientCredentialsAsync(
-            string tenantId, string clientId, string clientSecret, CancellationToken ct)
+            string tenantId, string clientId, string clientSecret, Func<EntraTokenRejection, bool>? isKnownRefusal, CancellationToken ct)
         {
             // Capture the invalidation generation BEFORE the POST. If an InvalidateTenant lands
             // while this POST is in flight, the generation changes and the token we cache below is
@@ -327,17 +353,21 @@ namespace AutopilotMonitor.Functions.Security
 
                     lastAttemptWasTransient = isServerError;
                     rejection = isServerError ? null : EntraTokenRejection.Parse(statusCode, responseBody);
-                    if (rejection != null)
+                    var knownRefusal = rejection != null && isKnownRefusal?.Invoke(rejection) == true;
+                    if (rejection != null && !knownRefusal)
                         LogRejectionOncePerWindow(tenantId, clientId, rejection);
 
                     if (!isRetryable || attempt >= retryDelays.Length)
                     {
-                        _logger.LogWarning(
-                            "Failed to acquire Graph token for tenant {TenantId} after {Attempts} attempt(s). Status: {StatusCode}. Body: {ResponseBody}",
-                            tenantId,
-                            attempt + 1,
-                            statusCode,
-                            responseBody);
+                        if (!knownRefusal)
+                        {
+                            _logger.LogWarning(
+                                "Failed to acquire Graph token for tenant {TenantId} after {Attempts} attempt(s). Status: {StatusCode}. Body: {ResponseBody}",
+                                tenantId,
+                                attempt + 1,
+                                statusCode,
+                                responseBody);
+                        }
 
                         // Server errors are transient (infrastructure issue), consent errors are permanent (no consent granted)
                         return lastAttemptWasTransient

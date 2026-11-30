@@ -33,13 +33,14 @@ namespace AutopilotMonitor.Functions.DataAccess.TableStorage
         /// <summary>
         /// Changes to ONLY these properties do not snapshot the tenant-config row: the
         /// LastAuthClientId pair flips as an auth-flow side effect, the Graph access state as
-        /// a token side effect and the Entra region pair is filled once for every tenant; all of
-        /// them would flood the two backup slots with states nobody ever wants to revert to.
+        /// a token side effect, the Entra region pair is filled once for every tenant and the
+        /// not-found mark follows Entra's answer; all of them would flood the two backup slots with
+        /// states nobody ever wants to revert to.
         /// </summary>
         private static readonly HashSet<string> TenantBackupNoiseProperties = new(StringComparer.OrdinalIgnoreCase)
         {
             "LastUpdated", "UpdatedBy", "LastAuthClientId", "LastAuthClientIdSince",
-            "TenantRegionScope", "TenantRegionSubScope",
+            "TenantRegionScope", "TenantRegionSubScope", "EntraTenantNotFoundSince",
             "GraphAccessRejectedSince", "GraphAccessRejectedCode", "GraphAccessRejectionConfirmedAt",
             "IntuneDeviceBindingPermissionMissingSince", "IntuneDeviceBindingPermissionMissingConfirmedAt",
             "CloudPcPermissionMissingSince", "CloudPcPermissionMissingConfirmedAt",
@@ -829,6 +830,7 @@ namespace AutopilotMonitor.Functions.DataAccess.TableStorage
                 { "LastAuthClientIdSince", config.LastAuthClientIdSince },
                 { "TenantRegionScope", config.TenantRegionScope },
                 { "TenantRegionSubScope", config.TenantRegionSubScope },
+                { "EntraTenantNotFoundSince", config.EntraTenantNotFoundSince },
                 { "GraphAccessRejectedSince", config.GraphAccessRejectedSince },
                 { "GraphAccessRejectedCode", config.GraphAccessRejectedCode },
                 { "GraphAccessRejectionConfirmedAt", config.GraphAccessRejectionConfirmedAt },
@@ -967,6 +969,7 @@ namespace AutopilotMonitor.Functions.DataAccess.TableStorage
                 LastAuthClientIdSince = entity.GetDateTime("LastAuthClientIdSince"),
                 TenantRegionScope = entity.GetString("TenantRegionScope"),
                 TenantRegionSubScope = entity.GetString("TenantRegionSubScope"),
+                EntraTenantNotFoundSince = entity.GetDateTime("EntraTenantNotFoundSince"),
                 GraphAccessRejectedSince = entity.GetDateTime("GraphAccessRejectedSince"),
                 GraphAccessRejectedCode = entity.GetString("GraphAccessRejectedCode"),
                 GraphAccessRejectionConfirmedAt = entity.GetDateTime("GraphAccessRejectionConfirmedAt"),

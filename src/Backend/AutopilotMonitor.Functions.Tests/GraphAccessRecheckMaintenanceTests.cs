@@ -8,6 +8,7 @@ using AutopilotMonitor.Shared.Models;
 using AutopilotMonitor.Shared.Models.Graph;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 
@@ -30,6 +31,7 @@ public class GraphAccessRecheckMaintenanceTests
     private readonly Mock<IConfigRepository> _repo = new();
     private readonly StoredTenantConfig _store;
     private readonly List<OpsEventEntry> _events = new();
+    private readonly Mock<ILogger<GraphTokenService>> _tokenLog = new();
     private readonly GraphTokenService _tokens;
     private readonly GraphAccessRecheckMaintenance _sut;
 
@@ -54,12 +56,13 @@ public class GraphAccessRecheckMaintenanceTests
         var recorder = new GraphAccessHealthRecorder(
             tenantConfig, new Lazy<OpsEventService>(() => opsEvents), NullLogger<GraphAccessHealthRecorder>.Instance, new TestTimeProvider(Now));
 
-        _tokens = NewTokenService(new SingleHandlerFactory(_entra), recorder, tenantConfig);
+        _tokens = NewTokenService(new SingleHandlerFactory(_entra), recorder, tenantConfig, _tokenLog.Object);
         _sut = new GraphAccessRecheckMaintenance(_repo.Object, _tokens, recorder, NullLogger<GraphAccessRecheckMaintenance>.Instance);
     }
 
     private static GraphTokenService NewTokenService(
-        IHttpClientFactory factory, IGraphAccessHealthRecorder recorder, TenantConfigurationService tenantConfig)
+        IHttpClientFactory factory, IGraphAccessHealthRecorder recorder, TenantConfigurationService tenantConfig,
+        ILogger<GraphTokenService>? logger = null)
     {
         var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
         {
@@ -67,7 +70,7 @@ public class GraphAccessRecheckMaintenanceTests
             ["EntraId:ClientSecret"] = "secret",
         }).Build();
         return new GraphTokenService(
-            NullLogger<GraphTokenService>.Instance,
+            logger ?? NullLogger<GraphTokenService>.Instance,
             factory,
             new MemoryCache(new MemoryCacheOptions()),
             new EntraAppRegistry(configuration, NullLogger<EntraAppRegistry>.Instance),
@@ -86,6 +89,53 @@ public class GraphAccessRecheckMaintenanceTests
     {
         _store.Row!.GraphAccessRejectedSince = Now.UtcDateTime - age;
         _store.Row.GraphAccessRejectedCode = code;
+    }
+
+    /// <summary>How many token-service warnings contain <paramref name="text"/>.</summary>
+    private int TokenWarnings(string text) => _tokenLog.Invocations.Count(i =>
+        i.Method.Name == nameof(ILogger.Log)
+        && i.Arguments[0] is LogLevel.Warning
+        && i.Arguments[2]?.ToString()?.Contains(text, StringComparison.Ordinal) == true);
+
+    // ── A confirmed refusal repeated by the recheck is no news (D-453) ───────
+    // The recheck lands on a fresh instance almost every run, so the token service's 15-minute window
+    // never held there: the stored confirmation is what keeps the line from repeating 12 times a day.
+
+    [Fact]
+    public async Task A_confirmed_refusal_repeating_its_code_writes_no_warning()
+    {
+        Suspect(TimeSpan.FromHours(5), "AADSTS53003");
+        _store.Row!.GraphAccessRejectionConfirmedAt = Now.UtcDateTime - TimeSpan.FromHours(4);
+        _entra.Answer(HttpStatusCode.BadRequest, ConditionalAccessBody);
+
+        await _sut.RunAsync();
+
+        Assert.Equal(0, TokenWarnings("rejected by Entra"));
+        Assert.Equal(0, TokenWarnings("Failed to acquire Graph token"));
+        Assert.NotNull(_store.Row!.GraphAccessRejectionConfirmedAt);
+    }
+
+    [Fact]
+    public async Task A_confirmed_refusal_with_another_code_is_news()
+    {
+        Suspect(TimeSpan.FromHours(5));
+        _store.Row!.GraphAccessRejectionConfirmedAt = Now.UtcDateTime - TimeSpan.FromHours(4);
+        _entra.Answer(HttpStatusCode.BadRequest, ConditionalAccessBody);
+
+        await _sut.RunAsync();
+
+        Assert.Equal(1, TokenWarnings("rejected by Entra"));
+    }
+
+    [Fact]
+    public async Task A_refusal_of_a_mere_suspicion_still_writes_its_warning()
+    {
+        Suspect(TimeSpan.FromMinutes(10), "AADSTS53003");
+        _entra.Answer(HttpStatusCode.BadRequest, ConditionalAccessBody);
+
+        await _sut.RunAsync();
+
+        Assert.Equal(1, TokenWarnings("rejected by Entra"));
     }
 
     [Fact]

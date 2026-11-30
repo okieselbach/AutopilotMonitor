@@ -1043,6 +1043,27 @@ export interface BlockingAppInterval {
   seconds: number;
 }
 
+/** Response of POST maintenance/entra-tenant-check: what Microsoft Entra's public sign-in metadata said about every tenant (offboarding tombstones aside). A tenant Entra does not know (AADSTS90002) carries the mark entraTenantNotFoundSince on its configuration; nothing is restricted by it. */
+export interface CheckEntraTenantsResponse {
+  /** Tenants asked; the rest of the rows count as Unchecked. */
+  checked: number;
+  /** Tenants Entra answered with metadata; their region was filled or corrected where needed. */
+  found: number;
+  /** Tenants Entra does not know (AADSTS90002), including NewlyNotFound. */
+  notFound: number;
+  /** Of NotFound: tenants this check marked for the first time. */
+  newlyNotFound: number;
+  /** Marked tenants Entra answered again; their mark was cleared. */
+  foundAgain: number;
+  /** Tenants without an answer (timeout, error status) or whose row could not be written; unchanged. */
+  failed: number;
+  /** Tenants left unasked because the check ran out of time; a later check asks them. */
+  unchecked: number;
+  durationMs: number;
+  /** Preformatted ISO-8601 timestamp of this response. */
+  checkedAt: string;
+}
+
 /** Body of GET auth/mcp (200 when allowed, 403 when denied — same shape on both). The four platform/delegated keys are emitted ONLY when the caller actually holds the tier (null ⇒ key omitted): ordinary tenant users must not learn a platform tier exists, and IsGlobalAdmin is only ever emitted as literal true. */
 export interface CheckMcpAccessResponse {
   allowed: boolean;
@@ -5860,6 +5881,8 @@ export interface TenantConfiguration {
   tenantRegionScope?: string | null;
   /** Microsoft's tenant_region_sub_scope next to TenantRegionScope: set only for US government community tenants (for example GCC), null otherwise. System-owned. */
   tenantRegionSubScope?: string | null;
+  /** When Microsoft Entra ID first answered that it knows no tenant with this id (AADSTS90002 on the sign-in metadata), UTC. Operator metadata like the region: nothing gates on it. System-owned: set by the maintenance fill and the Global Admin tenant check, cleared by the next answer with metadata or a portal sign-in of the tenant's own users. Null while Entra knows the tenant. */
+  entraTenantNotFoundSince?: string | null;
   /** When Microsoft Entra first refused this tenant's app token on an agent request, in the current episode. Only a suspicion: nothing is shown until GraphAccessRejectionConfirmedAt is set. System-owned, cleared by the next freshly issued token that carries an application permission. */
   graphAccessRejectedSince?: string | null;
   /** The Entra error of the rejection (for example AADSTS7000229), or NoApplicationRole for a token without any application permission; null when the response carried no code. System-owned. */

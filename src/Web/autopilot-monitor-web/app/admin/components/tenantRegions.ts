@@ -9,6 +9,8 @@
 export interface TenantRegionFields {
   tenantRegionScope?: string | null;
   tenantRegionSubScope?: string | null;
+  /** When Entra began answering that it knows no such tenant (AADSTS90002); null while it knows it (D-453). */
+  entraTenantNotFoundSince?: string | null;
 }
 
 interface KnownRegion {
@@ -52,8 +54,29 @@ export function regionTitle(t: TenantRegionFields): string | null {
   return `Entra tenant region: ${label}${sub ? ` (${SUB_SCOPE_LABELS[sub.toUpperCase()] ?? sub})` : ""}`;
 }
 
-/** Filter value of a tenant: a continent code, "other" for any other code, "none" without a region yet. */
+/**
+ * The pill while Microsoft Entra does not know the tenant (D-453): it outranks the region, which is then only the
+ * last one Entra published. Null while Entra knows the tenant. The date stays in UTC, as the mark is stored.
+ */
+export function entraNotFoundPill(t: TenantRegionFields): { text: string; title: string } | null {
+  if (!t.entraTenantNotFoundSince) return null;
+  const since = t.entraTenantNotFoundSince;
+  const lastRegion = regionTitle(t)?.replace("Entra tenant region: ", "");
+  return {
+    text: `Entra: not found since ${since.slice(0, 10)}`,
+    title:
+      `Microsoft Entra answers that it knows no such tenant (AADSTS90002), first seen ${since.slice(0, 16).replace("T", " ")} UTC.` +
+      (lastRegion ? ` Last known region: ${lastRegion}.` : "") +
+      " Nothing is restricted; a sign-in of its users or a check Entra answers clears the mark.",
+  };
+}
+
+/**
+ * Filter value of a tenant: "notfound" while Entra does not know it, a continent code, "other" for any other
+ * code, "none" without a region yet.
+ */
 export function regionFacetValue(t: TenantRegionFields): string {
+  if (t.entraTenantNotFoundSince) return "notfound";
   if (!t.tenantRegionScope) return "none";
   const region = knownRegion(t.tenantRegionScope);
   return region?.anchor ? region.code : "other";
