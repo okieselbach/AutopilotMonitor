@@ -1,4 +1,5 @@
 using System.Net;
+using System.Security.Claims;
 using AutopilotMonitor.Functions.Functions.Admin;
 using AutopilotMonitor.Functions.Services;
 using AutopilotMonitor.Shared.DataAccess;
@@ -22,6 +23,7 @@ public class CheckEntraTenantsFunctionTests
     private readonly Mock<IConfigRepository> _repo = new();
     private readonly Mock<TenantConfigurationService> _configs;
     private readonly Mock<IEntraTenantRegionLookup> _lookup = new();
+    private readonly Mock<OpsEventService> _ops = new(null!, null!, null!) { CallBase = false };
     private readonly TenantRegionMaintenance _maintenance;
     private readonly CheckEntraTenantsFunction _sut;
 
@@ -41,8 +43,8 @@ public class CheckEntraTenantsFunctionTests
             .ReturnsAsync(EntraTenantRegionLookupResult.NotFound("HTTP 400 AADSTS90002"));
 
         _maintenance = new TenantRegionMaintenance(
-            _repo.Object, _configs.Object, _lookup.Object, NullLogger<TenantRegionMaintenance>.Instance);
-        _sut = new CheckEntraTenantsFunction(_maintenance, telemetryClient: null, NullLogger<CheckEntraTenantsFunction>.Instance);
+            _repo.Object, _configs.Object, _lookup.Object, _ops.Object, NullLogger<TenantRegionMaintenance>.Instance);
+        _sut = new CheckEntraTenantsFunction(_maintenance, NullLogger<CheckEntraTenantsFunction>.Instance);
     }
 
     [Fact]
@@ -61,6 +63,18 @@ public class CheckEntraTenantsFunctionTests
     }
 
     [Fact]
+    public async Task Records_the_check_under_the_signed_in_operator()
+    {
+        var (req, ctx) = EndpointHarness.Request(Known);
+        ctx.Items["ClaimsPrincipal"] = new ClaimsPrincipal(new ClaimsIdentity(new[] { new Claim("upn", "operator@contoso.com") }, "test"));
+
+        await _sut.Run(req);
+
+        _ops.Verify(o => o.RecordEntraTenantCheckCompletedAsync(
+            It.Is<EntraTenantCheckResult>(r => r.Checked == 2 && r.NewlyNotFound == 1), "Check Now", "operator@contoso.com"), Times.Once);
+    }
+
+    [Fact]
     public async Task Answers_409_while_a_check_runs_on_this_instance()
     {
         var entered = new TaskCompletionSource();
@@ -72,7 +86,7 @@ public class CheckEntraTenantsFunctionTests
                 return release.Task;
             });
 
-        var first = _maintenance.CheckAllTenantsAsync();
+        var first = _maintenance.CheckAllTenantsAsync("admin@contoso.com");
         await entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
 
         var response = await _sut.Run(EndpointHarness.Request(Known).Req);

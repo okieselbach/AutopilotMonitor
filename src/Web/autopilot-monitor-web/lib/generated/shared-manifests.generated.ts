@@ -666,6 +666,7 @@ export const SHARED_MANIFEST = {
     "VulnerabilityDataSyncDegraded",
     "CpeMappingUnavailable",
     "CpeAutoMappingsCreated",
+    "EntraTenantCheckCompleted",
     "DeviceBlocked",
     "VersionBlocked",
     "SessionTenantConflict",

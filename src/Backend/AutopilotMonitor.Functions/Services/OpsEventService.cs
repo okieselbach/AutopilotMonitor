@@ -397,6 +397,32 @@ namespace AutopilotMonitor.Functions.Services
                     + (created.Count > 10 ? "; ..." : string.Empty),
                 null, "System.VulnerabilityDataSync", new { created });
 
+        /// <summary>
+        /// A check of the tenants against Microsoft Entra (D-453): what it found, and which tenants it
+        /// newly marked as unknown to Entra or found again. <paramref name="trigger"/> names the path
+        /// ("Check Now", "2-hourly fill"); the message carries the counts, the details the tenants.
+        /// </summary>
+        public virtual Task RecordEntraTenantCheckCompletedAsync(EntraTenantCheckResult result, string trigger, string triggeredBy)
+            => WriteAsync(OpsEventCategory.Maintenance, OpsEventTypes.EntraTenantCheckCompleted, OpsEventSeverity.Info,
+                $"Entra tenant check ({trigger}): {result.Checked} checked, {result.Found} found, "
+                    + $"{result.NotFound} not found ({result.NewlyNotFound} new), {result.FoundAgain} found again, "
+                    + $"{result.Failed} without answer" + (result.Unchecked > 0 ? $", {result.Unchecked} not reached" : string.Empty),
+                null, triggeredBy,
+                new
+                {
+                    trigger,
+                    @checked = result.Checked,
+                    found = result.Found,
+                    notFound = result.NotFound,
+                    newlyNotFound = result.NewlyNotFound,
+                    foundAgain = result.FoundAgain,
+                    failed = result.Failed,
+                    @unchecked = result.Unchecked,
+                    durationMs = result.DurationMs,
+                    newlyNotFoundTenants = result.NewlyNotFoundTenants.Select(t => new { tenantId = t.TenantId, domain = t.Domain }),
+                    foundAgainTenants = result.FoundAgainTenants.Select(t => new { tenantId = t.TenantId, domain = t.Domain }),
+                });
+
         // ── Cascade-Delete Maintenance (Plan §5 PR6 / §16 R14) ─────────────────
         // Event types dispatched by SessionDeletionMaintenanceFunction: Started, LongRunning,
         // LongRunningSevere, BudgetExceeded, SkippedLocked, Failed, Completed, FanoutSkipped

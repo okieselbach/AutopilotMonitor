@@ -478,7 +478,7 @@ public class AdminWireParityTests
     public void CheckEntraTenantsResponse_matches_the_check_summary_shape()
     {
         var checkedAt = new DateTime(2026, 11, 30, 15, 30, 0, DateTimeKind.Utc);
-        var result = new EntraTenantCheckResult(541, 520, 19, 18, 1, 2, 1, 6_412);
+        var result = new EntraTenantCheckResult(541, 520, 19, 18, 1, 2, 1, 6_412, Array.Empty<EntraTenantRef>(), Array.Empty<EntraTenantRef>());
 
         AssertParity(
             new
