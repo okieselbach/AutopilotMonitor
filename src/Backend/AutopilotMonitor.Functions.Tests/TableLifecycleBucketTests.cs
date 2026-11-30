@@ -54,7 +54,7 @@ public class TableLifecycleBucketTests
         [Constants.TableNames.ImeVersionHistory] = "permanent platform archive by design",
         [Constants.TableNames.ImePatternStats] = "permanent per-IME-version pattern statistic (PK=version); the drift baseline needs old versions",
         [Constants.TableNames.OffboardingAudit] = "the audit trail OF the offboarding itself",
-        [Constants.TableNames.TenantOffboardingCustomsArchive] = "operator-driven cleanup by design",
+        [Constants.TableNames.TenantOffboardingCustomsArchive] = "an offboarded tenant's custom rules, kept for a return; time-retention only (DataLifetimes.OffboardedCustomRulesDays)",
         [Constants.TableNames.BackupJobs] = "platform backup job log (PK='BackupJobs'); 365d retention",
     };
 

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Security.Cryptography;
@@ -6,6 +7,7 @@ using System.Text;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using AutopilotMonitor.Functions.Helpers;
 using AutopilotMonitor.Functions.Services.Tables;
 using AutopilotMonitor.Shared;
 using AutopilotMonitor.Shared.Models.Backup;
@@ -47,10 +49,13 @@ namespace AutopilotMonitor.Functions.Services.Backup
             _clock = clock ?? TimeProvider.System;
         }
 
+        /// <summary>Leading stamp of every backup id; the prune pass dates runs by it.</summary>
+        private const string BackupIdStampFormat = "yyyyMMddTHHmmssZ";
+
         public string GenerateBackupId()
         {
             var now = _clock.GetUtcNow().UtcDateTime;
-            var stamp = now.ToString("yyyyMMddTHHmmssZ", System.Globalization.CultureInfo.InvariantCulture);
+            var stamp = now.ToString(BackupIdStampFormat, System.Globalization.CultureInfo.InvariantCulture);
             var guidPart = Guid.NewGuid().ToString("N").Substring(0, 8);
             return $"{stamp}_{guidPart}";
         }
@@ -116,6 +121,73 @@ namespace AutopilotMonitor.Functions.Services.Backup
                 Manifest = manifest,
                 ManifestBlobName = BlobBackupStore.BuildManifestBlobName(backupId),
             };
+        }
+
+        public async Task<BackupPruneResult> PruneExpiredBackupsUnderLeaseAsync(CancellationToken ct = default)
+        {
+            var prefixes = new List<(string BackupId, bool HasManifest)>();
+            await foreach (var prefix in _store.ListAllBackupPrefixesAsync(ct).ConfigureAwait(false))
+            {
+                prefixes.Add(prefix);
+            }
+
+            var expired = SelectExpiredBackups(prefixes, _clock.GetUtcNow().UtcDateTime);
+            foreach (var backupId in expired)
+            {
+                ct.ThrowIfCancellationRequested();
+                await _store.DeleteBackupAsync(backupId, ct).ConfigureAwait(false);
+            }
+
+            return new BackupPruneResult
+            {
+                DeletedBackups = expired.Count,
+                RemainingBackups = prefixes.Count - expired.Count,
+            };
+        }
+
+        /// <summary>
+        /// The backup runs to delete: every run whose id stamp is older than
+        /// <see cref="DataLifetimes.CriticalTableBackupDays"/>, except the newest
+        /// <see cref="DataLifetimes.MinRetainedBackups"/> complete runs. A prefix whose id does not
+        /// carry a parseable stamp is never selected — the pass deletes only what it can date.
+        /// </summary>
+        internal static IReadOnlyList<string> SelectExpiredBackups(
+            IEnumerable<(string BackupId, bool HasManifest)> prefixes, DateTime nowUtc)
+        {
+            var cutoff = nowUtc.AddDays(-DataLifetimes.CriticalTableBackupDays);
+            var dated = prefixes
+                .Select(p => (p.BackupId, p.HasManifest, Stamp: TryParseBackupStamp(p.BackupId)))
+                .Where(p => p.Stamp.HasValue)
+                .Select(p => (p.BackupId, p.HasManifest, Stamp: p.Stamp!.Value))
+                .ToList();
+
+            var protectedIds = dated
+                .Where(p => p.HasManifest)
+                .OrderByDescending(p => p.Stamp)
+                .ThenByDescending(p => p.BackupId, StringComparer.Ordinal)
+                .Take(DataLifetimes.MinRetainedBackups)
+                .Select(p => p.BackupId)
+                .ToHashSet(StringComparer.Ordinal);
+
+            return dated
+                .Where(p => p.Stamp < cutoff && !protectedIds.Contains(p.BackupId))
+                .OrderBy(p => p.Stamp)
+                .Select(p => p.BackupId)
+                .ToList();
+        }
+
+        /// <summary>Reads the UTC stamp <see cref="GenerateBackupId"/> puts in front of every id.</summary>
+        internal static DateTime? TryParseBackupStamp(string backupId)
+        {
+            if (string.IsNullOrEmpty(backupId) || backupId.Length < BackupIdStampFormat.Length) return null;
+            return DateTime.TryParseExact(
+                backupId.Substring(0, BackupIdStampFormat.Length),
+                BackupIdStampFormat,
+                System.Globalization.CultureInfo.InvariantCulture,
+                System.Globalization.DateTimeStyles.AssumeUniversal | System.Globalization.DateTimeStyles.AdjustToUniversal,
+                out var stamp)
+                ? stamp
+                : null;
         }
 
         // ── Per-table loop body ─────────────────────────────────────────────────

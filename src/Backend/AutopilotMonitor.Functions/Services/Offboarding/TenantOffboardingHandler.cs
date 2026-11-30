@@ -677,17 +677,14 @@ namespace AutopilotMonitor.Functions.Services.Offboarding
             var deletedCounts = new Dictionary<string, int>(StringComparer.Ordinal);
             await SafeWipeAllTenantTablesAsync(deletedCounts, tenantId, ct);
 
-            // 2.E — Blob-prefix wipe (deletion-manifests only; offboarding-state stays).
-            int deletedBlobs = 0;
-            try
-            {
-                deletedBlobs = await _safeWipe.WipeBlobsByTenantPrefixAsync(
-                    Constants.BlobContainers.DeletionManifests, tenantId, ct);
-            }
-            catch (SafeWipeVerificationException)
-            {
-                throw; // unrecoverable — let worker poison
-            }
+            // 2.E — Blob-prefix wipes: deletion manifests, hosted diagnostics packages (including
+            // any no session row points at any more) and the tenant's support-report files.
+            // offboarding-state stays. A SafeWipeVerificationException is unrecoverable and
+            // propagates so the worker poisons the run.
+            var deletedBlobs =
+                await _safeWipe.WipeBlobsByTenantPrefixAsync(Constants.BlobContainers.DeletionManifests, tenantId, ct)
+                + await _safeWipe.WipeBlobsByTenantPrefixAsync(Constants.BlobContainers.HostedDiagnostics, tenantId, ct)
+                + await _safeWipe.WipeFlatBlobsByTenantPrefixAsync(Constants.BlobContainers.SessionReports, tenantId, ct);
 
             // 2.D-pass-2 — Re-wipe AuditLogs as defence in depth against late audits that may
             // have landed between Phase 2.D-pass-1 and now (the cascade-handler reorder from

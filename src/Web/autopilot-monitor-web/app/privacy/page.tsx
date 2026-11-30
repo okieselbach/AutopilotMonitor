@@ -2,9 +2,10 @@ import { LandingNavbar } from "../../components/landing/LandingNavbar";
 import { SiteFooter } from "../../components/SiteFooter";
 import { DOCS_URL } from "@/lib/config";
 
-const LAST_UPDATED = "12 November 2026";
+const LAST_UPDATED = "30 November 2026";
 const DOCS_SECURITY_FAQ = `${DOCS_URL}/trust/security-faq`;
 const DOCS_DATA_FLOWS = `${DOCS_URL}/trust/data-flows`;
+const DOCS_DATA_CONTROL = `${DOCS_URL}/trust/data-control-and-retention`;
 const DOCS_DPA = `${DOCS_URL}/legal/data-privacy-agreement-dpa`;
 
 function DocsLink({ href, children }: { href: string; children: React.ReactNode }) {
@@ -127,8 +128,10 @@ export default function PrivacyPage() {
             <li>A source IP is also stored on <strong>distress reports</strong> — the emergency channel an agent uses to report that it is failing — as part of that incident record.</li>
           </ul>
           <p className="text-gray-700">
-            <strong>Disabling geolocation stops all of this</strong> — no IP and no location data is collected. It is a
-            tenant setting and also an agent command-line switch. Only the Geographic Performance view is affected.
+            <strong>Disabling geolocation stops the location lookup and the public IP record</strong> — the first two
+            points above. It is a tenant setting, and only the Geographic Performance view is affected. The device&apos;s
+            local network configuration, such as its network adapters&apos; addresses, is part of the device context
+            regardless of this setting.
           </p>
 
           <h2 className="text-lg font-semibold text-gray-900 mt-6">Where Your Data Is Stored</h2>
@@ -205,15 +208,15 @@ export default function PrivacyPage() {
             <li><strong>Offboard tenant</strong> — remove your tenant&apos;s data and configuration from the service entirely, as a verified multi-phase cascade</li>
           </ul>
           <p className="text-gray-700">
-            Two things intentionally survive tenant offboarding, neither of which contains enrollment telemetry or
-            personal data:
+            Two things intentionally outlive tenant offboarding, neither of which contains enrollment telemetry:
           </p>
           <ul className="list-disc list-inside space-y-2 text-gray-700 ml-4">
             <li><strong>Product feedback</strong> you submitted — it is not tied to enrollment data and is what improves the product.</li>
-            <li><strong>Custom rules and IME log patterns</strong> you authored are archived rather than deleted. Detection knowledge is what makes this product useful, so contributed rules and patterns are subject to entering the community pool — the next organization hitting the same enrollment failure gets a diagnosis instead of a mystery. A rule is a detection definition, not device data. When you submit a rule from the portal, it is published anonymously unless you choose a credit — your organization name or a name you enter — which then appears as the rule&apos;s author for every tenant.</li>
+            <li><strong>Custom rules</strong> you created are kept for 90 days so they can be restored if you return, then deleted. They never enter the community rule pool from there: a rule reaches the pool only when a Tenant Admin submits it from the portal and grants the licence for it. A submitted rule is published anonymously unless you choose a credit — your organization name or a name you enter — which then appears as the rule&apos;s author for every tenant.</li>
           </ul>
           <p className="text-gray-700">
-            Either can be removed on request.
+            Either can be removed on request. Every retention period, the backup scope and what outlives offboarding
+            are listed in <DocsLink href={DOCS_DATA_CONTROL}>Data Control, Retention &amp; Backups</DocsLink>.
           </p>
 
           <h2 className="text-lg font-semibold text-gray-900 mt-6">How Your Data Is Protected</h2>

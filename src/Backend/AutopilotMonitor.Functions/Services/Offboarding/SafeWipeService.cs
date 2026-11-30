@@ -212,23 +212,47 @@ namespace AutopilotMonitor.Functions.Services.Offboarding
         {
             SecurityValidator.EnsureValidGuid(normalizedTenantId, nameof(normalizedTenantId));
             if (string.IsNullOrEmpty(containerName)) throw new ArgumentException("Container required", nameof(containerName));
-            return WipeBlobsByTenantPrefixCoreAsync(containerName, normalizedTenantId, ct);
+            return WipeBlobsByPrefixCoreAsync(containerName, normalizedTenantId, normalizedTenantId + "/", ct);
         }
 
-        protected virtual async Task<int> WipeBlobsByTenantPrefixCoreAsync(
-            string containerName, string normalizedTenantId, CancellationToken ct)
+        /// <summary>
+        /// Blob-prefix wipe for a flat container whose blob names start with <c>{normalizedTenantId}_</c>
+        /// (the session-report layout). Same verify-then-delete pipeline as
+        /// <see cref="WipeBlobsByTenantPrefixAsync"/>; the GUID length plus the separator keep one
+        /// tenant's prefix from matching another tenant's blobs.
+        /// </summary>
+        public Task<int> WipeFlatBlobsByTenantPrefixAsync(
+            string containerName, string normalizedTenantId, CancellationToken ct = default)
         {
-            var prefix = normalizedTenantId + "/";
+            SecurityValidator.EnsureValidGuid(normalizedTenantId, nameof(normalizedTenantId));
+            if (string.IsNullOrEmpty(containerName)) throw new ArgumentException("Container required", nameof(containerName));
+            return WipeBlobsByPrefixCoreAsync(containerName, normalizedTenantId, normalizedTenantId + "_", ct);
+        }
+
+        protected virtual async Task<int> WipeBlobsByPrefixCoreAsync(
+            string containerName, string normalizedTenantId, string prefix, CancellationToken ct)
+        {
             var container = _blobs.GetContainerClient(containerName);
 
             var collected = new List<string>();
-            await foreach (var blob in container.GetBlobsAsync(
-                Azure.Storage.Blobs.Models.BlobTraits.None,
-                Azure.Storage.Blobs.Models.BlobStates.None,
-                prefix: prefix,
-                cancellationToken: ct))
+            try
             {
-                collected.Add(blob.Name);
+                await foreach (var blob in container.GetBlobsAsync(
+                    Azure.Storage.Blobs.Models.BlobTraits.None,
+                    Azure.Storage.Blobs.Models.BlobStates.None,
+                    prefix: prefix,
+                    cancellationToken: ct))
+                {
+                    collected.Add(blob.Name);
+                }
+            }
+            catch (Azure.RequestFailedException ex) when (ex.Status == 404)
+            {
+                // A container is created on first use; one that was never created holds nothing to wipe.
+                _logger.LogInformation(
+                    "SafeWipe blobs '{Container}' tenant={Tenant}: container does not exist, nothing to wipe",
+                    containerName, normalizedTenantId);
+                return 0;
             }
 
             if (collected.Count == 0)

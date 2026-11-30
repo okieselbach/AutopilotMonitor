@@ -162,15 +162,6 @@ namespace AutopilotMonitor.Functions.Services
             return session;
         }
 
-        /// <summary>
-        /// Deletes bootstrap sessions that expired more than 7 days ago.
-        /// Called by maintenance timer.
-        /// </summary>
-        public async Task CleanupExpiredAsync()
-        {
-            await _bootstrapRepo.CleanupExpiredAsync();
-        }
-
         private static string GenerateShortCode()
         {
             var bytes = new byte[ShortCodeLength];

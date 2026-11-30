@@ -92,7 +92,9 @@ namespace AutopilotMonitor.Agent.V2.Core.Configuration
         public bool KeepLogFile { get; set; } = false;
 
         /// <summary>
-        /// Whether to enable geo-location detection (queries external IP services)
+        /// Whether to enable geo-location detection (queries external IP services). Set only by the
+        /// tenant's Geo-Location Detection setting through the remote config — there is no command-line
+        /// override, because the tenant setting is the control the trust pages name.
         /// </summary>
         public bool EnableGeoLocation { get; set; } = true;
 
