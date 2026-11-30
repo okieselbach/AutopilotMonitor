@@ -189,6 +189,73 @@ public class ScriptDisplayNameResolverTests
     }
 
     [Fact]
+    public async Task List_that_arrives_as_the_budget_ends_is_still_cached()
+    {
+        // The last page can come back just as the lookup budget runs out. The list is complete,
+        // so storing it must not hang on that budget, or every view pulls the same list again.
+        var fix = new Fixture();
+        fix.GivenPermission();
+        using var caller = new CancellationTokenSource();
+        fix.Http.OnRequest = _ => caller.Cancel();
+        fix.Http.When("deviceHealthScripts?", HttpStatusCode.OK,
+            "{\"value\":[" +
+            "{\"id\":\"id-1\",\"displayName\":\"Detect\"}," +
+            "{\"id\":\"id-2\",\"displayName\":\"Remediate\"}" +
+            "]}");
+        var r = new ScriptRef(ScriptKind.Remediation, "id-1");
+
+        var result = await fix.Sut.ResolveAsync(TenantId, new[] { r }, caller.Token);
+
+        Assert.Equal("Detect", result.Names[r]);
+        Assert.Equal(2, fix.Repo.Entries.Count);
+        Assert.True(fix.Repo.Meta.ContainsKey((TenantId, ScriptKind.Remediation)));
+        Assert.False(result.TimedOut);
+    }
+
+    [Fact]
+    public async Task List_that_cannot_be_stored_leaves_the_kind_unfetched()
+    {
+        // The meta row follows its entries. Marked as fetched without them, the kind would send
+        // every view of the next week to single lookups instead of pulling the list again.
+        var fix = new Fixture();
+        fix.GivenPermission();
+        fix.Repo.NextUpsertThrows = new InvalidOperationException("simulated storage failure");
+        fix.Http.When("deviceManagementScripts?", HttpStatusCode.OK,
+            "{\"value\":[{\"id\":\"id-1\",\"displayName\":\"Bootstrap\"}]}");
+        var r = new ScriptRef(ScriptKind.Platform, "id-1");
+
+        var result = await fix.Sut.ResolveAsync(TenantId, new[] { r });
+
+        Assert.Equal("Bootstrap", result.Names[r]); // the names still come back from memory
+        Assert.Empty(fix.Repo.Entries);
+        Assert.False(fix.Repo.Meta.ContainsKey((TenantId, ScriptKind.Platform)));
+        Assert.False(result.TimedOut);
+    }
+
+    [Fact]
+    public async Task Single_answer_that_arrives_as_the_budget_ends_is_still_cached()
+    {
+        var fix = new Fixture();
+        fix.GivenPermission();
+        fix.Repo.Meta[(TenantId, ScriptKind.Platform)] = new ScriptNameCacheMeta
+        {
+            TenantId = TenantId,
+            Kind = ScriptKind.Platform,
+            LastFullRefreshAt = fix.FixedNow - TimeSpan.FromDays(1),
+        };
+        using var caller = new CancellationTokenSource();
+        fix.Http.OnRequest = _ => caller.Cancel();
+        fix.Http.When("deviceManagementScripts/abc", HttpStatusCode.OK,
+            "{\"id\":\"abc\",\"displayName\":\"Bootstrap\"}");
+        var r = new ScriptRef(ScriptKind.Platform, "abc");
+
+        var result = await fix.Sut.ResolveAsync(TenantId, new[] { r }, caller.Token);
+
+        Assert.Equal("Bootstrap", result.Names[r]);
+        Assert.Equal("Bootstrap", fix.Repo.Entries[(TenantId, ScriptKind.Platform, "abc")].DisplayName);
+    }
+
+    [Fact]
     public async Task NetNew_id_after_recent_full_pull_uses_per_id_fallback()
     {
         var fix = new Fixture();
