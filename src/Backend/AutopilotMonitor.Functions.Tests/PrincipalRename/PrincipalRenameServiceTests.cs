@@ -715,6 +715,23 @@ public class PrincipalRenameServiceTests
         Assert.Equal(1, summary.GetProperty("pushDevices").GetInt32());
     }
 
+    [Fact]
+    public async Task A_dry_run_reports_a_refusal_as_a_warning_not_as_a_critical_event()
+    {
+        await using var h = await Harness.CreateAsync(RenameStores.Memory, mode: "DryRun");
+        await h.Fixture.SeedAsync(RenameTable.IdentityBindings, Binding(A, Tid, Oid));
+        await h.Fixture.SeedAsync(RenameTable.IdentityBindings, Binding(N, OtherTid, OtherOid));
+
+        var outcome = await h.Service().FollowAsync(Caller(), FreshToken);
+
+        Assert.Equal((RenameStatus.Refused, "TargetBoundToOtherIdentity"), (outcome.Aliases[0].Status, outcome.Aliases[0].Reason));
+        Assert.DoesNotContain(h.Events, e => e.EventType == OpsEventTypes.PrincipalRenameRefused);
+        var report = Assert.Single(h.Events, e => e.EventType == OpsEventTypes.PrincipalRenamed);
+        Assert.Equal(OpsEventSeverity.Warning, report.Severity);
+        Assert.Equal("TargetBoundToOtherIdentity", Json(report).GetProperty("summary").GetProperty("wouldRefuse").GetString());
+        Assert.Empty(h.Fixture.Store.Writes);
+    }
+
     [Theory]
     [InlineData(null, PrincipalRenameMode.On)]
     [InlineData("", PrincipalRenameMode.On)]

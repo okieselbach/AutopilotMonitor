@@ -221,11 +221,11 @@ public sealed class PrincipalRenameService : IPrincipalRenameService
 
         // V1: the new UPN's binding, if any, is homed in the caller's tenant and unpinned or the caller's.
         if (bindingN != null && !AdmitsCaller(bindingN, caller))
-            return await RefuseAsync(move, "TargetBoundToOtherIdentity", BindingFacts(bindingN), throttle: true);
+            return await RefuseAsync(move, "TargetBoundToOtherIdentity", BindingFacts(bindingN), throttle: true, dryRun);
 
         // V2: a binding the move creates would unlock whatever cross-tenant rows the new UPN already holds.
         if (cross != null && bindingN == null && cross.TargetHasAny)
-            return await RefuseAsync(move, "TargetHoldsCrossTenantRows", cross.TargetFacts(), throttle: true);
+            return await RefuseAsync(move, "TargetHoldsCrossTenantRows", cross.TargetFacts(), throttle: true, dryRun);
         var memberN = memberAnchored ? await _store.GetAsync(RenameTable.TenantAdmins, caller.TenantId, caller.Upn) : null;
 
         if (dryRun)
@@ -628,12 +628,25 @@ public sealed class PrincipalRenameService : IPrincipalRenameService
         return move.Outcome(RenameStatus.DryRun);
     }
 
-    private async Task<AliasOutcome> RefuseAsync(AliasMove move, string reason, object? details, bool throttle)
+    /// <summary>
+    /// Refuses the move. For real this is the Critical <c>PrincipalRenameRefused</c>; in a dry run, which never moves
+    /// anything, it is part of the dry-run report instead (<c>wouldRefuse</c>, Warning), so a canary phase raises no
+    /// Critical alert.
+    /// </summary>
+    private async Task<AliasOutcome> RefuseAsync(AliasMove move, string reason, object? details, bool throttle, bool dryRun = false)
     {
-        _logger.LogWarning("[PrincipalRename] Not following {PreviousUpn} -> {Upn} in tenant {TenantId}: {Reason}",
-            move.PreviousUpn, move.Upn, move.Caller.TenantId, reason);
-        if (!throttle || FirstInWindow($"principal-rename-refused:{move.Caller.TenantId}:{move.Caller.ObjectId}:{move.PreviousUpn}:{reason}"))
+        _logger.LogWarning("[PrincipalRename] {Mode} following {PreviousUpn} -> {Upn} in tenant {TenantId}: {Reason}",
+            dryRun ? "Dry run would refuse" : "Not", move.PreviousUpn, move.Upn, move.Caller.TenantId, reason);
+        if (dryRun)
+        {
+            if (FirstInWindow($"principal-rename-dryrun:{move.Caller.TenantId}:{move.Caller.ObjectId}:{move.PreviousUpn}"))
+                await _ops.RecordPrincipalRenamedAsync(move.Caller.TenantId, move.Caller.ObjectId, move.PreviousUpn, move.Upn,
+                    dryRun: true, warning: true, new { wouldRefuse = reason, details });
+        }
+        else if (!throttle || FirstInWindow($"principal-rename-refused:{move.Caller.TenantId}:{move.Caller.ObjectId}:{move.PreviousUpn}:{reason}"))
+        {
             await _ops.RecordPrincipalRenameRefusedAsync(move.Caller.TenantId, move.Caller.ObjectId, move.PreviousUpn, move.Upn, reason, details);
+        }
         return move.Outcome(RenameStatus.Refused, reason);
     }
 
