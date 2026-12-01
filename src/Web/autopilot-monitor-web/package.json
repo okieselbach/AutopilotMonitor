@@ -7,6 +7,8 @@
   },
   "scripts": {
     "dev": "next dev",
+    "dev:prod-api": "node scripts/dev-server.mjs prod-api",
+    "dev:local-api": "node scripts/dev-server.mjs local-api",
     "prebuild": "node scripts/sync-error-codes.js && node scripts/generate-lastmod.js && node scripts/generate-version.js && node scripts/whats-new/build-whats-new.js",
     "sync-error-codes": "node scripts/sync-error-codes.js",
     "whats-new": "node scripts/whats-new/build-whats-new.js",

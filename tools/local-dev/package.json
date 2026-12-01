@@ -1,0 +1,19 @@
+{
+  "name": "autopilot-monitor-local-dev",
+  "private": true,
+  "description": "Local test environment: Azurite storage emulator, the Functions host and the minimal seed. Local only - no CI job installs from this lockfile.",
+  "scripts": {
+    "azurite": "node azurite.mjs",
+    "backend": "node backend.mjs",
+    "seed": "node seed.mjs"
+  },
+  "devDependencies": {
+    "@azure/data-tables": "13.3.2",
+    "azure-functions-core-tools": "4.17.0",
+    "azurite": "3.38.0"
+  },
+  "allowScripts": {
+    "azure-functions-core-tools@4.17.0": true,
+    "protobufjs": false
+  }
+}
