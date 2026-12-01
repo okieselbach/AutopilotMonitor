@@ -29,7 +29,9 @@ An empty Azurite has no Global Admin. Create one once:
 npm --prefix tools/local-dev run seed -- --ga <your-upn> --tenant <your-home-tenant-id> [--object-id <your-object-id>]
 ```
 
-Then sign in at `http://localhost:3000`. Your tenant is onboarded through the product on the first sign-in, the same way as in production.
+Then sign in at `http://localhost:3000`. Your tenant is onboarded through the product on the first sign-in, the same way as in production. A Global Admin skips the activation step, so approve the tenant under **Global Admin → Tenant Management** before anyone else signs in; the automatic activation of production did not complete in the local setup.
+
+The top navigation shows which backend the web talks to: **Local backend · Azurite** (green) or **Production API** (amber, every change writes live data).
 
 ## Safety
 

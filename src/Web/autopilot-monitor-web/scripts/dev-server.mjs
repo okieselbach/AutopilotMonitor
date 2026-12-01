@@ -65,6 +65,7 @@ const child = spawn(process.execPath, [nextBin, "dev", ...nextArgs], {
   cwd: webDir,
   stdio: "inherit",
   // An already-set variable wins over .env.local inside next, so this overrides the file's target.
-  env: { ...process.env, DEV_API_PROXY_TARGET: target },
+  // NEXT_PUBLIC_DEV_BACKEND drives the badge in the top navigation (components/DevBackendBadge.tsx).
+  env: { ...process.env, DEV_API_PROXY_TARGET: target, NEXT_PUBLIC_DEV_BACKEND: mode === "prod-api" ? "production" : "local" },
 });
 child.on("exit", (code) => process.exit(code ?? 0));

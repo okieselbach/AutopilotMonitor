@@ -11,6 +11,7 @@ import { trustedRoute } from '@/lib/routes';
 import { leaveOrAsk } from '@/lib/unsavedChanges';
 import { usePathname, useRouter } from 'next/navigation';
 import { BrandMark } from './BrandMark';
+import { DevBackendBadge } from './DevBackendBadge';
 import { UserAvatar } from './UserAvatar';
 import { trackEvent } from '@/lib/appInsights';
 import { useAdminMode } from '@/hooks/useAdminMode';
@@ -168,6 +169,7 @@ export default function Navbar() {
                   <span className="md:hidden">AP Monitor</span>
                 </span>
               </NavLink>
+              <DevBackendBadge />
             </div>
             <div className="flex items-center space-x-1">
               {/* User Menu */}
@@ -226,6 +228,7 @@ export default function Navbar() {
                 )}
               </span>
             </NavLink>
+            <DevBackendBadge />
           </div>
 
           {/* Global Search — centered on desktop, lupe pushed right on mobile */}
