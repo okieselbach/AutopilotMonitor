@@ -176,7 +176,7 @@ public class AdminIdentityBindingService
         return binding;
     }
 
-    private static string CacheKey(string upn) => $"identity-binding:{upn}";
+    private static string CacheKey(string upn) => PrincipalCacheKeys.IdentityBinding(upn);
 }
 
 /// <summary>A grant tried to bind a UPN that is already bound to a different tenant / object id (⇒ HTTP 409).</summary>

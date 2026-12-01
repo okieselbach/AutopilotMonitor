@@ -153,7 +153,7 @@ public class DelegatedAdminService
     /// and entitlement. Cached briefly (UPN-keyed); <paramref name="bypassCache"/> skips the read, never the write.</summary>
     private async Task<RowScope> GetRowScopeAsync(string upn, bool bypassCache)
     {
-        var cacheKey = $"delegated-scope:{upn}";
+        var cacheKey = PrincipalCacheKeys.DelegatedScope(upn);
         if (!bypassCache && _cache.TryGetValue<RowScope>(cacheKey, out var cached) && cached != null)
             return cached;
 
@@ -464,7 +464,7 @@ public class DelegatedAdminService
             Invalidate(assignee.Upn);
     }
 
-    private void Invalidate(string upn) => _cache.Remove($"delegated-scope:{upn.ToLowerInvariant()}");
+    private void Invalidate(string upn) => _cache.Remove(PrincipalCacheKeys.DelegatedScope(upn));
 
     /// <summary>Normalizes the opaque groupId to lowercase so the storage key is case-insensitive to callers.</summary>
     private static string NormalizeGroupId(string groupId) => (groupId ?? string.Empty).ToLowerInvariant();

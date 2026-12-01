@@ -2144,13 +2144,16 @@ namespace AutopilotMonitor.Shared
                 TableNames.SessionAnnotations,
                 TableNames.TenantAdmins,
                 TableNames.TenantConfiguration,
+                TableNames.TenantGroupAssignments,
+                TableNames.TenantGroups,
                 TableNames.TenantOffboardingCustomsArchive,
             };
 
             /// <summary>
-            /// Full-table restore is API-blocked on these — the rows carry IsEnabled
-            /// semantics whose accidental re-activation is a security incident.
-            /// Single-row restore (with mandatory diff preview) remains allowed.
+            /// Full-table restore is API-blocked on these — their rows grant access (an IsEnabled
+            /// flag, or for a tenant group's membership rows their mere presence), so an accidental
+            /// re-activation is a security incident. Single-row restore (with mandatory diff preview)
+            /// remains allowed.
             /// </summary>
             public static readonly string[] AuthTablesFullRestoreForbidden = new[]
             {
@@ -2159,6 +2162,8 @@ namespace AutopilotMonitor.Shared
                 TableNames.McpUsers,
                 TableNames.DelegatedAdmins,
                 TableNames.AdminIdentityBindings,
+                TableNames.TenantGroupAssignments,
+                TableNames.TenantGroups,
             };
 
             /// <summary>

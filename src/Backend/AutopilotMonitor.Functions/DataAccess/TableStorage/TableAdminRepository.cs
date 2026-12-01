@@ -57,7 +57,7 @@ namespace AutopilotMonitor.Functions.DataAccess.TableStorage
             {
                 var normalizedUpn = upn.ToLowerInvariant();
                 var entity = await _globalAdminsTableClient.GetEntityAsync<GlobalAdminEntity>(
-                    "GlobalAdmins", normalizedUpn);
+                    GlobalAdminEntity.Partition, normalizedUpn);
                 if (entity?.Value == null || !entity.Value.IsEnabled)
                     return null;
 
@@ -88,7 +88,7 @@ namespace AutopilotMonitor.Functions.DataAccess.TableStorage
         {
             var admins = new List<GlobalAdminEntry>();
             await foreach (var entity in _globalAdminsTableClient.QueryAsync<GlobalAdminEntity>(
-                filter: $"PartitionKey eq 'GlobalAdmins'"))
+                filter: $"PartitionKey eq '{GlobalAdminEntity.Partition}'"))
             {
                 admins.Add(new GlobalAdminEntry
                 {
@@ -109,7 +109,7 @@ namespace AutopilotMonitor.Functions.DataAccess.TableStorage
 
             var entity = new GlobalAdminEntity
             {
-                PartitionKey = "GlobalAdmins",
+                PartitionKey = GlobalAdminEntity.Partition,
                 RowKey = upn,
                 Upn = upn,
                 IsEnabled = true,
@@ -124,8 +124,10 @@ namespace AutopilotMonitor.Functions.DataAccess.TableStorage
         public async Task<bool> RemoveGlobalAdminAsync(string upn)
         {
             upn = upn.ToLowerInvariant();
-            await _globalAdminsTableClient.DeleteEntityAsync("GlobalAdmins", upn);
-            return true;
+            // A missing row answers 404 without throwing: report it, so removing a stale entry 404s instead of
+            // claiming a removal (after a UPN change the role lives on under the new UPN, D-456).
+            var response = await _globalAdminsTableClient.DeleteEntityAsync(GlobalAdminEntity.Partition, upn);
+            return response.Status != 404;
         }
 
         // --- MCP Users ---
@@ -139,7 +141,7 @@ namespace AutopilotMonitor.Functions.DataAccess.TableStorage
             {
                 var normalizedUpn = upn.ToLowerInvariant();
                 var result = await _mcpUsersTableClient.GetEntityAsync<McpUserEntity>(
-                    "McpUsers", normalizedUpn);
+                    McpUserEntity.Partition, normalizedUpn);
                 var entity = result.Value;
                 if (entity == null) return null;
 
@@ -162,7 +164,7 @@ namespace AutopilotMonitor.Functions.DataAccess.TableStorage
         {
             var users = new List<McpUserEntry>();
             await foreach (var entity in _mcpUsersTableClient.QueryAsync<McpUserEntity>(
-                filter: $"PartitionKey eq 'McpUsers'"))
+                filter: $"PartitionKey eq '{McpUserEntity.Partition}'"))
             {
                 users.Add(new McpUserEntry
                 {
@@ -183,7 +185,7 @@ namespace AutopilotMonitor.Functions.DataAccess.TableStorage
 
             var entity = new McpUserEntity
             {
-                PartitionKey = "McpUsers",
+                PartitionKey = McpUserEntity.Partition,
                 RowKey = upn,
                 Upn = upn,
                 IsEnabled = true,
@@ -198,8 +200,8 @@ namespace AutopilotMonitor.Functions.DataAccess.TableStorage
         public async Task<bool> RemoveMcpUserAsync(string upn)
         {
             upn = upn.ToLowerInvariant();
-            await _mcpUsersTableClient.DeleteEntityAsync("McpUsers", upn);
-            return true;
+            var response = await _mcpUsersTableClient.DeleteEntityAsync(McpUserEntity.Partition, upn);
+            return response.Status != 404;
         }
 
         public async Task<bool> SetMcpUserEnabledAsync(string upn, bool isEnabled)
@@ -209,7 +211,7 @@ namespace AutopilotMonitor.Functions.DataAccess.TableStorage
             try
             {
                 var result = await _mcpUsersTableClient.GetEntityAsync<McpUserEntity>(
-                    "McpUsers", upn);
+                    McpUserEntity.Partition, upn);
                 var entity = result.Value;
                 if (entity != null)
                 {
@@ -231,7 +233,7 @@ namespace AutopilotMonitor.Functions.DataAccess.TableStorage
             try
             {
                 var result = await _mcpUsersTableClient.GetEntityAsync<McpUserEntity>(
-                    "McpUsers", upn);
+                    McpUserEntity.Partition, upn);
                 var entity = result.Value;
                 if (entity != null)
                 {

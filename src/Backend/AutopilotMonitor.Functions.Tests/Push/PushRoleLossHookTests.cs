@@ -194,6 +194,17 @@ public class PushRoleLossHookTests
     }
 
     [Fact]
+    public async Task Removing_a_global_admin_without_a_row_reports_it_and_revokes_nothing()
+    {
+        var h = new GlobalHarness();
+        h.AdminRepo.Setup(r => r.RemoveGlobalAdminAsync(Upn)).ReturnsAsync(false);
+
+        Assert.False(await h.Sut.RemoveGlobalAdminAsync(Upn));
+
+        h.Revoker.Verify(r => r.RevokeOwnerAsync(It.IsAny<NotificationScope>(), It.IsAny<string>(), It.IsAny<string>()), Times.Never);
+    }
+
+    [Fact]
     public async Task Global_service_without_a_revoker_still_completes_remove()
     {
         var h = new GlobalHarness(withRevoker: false);

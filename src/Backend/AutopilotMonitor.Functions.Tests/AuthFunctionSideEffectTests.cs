@@ -51,8 +51,9 @@ public class AuthFunctionSideEffectTests
 
     public AuthFunctionSideEffectTests()
     {
-        // Shared interface mocks for constructor injection
-        var adminRepo = Mock.Of<IAdminRepository>();
+        // Shared interface mocks for constructor injection. Every platform-role row exists except the stale one.
+        var adminRepo = Mock.Of<IAdminRepository>(r =>
+            r.RemoveGlobalAdminAsync(It.Is<string>(upn => upn != StaleAdminUpn)) == Task.FromResult(true));
         var configRepo = Mock.Of<IConfigRepository>();
         var notificationRepo = Mock.Of<INotificationRepository>();
         var cache = Mock.Of<IMemoryCache>();
@@ -167,6 +168,21 @@ public class AuthFunctionSideEffectTests
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         // A platform role resolves only under the UPN's bound tenant: the cut names that tenant.
         Assert.Equal(new[] { SignalRGroupHelper.UserId(RemovedAdminHomeTenant, RemovedAdminUpn) }, _signalR.DisconnectedUsers);
+    }
+
+    private const string StaleAdminUpn = "stale@contoso.com";
+
+    [Fact]
+    public async Task RemoveGlobalAdmin_WithoutARow_Is404AndCutsNothing()
+    {
+        // An operator with a stale list removes a UPN whose role has since moved to the account's new UPN (D-456):
+        // claiming success would leave them believing the role is gone.
+        var (req, ctx) = BuildAuthenticatedRequest(callerUpn: "operator@contoso.com");
+
+        var response = await _sut.RemoveGlobalAdmin(req, StaleAdminUpn, ctx);
+
+        Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+        Assert.Empty(_signalR.DisconnectedUsers);
     }
 
     [Fact]

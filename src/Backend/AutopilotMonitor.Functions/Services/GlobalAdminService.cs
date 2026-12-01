@@ -111,7 +111,7 @@ public class GlobalAdminService
     /// <summary>The role the GlobalAdmins ROW carries for a UPN, ignoring identity binding. Cached briefly.</summary>
     private async Task<string?> GetRowRoleAsync(string upn)
     {
-        var cacheKey = $"global-role:{upn}";
+        var cacheKey = PrincipalCacheKeys.GlobalRole(upn);
         if (_cache.TryGetValue<string>(cacheKey, out var cached) && cached != null)
         {
             _logger.LogDebug("Global role check (from cache): {Upn} -> {Role}", upn, cached);
@@ -147,7 +147,7 @@ public class GlobalAdminService
         await _adminRepo.AddGlobalAdminAsync(upn, addedBy);
 
         // Invalidate cache
-        _cache.Remove($"global-role:{upn}");
+        _cache.Remove(PrincipalCacheKeys.GlobalRole(upn));
 
         return new GlobalAdminRow
         {
@@ -162,15 +162,18 @@ public class GlobalAdminService
     /// <summary>
     /// Removes a user from Global Admins
     /// </summary>
-    public async Task RemoveGlobalAdminAsync(string upn)
+    /// <returns>False when the UPN holds no platform role row (nothing removed).</returns>
+    public async Task<bool> RemoveGlobalAdminAsync(string upn)
     {
         upn = upn.ToLowerInvariant();
 
-        await _adminRepo.RemoveGlobalAdminAsync(upn);
+        if (!await _adminRepo.RemoveGlobalAdminAsync(upn))
+            return false;
 
         // Invalidate cache
-        _cache.Remove($"global-role:{upn}");
+        _cache.Remove(PrincipalCacheKeys.GlobalRole(upn));
         await RevokePushDevicesAsync(upn, "global_admin_removed");
+        return true;
     }
 
     /// <summary>
@@ -207,7 +210,10 @@ public class GlobalAdminService
 /// </summary>
 public class GlobalAdminEntity : ITableEntity
 {
-    public string PartitionKey { get; set; } = "GlobalAdmins";
+    /// <summary>The one partition of the GlobalAdmins table.</summary>
+    public const string Partition = "GlobalAdmins";
+
+    public string PartitionKey { get; set; } = Partition;
     public string RowKey { get; set; } = string.Empty; // UPN in lowercase
     public DateTimeOffset? Timestamp { get; set; }
     public Azure.ETag ETag { get; set; }

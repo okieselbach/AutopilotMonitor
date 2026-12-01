@@ -234,7 +234,7 @@ public class McpUserService
 
         await _bindings.EnsureBoundAsync(upn, homeTenantId, objectId, addedBy);
         await _adminRepo.AddMcpUserAsync(upn, addedBy);
-        _cache.Remove($"mcp-user:{upn}");
+        _cache.Remove(PrincipalCacheKeys.McpUser(upn));
 
         _logger.LogInformation("MCP user added: {Upn} by {AddedBy}", upn, addedBy);
 
@@ -247,22 +247,28 @@ public class McpUserService
         };
     }
 
-    public async Task RemoveMcpUserAsync(string upn)
+    /// <returns>False when the UPN has no whitelist row (nothing removed).</returns>
+    public async Task<bool> RemoveMcpUserAsync(string upn)
     {
         upn = upn.ToLowerInvariant();
-        await _adminRepo.RemoveMcpUserAsync(upn);
-        _cache.Remove($"mcp-user:{upn}");
+        var removed = await _adminRepo.RemoveMcpUserAsync(upn);
+        _cache.Remove(PrincipalCacheKeys.McpUser(upn));
 
-        _logger.LogInformation("MCP user removed: {Upn}", upn);
+        if (removed)
+            _logger.LogInformation("MCP user removed: {Upn}", upn);
+        return removed;
     }
 
-    public async Task SetMcpUserEnabledAsync(string upn, bool isEnabled)
+    /// <returns>False when the UPN has no whitelist row (nothing changed).</returns>
+    public async Task<bool> SetMcpUserEnabledAsync(string upn, bool isEnabled)
     {
         upn = upn.ToLowerInvariant();
-        await _adminRepo.SetMcpUserEnabledAsync(upn, isEnabled);
-        _cache.Remove($"mcp-user:{upn}");
+        var changed = await _adminRepo.SetMcpUserEnabledAsync(upn, isEnabled);
+        _cache.Remove(PrincipalCacheKeys.McpUser(upn));
 
-        _logger.LogInformation("MCP user {Action}: {Upn}", isEnabled ? "enabled" : "disabled", upn);
+        if (changed)
+            _logger.LogInformation("MCP user {Action}: {Upn}", isEnabled ? "enabled" : "disabled", upn);
+        return changed;
     }
 
     /// <summary>Operator view of a whitelist row by UPN — NOT an authorization read (see <see cref="GetBoundMcpUserAsync"/>).</summary>
@@ -350,7 +356,7 @@ public class McpUserService
     /// <summary>The state the McpUsers ROW carries for a UPN, ignoring identity binding. Cached briefly.</summary>
     private async Task<McpWhitelistState> ResolveRowStateAsync(string upn)
     {
-        var cacheKey = $"mcp-user:{upn}";
+        var cacheKey = PrincipalCacheKeys.McpUser(upn);
         if (_cache.TryGetValue<McpWhitelistState>(cacheKey, out var cached))
             return cached;
 
@@ -429,7 +435,10 @@ public class McpAccessCheckResult
 /// </summary>
 public class McpUserEntity : ITableEntity
 {
-    public string PartitionKey { get; set; } = "McpUsers";
+    /// <summary>The one partition of the McpUsers table.</summary>
+    public const string Partition = "McpUsers";
+
+    public string PartitionKey { get; set; } = Partition;
     public string RowKey { get; set; } = string.Empty;
     public DateTimeOffset? Timestamp { get; set; }
     public Azure.ETag ETag { get; set; }

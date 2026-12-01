@@ -58,6 +58,22 @@ public class MiddlewarePipelineOrderTests
     }
 
     [Fact]
+    public void Principal_rename_runs_after_the_client_app_binding_and_before_policy_enforcement()
+    {
+        // A UPN change moves the account's rows before roles resolve, so the triggering request already sees the new
+        // UPN (D-456). After the binding: a foreign client the binding refuses never reaches it.
+        var src = ProgramSource();
+
+        var binding = src.IndexOf($"UseMiddleware<{nameof(ClientAppBindingMiddleware)}>()", System.StringComparison.Ordinal);
+        var rename = src.IndexOf($"UseMiddleware<{nameof(PrincipalRenameMiddleware)}>()", System.StringComparison.Ordinal);
+        var policy = src.IndexOf($"UseMiddleware<{nameof(PolicyEnforcementMiddleware)}>()", System.StringComparison.Ordinal);
+
+        Assert.True(rename >= 0, "PrincipalRenameMiddleware is not registered in Program.cs");
+        Assert.True(binding < rename && rename < policy, "PrincipalRenameMiddleware must run after the client-app binding and before policy enforcement");
+        Assert.Equal(1, Count(src, $"UseMiddleware<{nameof(PrincipalRenameMiddleware)}>()"));
+    }
+
+    [Fact]
     public void Each_gate_middleware_is_registered_exactly_once()
     {
         var src = ProgramSource();

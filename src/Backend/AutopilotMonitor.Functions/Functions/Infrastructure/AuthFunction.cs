@@ -494,7 +494,10 @@ public class AuthFunction
             return await req.BadRequestAsync("You cannot remove yourself as a Global Admin");
         }
 
-        await _globalAdminService.RemoveGlobalAdminAsync(upn);
+        if (!await _globalAdminService.RemoveGlobalAdminAsync(upn))
+        {
+            return await req.NotFoundAsync("Global Admin not found");
+        }
 
         // SignalR group authorization is join-time only: a removed Global Admin/Reader with a live
         // connection in 'global-admins' would keep receiving cross-tenant pushes until the socket

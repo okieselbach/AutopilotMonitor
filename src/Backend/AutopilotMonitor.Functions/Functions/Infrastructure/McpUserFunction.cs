@@ -170,7 +170,10 @@ public class McpUserFunction
         [HttpTrigger(AuthorizationLevel.Anonymous, "delete", Route = "global/mcp-users/{upn}")] HttpRequestData req,
         string upn)
     {
-        await _mcpUserService.RemoveMcpUserAsync(upn);
+        if (!await _mcpUserService.RemoveMcpUserAsync(upn))
+        {
+            return await req.NotFoundAsync("MCP user not found");
+        }
 
         return await req.OkAsync(new MessageResponse { Message = "MCP user removed" });
     }
@@ -185,7 +188,10 @@ public class McpUserFunction
         [HttpTrigger(AuthorizationLevel.Anonymous, "patch", Route = "global/mcp-users/{upn}/enable")] HttpRequestData req,
         string upn)
     {
-        await _mcpUserService.SetMcpUserEnabledAsync(upn, true);
+        if (!await _mcpUserService.SetMcpUserEnabledAsync(upn, true))
+        {
+            return await req.NotFoundAsync("MCP user not found");
+        }
 
         return await req.OkAsync(new MessageResponse { Message = "MCP user enabled" });
     }
@@ -200,7 +206,10 @@ public class McpUserFunction
         [HttpTrigger(AuthorizationLevel.Anonymous, "patch", Route = "global/mcp-users/{upn}/disable")] HttpRequestData req,
         string upn)
     {
-        await _mcpUserService.SetMcpUserEnabledAsync(upn, false);
+        if (!await _mcpUserService.SetMcpUserEnabledAsync(upn, false))
+        {
+            return await req.NotFoundAsync("MCP user not found");
+        }
 
         return await req.OkAsync(new MessageResponse { Message = "MCP user disabled" });
     }

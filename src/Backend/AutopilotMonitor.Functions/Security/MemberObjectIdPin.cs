@@ -72,7 +72,11 @@ public class MemberObjectIdPin
     public static bool RowCounts(MemberObjectIdPin? pin, TenantMember? member, string tenantId, string upn, string? callerObjectId)
         => member != null && (pin == null || pin.Admits(tenantId, upn, member.ObjectId, callerObjectId));
 
-    private void Report(string tenantId, string upn)
+    /// <summary>
+    /// Reports that the member row of <paramref name="upn"/> in <paramref name="tenantId"/> is pinned to another
+    /// account than the one acting under that UPN: at most once per tenant, UPN and day on this instance.
+    /// </summary>
+    internal void Report(string tenantId, string upn)
     {
         if (_cache == null || _opsEvents == null)
             return;

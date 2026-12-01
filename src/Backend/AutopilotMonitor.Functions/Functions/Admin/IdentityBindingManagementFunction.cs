@@ -30,7 +30,7 @@ public class IdentityBindingManagementFunction
     private readonly IMaintenanceRepository _maintenanceRepo;
     private readonly LiveStreamRevoker _streams;
 
-    private const string AuditEntity = "AdminIdentityBinding";
+    private const string AuditEntity = AuditEntityTypes.AdminIdentityBinding;
 
     public IdentityBindingManagementFunction(
         ILogger<IdentityBindingManagementFunction> logger,

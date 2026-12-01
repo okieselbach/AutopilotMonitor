@@ -41,7 +41,7 @@ public class TenantGroupManagementFunction
     private readonly ProConferralService _proConferral;
     private readonly ISelfServiceAssignees _selfServiceAssignees;
 
-    private const string AuditEntity = "DelegatedGroupAccess";
+    private const string AuditEntity = AuditEntityTypes.DelegatedGroupAccess;
 
     public TenantGroupManagementFunction(
         ILogger<TenantGroupManagementFunction> logger,

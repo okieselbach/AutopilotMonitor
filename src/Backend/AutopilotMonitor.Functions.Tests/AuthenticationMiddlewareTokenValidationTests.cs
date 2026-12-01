@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.IdentityModel.Tokens.Jwt;
 using System.Security.Claims;
 using System.Security.Cryptography;
@@ -169,6 +170,45 @@ public class AuthenticationMiddlewareTokenValidationTests
         var principal = Validate(Mint(RsaCreds, extraClaims: new[] { new Claim("upn", "alice@contoso.example") }));
 
         Assert.False(principal.IsExternalIdentity());
+    }
+
+    // ── Issue time: the rename brake reads iat from the validated token ──
+    // Entra sends iat as a JSON number; inbound claim mapping must leave it readable under its raw name.
+
+    [Fact]
+    public void IatClaim_after_validation_is_read_as_the_utc_issue_time()
+    {
+        var issuedAt = new DateTimeOffset(2026, 12, 1, 10, 0, 0, TimeSpan.Zero);
+        var iat = new Claim("iat", issuedAt.ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture), ClaimValueTypes.Integer64);
+
+        var principal = Validate(Mint(RsaCreds, extraClaims: new[] { iat }));
+
+        var read = principal.GetIssuedAtUtc();
+        Assert.Equal(issuedAt.UtcDateTime, read);
+        Assert.Equal(DateTimeKind.Utc, read!.Value.Kind);
+    }
+
+    [Fact]
+    public void Token_without_iat_has_no_issue_time()
+    {
+        var principal = Validate(Mint(RsaCreds));
+
+        Assert.Null(principal.GetIssuedAtUtc());
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("abc")]
+    [InlineData("0")]
+    [InlineData("-5")]
+    [InlineData("1764583200.5")]
+    [InlineData("+1764583200")]
+    [InlineData("253402300800")] // one second past the last representable instant
+    public void Unusable_iat_values_read_as_no_issue_time(string raw)
+    {
+        var principal = new ClaimsPrincipal(new ClaimsIdentity(new[] { new Claim("iat", raw) }, "test"));
+
+        Assert.Null(principal.GetIssuedAtUtc());
     }
 
     // ── IsValidTenantId: pre-signature tid GUID gate ─────────────────────

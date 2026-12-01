@@ -1,3 +1,4 @@
+using AutopilotMonitor.Functions.Helpers;
 using AutopilotMonitor.Functions.Security;
 using AutopilotMonitor.Shared;
 using AutopilotMonitor.Shared.DataAccess;
@@ -124,7 +125,7 @@ public class TenantAdminsService
 
         try
         {
-            await _auditRepo.LogAuditEntryAsync(tenantId, "CREATE", "TenantAdmin", upn, addedBy,
+            await _auditRepo.LogAuditEntryAsync(tenantId, "CREATE", AuditEntityTypes.TenantAdmin, upn, addedBy,
                 new Dictionary<string, string>
                 {
                     { "Role", Constants.TenantRoles.Admin },
@@ -279,7 +280,7 @@ public class TenantAdminsService
         tenantId = tenantId.ToLowerInvariant();
         upn = upn.ToLowerInvariant();
 
-        var cacheKey = $"tenant-member-state:{tenantId}:{upn}";
+        var cacheKey = PrincipalCacheKeys.MemberState(tenantId, upn);
         if (_cache.TryGetValue<MemberRow>(cacheKey, out var cached) && cached != null)
             return cached;
 
@@ -391,7 +392,7 @@ public class TenantAdminsService
     /// </summary>
     private void InvalidateMemberCache(string tenantId, string upn)
     {
-        _cache.Remove($"tenant-member-state:{tenantId}:{upn}");
+        _cache.Remove(PrincipalCacheKeys.MemberState(tenantId, upn));
     }
 }
 
