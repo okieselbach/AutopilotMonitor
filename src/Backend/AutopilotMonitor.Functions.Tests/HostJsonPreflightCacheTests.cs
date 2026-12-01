@@ -15,18 +15,10 @@ namespace AutopilotMonitor.Functions.Tests;
 /// </summary>
 public class HostJsonPreflightCacheTests
 {
-    private static string RepoRoot()
-    {
-        var dir = new DirectoryInfo(System.AppContext.BaseDirectory);
-        while (dir != null && !File.Exists(Path.Combine(dir.FullName, "AutopilotMonitor.sln")))
-            dir = dir.Parent;
-        Assert.NotNull(dir);
-        return dir!.FullName;
-    }
 
     private static JsonElement CustomHeaders()
     {
-        var path = Path.Combine(RepoRoot(), "src", "Backend", "AutopilotMonitor.Functions", "host.json");
+        var path = Path.Combine(TestRepository.Root(), "src", "Backend", "AutopilotMonitor.Functions", "host.json");
         var options = new JsonDocumentOptions { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true };
         using var doc = JsonDocument.Parse(File.ReadAllText(path), options);
         return doc.RootElement.GetProperty("extensions").GetProperty("http").GetProperty("customHeaders").Clone();

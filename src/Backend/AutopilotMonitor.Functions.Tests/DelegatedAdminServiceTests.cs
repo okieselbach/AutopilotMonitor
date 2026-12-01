@@ -32,7 +32,8 @@ public class DelegatedAdminServiceTests
         return (svc, repo);
     }
 
-    private static (DelegatedAdminService Svc, Mock<IAdminRepository> Repo, StubAdminIdentityBindingService Bindings) BuildWithBindings()
+    private static (DelegatedAdminService Svc, Mock<IAdminRepository> Repo, StubAdminIdentityBindingService Bindings) BuildWithBindings(
+        MemberObjectIdPin? pin = null)
     {
         var repo = new Mock<IAdminRepository>();
         repo.Setup(r => r.GetDelegatedTenantsAsync(It.IsAny<string>()))
@@ -49,12 +50,10 @@ public class DelegatedAdminServiceTests
         var bindings = new StubAdminIdentityBindingService(bound: true);
         bindings.BoundTenants[Upn] = HomeTenant;
         bindings.BoundTenants[SelfServiceAppKey] = HomeTenant;
-        var svc = new DelegatedAdminService(
-            repo.Object,
-            bindings,
-            new StubTenantEntitlementService(AutopilotMonitor.Functions.Security.TenantEdition.Pro),
-            cache,
-            NullLogger<DelegatedAdminService>.Instance);
+        var entitlements = new StubTenantEntitlementService(AutopilotMonitor.Functions.Security.TenantEdition.Pro);
+        var svc = pin == null
+            ? new DelegatedAdminService(repo.Object, bindings, entitlements, cache, NullLogger<DelegatedAdminService>.Instance)
+            : new DelegatedAdminService(repo.Object, bindings, entitlements, cache, NullLogger<DelegatedAdminService>.Instance, pin);
         return (svc, repo, bindings);
     }
 
@@ -675,6 +674,85 @@ public class DelegatedAdminServiceTests
 
         Assert.True(scope.IsEmpty);
         repo.Verify(r => r.GetTenantMemberAsync(HomeTenant, Upn), Times.Once);
+    }
+
+    // ── Self-service groups and the member pin (D-456) ──────────────────────────────
+
+    private const string OtherOid = "bbbbbbbb-2222-2222-2222-bbbbbbbbbbbb";
+
+    private static void OwnerMemberPinnedTo(Mock<IAdminRepository> repo, string? objectId) =>
+        repo.Setup(r => r.GetTenantMemberAsync(HomeTenant, Upn)).ReturnsAsync(new TenantMember
+        {
+            TenantId = HomeTenant, Upn = Upn, Role = Constants.TenantRoles.Viewer, IsEnabled = true, ObjectId = objectId,
+        });
+
+    [Theory]
+    [InlineData(null, true, true)]      // unpinned: this sign-in pins the binding (IsBoundAsync) and the member row
+    [InlineData(Oid, true, true)]       // pinned to the caller
+    [InlineData(OtherOid, true, false)] // pinned to another account: nothing from the self-service group
+    [InlineData(OtherOid, false, true)] // shadow mode: still counts
+    public async Task GetScope_SelfServiceGroup_FollowsTheOwnerMembersPin_NotTheBindings(string? memberOid, bool enforce, bool confers)
+    {
+        // Compared with the CALLER, never with the binding: self-service bindings are created unpinned and get
+        // their first pin only inside IsBoundAsync, which a scope emptied here would never reach.
+        var (svc, repo, _) = BuildWithBindings(new MemberObjectIdPin(enforce));
+        ReturnsGroups(repo, Assignment(SelfServiceGroup));
+        GroupTenants(repo, SelfServiceGroup, TenantA);
+        OwnerMemberPinnedTo(repo, memberOid);
+
+        var scope = await svc.GetScopeAsync(Id(Upn));
+
+        Assert.Equal(confers, scope.Covers(TenantA));
+    }
+
+    [Fact]
+    public async Task GetScope_ADroppedSelfServiceGrant_LeavesTheOperatorGrantsStanding()
+    {
+        var (svc, repo, _) = BuildWithBindings(new MemberObjectIdPin(enforce: true));
+        ReturnsGroups(repo, Assignment(SelfServiceGroup), Assignment(GroupId1));
+        GroupTenants(repo, SelfServiceGroup, TenantA);
+        GroupTenants(repo, GroupId1, TenantB);
+        OwnerMemberPinnedTo(repo, OtherOid);
+
+        var scope = await svc.GetScopeAsync(Id(Upn));
+
+        Assert.False(scope.Covers(TenantA));
+        Assert.Equal(Constants.DelegatedRoles.DelegatedReader, scope.RoleFor(TenantB));
+    }
+
+    [Fact]
+    public async Task GetScope_ASelfServiceGrantOfAnotherAccount_NeverReachesTheBindingCheck()
+    {
+        // Otherwise a recycled-UPN holder could pin a still-unpinned self-service binding to itself.
+        var repo = new Mock<IAdminRepository>();
+        repo.Setup(r => r.GetDelegatedTenantsAsync(It.IsAny<string>())).ReturnsAsync(new List<DelegatedAdminEntry>());
+        ReturnsGroups(repo, Assignment(SelfServiceGroup));
+        GroupTenants(repo, SelfServiceGroup, TenantA);
+        OwnerMemberPinnedTo(repo, OtherOid);
+        var bindingChecks = 0;
+        var bindings = new StubAdminIdentityBindingService(_ => { bindingChecks++; return true; });
+        bindings.BoundTenants[Upn] = HomeTenant;
+        var svc = new DelegatedAdminService(repo.Object, bindings,
+            new StubTenantEntitlementService(AutopilotMonitor.Functions.Security.TenantEdition.Pro),
+            new MemoryCache(new MemoryCacheOptions()), NullLogger<DelegatedAdminService>.Instance,
+            new MemberObjectIdPin(enforce: true));
+
+        Assert.True((await svc.GetScopeAsync(Id(Upn))).IsEmpty);
+        Assert.Equal(0, bindingChecks);
+    }
+
+    [Fact]
+    public async Task GetScope_TheMemberPinIsDecidedPerCaller_NotFromTheCachedRows()
+    {
+        // The row scope is cached by UPN; the owner member's pin is kept with it and compared on every call.
+        var (svc, repo, _) = BuildWithBindings(new MemberObjectIdPin(enforce: true));
+        ReturnsGroups(repo, Assignment(SelfServiceGroup));
+        GroupTenants(repo, SelfServiceGroup, TenantA);
+        OwnerMemberPinnedTo(repo, Oid);
+
+        Assert.True((await svc.GetScopeAsync(Id(Upn))).Covers(TenantA));
+        Assert.True((await svc.GetScopeAsync(new AdminIdentity(Upn, HomeTenant, OtherOid))).IsEmpty);
+        repo.Verify(r => r.GetGroupAssignmentsForUpnAsync(Upn), Times.Once);
     }
 
     private const string SelfServiceAppKey = "app:0a0a0a0a-0000-0000-0000-000000000001";

@@ -1,3 +1,4 @@
+using AutopilotMonitor.Functions.Security;
 using AutopilotMonitor.Functions.Services.Notifications;
 using AutopilotMonitor.Shared;
 using AutopilotMonitor.Shared.DataAccess;
@@ -35,6 +36,21 @@ public class PushOwnerSignInService
         _logger = logger;
     }
 
+    /// <summary>The container's pick: a member row pinned to another account does not take the claim role's place (D-456).</summary>
+    public PushOwnerSignInService(
+        IPushDeviceRepository repo,
+        IAdminRepository adminRepo,
+        PushSettings settings,
+        PushDeliveryService delivery,
+        ILogger<PushOwnerSignInService> logger,
+        MemberObjectIdPin pin)
+        : this(repo, adminRepo, settings, delivery, logger)
+    {
+        _pin = pin;
+    }
+
+    private readonly MemberObjectIdPin? _pin;
+
     /// <param name="claimRole">The member role the token's app-role claim grants, only when the person has no TenantAdmins row; else null.</param>
     /// <param name="isGlobalAdmin">The person's platform devices resume too.</param>
     public async Task OnPortalSignInAsync(string homeTenantId, string objectId, string upn, string? claimRole, bool isGlobalAdmin, DateTime nowUtc)
@@ -49,7 +65,9 @@ public class PushOwnerSignInService
 
             var home = NotificationScope.Tenant(homeTenantId);
             if (PushEligibility.IsAlertingRole(previous?.ClaimRole) && !PushEligibility.IsAlertingRole(claimRole)
-                && await _adminRepo.GetTenantMemberAsync(home.Key, upn.ToLowerInvariant()).ConfigureAwait(false) == null)
+                && !MemberObjectIdPin.RowCounts(_pin,
+                    await _adminRepo.GetTenantMemberAsync(home.Key, upn.ToLowerInvariant()).ConfigureAwait(false),
+                    home.Key, upn.ToLowerInvariant(), objectId))
             {
                 await _delivery.RevokeOwnerAsync(home, upn, "app_role_lost").ConfigureAwait(false);
             }

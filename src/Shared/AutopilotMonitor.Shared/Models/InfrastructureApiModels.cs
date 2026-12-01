@@ -57,6 +57,13 @@ namespace AutopilotMonitor.Shared.Models
         /// then describes that member of <see cref="TenantId"/>. Null on an ordinary sign-in, and the key is omitted.
         /// </summary>
         public AuthMeViewAs? ViewAs { get; set; }
+
+        /// <summary>
+        /// True when the caller's UPN holds a member entry that belongs to a previous account with this name
+        /// (a re-created account or a reassigned UPN) and the caller has no tenant role. The portal then tells
+        /// them to ask a Tenant Admin to add them again, which re-binds the entry to this account.
+        /// </summary>
+        public bool MemberEntryBoundToOtherAccount { get; set; }
     }
 
     /// <summary>The read-only "view as" behind an auth/me answer: which tenant, as which role, and who is really viewing.</summary>

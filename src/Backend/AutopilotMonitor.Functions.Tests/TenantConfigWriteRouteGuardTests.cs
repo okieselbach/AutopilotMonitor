@@ -32,21 +32,12 @@ public class TenantConfigWriteRouteGuardTests
                 ("writes the offboarding tombstone; the tenant's members are locked out from then on", null),
         };
 
-    private static string RepoRoot()
-    {
-        var dir = new DirectoryInfo(AppContext.BaseDirectory);
-        while (dir != null && !File.Exists(Path.Combine(dir.FullName, "AutopilotMonitor.sln")))
-            dir = dir.Parent;
-        Assert.NotNull(dir);
-        return dir!.FullName;
-    }
-
     [Fact]
     public void A_function_that_writes_the_tenant_row_uses_a_route_the_portal_recognises()
     {
-        var functionsRoot = Path.Combine(RepoRoot(), "src", "Backend", "AutopilotMonitor.Functions");
+        var functionsRoot = Path.Combine(TestRepository.Root(), "src", "Backend", "AutopilotMonitor.Functions");
         var portalList = File.ReadAllText(Path.Combine(
-            RepoRoot(), "src", "Web", "autopilot-monitor-web", "lib", "storedConfigHint.ts"));
+            TestRepository.Root(), "src", "Web", "autopilot-monitor-web", "lib", "storedConfigHint.ts"));
         Assert.Contains("\"/api/config/\"", portalList);
 
         var seen = new HashSet<string>(StringComparer.Ordinal);

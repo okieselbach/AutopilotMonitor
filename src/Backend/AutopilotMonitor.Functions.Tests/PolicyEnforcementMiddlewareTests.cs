@@ -85,6 +85,7 @@ public partial class PolicyEnforcementMiddlewareTests
     private static Harness BuildHarness()
     {
         var repo = new Mock<IAdminRepository>();
+        repo.PinsMembersLikeStorage();
         // Defaults: no platform role, no tenant membership, no delegated assignments. Tests override per-case.
         repo.Setup(r => r.GetGlobalRoleAsync(It.IsAny<string>())).ReturnsAsync((string?)null);
         repo.Setup(r => r.GetTenantMemberAsync(It.IsAny<string>(), It.IsAny<string>()))

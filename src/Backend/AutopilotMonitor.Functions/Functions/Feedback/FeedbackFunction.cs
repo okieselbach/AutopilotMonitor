@@ -72,7 +72,8 @@ namespace AutopilotMonitor.Functions.Functions.Feedback
                 //      depend only on (tenantId, upn) — fan them out in parallel so
                 //      the endpoint is bounded by the slowest read instead of summing
                 //      four sequential round-trips on Flex Consumption.
-                var membershipTask = _tenantAdminsService.GetTableMembershipAsync(tenantId, upn);
+                var membershipTask = _tenantAdminsService.GetTableMembershipAsync(
+                    tenantId, upn, AdminIdentity.FromPrincipal(context.GetUser()));
                 var tenantConfigTask = _tenantConfigService.GetConfigurationIfExistsAsync(tenantId);
                 var sessionsTask = _sessionRepo.GetSessionsPageAsync(tenantId, days: null, pageSize: 1, continuation: null);
                 var feedbackTask = _feedbackRepo.GetInAppFeedbackAsync(upn);
@@ -89,7 +90,7 @@ namespace AutopilotMonitor.Functions.Functions.Feedback
                 // 3. Role check — only Admin + Operator. Use the effective role so Entra-only
                 //    members (app-role claim, no table row) are eligible too, consistent with
                 //    auth/me and the protected APIs. A disabled table row stays ineligible.
-                var (tableState, tableRole) = membershipTask.Result;
+                var (tableState, tableRole, _) = membershipTask.Result;
                 var roleInfo = EntraAppRoleResolver.Resolve(
                     tableState, tableRole, context.GetUser()?.GetAppRoles(), tenantConfig.EntraAppRolesEnabled);
                 if (roleInfo == null || roleInfo.Role == Constants.TenantRoles.Viewer)

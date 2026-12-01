@@ -107,7 +107,7 @@ public class DelegatedAdminManagementFunction
         }
 
         await _maintenanceRepo.LogAuditEntryAsync(
-            entry.TenantId, "CREATE", "DelegatedAdmin", entry.Upn, currentUpn ?? "",
+            entry.TenantId, "CREATE", AuditEntityTypes.DelegatedAdmin, entry.Upn, currentUpn ?? "",
             new Dictionary<string, string>
             {
                 { "Role", entry.Role },
@@ -157,7 +157,7 @@ public class DelegatedAdminManagementFunction
             return false;
 
         await _maintenanceRepo.LogAuditEntryAsync(
-            tenantId.ToLowerInvariant(), "DELETE", "DelegatedAdmin", upn.ToLowerInvariant(), currentUpn ?? "");
+            tenantId.ToLowerInvariant(), "DELETE", AuditEntityTypes.DelegatedAdmin, upn.ToLowerInvariant(), currentUpn ?? "");
 
         await _streams.CutBoundIdentityAsync(upn);
 
@@ -206,7 +206,7 @@ public class DelegatedAdminManagementFunction
             return false;
 
         await _maintenanceRepo.LogAuditEntryAsync(
-            tenantId.ToLowerInvariant(), "UPDATE", "DelegatedAdmin", upn.ToLowerInvariant(), currentUpn ?? "",
+            tenantId.ToLowerInvariant(), "UPDATE", AuditEntityTypes.DelegatedAdmin, upn.ToLowerInvariant(), currentUpn ?? "",
             new Dictionary<string, string> { { "IsEnabled", isEnabled.ToString() } });
 
         if (!isEnabled)

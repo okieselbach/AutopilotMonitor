@@ -80,13 +80,12 @@ export function RestoreRowDiffModal({
           <div className="flex-1 overflow-y-auto px-6 py-4 space-y-4">
             {preview.isAuthTable && (
               <div className="border border-amber-400 bg-amber-50 dark:bg-amber-950 text-amber-900 dark:text-amber-100 rounded-md p-3 text-sm">
-                <div className="font-medium">Security-relevant table — check the <code className="font-mono">IsEnabled</code> column</div>
+                <div className="font-medium">Security-relevant table — this row can grant access</div>
                 <div className="mt-1">
-                  This is an <strong>authentication / authorization</strong> table
-                  (<code className="font-mono">GlobalAdmins</code>, <code className="font-mono">TenantAdmins</code>,{" "}
-                  <code className="font-mono">McpUsers</code>). Restoring this row will overwrite the live{" "}
-                  <code className="font-mono">IsEnabled</code>{" "}flag — confirm that the backup row&apos;s enable/disable
-                  state is what you intend.
+                  This is an{" "}<strong>authentication / authorization</strong>{" "}table (roles, delegations, identity
+                  bindings, tenant groups). Restoring this row overwrites the live row, including its{" "}
+                  <code className="font-mono">IsEnabled</code>{" "}flag where it has one, and can grant access again —
+                  confirm that the backup row is what you intend.
                 </div>
               </div>
             )}

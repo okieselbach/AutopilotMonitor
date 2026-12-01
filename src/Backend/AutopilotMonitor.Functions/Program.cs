@@ -43,6 +43,8 @@ builder.UseMiddleware<AuthenticationMiddleware>();
 // Delegated tokens from foreign client apps: measured always, refused or capped when enforced. Must run
 // before policy enforcement, which resolves roles with the cap marker this step sets.
 builder.UseMiddleware<ClientAppBindingMiddleware>();
+// A UPN change in Entra follows the account (tid + oid, D-456) before roles resolve; never fails a request.
+builder.UseMiddleware<PrincipalRenameMiddleware>();
 builder.UseMiddleware<PolicyEnforcementMiddleware>();
 builder.UseMiddleware<UserRateLimitMiddleware>();
 // MCP quota (daily/monthly budget on top of the per-minute rate limit): only requests marked
@@ -278,6 +280,13 @@ builder.Services.AddSingleton<PreviewWhitelistService>();
 // Global Admin approve endpoint and the tenant auto-approve queue worker.
 builder.Services.AddSingleton<TenantApprovalService>();
 builder.Services.AddSingleton<TenantAdminsService>();
+// Member rows pinned to the account that first signed in under them (D-456); MemberObjectIdPin__Enforce=false = shadow.
+builder.Services.AddSingleton<AutopilotMonitor.Functions.Security.MemberObjectIdPin>();
+// A UPN change follows the account (D-456); PrincipalRename__Mode (Off/DryRun/On) and PrincipalRename__Tenants (canary).
+builder.Services.AddSingleton<AutopilotMonitor.Functions.Services.PrincipalRename.IPrincipalRenameStore,
+    AutopilotMonitor.Functions.DataAccess.TableStorage.TablePrincipalRenameStore>();
+builder.Services.AddSingleton<AutopilotMonitor.Functions.Services.PrincipalRename.IPrincipalRenameService,
+    AutopilotMonitor.Functions.Services.PrincipalRename.PrincipalRenameService>();
 builder.Services.AddSingleton<AutopilotMonitor.Functions.Security.TenantMemberRoleResolver>();
 builder.Services.AddSingleton<HealthCheckService>();
 builder.Services.AddSingleton<BackendBuildInfo>();

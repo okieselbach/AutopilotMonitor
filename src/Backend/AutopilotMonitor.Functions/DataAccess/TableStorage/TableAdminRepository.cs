@@ -26,15 +26,21 @@ namespace AutopilotMonitor.Functions.DataAccess.TableStorage
         public TableAdminRepository(
             TableStorageService storage,
             ILogger<TableAdminRepository> logger)
+            : this(storage.GetTableClient, logger)
+        {
+        }
+
+        /// <summary>Test seam: the storage-semantics tests map each table name to an emulator table of their own.</summary>
+        internal TableAdminRepository(Func<string, TableClient> tables, ILogger<TableAdminRepository> logger)
         {
             _logger = logger;
-            _globalAdminsTableClient = storage.GetTableClient(Constants.TableNames.GlobalAdmins);
-            _tenantAdminsTableClient = storage.GetTableClient(Constants.TableNames.TenantAdmins);
-            _mcpUsersTableClient = storage.GetTableClient(Constants.TableNames.McpUsers);
-            _delegatedAdminsTableClient = storage.GetTableClient(Constants.TableNames.DelegatedAdmins);
-            _tenantGroupsTableClient = storage.GetTableClient(Constants.TableNames.TenantGroups);
-            _tenantGroupAssignmentsTableClient = storage.GetTableClient(Constants.TableNames.TenantGroupAssignments);
-            _identityBindingsTableClient = storage.GetTableClient(Constants.TableNames.AdminIdentityBindings);
+            _globalAdminsTableClient = tables(Constants.TableNames.GlobalAdmins);
+            _tenantAdminsTableClient = tables(Constants.TableNames.TenantAdmins);
+            _mcpUsersTableClient = tables(Constants.TableNames.McpUsers);
+            _delegatedAdminsTableClient = tables(Constants.TableNames.DelegatedAdmins);
+            _tenantGroupsTableClient = tables(Constants.TableNames.TenantGroups);
+            _tenantGroupAssignmentsTableClient = tables(Constants.TableNames.TenantGroupAssignments);
+            _identityBindingsTableClient = tables(Constants.TableNames.AdminIdentityBindings);
         }
 
         // --- Global Admins ---
@@ -57,7 +63,7 @@ namespace AutopilotMonitor.Functions.DataAccess.TableStorage
             {
                 var normalizedUpn = upn.ToLowerInvariant();
                 var entity = await _globalAdminsTableClient.GetEntityAsync<GlobalAdminEntity>(
-                    "GlobalAdmins", normalizedUpn);
+                    GlobalAdminEntity.Partition, normalizedUpn);
                 if (entity?.Value == null || !entity.Value.IsEnabled)
                     return null;
 
@@ -88,7 +94,7 @@ namespace AutopilotMonitor.Functions.DataAccess.TableStorage
         {
             var admins = new List<GlobalAdminEntry>();
             await foreach (var entity in _globalAdminsTableClient.QueryAsync<GlobalAdminEntity>(
-                filter: $"PartitionKey eq 'GlobalAdmins'"))
+                filter: $"PartitionKey eq '{GlobalAdminEntity.Partition}'"))
             {
                 admins.Add(new GlobalAdminEntry
                 {
@@ -109,7 +115,7 @@ namespace AutopilotMonitor.Functions.DataAccess.TableStorage
 
             var entity = new GlobalAdminEntity
             {
-                PartitionKey = "GlobalAdmins",
+                PartitionKey = GlobalAdminEntity.Partition,
                 RowKey = upn,
                 Upn = upn,
                 IsEnabled = true,
@@ -124,8 +130,10 @@ namespace AutopilotMonitor.Functions.DataAccess.TableStorage
         public async Task<bool> RemoveGlobalAdminAsync(string upn)
         {
             upn = upn.ToLowerInvariant();
-            await _globalAdminsTableClient.DeleteEntityAsync("GlobalAdmins", upn);
-            return true;
+            // A missing row answers 404 without throwing: report it, so removing a stale entry 404s instead of
+            // claiming a removal (after a UPN change the role lives on under the new UPN, D-456).
+            var response = await _globalAdminsTableClient.DeleteEntityAsync(GlobalAdminEntity.Partition, upn);
+            return response.Status != 404;
         }
 
         // --- MCP Users ---
@@ -139,7 +147,7 @@ namespace AutopilotMonitor.Functions.DataAccess.TableStorage
             {
                 var normalizedUpn = upn.ToLowerInvariant();
                 var result = await _mcpUsersTableClient.GetEntityAsync<McpUserEntity>(
-                    "McpUsers", normalizedUpn);
+                    McpUserEntity.Partition, normalizedUpn);
                 var entity = result.Value;
                 if (entity == null) return null;
 
@@ -162,7 +170,7 @@ namespace AutopilotMonitor.Functions.DataAccess.TableStorage
         {
             var users = new List<McpUserEntry>();
             await foreach (var entity in _mcpUsersTableClient.QueryAsync<McpUserEntity>(
-                filter: $"PartitionKey eq 'McpUsers'"))
+                filter: $"PartitionKey eq '{McpUserEntity.Partition}'"))
             {
                 users.Add(new McpUserEntry
                 {
@@ -183,7 +191,7 @@ namespace AutopilotMonitor.Functions.DataAccess.TableStorage
 
             var entity = new McpUserEntity
             {
-                PartitionKey = "McpUsers",
+                PartitionKey = McpUserEntity.Partition,
                 RowKey = upn,
                 Upn = upn,
                 IsEnabled = true,
@@ -198,8 +206,8 @@ namespace AutopilotMonitor.Functions.DataAccess.TableStorage
         public async Task<bool> RemoveMcpUserAsync(string upn)
         {
             upn = upn.ToLowerInvariant();
-            await _mcpUsersTableClient.DeleteEntityAsync("McpUsers", upn);
-            return true;
+            var response = await _mcpUsersTableClient.DeleteEntityAsync(McpUserEntity.Partition, upn);
+            return response.Status != 404;
         }
 
         public async Task<bool> SetMcpUserEnabledAsync(string upn, bool isEnabled)
@@ -209,7 +217,7 @@ namespace AutopilotMonitor.Functions.DataAccess.TableStorage
             try
             {
                 var result = await _mcpUsersTableClient.GetEntityAsync<McpUserEntity>(
-                    "McpUsers", upn);
+                    McpUserEntity.Partition, upn);
                 var entity = result.Value;
                 if (entity != null)
                 {
@@ -231,7 +239,7 @@ namespace AutopilotMonitor.Functions.DataAccess.TableStorage
             try
             {
                 var result = await _mcpUsersTableClient.GetEntityAsync<McpUserEntity>(
-                    "McpUsers", upn);
+                    McpUserEntity.Partition, upn);
                 var entity = result.Value;
                 if (entity != null)
                 {
@@ -714,9 +722,29 @@ namespace AutopilotMonitor.Functions.DataAccess.TableStorage
 
         public async Task<bool> UpsertIdentityBindingAsync(string upn, string tenantId, string? objectId, string boundBy)
         {
+            // Replace (not merge): a rebind must drop a previously pinned object id, never inherit it.
+            await _identityBindingsTableClient.UpsertEntityAsync(NewBindingEntity(upn, tenantId, objectId, boundBy), TableUpdateMode.Replace);
+            return true;
+        }
+
+        public async Task<bool> TryAddIdentityBindingAsync(string upn, string tenantId, string? objectId, string boundBy)
+        {
+            try
+            {
+                await _identityBindingsTableClient.AddEntityAsync(NewBindingEntity(upn, tenantId, objectId, boundBy));
+                return true;
+            }
+            catch (RequestFailedException ex) when (ex.Status == 409)
+            {
+                return false;
+            }
+        }
+
+        private static AdminIdentityBindingEntity NewBindingEntity(string upn, string tenantId, string? objectId, string boundBy)
+        {
             var now = DateTime.UtcNow;
             var pinned = !string.IsNullOrWhiteSpace(objectId);
-            var entity = new AdminIdentityBindingEntity
+            return new AdminIdentityBindingEntity
             {
                 PartitionKey = AdminIdentityBindingEntity.Partition,
                 RowKey = upn.ToLowerInvariant(),
@@ -727,9 +755,6 @@ namespace AutopilotMonitor.Functions.DataAccess.TableStorage
                 BoundDate = now,
                 ObjectIdPinnedDate = pinned ? now : null
             };
-            // Replace (not merge): a rebind must drop a previously pinned object id, never inherit it.
-            await _identityBindingsTableClient.UpsertEntityAsync(entity, TableUpdateMode.Replace);
-            return true;
         }
 
         public async Task<AdminIdentityBinding?> TryPinIdentityObjectIdAsync(string upn, string tenantId, string objectId)
@@ -804,7 +829,11 @@ namespace AutopilotMonitor.Functions.DataAccess.TableStorage
 
         public async Task<bool> AddTenantMemberAsync(string tenantId, string upn, string addedBy, string role, bool canManageBootstrapTokens = false)
         {
-            await _tenantAdminsTableClient.UpsertEntityAsync(NewMemberEntity(tenantId, upn, addedBy, role, canManageBootstrapTokens));
+            // Replace, not merge: adding a member again is how an admin re-binds the entry to the account that
+            // now holds the UPN, so the pinned object id and the rename stamps must go (a merge keeps every
+            // column the new entity leaves null, D-456).
+            await _tenantAdminsTableClient.UpsertEntityAsync(
+                NewMemberEntity(tenantId, upn, addedBy, role, canManageBootstrapTokens), TableUpdateMode.Replace);
             return true;
         }
 
@@ -919,6 +948,35 @@ namespace AutopilotMonitor.Functions.DataAccess.TableStorage
             }
         }
 
+        public async Task<TenantMember?> TryPinTenantMemberObjectIdAsync(string tenantId, string upn, string objectId)
+        {
+            tenantId = tenantId.ToLowerInvariant();
+            upn = upn.ToLowerInvariant();
+            try
+            {
+                var entity = (await _tenantAdminsTableClient.GetEntityAsync<TenantAdminEntity>(tenantId, upn)).Value;
+                if (entity == null)
+                    return null;
+                if (!string.IsNullOrEmpty(entity.ObjectId))
+                    return MapToTenantMember(entity);
+
+                entity.ObjectId = objectId.ToLowerInvariant();
+                entity.ObjectIdPinnedDate = DateTime.UtcNow;
+                // ETag-conditional: a concurrent pin (412) wins and the caller compares against it.
+                await _tenantAdminsTableClient.UpdateEntityAsync(entity, entity.ETag, TableUpdateMode.Merge);
+                return MapToTenantMember(entity);
+            }
+            catch (RequestFailedException ex) when (ex.Status == 404)
+            {
+                return null;
+            }
+            catch (RequestFailedException ex) when (ex.Status == 412)
+            {
+                _logger.LogWarning("[MemberPin] Concurrent object-id pin for {Upn} in tenant {TenantId}: re-reading the stored row", upn, tenantId);
+                return await GetTenantMemberAsync(tenantId, upn);
+            }
+        }
+
         // --- Helpers ---
 
         private static DelegatedAdminEntry MapToDelegatedEntry(DelegatedAdminEntity entity)
@@ -998,7 +1056,8 @@ namespace AutopilotMonitor.Functions.DataAccess.TableStorage
                 IsEnabled = entity.IsEnabled,
                 CanManageBootstrapTokens = entity.CanManageBootstrapTokens,
                 AddedAt = entity.AddedDate,
-                AddedBy = entity.AddedBy
+                AddedBy = entity.AddedBy,
+                ObjectId = string.IsNullOrEmpty(entity.ObjectId) ? null : entity.ObjectId
             };
         }
 

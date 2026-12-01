@@ -1,3 +1,4 @@
+using AutopilotMonitor.Functions.Security;
 using AutopilotMonitor.Functions.Services;
 using AutopilotMonitor.Functions.Services.Notifications;
 using AutopilotMonitor.Functions.Services.Push;
@@ -280,6 +281,54 @@ public class PushEligibilityTests
         Assert.False(await h.Sut.IsOwnerFreshAsync(HomeTenantId, ObjectId, Now));
     }
 
+    // ── The member pin (D-456): a row pinned to another account is not the device owner's ──
+
+    [Theory]
+    [InlineData(true, false)]  // enforced: the previous account's Admin row brings this owner nothing
+    [InlineData(false, true)]  // shadow mode: it still counts
+    public async Task A_member_row_of_another_account_does_not_make_its_owner_eligible(bool enforce, bool eligible)
+    {
+        var h = new Harness(new MemberObjectIdPin(enforce));
+        h.HomeMember(Constants.TenantRoles.Admin, objectId: OtherObjectId);
+        h.HomeConfig(appRolesEnabled: true);
+
+        Assert.Equal(eligible, await h.Sut.IsEligibleAsync(Home, Upn, ObjectId, HomeTenantId));
+    }
+
+    [Fact]
+    public async Task A_member_row_of_another_account_leaves_the_claim_role_to_decide()
+    {
+        // A Viewer row of the account itself would beat the Admin claim; another account's row does not.
+        var h = new Harness(new MemberObjectIdPin(enforce: true));
+        h.HomeMember(Constants.TenantRoles.Viewer, objectId: OtherObjectId);
+        h.Owner(Now, claimRole: Constants.TenantRoles.Admin);
+        h.HomeConfig(appRolesEnabled: true);
+
+        Assert.True(await h.Sut.IsEligibleAsync(Home, Upn, ObjectId, HomeTenantId));
+    }
+
+    [Fact]
+    public async Task The_owners_own_pinned_row_still_decides_alone()
+    {
+        var h = new Harness(new MemberObjectIdPin(enforce: true));
+        h.HomeMember(Constants.TenantRoles.Viewer, objectId: ObjectId);
+        h.Owner(Now, claimRole: Constants.TenantRoles.Admin);
+        h.HomeConfig(appRolesEnabled: true);
+
+        Assert.False(await h.Sut.IsEligibleAsync(Home, Upn, ObjectId, HomeTenantId));
+    }
+
+    [Fact]
+    public async Task Live_claim_is_recorded_over_a_member_row_of_another_account()
+    {
+        var h = new Harness(new MemberObjectIdPin(enforce: true));
+        h.HomeMember(Constants.TenantRoles.Operator, objectId: OtherObjectId);
+        h.HomeConfig(appRolesEnabled: true);
+
+        Assert.Equal(Constants.TenantRoles.Admin,
+            await h.Sut.ClaimRoleAsync(HomeTenantId, Upn, ObjectId, new[] { Constants.TenantRoles.Admin }));
+    }
+
     // ── ClaimRoleAsync (the live claim a pairing records) ───────────────────
 
     [Theory]
@@ -292,7 +341,7 @@ public class PushEligibilityTests
         var h = new Harness();
         h.HomeConfig(appRolesEnabled: true);
 
-        Assert.Equal(expected, await h.Sut.ClaimRoleAsync(HomeTenantId, Upn, appRoles));
+        Assert.Equal(expected, await h.Sut.ClaimRoleAsync(HomeTenantId, Upn, ObjectId, appRoles));
     }
 
     [Theory]
@@ -304,7 +353,7 @@ public class PushEligibilityTests
         h.HomeMember(Constants.TenantRoles.Operator, enabled: rowEnabled);
         h.HomeConfig(appRolesEnabled: true);
 
-        Assert.Null(await h.Sut.ClaimRoleAsync(HomeTenantId, "Admin@Contoso.INVALID", new[] { Constants.TenantRoles.Admin }));
+        Assert.Null(await h.Sut.ClaimRoleAsync(HomeTenantId, "Admin@Contoso.INVALID", ObjectId, new[] { Constants.TenantRoles.Admin }));
     }
 
     [Fact]
@@ -312,14 +361,14 @@ public class PushEligibilityTests
     {
         var off = new Harness();
         off.HomeConfig(appRolesEnabled: false);
-        Assert.Null(await off.Sut.ClaimRoleAsync(HomeTenantId, Upn, new[] { Constants.TenantRoles.Admin }));
+        Assert.Null(await off.Sut.ClaimRoleAsync(HomeTenantId, Upn, ObjectId, new[] { Constants.TenantRoles.Admin }));
 
         var h = new Harness();
         h.HomeConfig(appRolesEnabled: true);
-        Assert.Null(await h.Sut.ClaimRoleAsync(HomeTenantId, Upn, null));
-        Assert.Null(await h.Sut.ClaimRoleAsync(HomeTenantId, Upn, Array.Empty<string>()));
+        Assert.Null(await h.Sut.ClaimRoleAsync(HomeTenantId, Upn, ObjectId, null));
+        Assert.Null(await h.Sut.ClaimRoleAsync(HomeTenantId, Upn, ObjectId, Array.Empty<string>()));
         Assert.Null(await h.Sut.ClaimRoleAsync(HomeTenantId,
-            Constants.PrincipalKeys.ForApplication("22222222-2222-2222-2222-222222222222"), new[] { Constants.TenantRoles.Admin }));
+            Constants.PrincipalKeys.ForApplication("22222222-2222-2222-2222-222222222222"), ObjectId, new[] { Constants.TenantRoles.Admin }));
     }
 
     // ── IsEligibleAsync — platform scope ─────────────────────────────────────
@@ -486,7 +535,7 @@ public class PushEligibilityTests
         public PushSettings Settings { get; }
         public PushEligibility Sut { get; }
 
-        public Harness()
+        public Harness(MemberObjectIdPin? pin = null)
         {
             Settings = PushSettings.ForKeys(new VapidKeyRing(VapidKey.Generate()));
 
@@ -496,7 +545,9 @@ public class PushEligibilityTests
             // A platform without any ops channel until a test says otherwise.
             AdminConfig.Setup(a => a.GetConfigurationAsync()).ReturnsAsync(new AdminConfiguration());
 
-            Sut = new PushEligibility(AdminRepo.Object, Repo, TenantConfig.Object, AdminConfig.Object, Settings);
+            Sut = pin == null
+                ? new PushEligibility(AdminRepo.Object, Repo, TenantConfig.Object, AdminConfig.Object, Settings)
+                : new PushEligibility(AdminRepo.Object, Repo, TenantConfig.Object, AdminConfig.Object, Settings, pin);
         }
 
         public void OpsChannels(params NotificationChannel[] channels)
@@ -529,8 +580,8 @@ public class PushEligibilityTests
             => TenantConfig.Setup(t => t.TryGetConfigurationAsync(HomeTenantId))
                 .ReturnsAsync((new TenantConfiguration { TenantId = HomeTenantId, EntraAppRolesEnabled = appRolesEnabled }, exists));
 
-        public void HomeMember(string role, bool enabled = true)
+        public void HomeMember(string role, bool enabled = true, string? objectId = null)
             => AdminRepo.Setup(r => r.GetTenantMemberAsync(HomeTenantId, Upn))
-                .ReturnsAsync(new TenantMember { TenantId = HomeTenantId, Upn = Upn, Role = role, IsEnabled = enabled });
+                .ReturnsAsync(new TenantMember { TenantId = HomeTenantId, Upn = Upn, Role = role, IsEnabled = enabled, ObjectId = objectId });
     }
 }

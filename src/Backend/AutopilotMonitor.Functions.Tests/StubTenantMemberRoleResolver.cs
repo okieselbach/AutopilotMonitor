@@ -15,8 +15,14 @@ internal sealed class StubTenantMemberRoleResolver : TenantMemberRoleResolver
     /// <summary>The scripted verdict; replace it mid-test to change who is a member.</summary>
     public Func<string, string, IReadOnlyList<string>?, MemberRoleInfo?> Verdict { get; set; }
 
+    /// <summary>Scripted D-456 outcome: the caller's member entry belongs to another account.</summary>
+    public bool BoundToOtherAccount { get; set; }
+
     /// <summary>Every (tenantId, upn) the resolver was asked about, in call order.</summary>
     public List<(string TenantId, string Upn)> Lookups { get; } = new();
+
+    /// <summary>The caller identity of every lookup, in call order.</summary>
+    public List<AdminIdentity?> Callers { get; } = new();
 
     public StubTenantMemberRoleResolver(Func<string, string, IReadOnlyList<string>?, MemberRoleInfo?>? verdict = null)
         : base(null!, null!)
@@ -27,9 +33,11 @@ internal sealed class StubTenantMemberRoleResolver : TenantMemberRoleResolver
     public static StubTenantMemberRoleResolver Everyone(string role = AutopilotMonitor.Shared.Constants.TenantRoles.Admin)
         => new((_, _, _) => new MemberRoleInfo { Role = role });
 
-    public override Task<MemberRoleInfo?> ResolveAsync(string tenantId, string upn, IReadOnlyList<string>? appRoles)
+    public override Task<MemberResolution> ResolveAsync(
+        string tenantId, string upn, IReadOnlyList<string>? appRoles, AdminIdentity? caller)
     {
         Lookups.Add((tenantId, upn));
-        return Task.FromResult(Verdict(tenantId, upn, appRoles));
+        Callers.Add(caller);
+        return Task.FromResult(new MemberResolution(Verdict(tenantId, upn, appRoles), BoundToOtherAccount));
     }
 }

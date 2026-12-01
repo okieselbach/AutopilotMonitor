@@ -56,7 +56,7 @@ public class TableKeySanitizerTests
     {
         // The rule existed ten times, and only one copy removed control characters. A new inline
         // copy would map the same text to a different key than every other writer of that table.
-        var functionsDir = Path.Combine(RepoRoot(), "src", "Backend", "AutopilotMonitor.Functions");
+        var functionsDir = Path.Combine(TestRepository.Root(), "src", "Backend", "AutopilotMonitor.Functions");
         var inlineCopy = new Regex(@"Replace\(\s*[""']#[""']\s*,\s*[""']_[""']\s*\)|static\s+string\s+SanitizeTableKey\s*\(");
         var offenders = Directory
             .EnumerateFiles(functionsDir, "*.cs", SearchOption.AllDirectories)
@@ -71,12 +71,4 @@ public class TableKeySanitizerTests
             + string.Join(", ", offenders));
     }
 
-    private static string RepoRoot()
-    {
-        var dir = new DirectoryInfo(AppContext.BaseDirectory);
-        while (dir != null && !File.Exists(Path.Combine(dir.FullName, "AutopilotMonitor.sln")))
-            dir = dir.Parent;
-        Assert.NotNull(dir);
-        return dir!.FullName;
-    }
 }

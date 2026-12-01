@@ -140,7 +140,9 @@ public class AuthFunction
         var isApprovedTask = _previewWhitelistService.IsApprovedAsync(tenantId);
         // The caller's row and whether the tenant has any member come from ONE read: the first-user
         // auto-admin decision must never combine two states of the TenantAdmins partition.
-        var membershipTask = _tenantAdminsService.GetMembershipSnapshotAsync(tenantId, upn);
+        // The caller's own row is pinned to their object id on first sign-in; a row pinned to another account
+        // reads as absent and is reported back so the portal can say why (D-456).
+        var membershipTask = _tenantAdminsService.GetMembershipSnapshotAsync(tenantId, upn, identity);
         // App roles ride along so the AllMembers path sees a claim-derived member the same way the policy
         // middleware does (the table-vs-claim reconciliation happens inside the shared role resolver).
         var mcpCheckTask = _mcpUserService.IsAllowedAsync(upn, tenantId, objectId, principal.GetAppRoles());
@@ -157,7 +159,7 @@ public class AuthFunction
         // Surfaced to the web app so it can show fleet/switcher UI and bound it to this set.
         var delegatedTenantIds = delegatedScopeTask.Result.TenantIds;
         var isApproved = isApprovedTask.Result;
-        var (tableState, tableRole, tenantHasMembers) = membershipTask.Result;
+        var (tableState, tableRole, tenantHasMembers, memberEntryBoundToOtherAccount) = membershipTask.Result;
         var mcpCheck = mcpCheckTask.Result;
         var whatsNewSeen = whatsNewSeenTask.Result;
 
@@ -217,7 +219,8 @@ public class AuthFunction
             whatsNewSeenPlatformUtc: whatsNewSeen.PlatformUtc,
             whatsNewSeenAgentUtc: whatsNewSeen.AgentUtc,
             mcpClientRegistrationEnabled: (await _adminConfigService.GetConfigurationAsync())?.McpClientRegistrationEnabled ?? false,
-            isExternalIdentity: isExternalIdentity);
+            isExternalIdentity: isExternalIdentity,
+            memberEntryBoundToOtherAccount: memberEntryBoundToOtherAccount);
 
         if (!decision.IsSuccess)
         {
@@ -491,7 +494,10 @@ public class AuthFunction
             return await req.BadRequestAsync("You cannot remove yourself as a Global Admin");
         }
 
-        await _globalAdminService.RemoveGlobalAdminAsync(upn);
+        if (!await _globalAdminService.RemoveGlobalAdminAsync(upn))
+        {
+            return await req.NotFoundAsync("Global Admin not found");
+        }
 
         // SignalR group authorization is join-time only: a removed Global Admin/Reader with a live
         // connection in 'global-admins' would keep receiving cross-tenant pushes until the socket
@@ -859,7 +865,8 @@ public class AuthFunction
         DateTime? whatsNewSeenAgentUtc = null,
         bool mcpClientRegistrationEnabled = false,
         bool isExternalIdentity = false,
-        AuthMeViewAs? viewAs = null)
+        AuthMeViewAs? viewAs = null,
+        bool memberEntryBoundToOtherAccount = false)
     {
         // A delegated ("MSP") admin manages a subset of OTHER tenants. They are explicitly authorized, so —
         // like a Global Admin / Reader — they bypass the private-preview gate even when their own home tenant
@@ -969,7 +976,10 @@ public class AuthFunction
             CompanyName = (role != null || isGlobalAdmin) && !string.IsNullOrWhiteSpace(tenantConfig.CompanyName)
                 ? tenantConfig.CompanyName.Trim()
                 : null,
-            ViewAs = viewAs
+            ViewAs = viewAs,
+            // Only where it explains the outcome: the entry belongs to a previous account AND left this one
+            // without a tenant role (an Entra app-role claim can still grant one).
+            MemberEntryBoundToOtherAccount = memberEntryBoundToOtherAccount && role == null
         }, needsAutoAdmin);
     }
 

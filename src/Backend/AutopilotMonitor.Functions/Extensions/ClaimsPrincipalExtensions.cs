@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using System.Security.Claims;
 using Microsoft.Azure.Functions.Worker;
@@ -241,6 +242,24 @@ public static class ClaimsPrincipalExtensions
     {
         return principal.FindFirst("oid")?.Value
                ?? principal.FindFirst("http://schemas.microsoft.com/identity/claims/objectidentifier")?.Value;
+    }
+
+    // Largest Unix second DateTimeOffset can represent (9999-12-31T23:59:59Z).
+    private const long MaxUnixSeconds = 253_402_300_799;
+
+    /// <summary>
+    /// When Entra issued the token: the <c>iat</c> claim, whole seconds since the Unix epoch, as UTC. Inbound claim
+    /// mapping leaves <c>iat</c> under its raw name (pinned by a test against a validated token). Null when the
+    /// claim is missing or not a positive whole number; a caller that gates on the issue time treats null as "too
+    /// old" and fails closed.
+    /// </summary>
+    public static DateTime? GetIssuedAtUtc(this ClaimsPrincipal principal)
+    {
+        var raw = principal.FindFirst("iat")?.Value;
+        return long.TryParse(raw, NumberStyles.None, CultureInfo.InvariantCulture, out var seconds)
+               && seconds > 0 && seconds <= MaxUnixSeconds
+            ? DateTimeOffset.FromUnixTimeSeconds(seconds).UtcDateTime
+            : null;
     }
 
     /// <summary>

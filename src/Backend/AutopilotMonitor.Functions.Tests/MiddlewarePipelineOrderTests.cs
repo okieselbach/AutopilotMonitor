@@ -15,17 +15,9 @@ namespace AutopilotMonitor.Functions.Tests;
 /// </summary>
 public class MiddlewarePipelineOrderTests
 {
-    private static string RepoRoot()
-    {
-        var dir = new DirectoryInfo(System.AppContext.BaseDirectory);
-        while (dir != null && !File.Exists(Path.Combine(dir.FullName, "AutopilotMonitor.sln")))
-            dir = dir.Parent;
-        Assert.NotNull(dir);
-        return dir!.FullName;
-    }
 
     private static string ProgramSource() => File.ReadAllText(Path.Combine(
-        RepoRoot(), "src", "Backend", "AutopilotMonitor.Functions", "Program.cs"));
+        TestRepository.Root(), "src", "Backend", "AutopilotMonitor.Functions", "Program.cs"));
 
     [Fact]
     public void Authentication_then_policy_enforcement_are_registered_in_that_order()
@@ -55,6 +47,22 @@ public class MiddlewarePipelineOrderTests
         Assert.True(binding >= 0, "ClientAppBindingMiddleware is not registered in Program.cs");
         Assert.True(auth < binding && binding < policy, "ClientAppBindingMiddleware must run after authentication and before policy enforcement");
         Assert.Equal(1, Count(src, $"UseMiddleware<{nameof(ClientAppBindingMiddleware)}>()"));
+    }
+
+    [Fact]
+    public void Principal_rename_runs_after_the_client_app_binding_and_before_policy_enforcement()
+    {
+        // A UPN change moves the account's rows before roles resolve, so the triggering request already sees the new
+        // UPN (D-456). After the binding: a foreign client the binding refuses never reaches it.
+        var src = ProgramSource();
+
+        var binding = src.IndexOf($"UseMiddleware<{nameof(ClientAppBindingMiddleware)}>()", System.StringComparison.Ordinal);
+        var rename = src.IndexOf($"UseMiddleware<{nameof(PrincipalRenameMiddleware)}>()", System.StringComparison.Ordinal);
+        var policy = src.IndexOf($"UseMiddleware<{nameof(PolicyEnforcementMiddleware)}>()", System.StringComparison.Ordinal);
+
+        Assert.True(rename >= 0, "PrincipalRenameMiddleware is not registered in Program.cs");
+        Assert.True(binding < rename && rename < policy, "PrincipalRenameMiddleware must run after the client-app binding and before policy enforcement");
+        Assert.Equal(1, Count(src, $"UseMiddleware<{nameof(PrincipalRenameMiddleware)}>()"));
     }
 
     [Fact]

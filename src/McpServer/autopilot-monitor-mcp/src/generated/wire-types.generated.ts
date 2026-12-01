@@ -788,6 +788,8 @@ export interface AuthMeResponse {
   companyName?: string;
   /** Set while a Global Admin views a tenant as one of its members (read-only "view as"): every other field then describes that member of TenantId. Null on an ordinary sign-in, and the key is omitted. */
   viewAs?: AuthMeViewAs;
+  /** True when the caller's UPN holds a member entry that belongs to a previous account with this name (a re-created account or a reassigned UPN) and the caller has no tenant role. The portal then tells them to ask a Tenant Admin to add them again, which re-binds the entry to this account. */
+  memberEntryBoundToOtherAccount: boolean;
 }
 
 /** The read-only "view as" behind an auth/me answer: which tenant, as which role, and who is really viewing. */

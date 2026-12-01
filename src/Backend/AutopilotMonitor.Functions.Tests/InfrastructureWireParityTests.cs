@@ -53,7 +53,8 @@ public class InfrastructureWireParityTests
                 whatsNewSeenPlatformUtc = platformSeen,
                 whatsNewSeenAgentUtc = agentSeen,
                 dpaAcceptancePending = true,
-                companyName = "Contoso Ltd."
+                companyName = "Contoso Ltd.",
+                memberEntryBoundToOtherAccount = true
             },
             new AuthMeResponse
             {
@@ -76,7 +77,8 @@ public class InfrastructureWireParityTests
                 WhatsNewSeenPlatformUtc = platformSeen,
                 WhatsNewSeenAgentUtc = agentSeen,
                 DpaAcceptancePending = true,
-                CompanyName = "Contoso Ltd."
+                CompanyName = "Contoso Ltd.",
+                MemberEntryBoundToOtherAccount = true
             });
     }
 
@@ -114,7 +116,8 @@ public class InfrastructureWireParityTests
                 mcpClientRegistrationEnabled = false,
                 whatsNewSeenPlatformUtc,
                 whatsNewSeenAgentUtc,
-                dpaAcceptancePending = false
+                dpaAcceptancePending = false,
+                memberEntryBoundToOtherAccount = false
             },
             new AuthMeResponse
             {

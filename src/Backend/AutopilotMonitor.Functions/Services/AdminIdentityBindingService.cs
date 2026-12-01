@@ -110,25 +110,39 @@ public class AdminIdentityBindingService
         tenantId = tenantId.ToLowerInvariant();
         objectId = string.IsNullOrWhiteSpace(objectId) ? null : objectId.ToLowerInvariant();
 
+        // Insert-only creation and a conditional pin (D-456): a grant never overwrites a binding another writer
+        // made in the meantime (the UPN-change move creates bindings too), it re-reads and checks against it.
         var existing = await _adminRepo.GetIdentityBindingAsync(upn);
-        if (existing != null)
+        if (existing == null)
         {
-            if (!string.Equals(existing.TenantId, tenantId, StringComparison.OrdinalIgnoreCase))
-                throw new IdentityBindingConflictException(
-                    $"{upn} is already bound to tenant {existing.TenantId}; rebind explicitly to move it to {tenantId}");
-            if (objectId != null && existing.IsObjectIdPinned
-                && !string.Equals(existing.ObjectId, objectId, StringComparison.OrdinalIgnoreCase))
-                throw new IdentityBindingConflictException(
-                    $"{upn} is already pinned to a different object id; rebind explicitly to replace it");
-
-            if (objectId == null || existing.IsObjectIdPinned)
-                return existing;
-            // Compatible upgrade: same tenant, previously unpinned, object id now supplied.
+            if (await _adminRepo.TryAddIdentityBindingAsync(upn, tenantId, objectId, boundBy))
+            {
+                _cache.Remove(CacheKey(upn));
+                return (await _adminRepo.GetIdentityBindingAsync(upn))!;
+            }
+            existing = await _adminRepo.GetIdentityBindingAsync(upn)
+                ?? throw new IdentityBindingConflictException($"{upn} changed its binding during the grant; try again");
         }
 
-        await _adminRepo.UpsertIdentityBindingAsync(upn, tenantId, objectId, boundBy);
+        if (!string.Equals(existing.TenantId, tenantId, StringComparison.OrdinalIgnoreCase))
+            throw new IdentityBindingConflictException(
+                $"{upn} is already bound to tenant {existing.TenantId}; rebind explicitly to move it to {tenantId}");
+        if (objectId != null && existing.IsObjectIdPinned
+            && !string.Equals(existing.ObjectId, objectId, StringComparison.OrdinalIgnoreCase))
+            throw new IdentityBindingConflictException(
+                $"{upn} is already pinned to a different object id; rebind explicitly to replace it");
+
+        if (objectId == null || existing.IsObjectIdPinned)
+            return existing;
+
+        // Compatible upgrade: same tenant, previously unpinned, object id now supplied. The repository pins only
+        // onto a still-unpinned binding of this tenant; whatever won a concurrent pin is what we compare.
+        var stored = await _adminRepo.TryPinIdentityObjectIdAsync(upn, tenantId, objectId);
         _cache.Remove(CacheKey(upn));
-        return (await _adminRepo.GetIdentityBindingAsync(upn))!;
+        if (stored == null || !string.Equals(stored.ObjectId, objectId, StringComparison.OrdinalIgnoreCase))
+            throw new IdentityBindingConflictException(
+                $"{upn} was pinned to a different object id during the grant; rebind explicitly to replace it");
+        return stored;
     }
 
     /// <summary>Replaces the binding unconditionally (operator rebind: tenant move, or re-pin after UPN re-assignment).</summary>
@@ -162,7 +176,7 @@ public class AdminIdentityBindingService
         return binding;
     }
 
-    private static string CacheKey(string upn) => $"identity-binding:{upn}";
+    private static string CacheKey(string upn) => PrincipalCacheKeys.IdentityBinding(upn);
 }
 
 /// <summary>A grant tried to bind a UPN that is already bound to a different tenant / object id (⇒ HTTP 409).</summary>
@@ -199,4 +213,12 @@ public class AdminIdentityBindingEntity : ITableEntity
 
     /// <summary>Nullable on purpose: unpinned rows omit it (a default DateTime is below the Edm minimum and would fail the write).</summary>
     public DateTime? ObjectIdPinnedDate { get; set; }
+
+    // D-456: declared so the pin's read-then-Replace keeps them; a rebind (fresh Replace) drops them.
+
+    /// <summary>The UPN this binding was moved from when the account's UPN changed in Entra.</summary>
+    public string? RenamedFrom { get; set; }
+
+    /// <summary>When the binding last took part in a UPN move (the rename brake reads it).</summary>
+    public DateTime? RenamedAt { get; set; }
 }

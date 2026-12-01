@@ -148,7 +148,7 @@ public class TenantAdminManagementFunction
         await _maintenanceRepo.LogAuditEntryAsync(
             requestCtx.TargetTenantId,
             "CREATE",
-            "TenantAdmin",
+            AuditEntityTypes.TenantAdmin,
             memberKey,
             upn!,
             new Dictionary<string, string>
@@ -208,7 +208,7 @@ public class TenantAdminManagementFunction
         await _maintenanceRepo.LogAuditEntryAsync(
             requestCtx.TargetTenantId,
             "DELETE",
-            "TenantAdmin",
+            AuditEntityTypes.TenantAdmin,
             adminUpn,
             upn!
         );
@@ -247,7 +247,7 @@ public class TenantAdminManagementFunction
         await _maintenanceRepo.LogAuditEntryAsync(
             requestCtx.TargetTenantId,
             "UPDATE",
-            "TenantAdmin",
+            AuditEntityTypes.TenantAdmin,
             adminUpn,
             upn!,
             new Dictionary<string, string> { { "Action", "Disable" } }
@@ -287,7 +287,7 @@ public class TenantAdminManagementFunction
         await _maintenanceRepo.LogAuditEntryAsync(
             requestCtx.TargetTenantId,
             "UPDATE",
-            "TenantAdmin",
+            AuditEntityTypes.TenantAdmin,
             adminUpn,
             upn!,
             new Dictionary<string, string> { { "Action", "Enable" } }
@@ -356,7 +356,7 @@ public class TenantAdminManagementFunction
         await _maintenanceRepo.LogAuditEntryAsync(
             requestCtx.TargetTenantId,
             "UPDATE",
-            "TenantAdmin",
+            AuditEntityTypes.TenantAdmin,
             adminUpn,
             upn!,
             new Dictionary<string, string>

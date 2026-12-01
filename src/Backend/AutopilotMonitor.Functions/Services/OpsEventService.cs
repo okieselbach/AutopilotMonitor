@@ -676,6 +676,45 @@ namespace AutopilotMonitor.Functions.Services
                 new { gate, limit, windowMinutes = (int)window.TotalMinutes, upn });
 
         /// <summary>
+        /// An account's role rows followed its UPN change (D-456), or would have in a dry run.
+        /// <paramref name="summary"/> lists the rows per table, the target rows that won and the rows
+        /// that vanished during the move. Recorded against the account's home tenant.
+        /// </summary>
+        public Task RecordPrincipalRenamedAsync(string tenantId, string objectId, string previousUpn, string upn,
+            bool dryRun, bool warning, object summary)
+            => WriteAsync(OpsEventCategory.Security, OpsEventTypes.PrincipalRenamed,
+                warning ? OpsEventSeverity.Warning : OpsEventSeverity.Info,
+                dryRun
+                    ? $"UPN change detected (dry run, nothing moved): {previousUpn} -> {upn}"
+                    : $"UPN change followed: {previousUpn} -> {upn}",
+                tenantId, upn,
+                new { tid = tenantId, oid = objectId, previousUpn, upn, dryRun, summary });
+
+        /// <summary>
+        /// A UPN change was not followed (D-456): the new UPN belongs to another identity, a binding
+        /// changed during the move, or a row could not be re-created after its old copy was deleted
+        /// (<paramref name="details"/> then carries the row for a manual restore).
+        /// </summary>
+        public Task RecordPrincipalRenameRefusedAsync(string tenantId, string objectId, string previousUpn, string upn,
+            string reason, object? details)
+            => WriteAsync(OpsEventCategory.Security, OpsEventTypes.PrincipalRenameRefused, OpsEventSeverity.Critical,
+                $"UPN change not followed ({reason}): {previousUpn} -> {upn}",
+                tenantId, upn,
+                new { tid = tenantId, oid = objectId, previousUpn, upn, reason, details });
+
+        /// <summary>
+        /// A member entry is pinned to another account than the one signing in under its UPN (D-456).
+        /// <paramref name="enforced"/> false = shadow mode: the entry still counted.
+        /// </summary>
+        public Task RecordMemberEntryBoundToOtherAccountAsync(string tenantId, string upn, bool enforced)
+            => WriteAsync(OpsEventCategory.Security, OpsEventTypes.MemberEntryBoundToOtherAccount, OpsEventSeverity.Warning,
+                enforced
+                    ? $"Member entry {upn} belongs to a previous account with this name; it confers nothing on the account now signing in"
+                    : $"Member entry {upn} belongs to a previous account with this name (shadow mode: it still counted)",
+                tenantId, upn,
+                new { tid = tenantId, upn, enforced });
+
+        /// <summary>
         /// The reporter's per-instance budget is spent: one Critical marker (same event type, so the same
         /// alert rule pushes it) that says further denials this window are trace-only. A storm is a
         /// stronger signal than any single denial — either someone is sweeping the GA surface with a

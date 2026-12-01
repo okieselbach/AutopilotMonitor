@@ -124,6 +124,12 @@ export default function ProgressPortalPage() {
     <ProtectedRoute>
       <div className="min-h-screen bg-gray-50">
         <div className="max-w-2xl mx-auto px-4 py-6 sm:py-12">
+          {/* The member entry under this name belongs to a previous account (D-456): say how to get access back. */}
+          {user?.memberEntryBoundToOtherAccount && (
+            <div role="status" className="mb-4 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">
+              {"Your access entry belongs to a previous account with this name. Ask a tenant admin to add you again under Access Management."}
+            </div>
+          )}
           {/* Collapsible Header + Search */}
           {headerCollapsed && session ? (
             <button

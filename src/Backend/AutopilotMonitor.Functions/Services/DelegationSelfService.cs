@@ -1,3 +1,4 @@
+using AutopilotMonitor.Functions.Helpers;
 using AutopilotMonitor.Shared;
 using AutopilotMonitor.Shared.DataAccess;
 using AutopilotMonitor.Shared.Delegation;
@@ -87,7 +88,7 @@ public class DelegationSelfService : ISelfServiceAssignees
     public const string OperatorLabel = "Platform support";
     /// <summary>Longest customer label a Global Admin may set on an operator group.</summary>
     public const int CustomerLabelMaxLength = 80;
-    private const string AuditGroupAccess = "DelegatedGroupAccess";
+    private const string AuditGroupAccess = AuditEntityTypes.DelegatedGroupAccess;
     private const string AuditInvitation = "DelegationInvitation";
     private const string AuditManagedTenant = "DelegationManagedTenant";
 

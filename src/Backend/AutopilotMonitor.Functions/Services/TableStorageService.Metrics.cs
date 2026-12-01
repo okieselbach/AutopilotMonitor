@@ -1377,7 +1377,8 @@ namespace AutopilotMonitor.Functions.Services
 
                 var entity = new TableEntity(tenantId, $"{invertedTicks}_{Guid.NewGuid():N}")
                 {
-                    ["Upn"] = upn ?? string.Empty,
+                    // Lowercase like every role table, so the sign-in history resolver's exact-match filter finds it.
+                    ["Upn"] = upn?.Trim().ToLowerInvariant() ?? string.Empty,
                     ["DisplayName"] = displayName ?? string.Empty,
                     ["ObjectId"] = objectId ?? string.Empty,
                     ["LoginAt"] = now
@@ -1595,8 +1596,8 @@ namespace AutopilotMonitor.Functions.Services
                 return new List<UserSignInIdentity>();
 
             var tableClient = _tableServiceClient.GetTableClient(Constants.TableNames.UserActivity);
-            // Rows store the UPN as the token carried it; compare lowercase in memory and pre-filter on the
-            // exact lowercase string (the common case) OR the raw input so a mixed-case row is not missed.
+            // Rows store the UPN lowercased (since D-456; older rows kept the token's letter case until they
+            // age out of the 90-day retention, and a mixed-case one among them is not found).
             var normalized = upn.ToLowerInvariant().Replace("'", "''");
             var filter = $"Upn eq '{normalized}'";
             await foreach (var entity in tableClient.QueryAsync<TableEntity>(filter: filter, select: new[] { "PartitionKey", "Upn", "ObjectId", "LoginAt" }))

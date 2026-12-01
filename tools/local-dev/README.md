@@ -29,7 +29,9 @@ An empty Azurite has no Global Admin. Create one once:
 npm --prefix tools/local-dev run seed -- --ga <your-upn> --tenant <your-home-tenant-id> [--object-id <your-object-id>]
 ```
 
-Then sign in at `http://localhost:3000`. Your tenant is onboarded through the product on the first sign-in, the same way as in production.
+Then sign in at `http://localhost:3000`. Your tenant is onboarded through the product on the first sign-in, the same way as in production. A Global Admin skips the activation step, so approve the tenant under **Global Admin → Tenant Management** before anyone else signs in; the automatic activation of production did not complete in the local setup.
+
+The top navigation shows which backend the web talks to: **Local backend · Azurite** (green) or **Production API** (amber, every change writes live data).
 
 ## Safety
 
@@ -59,6 +61,22 @@ On Windows, use `Expand-Archive` instead of `unzip`.
 ## Why `backend` builds by itself
 
 `backend` runs a regular `dotnet build`, the same build the solution checks use. It then starts the host from that output without a second build. `func start` would build into one shared output folder, where MSBuild can reject a package version split that the regular build accepts.
+
+## Storage tests against Azurite
+
+Backend tests that need real Table Storage behaviour run against the emulator when it listens, and show as skipped
+otherwise. With `azurite` running:
+
+```
+dotnet test src/Backend/AutopilotMonitor.Functions.Tests --filter Category=Azurite
+```
+
+Each test creates tables of its own and drops them, so the data of the local mode stays untouched. CI runs the same
+selection in a job with its own emulator.
+
+## After a rebuild or an Azurite restart
+
+The host runs from that build output and keeps its lease in Azurite. Two things leave it broken until it is restarted: building the backend again while it runs (`dotnet build` or `dotnet test` of the backend; it reloads half-way and reports functions that "already exist"), and stopping Azurite (`/api/health` answers 503, "Function host is not running"). Stop `backend` and start it again.
 
 ## npm audit
 

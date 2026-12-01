@@ -43,6 +43,15 @@ public class AdminIdentityBindingServiceTests
                 stored = new AdminIdentityBinding { Upn = upn, TenantId = tid, ObjectId = oid ?? string.Empty, BoundBy = by };
                 return true;
             });
+        // Insert-only creation (D-456): only onto a UPN without a binding.
+        repo.Setup(r => r.TryAddIdentityBindingAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<string>()))
+            .ReturnsAsync((string upn, string tid, string? oid, string by) =>
+            {
+                if (stored != null)
+                    return false;
+                stored = new AdminIdentityBinding { Upn = upn, TenantId = tid, ObjectId = oid ?? string.Empty, BoundBy = by };
+                return true;
+            });
         var svc = new AdminIdentityBindingService(
             repo.Object, new MemoryCache(new MemoryCacheOptions()), NullLogger<AdminIdentityBindingService>.Instance);
         return (svc, repo);
@@ -176,7 +185,36 @@ public class AdminIdentityBindingServiceTests
         var b = await svc.EnsureBoundAsync(Upn, HomeTenant, null, "ga@vendor.example");
         Assert.Equal(HomeTenant, b.TenantId);
         Assert.False(b.IsObjectIdPinned);
-        repo.Verify(r => r.UpsertIdentityBindingAsync(Upn, HomeTenant, null, "ga@vendor.example"), Times.Once);
+        repo.Verify(r => r.TryAddIdentityBindingAsync(Upn, HomeTenant, null, "ga@vendor.example"), Times.Once);
+        repo.Verify(r => r.UpsertIdentityBindingAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<string>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task Ensure_ABindingCreatedMeanwhile_IsCheckedNeverOverwritten()
+    {
+        // The first read finds nothing; another writer (a UPN-change move, a parallel grant) creates a
+        // binding for another tenant before our insert. The insert loses, and the grant checks the winner.
+        var (svc, repo) = Build(stored: null);
+        var reads = 0;
+        repo.Setup(r => r.GetIdentityBindingAsync(It.IsAny<string>()))
+            .ReturnsAsync(() => reads++ == 0 ? null : Binding(ForeignTenant, Oid));
+        repo.Setup(r => r.TryAddIdentityBindingAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<string>()))
+            .ReturnsAsync(false);
+
+        await Assert.ThrowsAsync<IdentityBindingConflictException>(
+            () => svc.EnsureBoundAsync(Upn, HomeTenant, null, "ga@vendor.example"));
+        repo.Verify(r => r.UpsertIdentityBindingAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<string>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task Ensure_APinByAnotherAccountDuringTheUpgrade_Conflicts()
+    {
+        var (svc, repo) = Build(Binding(HomeTenant));
+        repo.Setup(r => r.TryPinIdentityObjectIdAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>()))
+            .ReturnsAsync(Binding(HomeTenant, "ffffffff-0000-0000-0000-00000000000f"));
+
+        await Assert.ThrowsAsync<IdentityBindingConflictException>(
+            () => svc.EnsureBoundAsync(Upn, HomeTenant, Oid, "ga@vendor.example"));
     }
 
     [Fact]
@@ -195,7 +233,9 @@ public class AdminIdentityBindingServiceTests
         var (svc, repo) = Build(Binding(HomeTenant));
         var b = await svc.EnsureBoundAsync(Upn, HomeTenant, Oid, "ga@vendor.example");
         Assert.Equal(Oid, b.ObjectId);
-        repo.Verify(r => r.UpsertIdentityBindingAsync(Upn, HomeTenant, Oid, "ga@vendor.example"), Times.Once);
+        // A conditional pin, never a replace: whatever won a concurrent pin is what the grant compares.
+        repo.Verify(r => r.TryPinIdentityObjectIdAsync(Upn, HomeTenant, Oid), Times.Once);
+        repo.Verify(r => r.UpsertIdentityBindingAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<string>()), Times.Never);
     }
 
     [Fact]
@@ -221,7 +261,7 @@ public class AdminIdentityBindingServiceTests
     {
         var (svc, repo) = Build(stored: null);
         await svc.EnsureBoundAsync("Admin@Vendor.Example", HomeTenant.ToUpperInvariant(), Oid.ToUpperInvariant(), "ga@vendor.example");
-        repo.Verify(r => r.UpsertIdentityBindingAsync(Upn, HomeTenant, Oid, "ga@vendor.example"), Times.Once);
+        repo.Verify(r => r.TryAddIdentityBindingAsync(Upn, HomeTenant, Oid, "ga@vendor.example"), Times.Once);
     }
 
     // ── AdminIdentity construction ────────────────────────────────────────────────

@@ -143,9 +143,10 @@ public class McpUserService
         // the MCP server registers tools whose backend route needs a role (the rule dry-runs are
         // TenantAdminOrGlobalReader) only for callers who hold it. Platform roles skip it — their global
         // scope already covers those routes.
-        async Task<string?> HomeTenantRoleAsync() => string.IsNullOrWhiteSpace(homeTenantId)
-            ? null
-            : (await _memberRoleResolver.ResolveAsync(homeTenantId, upn, appRoles, clientCapped))?.Role;
+        async Task<MemberResolution> HomeTenantMemberAsync() => string.IsNullOrWhiteSpace(homeTenantId)
+            ? default
+            : await _memberRoleResolver.ResolveAsync(homeTenantId, upn, appRoles, clientCapped, identity);
+        async Task<string?> HomeTenantRoleAsync() => (await HomeTenantMemberAsync()).Role?.Role;
 
         // Any platform role (GlobalAdmin or read-only GlobalReader) always has MCP access
         // (unless explicitly disabled via the kill-switch above).
@@ -193,13 +194,22 @@ public class McpUserService
         // issued for — the same resolver the policy middleware uses on every tenant endpoint. A token from
         // an organization that never onboarded, or from an employee without a role (Progress Portal
         // end-users), resolves to no role and is denied here instead of failing on every tool call.
-        var memberRole = await HomeTenantRoleAsync();
-        if (memberRole != null)
-            return McpAccessCheckResult.Allowed(upn, "AllMembers", false, null, delegatedTenantIds, delegatedRole, memberRole);
+        var member = await HomeTenantMemberAsync();
+        if (member.Role != null)
+            return McpAccessCheckResult.Allowed(upn, "AllMembers", false, null, delegatedTenantIds, delegatedRole, member.Role.Role);
+        if (member.BoundToOtherAccount)
+            return McpAccessCheckResult.Denied(MemberEntryOfPreviousAccountMessage);
         return McpAccessCheckResult.Denied(Constants.PrincipalKeys.IsApplication(upn)
             ? "Service principal not enabled for MCP usage (the application is not a member of its tenant — ask a Tenant Admin to add it under Members as a service principal)"
             : "User not enabled for MCP usage (account has no role in its organization's tenant — ask a Tenant Admin to add you)");
     }
+
+    /// <summary>
+    /// The 403 text when the caller's UPN holds a member entry pinned to another account (D-456): a re-created
+    /// account, or a UPN that belonged to someone else before. Adding the member again re-binds the entry.
+    /// </summary>
+    public const string MemberEntryOfPreviousAccountMessage =
+        "User not enabled for MCP usage (your member entry belongs to a previous account with this name — ask a Tenant Admin to add you again under Access Management)";
 
     /// <summary>
     /// The 403 text for a tenant that has MCP switched off: the operator's reason when one was given, else a
@@ -224,7 +234,7 @@ public class McpUserService
 
         await _bindings.EnsureBoundAsync(upn, homeTenantId, objectId, addedBy);
         await _adminRepo.AddMcpUserAsync(upn, addedBy);
-        _cache.Remove($"mcp-user:{upn}");
+        _cache.Remove(PrincipalCacheKeys.McpUser(upn));
 
         _logger.LogInformation("MCP user added: {Upn} by {AddedBy}", upn, addedBy);
 
@@ -237,22 +247,28 @@ public class McpUserService
         };
     }
 
-    public async Task RemoveMcpUserAsync(string upn)
+    /// <returns>False when the UPN has no whitelist row (nothing removed).</returns>
+    public async Task<bool> RemoveMcpUserAsync(string upn)
     {
         upn = upn.ToLowerInvariant();
-        await _adminRepo.RemoveMcpUserAsync(upn);
-        _cache.Remove($"mcp-user:{upn}");
+        var removed = await _adminRepo.RemoveMcpUserAsync(upn);
+        _cache.Remove(PrincipalCacheKeys.McpUser(upn));
 
-        _logger.LogInformation("MCP user removed: {Upn}", upn);
+        if (removed)
+            _logger.LogInformation("MCP user removed: {Upn}", upn);
+        return removed;
     }
 
-    public async Task SetMcpUserEnabledAsync(string upn, bool isEnabled)
+    /// <returns>False when the UPN has no whitelist row (nothing changed).</returns>
+    public async Task<bool> SetMcpUserEnabledAsync(string upn, bool isEnabled)
     {
         upn = upn.ToLowerInvariant();
-        await _adminRepo.SetMcpUserEnabledAsync(upn, isEnabled);
-        _cache.Remove($"mcp-user:{upn}");
+        var changed = await _adminRepo.SetMcpUserEnabledAsync(upn, isEnabled);
+        _cache.Remove(PrincipalCacheKeys.McpUser(upn));
 
-        _logger.LogInformation("MCP user {Action}: {Upn}", isEnabled ? "enabled" : "disabled", upn);
+        if (changed)
+            _logger.LogInformation("MCP user {Action}: {Upn}", isEnabled ? "enabled" : "disabled", upn);
+        return changed;
     }
 
     /// <summary>Operator view of a whitelist row by UPN — NOT an authorization read (see <see cref="GetBoundMcpUserAsync"/>).</summary>
@@ -340,7 +356,7 @@ public class McpUserService
     /// <summary>The state the McpUsers ROW carries for a UPN, ignoring identity binding. Cached briefly.</summary>
     private async Task<McpWhitelistState> ResolveRowStateAsync(string upn)
     {
-        var cacheKey = $"mcp-user:{upn}";
+        var cacheKey = PrincipalCacheKeys.McpUser(upn);
         if (_cache.TryGetValue<McpWhitelistState>(cacheKey, out var cached))
             return cached;
 
@@ -419,7 +435,10 @@ public class McpAccessCheckResult
 /// </summary>
 public class McpUserEntity : ITableEntity
 {
-    public string PartitionKey { get; set; } = "McpUsers";
+    /// <summary>The one partition of the McpUsers table.</summary>
+    public const string Partition = "McpUsers";
+
+    public string PartitionKey { get; set; } = Partition;
     public string RowKey { get; set; } = string.Empty;
     public DateTimeOffset? Timestamp { get; set; }
     public Azure.ETag ETag { get; set; }

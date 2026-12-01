@@ -15,17 +15,9 @@ namespace AutopilotMonitor.Functions.Tests;
 /// </summary>
 public class OpsEventTypeDualRegisterTests
 {
-    private static string RepoRoot()
-    {
-        var dir = new DirectoryInfo(AppContext.BaseDirectory);
-        while (dir != null && !File.Exists(Path.Combine(dir.FullName, "AutopilotMonitor.sln")))
-            dir = dir.Parent;
-        Assert.NotNull(dir);
-        return dir!.FullName;
-    }
 
     private static string OpsEventServiceSource() => File.ReadAllText(Path.Combine(
-        RepoRoot(), "src", "Backend", "AutopilotMonitor.Functions", "Services", "OpsEventService.cs"));
+        TestRepository.Root(), "src", "Backend", "AutopilotMonitor.Functions", "Services", "OpsEventService.cs"));
 
     /// <summary>The vocabulary as the assembly declares it — reflection, not a source scan.</summary>
     private static string[] DeclaredTypes() =>
@@ -82,7 +74,7 @@ public class OpsEventTypeDualRegisterTests
     [Fact]
     public void Every_declared_ops_event_type_is_listed_in_the_web_alert_rule_editor()
     {
-        var web = File.ReadAllText(Path.Combine(RepoRoot(), "src", "Web", "autopilot-monitor-web",
+        var web = File.ReadAllText(Path.Combine(TestRepository.Root(), "src", "Web", "autopilot-monitor-web",
             "app", "admin", "components", "OpsAlertRulesSection.tsx"));
 
         var webTypes = Regex.Matches(web, @"""([A-Za-z0-9]+)""")
