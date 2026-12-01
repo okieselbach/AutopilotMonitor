@@ -6,6 +6,14 @@
     "AzureTableStorageConnectionString": "UseDevelopmentStorage=true",
     "AzureBlobStorageConnectionString": "UseDevelopmentStorage=true",
 
+    "// Local run": "tools/local-dev starts this host against Azurite (npm --prefix tools/local-dev run backend) and refuses every storage setting that is not the emulator. Never set AzureStorageAccountName here: with it the host uses a cloud storage account through your Azure login.",
+
+    "// EntraId:ClientId": "Required. The API app whose audience the web requests a token for (NEXT_PUBLIC_ENTRA_API_CLIENT_ID in the web's .env.local). Use the same value so one sign-in works against the deployed and the local backend. Without EntraId:ClientSecret the Graph-backed features (device validation, tenant lookups) stay off locally.",
+    "EntraId:ClientId": "",
+
+    "// AzureSignalRConnectionString": "Required at startup. Locally the well-known connection string of the Azure SignalR emulator (its public default key, not a secret): live updates work while the emulator runs and are simply off without it. Never put the production SignalR connection here - a local host would push into the hubs production users listen on.",
+    "AzureSignalRConnectionString": "Endpoint=http://localhost;Port=8888;AccessKey=ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789ABCDEFGH;Version=1.0;",
+
     "// DataStorage": "Connection the [QueueTrigger] functions under Functions/Queue bind to (Constants.QueueNames.TriggerConnection). Locally a connection string; in Azure the identity form 'DataStorage__queueServiceUri=https://<data-account>.queue.core.windows.net'. The Functions host resolves it, so it cannot be derived from AzureStorageAccountName in code.",
     "DataStorage": "UseDevelopmentStorage=true",
 

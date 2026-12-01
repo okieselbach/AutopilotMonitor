@@ -131,6 +131,22 @@ updates:
         applies-to: security-updates
         patterns: ['*']
 
+  # Local test environment (tools/local-dev: Azurite, Functions Core Tools, the seed's table SDK).
+  # Local only - no CI job installs from this lockfile.
+  - package-ecosystem: npm
+    directory: /tools/local-dev
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 5
+    groups:
+      local-dev:
+        patterns: ['*']
+      local-dev-security:
+        applies-to: security-updates
+        patterns: ['*']
+
   # Every action is referenced by commit SHA with the version in a trailing comment;
   # action-pins.yml fails any workflow change that reintroduces a mutable tag. Dependabot
   # is what keeps those pins current: it rewrites the SHA and the comment together, so the
