@@ -26,15 +26,21 @@ namespace AutopilotMonitor.Functions.DataAccess.TableStorage
         public TableAdminRepository(
             TableStorageService storage,
             ILogger<TableAdminRepository> logger)
+            : this(storage.GetTableClient, logger)
+        {
+        }
+
+        /// <summary>Test seam: the storage-semantics tests map each table name to an emulator table of their own.</summary>
+        internal TableAdminRepository(Func<string, TableClient> tables, ILogger<TableAdminRepository> logger)
         {
             _logger = logger;
-            _globalAdminsTableClient = storage.GetTableClient(Constants.TableNames.GlobalAdmins);
-            _tenantAdminsTableClient = storage.GetTableClient(Constants.TableNames.TenantAdmins);
-            _mcpUsersTableClient = storage.GetTableClient(Constants.TableNames.McpUsers);
-            _delegatedAdminsTableClient = storage.GetTableClient(Constants.TableNames.DelegatedAdmins);
-            _tenantGroupsTableClient = storage.GetTableClient(Constants.TableNames.TenantGroups);
-            _tenantGroupAssignmentsTableClient = storage.GetTableClient(Constants.TableNames.TenantGroupAssignments);
-            _identityBindingsTableClient = storage.GetTableClient(Constants.TableNames.AdminIdentityBindings);
+            _globalAdminsTableClient = tables(Constants.TableNames.GlobalAdmins);
+            _tenantAdminsTableClient = tables(Constants.TableNames.TenantAdmins);
+            _mcpUsersTableClient = tables(Constants.TableNames.McpUsers);
+            _delegatedAdminsTableClient = tables(Constants.TableNames.DelegatedAdmins);
+            _tenantGroupsTableClient = tables(Constants.TableNames.TenantGroups);
+            _tenantGroupAssignmentsTableClient = tables(Constants.TableNames.TenantGroupAssignments);
+            _identityBindingsTableClient = tables(Constants.TableNames.AdminIdentityBindings);
         }
 
         // --- Global Admins ---

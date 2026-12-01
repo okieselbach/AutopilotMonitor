@@ -60,6 +60,10 @@ On Windows, use `Expand-Archive` instead of `unzip`.
 
 `backend` runs a regular `dotnet build`, the same build the solution checks use. It then starts the host from that output without a second build. `func start` would build into one shared output folder, where MSBuild can reject a package version split that the regular build accepts.
 
+## After a rebuild or an Azurite restart
+
+The host runs from that build output and keeps its lease in Azurite. Two things leave it broken until it is restarted: building the backend again while it runs (`dotnet build` or `dotnet test` of the backend; it reloads half-way and reports functions that "already exist"), and stopping Azurite (`/api/health` answers 503, "Function host is not running"). Stop `backend` and start it again.
+
 ## npm audit
 
 Azurite and the Core Tools pull dependencies with open advisories. npm offers only downgrades to old major versions as fixes. This folder is local tooling: nothing in it ships or runs in CI.

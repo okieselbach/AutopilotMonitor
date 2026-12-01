@@ -45,14 +45,16 @@ internal sealed class MemoryStoreAttribute : DataAttribute
 
 /// <summary>
 /// Theory row: the Table Storage store against the local Azurite emulator. Skipped, and shown as skipped, when no
-/// emulator listens on 127.0.0.1:10002 (<c>npm --prefix tools/local-dev run azurite</c> starts one).
+/// emulator listens on 127.0.0.1:10002 (<c>npm --prefix tools/local-dev run azurite</c> starts one), unless
+/// <c>AM_REQUIRE_AZURITE=1</c>: the CI job that provides the emulator sets it, so a missing one fails the run there
+/// instead of passing it with nothing tested.
 /// </summary>
 [AttributeUsage(AttributeTargets.Method)]
 internal sealed class AzuriteStoreAttribute : DataAttribute
 {
     public AzuriteStoreAttribute()
     {
-        if (!RenameStores.AzuriteReachable)
+        if (!RenameStores.AzuriteReachable && Environment.GetEnvironmentVariable("AM_REQUIRE_AZURITE") != "1")
             Skip = "Azurite is not reachable on 127.0.0.1:10002; start it with: npm --prefix tools/local-dev run azurite";
     }
 

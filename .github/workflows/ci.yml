@@ -123,6 +123,32 @@ jobs:
       - name: Push tests
         run: dotnet test src/Push/AutopilotMonitor.Push.Tests --configuration Release --no-build --verbosity quiet --logger "console;verbosity=minimal"
 
+  storage-semantics:
+    name: Storage semantics (Azurite)
+    # The UPN-change move and the member pin (D-456) rely on Table Storage behaviour a mock cannot show: conditional
+    # writes, transactions, merges of null columns. Service containers need a Linux runner, so these tests run here
+    # against the emulator; the Windows job runs the same classes with their Azurite rows skipped.
+    runs-on: ubuntu-latest
+    services:
+      azurite:
+        image: mcr.microsoft.com/azure-storage/azurite@sha256:c26024d62bf4a5b88a40968afd217234c00e1fc9a4790dc6105d1ca7979f6eec # 3.38.0
+        ports:
+          - 10002:10002
+    env:
+      # A missing emulator fails the run instead of skipping the rows that need it.
+      AM_REQUIRE_AZURITE: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Storage-semantics tests
+        run: dotnet test src/Backend/AutopilotMonitor.Functions.Tests --configuration Release --filter "FullyQualifiedName~AutopilotMonitor.Functions.Tests.PrincipalRename" --verbosity quiet --logger "console;verbosity=minimal"
+
   web:
     name: Web (typecheck + tests)
     runs-on: ubuntu-latest
