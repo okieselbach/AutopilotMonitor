@@ -105,7 +105,7 @@ export default function BackupsListPage() {
         <div className="py-6 px-4 sm:px-6 lg:px-8">
           <h1 className="text-2xl font-normal text-gray-900 dark:text-white">Critical-Table Backups</h1>
           <p className="text-sm text-gray-600 dark:text-gray-400 mt-1">
-            Daily snapshots of the 15 critical configuration tables (AdminConfiguration, AnalyzeRules, GatherRules,
+            Daily snapshots of the critical configuration tables (AdminConfiguration, AnalyzeRules, GatherRules,
             ImeLogPatterns, …). Manifests live in the <code className="font-mono">critical-table-backups</code> blob
             container; 90-day lifecycle delete. Inspect any backup to see per-table SHA + row counts, and restore a
             single row from there.
