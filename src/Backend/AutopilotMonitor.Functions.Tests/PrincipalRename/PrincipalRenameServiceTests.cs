@@ -2,6 +2,7 @@ using System.Text.Json;
 using AutopilotMonitor.Functions.Security;
 using AutopilotMonitor.Functions.Services;
 using AutopilotMonitor.Functions.Services.PrincipalRename;
+using AutopilotMonitor.Functions.Tests.Storage;
 using AutopilotMonitor.Shared;
 using AutopilotMonitor.Shared.DataAccess;
 using Azure.Data.Tables;
@@ -16,6 +17,7 @@ namespace AutopilotMonitor.Functions.Tests.PrincipalRename;
 /// The move protocol of D-456. Most cases run against the in-memory store and the real store on Azurite alike; the
 /// windows between read and write (revoke, change, a second run, a crash) are driven through the intercepting store.
 /// </summary>
+[Trait("Category", Azurite.Category)]
 public class PrincipalRenameServiceTests
 {
     private const string Tid = "11111111-0000-0000-0000-00000000000a";
@@ -156,7 +158,7 @@ public class PrincipalRenameServiceTests
     [Fact]
     public async Task A_move_is_audited_in_every_affected_tenant_and_reported_once()
     {
-        await using var h = await Harness.CreateAsync(RenameStores.Memory);
+        await using var h = await Harness.CreateAsync(Azurite.Memory);
         await SeedAccountAsync(h);
         h.GroupTenants[Group] = new List<string> { GroupTid1, GroupTid2 };
 
@@ -186,7 +188,7 @@ public class PrincipalRenameServiceTests
     [Fact]
     public async Task Both_upns_are_forgotten_in_every_role_cache_even_when_the_move_fails()
     {
-        await using var h = await Harness.CreateAsync(RenameStores.Memory);
+        await using var h = await Harness.CreateAsync(Azurite.Memory);
         await SeedAccountAsync(h);
         var keys = new[] { A, N }.SelectMany(upn => new[]
         {
@@ -361,7 +363,7 @@ public class PrincipalRenameServiceTests
     [Fact]
     public async Task A_refusal_is_reported_once_per_hour_and_account()
     {
-        await using var h = await Harness.CreateAsync(RenameStores.Memory);
+        await using var h = await Harness.CreateAsync(Azurite.Memory);
         await h.Fixture.SeedAsync(RenameTable.IdentityBindings, Binding(A, Tid, Oid));
         await h.Fixture.SeedAsync(RenameTable.IdentityBindings, Binding(N, OtherTid, OtherOid));
         var service = h.Service();
@@ -649,7 +651,7 @@ public class PrincipalRenameServiceTests
     [Fact]
     public async Task Push_devices_of_the_account_name_the_new_upn()
     {
-        await using var h = await Harness.CreateAsync(RenameStores.Memory);
+        await using var h = await Harness.CreateAsync(Azurite.Memory);
         await h.Fixture.SeedAsync(RenameTable.TenantAdmins, Member(Tid, A, Oid));
         h.Devices.AddRange(new[]
         {
@@ -672,7 +674,7 @@ public class PrincipalRenameServiceTests
     [InlineData("Dry-Run", null)]
     public async Task Nothing_happens_while_the_switch_is_off_for_the_caller(string? mode, string? tenants)
     {
-        await using var h = await Harness.CreateAsync(RenameStores.Memory, mode, tenants);
+        await using var h = await Harness.CreateAsync(Azurite.Memory, mode, tenants);
         await SeedAccountAsync(h);
 
         Assert.Empty((await h.Service().FollowAsync(Caller(), FreshToken)).Aliases);
@@ -683,7 +685,7 @@ public class PrincipalRenameServiceTests
     [Fact]
     public async Task The_canary_list_lets_its_tenants_through()
     {
-        await using var h = await Harness.CreateAsync(RenameStores.Memory, mode: null, tenants: $"{OtherTid}, {Tid.ToUpperInvariant()}");
+        await using var h = await Harness.CreateAsync(Azurite.Memory, mode: null, tenants: $"{OtherTid}, {Tid.ToUpperInvariant()}");
         await SeedAccountAsync(h);
 
         Assert.Equal(RenameStatus.Moved, (await h.Service().FollowAsync(Caller(), FreshToken)).Aliases.Single().Status);
@@ -692,7 +694,7 @@ public class PrincipalRenameServiceTests
     [Fact]
     public async Task A_dry_run_reports_the_whole_move_and_writes_nothing()
     {
-        await using var h = await Harness.CreateAsync(RenameStores.Memory, mode: "dryrun");
+        await using var h = await Harness.CreateAsync(Azurite.Memory, mode: "dryrun");
         await SeedAccountAsync(h);
         await h.Fixture.SeedAsync(RenameTable.TenantGroupAssignments, Assignment(N, Group));
         h.Devices.Add(new PushDevice { Scope = Tid, DeviceId = "d1", OwnerUpn = A, OwnerObjectId = Oid, OwnerHomeTenantId = Tid });
@@ -718,7 +720,7 @@ public class PrincipalRenameServiceTests
     [Fact]
     public async Task A_dry_run_reports_a_refusal_as_a_warning_not_as_a_critical_event()
     {
-        await using var h = await Harness.CreateAsync(RenameStores.Memory, mode: "DryRun");
+        await using var h = await Harness.CreateAsync(Azurite.Memory, mode: "DryRun");
         await h.Fixture.SeedAsync(RenameTable.IdentityBindings, Binding(A, Tid, Oid));
         await h.Fixture.SeedAsync(RenameTable.IdentityBindings, Binding(N, OtherTid, OtherOid));
 

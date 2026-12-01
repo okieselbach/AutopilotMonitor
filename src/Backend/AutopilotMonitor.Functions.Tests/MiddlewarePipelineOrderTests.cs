@@ -15,17 +15,9 @@ namespace AutopilotMonitor.Functions.Tests;
 /// </summary>
 public class MiddlewarePipelineOrderTests
 {
-    private static string RepoRoot()
-    {
-        var dir = new DirectoryInfo(System.AppContext.BaseDirectory);
-        while (dir != null && !File.Exists(Path.Combine(dir.FullName, "AutopilotMonitor.sln")))
-            dir = dir.Parent;
-        Assert.NotNull(dir);
-        return dir!.FullName;
-    }
 
     private static string ProgramSource() => File.ReadAllText(Path.Combine(
-        RepoRoot(), "src", "Backend", "AutopilotMonitor.Functions", "Program.cs"));
+        TestRepository.Root(), "src", "Backend", "AutopilotMonitor.Functions", "Program.cs"));
 
     [Fact]
     public void Authentication_then_policy_enforcement_are_registered_in_that_order()

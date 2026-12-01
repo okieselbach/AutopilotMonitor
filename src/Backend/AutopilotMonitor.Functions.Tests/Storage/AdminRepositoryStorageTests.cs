@@ -5,13 +5,14 @@ using Azure;
 using Azure.Data.Tables;
 using Microsoft.Extensions.Logging.Abstractions;
 
-namespace AutopilotMonitor.Functions.Tests.PrincipalRename;
+namespace AutopilotMonitor.Functions.Tests.Storage;
 
 /// <summary>
 /// What the member pin and the bindings (D-456) rely on in <see cref="TableAdminRepository"/>, against real Table
 /// Storage semantics: only the Azurite row exists, and it is skipped visibly when no emulator listens. Mocks cannot
 /// show whether a typed merge writes a null column, or whether an upsert really drops columns.
 /// </summary>
+[Trait("Category", Azurite.Category)]
 public class AdminRepositoryStorageTests
 {
     private const string Tid = "cccccccc-0000-0000-0000-00000000000a";
@@ -19,46 +20,22 @@ public class AdminRepositoryStorageTests
     private const string OtherOid = "dddddddd-0000-0000-0000-00000000000b";
     private const string Upn = "member@contoso.example";
 
-    private sealed class Tables : IAsyncDisposable
+    private static readonly string[] AdminTables =
     {
-        private readonly Dictionary<string, TableClient> _clients = new();
+        Constants.TableNames.GlobalAdmins, Constants.TableNames.TenantAdmins, Constants.TableNames.McpUsers,
+        Constants.TableNames.DelegatedAdmins, Constants.TableNames.TenantGroups,
+        Constants.TableNames.TenantGroupAssignments, Constants.TableNames.AdminIdentityBindings,
+    };
 
-        public static async Task<Tables> CreateAsync()
-        {
-            var tables = new Tables();
-            var service = new TableServiceClient(RenameStores.EmulatorConnectionString);
-            var prefix = "Ar" + Guid.NewGuid().ToString("N")[..12];
-            foreach (var name in new[]
-                     {
-                         Constants.TableNames.GlobalAdmins, Constants.TableNames.TenantAdmins, Constants.TableNames.McpUsers,
-                         Constants.TableNames.DelegatedAdmins, Constants.TableNames.TenantGroups,
-                         Constants.TableNames.TenantGroupAssignments, Constants.TableNames.AdminIdentityBindings,
-                     })
-            {
-                var client = service.GetTableClient(prefix + name);
-                await client.CreateIfNotExistsAsync();
-                tables._clients[name] = client;
-            }
-            return tables;
-        }
-
-        public TableClient this[string name] => _clients[name];
-
-        public TableAdminRepository Repository() => new(name => _clients[name], NullLogger<TableAdminRepository>.Instance);
-
-        public async ValueTask DisposeAsync()
-        {
-            foreach (var client in _clients.Values)
-                await client.DeleteAsync();
-        }
-    }
+    private static TableAdminRepository Repository(AzuriteTables tables)
+        => new(name => tables[name], NullLogger<TableAdminRepository>.Instance);
 
     [Theory, AzuriteStore]
     public async Task Adding_a_member_again_drops_the_pin_and_the_rename_stamps(string store)
     {
         _ = store;
-        await using var tables = await Tables.CreateAsync();
-        var repo = tables.Repository();
+        await using var tables = await AzuriteTables.CreateAsync(AdminTables);
+        var repo = Repository(tables);
         await repo.AddTenantMemberAsync(Tid, Upn, "admin@contoso.example", Constants.TenantRoles.Operator, canManageBootstrapTokens: true);
         await repo.TryPinTenantMemberObjectIdAsync(Tid, Upn, Oid);
         await tables[Constants.TableNames.TenantAdmins].UpdateEntityAsync(
@@ -79,8 +56,8 @@ public class AdminRepositoryStorageTests
         // The enable, disable and permission writers read the row, change one field and merge it back with ETag.All.
         // A pin that lands in between must survive: the null ObjectId of the stale read is never written.
         _ = store;
-        await using var tables = await Tables.CreateAsync();
-        var repo = tables.Repository();
+        await using var tables = await AzuriteTables.CreateAsync(AdminTables);
+        var repo = Repository(tables);
         await repo.AddTenantMemberAsync(Tid, Upn, "admin@contoso.example", Constants.TenantRoles.Admin);
         var stale = (await tables[Constants.TableNames.TenantAdmins].GetEntityAsync<TenantAdminEntity>(Tid, Upn)).Value;
 
@@ -100,8 +77,8 @@ public class AdminRepositoryStorageTests
     public async Task Two_concurrent_first_pins_leave_exactly_one_and_both_callers_see_it(string store)
     {
         _ = store;
-        await using var tables = await Tables.CreateAsync();
-        var repo = tables.Repository();
+        await using var tables = await AzuriteTables.CreateAsync(AdminTables);
+        var repo = Repository(tables);
         await repo.AddTenantMemberAsync(Tid, Upn, "admin@contoso.example", Constants.TenantRoles.Admin);
 
         var results = await Task.WhenAll(
@@ -118,8 +95,8 @@ public class AdminRepositoryStorageTests
     {
         // TryPinIdentityObjectIdAsync writes back with Replace: only declared columns survive it.
         _ = store;
-        await using var tables = await Tables.CreateAsync();
-        var repo = tables.Repository();
+        await using var tables = await AzuriteTables.CreateAsync(AdminTables);
+        var repo = Repository(tables);
         var renamedAt = new DateTimeOffset(2026, 12, 1, 10, 0, 0, TimeSpan.Zero);
         await tables[Constants.TableNames.AdminIdentityBindings].AddEntityAsync(new TableEntity(AdminIdentityBindingEntity.Partition, Upn)
         {
@@ -139,8 +116,8 @@ public class AdminRepositoryStorageTests
     public async Task A_binding_is_only_ever_inserted_never_overwritten_by_a_grant(string store)
     {
         _ = store;
-        await using var tables = await Tables.CreateAsync();
-        var repo = tables.Repository();
+        await using var tables = await AzuriteTables.CreateAsync(AdminTables);
+        var repo = Repository(tables);
 
         Assert.True(await repo.TryAddIdentityBindingAsync(Upn, Tid, Oid, "operator@ops.example"));
         Assert.False(await repo.TryAddIdentityBindingAsync(Upn, "cccccccc-0000-0000-0000-00000000000b", null, "other@ops.example"));
@@ -153,8 +130,8 @@ public class AdminRepositoryStorageTests
     public async Task Removing_a_platform_role_or_mcp_user_without_a_row_reports_it(string store)
     {
         _ = store;
-        await using var tables = await Tables.CreateAsync();
-        var repo = tables.Repository();
+        await using var tables = await AzuriteTables.CreateAsync(AdminTables);
+        var repo = Repository(tables);
         await repo.AddGlobalAdminAsync(Upn, "operator@ops.example");
         await repo.AddMcpUserAsync(Upn, "operator@ops.example");
 

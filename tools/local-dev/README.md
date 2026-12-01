@@ -60,6 +60,18 @@ On Windows, use `Expand-Archive` instead of `unzip`.
 
 `backend` runs a regular `dotnet build`, the same build the solution checks use. It then starts the host from that output without a second build. `func start` would build into one shared output folder, where MSBuild can reject a package version split that the regular build accepts.
 
+## Storage tests against Azurite
+
+Backend tests that need real Table Storage behaviour run against the emulator when it listens, and show as skipped
+otherwise. With `azurite` running:
+
+```
+dotnet test src/Backend/AutopilotMonitor.Functions.Tests --filter Category=Azurite
+```
+
+Each test creates tables of its own and drops them, so the data of the local mode stays untouched. CI runs the same
+selection in a job with its own emulator.
+
 ## After a rebuild or an Azurite restart
 
 The host runs from that build output and keeps its lease in Azurite. Two things leave it broken until it is restarted: building the backend again while it runs (`dotnet build` or `dotnet test` of the backend; it reloads half-way and reports functions that "already exist"), and stopping Azurite (`/api/health` answers 503, "Function host is not running"). Stop `backend` and start it again.

@@ -1,4 +1,5 @@
 using AutopilotMonitor.Functions.Services.PrincipalRename;
+using AutopilotMonitor.Functions.Tests.Storage;
 using Azure;
 using Azure.Data.Tables;
 
@@ -9,6 +10,7 @@ namespace AutopilotMonitor.Functions.Tests.PrincipalRename;
 /// in-memory double the service tests use. Both rows of each theory must agree: that is what makes the double's
 /// answers in the service tests worth anything.
 /// </summary>
+[Trait("Category", Azurite.Category)]
 public class PrincipalRenameStoreContractTests
 {
     private const string Tid = "aaaaaaaa-0000-0000-0000-000000000001";

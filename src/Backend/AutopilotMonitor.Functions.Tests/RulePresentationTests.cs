@@ -329,7 +329,7 @@ public class RulePresentationTests
     [Fact]
     public void Schema_enums_and_limits_match_the_shared_vocabularies()
     {
-        using var schema = JsonDocument.Parse(File.ReadAllText(Path.Combine(RepoRoot(), "rules", "schema", "analyze-rule.schema.json")));
+        using var schema = JsonDocument.Parse(File.ReadAllText(Path.Combine(TestRepository.Root(), "rules", "schema", "analyze-rule.schema.json")));
         var defs = schema.RootElement.GetProperty("$defs");
         var presentation = defs.GetProperty("rulePresentation").GetProperty("properties");
         var subject = defs.GetProperty("ruleSubject").GetProperty("properties");
@@ -352,14 +352,6 @@ public class RulePresentationTests
     }
 
     private static string[] Strings(JsonElement array) => array.EnumerateArray().Select(e => e.GetString()!).ToArray();
-
-    private static string RepoRoot()
-    {
-        var dir = new DirectoryInfo(AppContext.BaseDirectory);
-        while (dir != null && !File.Exists(Path.Combine(dir.FullName, "AutopilotMonitor.sln")))
-            dir = dir.Parent;
-        return dir?.FullName ?? throw new InvalidOperationException("repository root (AutopilotMonitor.sln) not found");
-    }
 
     private static void AssertSamePresentation(RulePresentation expected, RulePresentation? actual)
     {
