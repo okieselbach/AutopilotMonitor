@@ -787,7 +787,8 @@ namespace AutopilotMonitor.Functions.DataAccess.TableStorage
             }
             catch (RequestFailedException ex) when (ex.Status == 412)
             {
-                _logger.LogWarning("[IdentityBinding] Concurrent object-id pin for {Upn} — re-reading stored binding", upn);
+                // Expected when a page's parallel first requests race to pin; the caller still judges what won.
+                _logger.LogInformation("[IdentityBinding] Concurrent object-id pin for {Upn} — re-reading stored binding", upn);
                 return await GetIdentityBindingAsync(upn);
             }
         }
@@ -972,7 +973,9 @@ namespace AutopilotMonitor.Functions.DataAccess.TableStorage
             }
             catch (RequestFailedException ex) when (ex.Status == 412)
             {
-                _logger.LogWarning("[MemberPin] Concurrent object-id pin for {Upn} in tenant {TenantId}: re-reading the stored row", upn, tenantId);
+                // Expected when a page's parallel first requests race to pin; a pin of another account is
+                // reported by the caller (MemberEntryBoundToOtherAccount), not here.
+                _logger.LogInformation("[MemberPin] Concurrent object-id pin for {Upn} in tenant {TenantId}: re-reading the stored row", upn, tenantId);
                 return await GetTenantMemberAsync(tenantId, upn);
             }
         }
