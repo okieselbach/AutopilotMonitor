@@ -2,7 +2,7 @@ import { LandingNavbar } from "../../components/landing/LandingNavbar";
 import { SiteFooter } from "../../components/SiteFooter";
 import { DOCS_URL } from "@/lib/config";
 
-const LAST_UPDATED = "30 November 2026";
+const LAST_UPDATED = "1 December 2026";
 // Public GitBook paths: the "Trust & Security" group publishes under trust-and-security/, not the repo folder trust/.
 const DOCS_SECURITY_FAQ = `${DOCS_URL}/trust-and-security/security-faq`;
 const DOCS_DATA_FLOWS = `${DOCS_URL}/trust-and-security/data-flows`;
@@ -84,7 +84,7 @@ export default function PrivacyPage() {
 
           <h3 className="text-lg font-medium text-gray-800 mt-4">From portal users</h3>
           <ul className="list-disc list-inside space-y-2 text-gray-700 ml-4">
-            <li>Sign-in identity from Microsoft Entra ID — user principal name, display name, and tenant ID</li>
+            <li>Sign-in identity from Microsoft Entra ID — user principal name, object ID, display name, and tenant ID</li>
             <li>Audit records of administrative actions, including who performed them and when</li>
             <li>Content you choose to enter about a session — report comments and annotations (a verdict on the analysis plus notes) — stored with your tenant&apos;s data and attributed to the author</li>
             <li>If you pair a device for push notifications: its name, platform, push endpoint and encryption keys, the receiver app version, delivery times, and your user principal name and object ID — kept until the device is unpaired, and removed automatically when you stop signing in to the portal. The notification history stays on the device.</li>
