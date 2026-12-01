@@ -283,7 +283,7 @@ public class ApplicationPrincipalTests
             .ReturnsAsync(new TenantMember { TenantId = TenantA, Upn = AppKey, Role = rowRole, IsEnabled = true });
         var sut = Resolver(repo);
 
-        var role = await sut.ResolveAsync(TenantA, AppKey, new[] { Constants.ApplicationPermissions.AccessAsApplication });
+        var role = (await sut.ResolveAsync(TenantA, AppKey, new[] { Constants.ApplicationPermissions.AccessAsApplication }, caller: null)).Role;
 
         Assert.Equal(Constants.TenantRoles.Viewer, role?.Role);
         Assert.False(role!.CanManageBootstrapTokens);
@@ -297,7 +297,7 @@ public class ApplicationPrincipalTests
         var sut = Resolver(repo, appRolesEnabled: true);
 
         // Even a (hypothetical) Admin app-role claim on an app token grants nothing without a row.
-        var role = await sut.ResolveAsync(TenantA, AppKey, new[] { Constants.TenantRoles.Admin });
+        var role = (await sut.ResolveAsync(TenantA, AppKey, new[] { Constants.TenantRoles.Admin }, caller: null)).Role;
 
         Assert.Null(role);
     }

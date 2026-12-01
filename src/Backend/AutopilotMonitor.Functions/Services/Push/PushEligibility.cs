@@ -40,6 +40,21 @@ public class PushEligibility
         _settings = settings;
     }
 
+    /// <summary>The container's pick: a member row pinned to another account is not the owner's (D-456).</summary>
+    public PushEligibility(
+        IAdminRepository adminRepo,
+        IPushDeviceRepository pushRepo,
+        TenantConfigurationService tenantConfig,
+        AdminConfigurationService adminConfig,
+        PushSettings settings,
+        MemberObjectIdPin pin)
+        : this(adminRepo, pushRepo, tenantConfig, adminConfig, settings)
+    {
+        _pin = pin;
+    }
+
+    private readonly MemberObjectIdPin? _pin;
+
     /// <summary>
     /// The channel is the one switch (K4): nothing is paired, watched or sent in a scope that has
     /// no enabled Push channel. Platform scope reads the ops channels, tenant scope the tenant's.
@@ -84,9 +99,11 @@ public class PushEligibility
                     || string.Equals(binding.ObjectId, objectId, StringComparison.OrdinalIgnoreCase));
         }
 
+        // A row pinned to another account is not this owner's (D-456): the claim path below decides, as for a
+        // person without a row. Otherwise a device of whoever held the UPN before would keep its pushes.
         var member = await _adminRepo.GetTenantMemberAsync(scope.Key, upn);
-        if (member != null)
-            return member.IsEnabled && IsAlertingRole(string.IsNullOrEmpty(member.Role) ? Constants.TenantRoles.Admin : member.Role);
+        if (MemberObjectIdPin.RowCounts(_pin, member, scope.Key, upn, objectId))
+            return member!.IsEnabled && IsAlertingRole(string.IsNullOrEmpty(member.Role) ? Constants.TenantRoles.Admin : member.Role);
 
         if (string.IsNullOrEmpty(objectId) || !string.Equals(scope.Key, homeTenantId, StringComparison.OrdinalIgnoreCase))
             return false;
@@ -107,14 +124,16 @@ public class PushEligibility
     /// only without a TenantAdmins row (a row, enabled or disabled, decides alone) and only while the
     /// tenant has app roles enabled. Null otherwise.
     /// </summary>
-    public virtual async Task<string?> ClaimRoleAsync(string homeTenantId, string upn, IReadOnlyList<string>? appRoles)
+    public virtual async Task<string?> ClaimRoleAsync(string homeTenantId, string upn, string? objectId, IReadOnlyList<string>? appRoles)
     {
         if (appRoles == null || appRoles.Count == 0 || string.IsNullOrWhiteSpace(homeTenantId)
             || string.IsNullOrWhiteSpace(upn) || Constants.PrincipalKeys.IsApplication(upn))
             return null;
 
+        // Only a row that counts for this caller decides alone; one pinned to another account does not (D-456).
         var home = NotificationScope.Tenant(homeTenantId).Key;
-        if (await _adminRepo.GetTenantMemberAsync(home, upn.ToLowerInvariant()) != null)
+        var member = await _adminRepo.GetTenantMemberAsync(home, upn.ToLowerInvariant());
+        if (MemberObjectIdPin.RowCounts(_pin, member, home, upn.ToLowerInvariant(), objectId))
             return null;
 
         var (config, exists) = await _tenantConfig.TryGetConfigurationAsync(home);

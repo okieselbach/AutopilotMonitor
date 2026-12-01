@@ -76,7 +76,7 @@ public class TenantAdminsServiceMembershipTests
     {
         MembersAre(Row("someone.else@contoso.com", Constants.TenantRoles.Viewer), Row(Upn, Constants.TenantRoles.Operator));
 
-        var (state, role, hasMembers) = await _sut.GetMembershipSnapshotAsync(TenantId, "First.Admin@Contoso.com");
+        var (state, role, hasMembers, _) = await _sut.GetMembershipSnapshotAsync(TenantId, "First.Admin@Contoso.com", caller: null);
 
         Assert.Equal(TableMemberState.Enabled, state);
         Assert.Equal(Constants.TenantRoles.Operator, role!.Role);
@@ -88,7 +88,7 @@ public class TenantAdminsServiceMembershipTests
     {
         MembersAre();
 
-        var (state, role, hasMembers) = await _sut.GetMembershipSnapshotAsync(TenantId, Upn);
+        var (state, role, hasMembers, _) = await _sut.GetMembershipSnapshotAsync(TenantId, Upn, caller: null);
 
         Assert.Equal(TableMemberState.NotPresent, state);
         Assert.Null(role);
@@ -101,7 +101,7 @@ public class TenantAdminsServiceMembershipTests
         // A tenant whose only admin is disabled must not make the next person who signs in its admin.
         MembersAre(Row("someone.else@contoso.com", enabled: false));
 
-        var (state, _, hasMembers) = await _sut.GetMembershipSnapshotAsync(TenantId, Upn);
+        var (state, _, hasMembers, _) = await _sut.GetMembershipSnapshotAsync(TenantId, Upn, caller: null);
 
         Assert.Equal(TableMemberState.NotPresent, state);
         Assert.True(hasMembers);
@@ -112,7 +112,7 @@ public class TenantAdminsServiceMembershipTests
     {
         MembersAre(Row(Upn, enabled: false));
 
-        var (state, role, hasMembers) = await _sut.GetMembershipSnapshotAsync(TenantId, Upn);
+        var (state, role, hasMembers, _) = await _sut.GetMembershipSnapshotAsync(TenantId, Upn, caller: null);
 
         Assert.Equal(TableMemberState.Disabled, state);
         Assert.Null(role);
@@ -126,15 +126,15 @@ public class TenantAdminsServiceMembershipTests
             .ReturnsAsync(new List<TenantMember>())
             .ReturnsAsync(new List<TenantMember> { Row(Upn) });
 
-        Assert.False((await _sut.GetMembershipSnapshotAsync(TenantId, Upn)).TenantHasMembers);
-        Assert.Equal(TableMemberState.Enabled, (await _sut.GetMembershipSnapshotAsync(TenantId, Upn)).State);
+        Assert.False((await _sut.GetMembershipSnapshotAsync(TenantId, Upn, caller: null)).TenantHasMembers);
+        Assert.Equal(TableMemberState.Enabled, (await _sut.GetMembershipSnapshotAsync(TenantId, Upn, caller: null)).State);
     }
 
     [Fact]
     public async Task Snapshot_RefusesATenantIdThatIsNotAGuid()
     {
         // The repository builds its partition filter from the tenant id.
-        await Assert.ThrowsAsync<ArgumentException>(() => _sut.GetMembershipSnapshotAsync("x' or PartitionKey ne '", Upn));
+        await Assert.ThrowsAsync<ArgumentException>(() => _sut.GetMembershipSnapshotAsync("x' or PartitionKey ne '", Upn, caller: null));
         _repo.Verify(r => r.GetTenantMembersAsync(It.IsAny<string>()), Times.Never);
     }
 

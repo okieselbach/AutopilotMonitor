@@ -104,7 +104,7 @@ public class PushPairingService
         var now = DateTime.UtcNow;
         if (!string.IsNullOrEmpty(caller.HomeTenantId) && !string.IsNullOrEmpty(caller.ObjectId))
         {
-            var claimRole = await _eligibility.ClaimRoleAsync(caller.HomeTenantId, caller.Upn, caller.AppRoles).ConfigureAwait(false);
+            var claimRole = await _eligibility.ClaimRoleAsync(caller.HomeTenantId, caller.Upn, caller.ObjectId, caller.AppRoles).ConfigureAwait(false);
             await _repo.StampOwnerSignInAsync(caller.HomeTenantId.ToLowerInvariant(), caller.ObjectId.ToLowerInvariant(),
                 caller.Upn.ToLowerInvariant(), now, claimRole).ConfigureAwait(false);
         }

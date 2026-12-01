@@ -104,6 +104,29 @@ public class McpUserServiceAllMembersTests
     }
 
     [Fact]
+    public async Task AMemberEntryOfAPreviousAccount_IsDenied_WithThatReason()
+    {
+        // D-456: a re-created account (or a reassigned UPN) is told to be added again, not that it has no role.
+        _memberRoles.BoundToOtherAccount = true;
+
+        var result = await _sut.IsAllowedAsync(Upn, HomeTenant, Oid);
+
+        Assert.False(result.IsAllowed);
+        Assert.Equal(McpUserService.MemberEntryOfPreviousAccountMessage, result.Reason);
+    }
+
+    [Fact]
+    public async Task TheMembershipIsResolvedForTheCallersIdentity()
+    {
+        MemberOf(HomeTenant, Constants.TenantRoles.Viewer);
+
+        await _sut.IsAllowedAsync(Upn, HomeTenant, Oid);
+
+        var caller = Assert.Single(_memberRoles.Callers);
+        Assert.Equal((Upn.ToLowerInvariant(), HomeTenant, Oid), (caller!.Upn, caller.TenantId, caller.ObjectId));
+    }
+
+    [Fact]
     public async Task MembershipIsResolvedInTheTokenTenant_NotElsewhere()
     {
         // A role in some OTHER tenant is not a role in the tenant the token was issued for.

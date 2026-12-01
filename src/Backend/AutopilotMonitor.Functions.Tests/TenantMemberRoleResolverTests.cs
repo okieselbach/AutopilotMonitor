@@ -44,13 +44,17 @@ public class TenantMemberRoleResolverTests
         _configRepo.Setup(r => r.GetTenantConfigurationAsync(Tenant))
             .ReturnsAsync(new TenantConfiguration { TenantId = Tenant, EntraAppRolesEnabled = true });
 
+    /// <summary>The role for (Tenant, Upn) without a caller identity: the member pin is out of play here.</summary>
+    private async Task<MemberRoleInfo?> Resolve(IReadOnlyList<string>? appRoles)
+        => (await _sut.ResolveAsync(Tenant, Upn, appRoles, caller: null)).Role;
+
     [Fact]
     public async Task EnabledRow_WinsOverClaim_WithoutReadingConfig()
     {
         Row(Constants.TenantRoles.Viewer);
         AppRolesEnabled();
 
-        var role = await _sut.ResolveAsync(Tenant, Upn, new[] { Constants.TenantRoles.Admin });
+        var role = await Resolve(new[] { Constants.TenantRoles.Admin });
 
         Assert.Equal(Constants.TenantRoles.Viewer, role?.Role);
         _configRepo.Verify(r => r.GetTenantConfigurationAsync(It.IsAny<string>()), Times.Never);
@@ -62,7 +66,7 @@ public class TenantMemberRoleResolverTests
         Row(Constants.TenantRoles.Admin, enabled: false);
         AppRolesEnabled();
 
-        var role = await _sut.ResolveAsync(Tenant, Upn, new[] { Constants.TenantRoles.Admin });
+        var role = await Resolve(new[] { Constants.TenantRoles.Admin });
 
         Assert.Null(role);
     }
@@ -70,8 +74,8 @@ public class TenantMemberRoleResolverTests
     [Fact]
     public async Task NoRow_NoClaim_IsNonMember_WithoutReadingConfig()
     {
-        Assert.Null(await _sut.ResolveAsync(Tenant, Upn, null));
-        Assert.Null(await _sut.ResolveAsync(Tenant, Upn, Array.Empty<string>()));
+        Assert.Null(await Resolve(null));
+        Assert.Null(await Resolve(Array.Empty<string>()));
         _configRepo.Verify(r => r.GetTenantConfigurationAsync(It.IsAny<string>()), Times.Never);
     }
 
@@ -80,10 +84,10 @@ public class TenantMemberRoleResolverTests
     {
         var claim = new[] { Constants.TenantRoles.Operator };
 
-        Assert.Null(await _sut.ResolveAsync(Tenant, Upn, claim));
+        Assert.Null(await Resolve(claim));
 
         AppRolesEnabled();
-        var role = await _sut.ResolveAsync(Tenant, Upn, claim);
+        var role = await Resolve(claim);
 
         Assert.Equal(Constants.TenantRoles.Operator, role?.Role);
     }
@@ -93,7 +97,7 @@ public class TenantMemberRoleResolverTests
     {
         AppRolesEnabled();
 
-        var role = await _sut.ResolveAsync(Tenant, Upn, new[] { Constants.TenantRoles.Viewer });
+        var role = await Resolve(new[] { Constants.TenantRoles.Viewer });
 
         Assert.Equal(Constants.TenantRoles.Viewer, role?.Role);
         Assert.False(role!.CanManageBootstrapTokens);

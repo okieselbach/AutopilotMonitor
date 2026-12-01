@@ -392,6 +392,8 @@ function toUserInfo(data: AuthMeResponse, account: AccountInfo): UserInfo {
     viewAs: data.viewAs,
     // The tenant's company name, for callers with a tenant role; shown in the navbar on wide screens.
     companyName: data.companyName,
+    // The caller's member entry belongs to a previous account with this name (re-created account).
+    memberEntryBoundToOtherAccount: data.memberEntryBoundToOtherAccount || false,
   };
 }
 
@@ -418,6 +420,7 @@ function claimsOnlyUserInfo(account: AccountInfo): UserInfo {
     unrestrictedModeEnabled: false,
     mcpClientRegistrationEnabled: false,
     dpaAcceptancePending: false,
+    memberEntryBoundToOtherAccount: false,
   };
 }
 

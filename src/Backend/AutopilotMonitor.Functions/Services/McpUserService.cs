@@ -143,9 +143,10 @@ public class McpUserService
         // the MCP server registers tools whose backend route needs a role (the rule dry-runs are
         // TenantAdminOrGlobalReader) only for callers who hold it. Platform roles skip it — their global
         // scope already covers those routes.
-        async Task<string?> HomeTenantRoleAsync() => string.IsNullOrWhiteSpace(homeTenantId)
-            ? null
-            : (await _memberRoleResolver.ResolveAsync(homeTenantId, upn, appRoles, clientCapped))?.Role;
+        async Task<MemberResolution> HomeTenantMemberAsync() => string.IsNullOrWhiteSpace(homeTenantId)
+            ? default
+            : await _memberRoleResolver.ResolveAsync(homeTenantId, upn, appRoles, clientCapped, identity);
+        async Task<string?> HomeTenantRoleAsync() => (await HomeTenantMemberAsync()).Role?.Role;
 
         // Any platform role (GlobalAdmin or read-only GlobalReader) always has MCP access
         // (unless explicitly disabled via the kill-switch above).
@@ -193,13 +194,22 @@ public class McpUserService
         // issued for — the same resolver the policy middleware uses on every tenant endpoint. A token from
         // an organization that never onboarded, or from an employee without a role (Progress Portal
         // end-users), resolves to no role and is denied here instead of failing on every tool call.
-        var memberRole = await HomeTenantRoleAsync();
-        if (memberRole != null)
-            return McpAccessCheckResult.Allowed(upn, "AllMembers", false, null, delegatedTenantIds, delegatedRole, memberRole);
+        var member = await HomeTenantMemberAsync();
+        if (member.Role != null)
+            return McpAccessCheckResult.Allowed(upn, "AllMembers", false, null, delegatedTenantIds, delegatedRole, member.Role.Role);
+        if (member.BoundToOtherAccount)
+            return McpAccessCheckResult.Denied(MemberEntryOfPreviousAccountMessage);
         return McpAccessCheckResult.Denied(Constants.PrincipalKeys.IsApplication(upn)
             ? "Service principal not enabled for MCP usage (the application is not a member of its tenant — ask a Tenant Admin to add it under Members as a service principal)"
             : "User not enabled for MCP usage (account has no role in its organization's tenant — ask a Tenant Admin to add you)");
     }
+
+    /// <summary>
+    /// The 403 text when the caller's UPN holds a member entry pinned to another account (D-456): a re-created
+    /// account, or a UPN that belonged to someone else before. Adding the member again re-binds the entry.
+    /// </summary>
+    public const string MemberEntryOfPreviousAccountMessage =
+        "User not enabled for MCP usage (your member entry belongs to a previous account with this name — ask a Tenant Admin to add you again under Access Management)";
 
     /// <summary>
     /// The 403 text for a tenant that has MCP switched off: the operator's reason when one was given, else a

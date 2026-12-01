@@ -55,6 +55,21 @@ public class DelegatedAdminService
         _logger = logger;
     }
 
+    /// <summary>The container's pick: the member pin decides whether a self-service grant reaches the caller (D-456).</summary>
+    public DelegatedAdminService(
+        IAdminRepository adminRepo,
+        AdminIdentityBindingService bindings,
+        TenantEntitlementService entitlementService,
+        IMemoryCache cache,
+        ILogger<DelegatedAdminService> logger,
+        MemberObjectIdPin pin)
+        : this(adminRepo, bindings, entitlementService, cache, logger)
+    {
+        _pin = pin;
+    }
+
+    private readonly MemberObjectIdPin? _pin;
+
     /// <summary>
     /// Resolves the caller's effective delegated scope: the set of tenants it may access and the role per
     /// tenant. Only <see cref="Constants.DelegatedStatus.Active"/> + enabled rows with a recognized role
@@ -89,7 +104,10 @@ public class DelegatedAdminService
         if (identity == null)
             return DelegatedScope.Empty;
 
-        var scope = await GetRowScopeAsync(identity.Upn, bypassRowCache);
+        // Composed per caller BEFORE the binding check: a self-service grant counts only while its owner
+        // member row belongs to the caller (D-456). Against the binding instead, a fresh self-service
+        // binding (created unpinned, pinned only inside IsBoundAsync) would never get its first pin.
+        var scope = Compose(await GetRowScopeAsync(identity.Upn, bypassRowCache), identity);
         if (scope.IsEmpty)
             return scope;
 
@@ -106,12 +124,37 @@ public class DelegatedAdminService
         return identity.IsCapped ? gated.AsReaderOnly() : gated;
     }
 
+    /// <summary>
+    /// The operator grants plus each self-service grant whose owner member row admits the caller (D-456: an
+    /// unpinned row, the caller's own pin, or shadow mode). A tenant reached both ways keeps the stronger role.
+    /// </summary>
+    private DelegatedScope Compose(RowScope rows, AdminIdentity identity)
+    {
+        if (rows.SelfService.Count == 0)
+            return rows.Base;
+
+        Dictionary<string, string>? roles = null;
+        foreach (var grant in rows.SelfService)
+        {
+            if (_pin != null && !_pin.Admits(grant.OwnerTenantId, identity.Upn, grant.MemberObjectId, identity.ObjectId))
+                continue;
+            roles ??= rows.Base.TenantIds.ToDictionary(t => t, t => rows.Base.RoleFor(t)!, StringComparer.OrdinalIgnoreCase);
+            foreach (var tenantId in grant.TenantIds)
+            {
+                if (roles.TryGetValue(tenantId, out var existing) && IsStronger(existing, grant.Role))
+                    continue;
+                roles[tenantId] = grant.Role;
+            }
+        }
+        return roles == null ? rows.Base : new DelegatedScope(roles);
+    }
+
     /// <summary>The scope the assignment ROWS (direct + group-derived) confer on a UPN, ignoring identity binding
     /// and entitlement. Cached briefly (UPN-keyed); <paramref name="bypassCache"/> skips the read, never the write.</summary>
-    private async Task<DelegatedScope> GetRowScopeAsync(string upn, bool bypassCache)
+    private async Task<RowScope> GetRowScopeAsync(string upn, bool bypassCache)
     {
         var cacheKey = $"delegated-scope:{upn}";
-        if (!bypassCache && _cache.TryGetValue<DelegatedScope>(cacheKey, out var cached) && cached != null)
+        if (!bypassCache && _cache.TryGetValue<RowScope>(cacheKey, out var cached) && cached != null)
             return cached;
 
         var rows = await _adminRepo.GetDelegatedTenantsAsync(upn);
@@ -137,6 +180,7 @@ public class DelegatedAdminService
         // set on the group. Same fail-closed + stronger-role-wins merge as direct grants; a tenant
         // present both directly and via a group keeps the stronger role. Membership changes converge
         // within the cache TTL (no separate per-group cache by design).
+        var selfService = new List<SelfServiceGrant>();
         var groupAssignments = await _adminRepo.GetGroupAssignmentsForUpnAsync(upn);
         foreach (var assignment in groupAssignments)
         {
@@ -151,7 +195,8 @@ public class DelegatedAdminService
             // re-checked here, not trusted from grant time: no enabled TenantAdmins row in the owning tenant (removed,
             // disabled, or the read failed) ⇒ the assignment confers nothing.
             var owner = Constants.TenantGroupIds.OwnerOf(assignment.GroupId);
-            if (owner != null && (await _adminRepo.GetTenantMemberAsync(owner, upn))?.IsEnabled != true)
+            var ownerMember = owner != null ? await _adminRepo.GetTenantMemberAsync(owner, upn) : null;
+            if (owner != null && ownerMember?.IsEnabled != true)
             {
                 _logger.LogWarning(
                     "[DelegatedAdmin] Ignoring the assignment of {Upn} to self-service group {GroupId}: not an enabled member of the owning tenant {OwnerTenantId}",
@@ -173,10 +218,17 @@ public class DelegatedAdminService
             var membership = await _adminRepo.GetGroupMembershipAsync(assignment.GroupId);
             if (membership == null)
                 continue;
-            foreach (var tenantId in membership.TenantIds)
+            var tenantIds = membership.TenantIds.Where(t => !string.IsNullOrWhiteSpace(t)).ToList();
+
+            // Self-service: kept apart with its owner member's pin, decided per caller in Compose (D-456).
+            if (owner != null)
             {
-                if (string.IsNullOrWhiteSpace(tenantId))
-                    continue;
+                selfService.Add(new SelfServiceGrant(owner, ownerMember!.ObjectId, tenantIds, role));
+                continue;
+            }
+
+            foreach (var tenantId in tenantIds)
+            {
                 if (tenantRoles.TryGetValue(tenantId, out var existing) && IsStronger(existing, role))
                     continue;
                 tenantRoles[tenantId] = role;
@@ -189,10 +241,20 @@ public class DelegatedAdminService
         // NOT of the managed targets. A Pro MSP may manage Community customers. Resolution
         // failure / unknown home tenant counts as Community (fail-closed inside the entitlement
         // service), which empties the scope. Grant rows stay untouched — inert until upgrade/trial.
-        var scope = new DelegatedScope(tenantRoles);
-        _cache.Set(cacheKey, scope, _cacheDuration);
-        return scope;
+        var rowScope = new RowScope(
+            tenantRoles.Count == 0 ? DelegatedScope.Empty : new DelegatedScope(tenantRoles), selfService);
+        _cache.Set(cacheKey, rowScope, _cacheDuration);
+        return rowScope;
     }
+
+    /// <summary>
+    /// What the assignment rows confer on a UPN: the operator grants (direct and operator groups) and, kept
+    /// apart, each self-service grant with the object id its owner member row is pinned to.
+    /// </summary>
+    private sealed record RowScope(DelegatedScope Base, IReadOnlyList<SelfServiceGrant> SelfService);
+
+    /// <summary>One self-service group assignment: owner tenant, the owner member row's pin (null while unpinned), the group's tenants and role.</summary>
+    private sealed record SelfServiceGrant(string OwnerTenantId, string? MemberObjectId, IReadOnlyList<string> TenantIds, string Role);
 
     /// <summary>
     /// Empties a non-empty scope when the caller's home tenant is not Pro. Applied after

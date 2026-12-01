@@ -27,6 +27,28 @@ public class AuthFunctionTests
     private static MemberRoleInfo ViewerRole() => new() { Role = Constants.TenantRoles.Viewer, CanManageBootstrapTokens = false };
 
     // -------------------------------------------------------------------------
+    // D-456: the member entry of a previous account
+    // -------------------------------------------------------------------------
+
+    [Theory]
+    [InlineData(true, false, true)]  // entry of another account, no role left: the portal explains why
+    [InlineData(true, true, false)]  // an app-role claim still gave a role: nothing to explain
+    [InlineData(false, false, false)]
+    public void MemberEntryOfAPreviousAccount_IsFlaggedOnlyWhenItLeftTheCallerWithoutARole(
+        bool boundToOtherAccount, bool claimRole, bool flagged)
+    {
+        var result = AuthFunction.BuildAuthResult(
+            DefaultConfig(), isGlobalAdmin: false, isGlobalReader: false, isPreviewApproved: true,
+            memberRole: claimRole ? ViewerRole() : null, mcpCheck: McpDenied(),
+            hasTenantAdmins: true,
+            TenantId, Upn, DisplayName, ObjectId,
+            memberEntryBoundToOtherAccount: boundToOtherAccount);
+
+        Assert.True(result.IsSuccess);
+        Assert.Equal(flagged, (bool)ToDynamic(result.Body).memberEntryBoundToOtherAccount);
+    }
+
+    // -------------------------------------------------------------------------
     // Happy Path
     // -------------------------------------------------------------------------
 

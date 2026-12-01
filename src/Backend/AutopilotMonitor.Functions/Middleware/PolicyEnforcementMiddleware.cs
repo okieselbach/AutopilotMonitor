@@ -819,10 +819,10 @@ public class PolicyEnforcementMiddleware : IFunctionsWorkerMiddleware
         /// <see cref="TenantMemberRoleResolver"/>, which the MCP access check shares so "member" means the same
         /// thing on every path.
         /// </summary>
-        public Task<MemberRoleInfo?> TenantRoleAsync(string tenantId, string upn)
-            => _emulated != null
-                ? Task.FromResult<MemberRoleInfo?>(_emulated)
-                : _owner!._memberRoleResolver.ResolveAsync(tenantId, upn, _principal?.GetAppRoles(), _principal?.IsClientCapped() ?? false);
+        public async Task<MemberRoleInfo?> TenantRoleAsync(string tenantId, string upn)
+            => _emulated ?? (await _owner!._memberRoleResolver.ResolveAsync(
+                tenantId, upn, _principal?.GetAppRoles(), _principal?.IsClientCapped() ?? false,
+                AdminIdentity.FromPrincipal(_principal))).Role;
 
         /// <summary>Full identity (upn + tid + oid): the scope resolves only for the bound identity.</summary>
         public Task<DelegatedScope> DelegatedScopeAsync()

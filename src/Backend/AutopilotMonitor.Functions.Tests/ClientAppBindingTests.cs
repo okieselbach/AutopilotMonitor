@@ -309,6 +309,7 @@ public class ClientAppBindingTests
     private static Harness BuildHarness()
     {
         var repo = new Mock<IAdminRepository>();
+        repo.PinsMembersLikeStorage();
         repo.Setup(r => r.GetGlobalRoleAsync(It.IsAny<string>())).ReturnsAsync((string?)null);
         repo.Setup(r => r.GetTenantMemberAsync(It.IsAny<string>(), It.IsAny<string>())).ReturnsAsync((TenantMember?)null);
         repo.Setup(r => r.GetDelegatedTenantsAsync(It.IsAny<string>())).ReturnsAsync(new List<DelegatedAdminEntry>());
@@ -445,7 +446,7 @@ public class ClientAppBindingTests
             new TenantAdminsService(repo.Object, cache, NullLogger<TenantAdminsService>.Instance),
             new TenantConfigurationService(Mock.Of<IConfigRepository>(), NullLogger<TenantConfigurationService>.Instance, cache));
 
-        var role = await sut.ResolveAsync(TenantA, UserUpn, null, capped);
+        var role = (await sut.ResolveAsync(TenantA, UserUpn, null, capped, caller: null)).Role;
 
         Assert.Equal(expectedRole, role?.Role);
         Assert.Equal(expectedBootstrap, role!.CanManageBootstrapTokens);
@@ -461,7 +462,7 @@ public class ClientAppBindingTests
             new TenantAdminsService(repo.Object, cache, NullLogger<TenantAdminsService>.Instance),
             new TenantConfigurationService(Mock.Of<IConfigRepository>(), NullLogger<TenantConfigurationService>.Instance, cache));
 
-        Assert.Null(await sut.ResolveAsync(TenantA, UserUpn, null, clientCapped: true));
+        Assert.Null((await sut.ResolveAsync(TenantA, UserUpn, null, clientCapped: true, caller: null)).Role);
     }
 
     [Fact]

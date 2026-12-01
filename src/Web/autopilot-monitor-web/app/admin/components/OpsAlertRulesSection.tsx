@@ -161,6 +161,15 @@ const OPS_EVENT_TYPES: Record<string, string[]> = {
     // details.gate) and a caller got 429. Warning, at most one per instance, gate and hour.
     // Legitimate use never fills a gate: this is load aimed at it.
     "RuleEvaluationLimitReached",
+    // An account's UPN changed in Entra and its role rows followed it (or would have, in dry run).
+    // Info; Warning when a platform role moved, a disabled entry lost to an existing one, or a repeat within 24 h.
+    "PrincipalRenamed",
+    // A UPN change was not followed: the new UPN belongs to another identity, a binding changed mid-move,
+    // or a row could not be re-created (details carry it). Critical, one per account and hour.
+    "PrincipalRenameRefused",
+    // A member entry is pinned to another account than the one signing in (re-created account,
+    // reassigned UPN). Warning, one per tenant, UPN and day; in shadow mode the entry still counted.
+    "MemberEntryBoundToOtherAccount",
     "VersionBlocked",
     // Delivery confirmation: a Kill signal was actually SERVED to an agent (config or
     // telemetry channel) — as opposed to DeviceBlocked/VersionBlocked which fire on rule

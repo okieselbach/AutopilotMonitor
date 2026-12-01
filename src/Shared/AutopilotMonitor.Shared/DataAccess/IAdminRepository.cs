@@ -87,6 +87,11 @@ namespace AutopilotMonitor.Shared.DataAccess
         /// <summary>Creates or replaces the binding for a UPN. <paramref name="objectId"/> null/empty ⇒ pinned on first sign-in.</summary>
         Task<bool> UpsertIdentityBindingAsync(string upn, string tenantId, string? objectId, string boundBy);
         /// <summary>
+        /// Creates the binding only when the UPN has none (conditional insert): true when this call created it,
+        /// false when one exists (left untouched). A grant never overwrites a binding another writer just made.
+        /// </summary>
+        Task<bool> TryAddIdentityBindingAsync(string upn, string tenantId, string? objectId, string boundBy);
+        /// <summary>
         /// Pins <paramref name="objectId"/> onto an existing binding ONLY IF the binding is homed in
         /// <paramref name="tenantId"/> and has no object id yet (optimistic-concurrency guarded). Returns the
         /// binding as stored after the attempt (null when no binding exists) so the caller can re-verify.
@@ -110,6 +115,12 @@ namespace AutopilotMonitor.Shared.DataAccess
         /// <summary>Sets the member row's enabled flag: false when the tenant has no row for the UPN.</summary>
         Task<bool> SetTenantMemberEnabledAsync(string tenantId, string upn, bool isEnabled);
         Task<TenantMember?> GetTenantMemberAsync(string tenantId, string upn);
+        /// <summary>
+        /// Pins <paramref name="objectId"/> onto the member row ONLY IF it has no object id yet
+        /// (optimistic-concurrency guarded, D-456). Returns the row as stored after the attempt (null when
+        /// none exists) so the caller compares against whatever won a concurrent pin.
+        /// </summary>
+        Task<TenantMember?> TryPinTenantMemberObjectIdAsync(string tenantId, string upn, string objectId);
     }
 
     public class GlobalAdminEntry
@@ -224,6 +235,8 @@ namespace AutopilotMonitor.Shared.DataAccess
         public bool CanManageBootstrapTokens { get; set; }
         public DateTime AddedAt { get; set; }
         public string AddedBy { get; set; } = string.Empty;
+        /// <summary>The Entra object id of the account the row belongs to, pinned on its first sign-in in this tenant (D-456). Null while unpinned.</summary>
+        public string? ObjectId { get; set; }
     }
 
 }

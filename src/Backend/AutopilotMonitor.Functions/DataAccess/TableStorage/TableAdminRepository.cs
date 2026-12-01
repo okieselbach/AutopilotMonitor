@@ -714,9 +714,29 @@ namespace AutopilotMonitor.Functions.DataAccess.TableStorage
 
         public async Task<bool> UpsertIdentityBindingAsync(string upn, string tenantId, string? objectId, string boundBy)
         {
+            // Replace (not merge): a rebind must drop a previously pinned object id, never inherit it.
+            await _identityBindingsTableClient.UpsertEntityAsync(NewBindingEntity(upn, tenantId, objectId, boundBy), TableUpdateMode.Replace);
+            return true;
+        }
+
+        public async Task<bool> TryAddIdentityBindingAsync(string upn, string tenantId, string? objectId, string boundBy)
+        {
+            try
+            {
+                await _identityBindingsTableClient.AddEntityAsync(NewBindingEntity(upn, tenantId, objectId, boundBy));
+                return true;
+            }
+            catch (RequestFailedException ex) when (ex.Status == 409)
+            {
+                return false;
+            }
+        }
+
+        private static AdminIdentityBindingEntity NewBindingEntity(string upn, string tenantId, string? objectId, string boundBy)
+        {
             var now = DateTime.UtcNow;
             var pinned = !string.IsNullOrWhiteSpace(objectId);
-            var entity = new AdminIdentityBindingEntity
+            return new AdminIdentityBindingEntity
             {
                 PartitionKey = AdminIdentityBindingEntity.Partition,
                 RowKey = upn.ToLowerInvariant(),
@@ -727,9 +747,6 @@ namespace AutopilotMonitor.Functions.DataAccess.TableStorage
                 BoundDate = now,
                 ObjectIdPinnedDate = pinned ? now : null
             };
-            // Replace (not merge): a rebind must drop a previously pinned object id, never inherit it.
-            await _identityBindingsTableClient.UpsertEntityAsync(entity, TableUpdateMode.Replace);
-            return true;
         }
 
         public async Task<AdminIdentityBinding?> TryPinIdentityObjectIdAsync(string upn, string tenantId, string objectId)
@@ -804,7 +821,11 @@ namespace AutopilotMonitor.Functions.DataAccess.TableStorage
 
         public async Task<bool> AddTenantMemberAsync(string tenantId, string upn, string addedBy, string role, bool canManageBootstrapTokens = false)
         {
-            await _tenantAdminsTableClient.UpsertEntityAsync(NewMemberEntity(tenantId, upn, addedBy, role, canManageBootstrapTokens));
+            // Replace, not merge: adding a member again is how an admin re-binds the entry to the account that
+            // now holds the UPN, so the pinned object id and the rename stamps must go (a merge keeps every
+            // column the new entity leaves null, D-456).
+            await _tenantAdminsTableClient.UpsertEntityAsync(
+                NewMemberEntity(tenantId, upn, addedBy, role, canManageBootstrapTokens), TableUpdateMode.Replace);
             return true;
         }
 
@@ -919,6 +940,35 @@ namespace AutopilotMonitor.Functions.DataAccess.TableStorage
             }
         }
 
+        public async Task<TenantMember?> TryPinTenantMemberObjectIdAsync(string tenantId, string upn, string objectId)
+        {
+            tenantId = tenantId.ToLowerInvariant();
+            upn = upn.ToLowerInvariant();
+            try
+            {
+                var entity = (await _tenantAdminsTableClient.GetEntityAsync<TenantAdminEntity>(tenantId, upn)).Value;
+                if (entity == null)
+                    return null;
+                if (!string.IsNullOrEmpty(entity.ObjectId))
+                    return MapToTenantMember(entity);
+
+                entity.ObjectId = objectId.ToLowerInvariant();
+                entity.ObjectIdPinnedDate = DateTime.UtcNow;
+                // ETag-conditional: a concurrent pin (412) wins and the caller compares against it.
+                await _tenantAdminsTableClient.UpdateEntityAsync(entity, entity.ETag, TableUpdateMode.Merge);
+                return MapToTenantMember(entity);
+            }
+            catch (RequestFailedException ex) when (ex.Status == 404)
+            {
+                return null;
+            }
+            catch (RequestFailedException ex) when (ex.Status == 412)
+            {
+                _logger.LogWarning("[MemberPin] Concurrent object-id pin for {Upn} in tenant {TenantId}: re-reading the stored row", upn, tenantId);
+                return await GetTenantMemberAsync(tenantId, upn);
+            }
+        }
+
         // --- Helpers ---
 
         private static DelegatedAdminEntry MapToDelegatedEntry(DelegatedAdminEntity entity)
@@ -998,7 +1048,8 @@ namespace AutopilotMonitor.Functions.DataAccess.TableStorage
                 IsEnabled = entity.IsEnabled,
                 CanManageBootstrapTokens = entity.CanManageBootstrapTokens,
                 AddedAt = entity.AddedDate,
-                AddedBy = entity.AddedBy
+                AddedBy = entity.AddedBy,
+                ObjectId = string.IsNullOrEmpty(entity.ObjectId) ? null : entity.ObjectId
             };
         }
 
