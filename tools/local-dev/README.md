@@ -45,6 +45,7 @@ The top navigation shows which backend the web talks to: **Local backend · Azur
 - **Graph-backed features** (device validation, tenant lookups): They need `EntraId:ClientSecret`, which a local setup does not have.
 - **Push notifications:** They need VAPID keys, which are optional in the template.
 - **Agents:** Devices cannot report to a local backend.
+- **Azurite telemetry:** `azurite` starts the emulator with `--disableTelemetry`, so it sends no usage data to Microsoft.
 
 ## Core Tools did not unpack
 

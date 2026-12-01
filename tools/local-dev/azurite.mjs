@@ -12,7 +12,8 @@ mkdirSync(dataDir, { recursive: true });
 
 const bin = path.join(here, "node_modules", ".bin", process.platform === "win32" ? "azurite.cmd" : "azurite");
 // --skipApiVersionCheck: the backend's Azure SDK can be newer than the emulator's declared API version.
-const args = ["--location", dataDir, "--skipApiVersionCheck", "--silent"];
+// --disableTelemetry: Azurite otherwise sends usage telemetry to Microsoft by default; a CLI flag is its only switch.
+const args = ["--location", dataDir, "--skipApiVersionCheck", "--silent", "--disableTelemetry"];
 
 console.log(`Azurite: data in ${dataDir} (blob 10000, queue 10001, table 10002). Ctrl+C stops it.`);
 const child = spawn(bin, args, { stdio: "inherit", shell: process.platform === "win32" });
