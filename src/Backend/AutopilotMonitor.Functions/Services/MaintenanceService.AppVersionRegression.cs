@@ -5,6 +5,7 @@ using System.Globalization;
 using System.Linq;
 using System.Threading.Tasks;
 using AutopilotMonitor.Functions.Helpers;
+using AutopilotMonitor.Functions.Services.Maintenance;
 using AutopilotMonitor.Shared.Models;
 using Microsoft.Extensions.Logging;
 
@@ -30,38 +31,39 @@ namespace AutopilotMonitor.Functions.Services
         /// <para>
         /// Reads the trailing <see cref="AppVersionRegressionRadar.HorizonDays"/> days of install
         /// summaries tenant by tenant (see <see cref="RunAppVersionRadarPassAsync"/>).
-        /// Idempotent per pass via the tracker dedup. Fail-soft per tenant and overall.
+        /// Idempotent per pass via the tracker dedup. A failed tenant is logged and reported; the others still run.
         /// </para>
         /// </summary>
-        private async Task RunAppVersionRegressionRadarAsync()
+        internal async Task RunAppVersionRegressionRadarAsync(MaintenanceTaskReporter report)
         {
-            try
+            if (string.Equals(_configuration[AppVersionRadarKillSwitchSetting], "true", StringComparison.OrdinalIgnoreCase))
             {
-                if (string.Equals(_configuration[AppVersionRadarKillSwitchSetting], "true", StringComparison.OrdinalIgnoreCase))
+                _logger.LogInformation("App-version regression radar skipped ({Setting}=true)", AppVersionRadarKillSwitchSetting);
+                report.Skip($"{AppVersionRadarKillSwitchSetting} is true");
+                return;
+            }
+
+            var sw = Stopwatch.StartNew();
+            var sinceUtc = DateTime.UtcNow.AddDays(-AppVersionRegressionRadar.HorizonDays);
+            var tenantIds = await _maintenanceRepo.GetAllTenantIdsAsync();
+
+            var pass = await RunAppVersionRadarPassAsync(
+                tenantIds,
+                tenantId => _metricsRepo.GetAppsDashboardSummariesAsync(sinceUtc, tenantId),
+                EvaluateTenantAppVersionRegressionsAsync,
+                (tenantId, tenantEx) =>
                 {
-                    _logger.LogInformation("App-version regression radar skipped ({Setting}=true)", AppVersionRadarKillSwitchSetting);
-                    return;
-                }
+                    _logger.LogWarning(tenantEx, "App-version regression radar failed for tenant {TenantId} (non-fatal)", tenantId);
+                    report.Fail($"tenant {tenantId}", tenantEx);
+                });
 
-                var sw = Stopwatch.StartNew();
-                var sinceUtc = DateTime.UtcNow.AddDays(-AppVersionRegressionRadar.HorizonDays);
-                var tenantIds = await _maintenanceRepo.GetAllTenantIdsAsync();
-
-                var pass = await RunAppVersionRadarPassAsync(
-                    tenantIds,
-                    tenantId => _metricsRepo.GetAppsDashboardSummariesAsync(sinceUtc, tenantId),
-                    EvaluateTenantAppVersionRegressionsAsync,
-                    (tenantId, tenantEx) => _logger.LogWarning(tenantEx, "App-version regression radar failed for tenant {TenantId} (non-fatal)", tenantId));
-
-                sw.Stop();
-                _logger.LogInformation(
-                    "App-version regression radar: {Tenants} tenants over {Rows} install summaries — {Fired} fired, {Refreshed} refreshed, {Rearmed} re-armed in {Ms}ms",
-                    pass.Tenants, pass.Rows, pass.Fired, pass.Refreshed, pass.Rearmed, sw.ElapsedMilliseconds);
-            }
-            catch (Exception ex)
-            {
-                _logger.LogWarning(ex, "App-version regression radar failed (non-fatal)");
-            }
+            sw.Stop();
+            _logger.LogInformation(
+                "App-version regression radar: {Tenants} tenants over {Rows} install summaries — {Fired} fired, {Refreshed} refreshed, {Rearmed} re-armed in {Ms}ms",
+                pass.Tenants, pass.Rows, pass.Fired, pass.Refreshed, pass.Rearmed, sw.ElapsedMilliseconds);
+            report.Count("fired", pass.Fired);
+            report.Count("refreshed", pass.Refreshed);
+            report.Count("re-armed", pass.Rearmed);
         }
 
         /// <summary>

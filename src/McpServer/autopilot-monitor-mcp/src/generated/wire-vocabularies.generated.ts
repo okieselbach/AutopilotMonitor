@@ -172,6 +172,48 @@ export const OPS_EVENT_TYPES = [
 ] as const;
 export type OpsEventTypeName = (typeof OPS_EVENT_TYPES)[number];
 
+/** The tasks of the platform maintenance run, in run order (C# MaintenanceTaskNames, D-460). */
+export const MAINTENANCE_TASK_NAMES = [
+  "ensureTables",
+  "stalledSessions",
+  "excessiveEvents",
+  "aggregateMetrics",
+  "ruleRegressionRadar",
+  "appVersionRadar",
+  "timeAttribution",
+  "deviceJourneys",
+  "verdictCalibration",
+  "verdictCalibrationRadar",
+  "usageData",
+  "distressReports",
+  "opsEvents",
+  "unboundedTables",
+  "identityLeftovers",
+  "renameEvidence",
+  "agentBlobStorage",
+  "embeddedCertExpiry",
+  "poisonQueues",
+  "platformStats",
+  "pushRetention",
+  "channelHealth",
+  "graphAccessRecheck",
+  "tenantRegion",
+  "orphanSweep",
+  "signalRQuota",
+  "sessionIndexBackfill",
+] as const;
+export type MaintenanceTaskName = (typeof MAINTENANCE_TASK_NAMES)[number];
+
+/** How one maintenance task's run ended (C# MaintenanceTaskOutcomes). */
+export const MAINTENANCE_TASK_OUTCOMES = [
+  "succeeded",
+  "partial",
+  "skipped",
+  "failed",
+  "deferred",
+] as const;
+export type MaintenanceTaskOutcome = (typeof MAINTENANCE_TASK_OUTCOMES)[number];
+
 /** Session-annotation lanes (C# AnnotationLanes). */
 export const ANNOTATION_LANES = [
   "operator",

@@ -62,6 +62,25 @@ namespace AutopilotMonitor.Functions.Services.Locking
         }
 
         /// <summary>
+        /// Read-only: whether a holder has the lease right now (the sentinel's lease state; a lease being broken still
+        /// counts). Never takes the lease, so a probe cannot push a run aside; a missing sentinel or container means
+        /// nobody holds it. <c>virtual</c> so tests can stub it.
+        /// </summary>
+        public virtual async Task<bool> IsLeasedAsync(CancellationToken ct = default)
+        {
+            var blob = _blobs.GetContainerClient(_containerName).GetBlobClient(_lockBlobName);
+            try
+            {
+                var properties = await blob.GetPropertiesAsync(cancellationToken: ct).ConfigureAwait(false);
+                return properties.Value.LeaseState == LeaseState.Leased || properties.Value.LeaseState == LeaseState.Breaking;
+            }
+            catch (RequestFailedException ex) when (ex.Status == 404)
+            {
+                return false;
+            }
+        }
+
+        /// <summary>
         /// Idempotently ensures the sentinel blob exists — an AcquireLease on a missing blob
         /// throws 404. If-None-Match=* lets concurrent callers cooperate; both 409
         /// BlobAlreadyExists and 412 ConditionNotMet are the steady state.

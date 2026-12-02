@@ -69,11 +69,12 @@ namespace AutopilotMonitor.Functions.Services
         /// <summary>
         /// Upserts a session entry in the SessionsIndex table and stores the IndexRowKey
         /// back in the Sessions entity. Copies all SessionSummary-relevant fields so that
-        /// listing queries only need to hit the index table.
+        /// listing queries only need to hit the index table. A failure is logged, never thrown;
+        /// false tells a caller that counts (the index backfill) that this entry was not written.
         /// </summary>
         // internal (not private) so SessionIndexFieldManifestTests can pin the Replace-mode
         // full-rebuild semantics + the stale-RowKey delete without a live table service.
-        internal async Task UpsertSessionIndexAsync(TableEntity sessionEntity, DateTime startedAt)
+        internal async Task<bool> UpsertSessionIndexAsync(TableEntity sessionEntity, DateTime startedAt)
         {
             try
             {
@@ -114,10 +115,12 @@ namespace AutopilotMonitor.Functions.Services
                     ["IndexRowKey"] = indexRowKey
                 };
                 await sessionsTableClient.UpdateEntityAsync(indexRefUpdate, ETag.All, TableUpdateMode.Merge);
+                return true;
             }
             catch (Exception ex)
             {
                 _logger.LogWarning(ex, "Failed to upsert session index for {SessionId}", sessionEntity.RowKey);
+                return false;
             }
         }
 
@@ -2427,7 +2430,7 @@ namespace AutopilotMonitor.Functions.Services
                     }
 
                     // Stalled-state bookkeeping: the agent emits session_stalled after 60 min idle,
-                    // or the 2h maintenance sweep sets the state for completely silent agents.
+                    // or the hourly session sweep sets the state for completely silent agents.
                     if (stalledAt.HasValue)
                     {
                         update["StalledAt"] = EnsureUtc(stalledAt.Value);

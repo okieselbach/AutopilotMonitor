@@ -5,6 +5,7 @@ using System.Globalization;
 using System.Linq;
 using System.Threading.Tasks;
 using AutopilotMonitor.Functions.Helpers;
+using AutopilotMonitor.Functions.Services.Maintenance;
 using AutopilotMonitor.Shared.Models;
 using Microsoft.Extensions.Logging;
 
@@ -26,59 +27,59 @@ namespace AutopilotMonitor.Functions.Services
         /// Evaluates every partition that has calibration rows in the horizon — each tenant plus
         /// the "global" mirror (a platform-wide drift is its own signal; per-tenant alerts catch
         /// the local ones). Anchored on <paramref name="targetDate"/> (timer path: yesterday —
-        /// whole days only). Idempotent per anchor via the tracker dedup; fail-soft per partition.
+        /// whole days only). Idempotent per anchor via the tracker dedup; a failed partition is
+        /// logged and reported, the others still run.
         /// </summary>
-        private async Task RunVerdictCalibrationRadarAsync(DateTime targetDate, IReadOnlyList<SessionSummary> sweepWindow)
+        internal async Task RunVerdictCalibrationRadarAsync(
+            DateTime targetDate, IReadOnlyList<SessionSummary> sweepWindow, MaintenanceTaskReporter report)
         {
-            try
+            if (string.Equals(_configuration[VerdictCalibrationRadarKillSwitchSetting], "true", StringComparison.OrdinalIgnoreCase))
             {
-                if (string.Equals(_configuration[VerdictCalibrationRadarKillSwitchSetting], "true", StringComparison.OrdinalIgnoreCase))
-                {
-                    _logger.LogInformation("Verdict-calibration radar skipped ({Setting}=true)", VerdictCalibrationRadarKillSwitchSetting);
-                    return;
-                }
-
-                var sw = Stopwatch.StartNew();
-                var horizonStart = targetDate.Date.AddDays(-(VerdictCalibrationRadar.WindowDays - 1 + VerdictCalibrationRadar.BaselineDays));
-
-                // Tenants are discovered from the tick's shared window scan (the calibration
-                // sweep wrote a row per tenant it saw) — no own drain.
-                var tenantIds = sweepWindow
-                    .Select(s => s.TenantId)
-                    .Where(t => !string.IsNullOrEmpty(t))
-                    .Distinct(StringComparer.OrdinalIgnoreCase)
-                    .ToList();
-                tenantIds.Add("global");
-
-                int fired = 0, refreshed = 0, rearmed = 0;
-                foreach (var partition in tenantIds)
-                {
-                    try
-                    {
-                        var rows = await _metricsRepo.GetVerdictCalibrationAggregatesAsync(partition, horizonStart, targetDate.Date);
-                        if (rows.Count == 0) continue;
-                        var (f, r, a) = await EvaluateVerdictCalibrationPartitionAsync(partition, rows, targetDate);
-                        fired += f; refreshed += r; rearmed += a;
-                    }
-                    catch (Exception ex)
-                    {
-                        _logger.LogWarning(ex, "Verdict-calibration radar failed for partition {Partition} (non-fatal)", partition);
-                    }
-                }
-
-                sw.Stop();
-                _logger.LogInformation(
-                    "Verdict-calibration radar: {Partitions} partitions, {Fired} fired, {Refreshed} refreshed, {Rearmed} re-armed in {Ms}ms (anchor {Anchor})",
-                    tenantIds.Count, fired, refreshed, rearmed, sw.ElapsedMilliseconds, targetDate.ToString("yyyy-MM-dd"));
+                _logger.LogInformation("Verdict-calibration radar skipped ({Setting}=true)", VerdictCalibrationRadarKillSwitchSetting);
+                report.Skip($"{VerdictCalibrationRadarKillSwitchSetting} is true");
+                return;
             }
-            catch (Exception ex)
+
+            var sw = Stopwatch.StartNew();
+            var horizonStart = targetDate.Date.AddDays(-(VerdictCalibrationRadar.WindowDays - 1 + VerdictCalibrationRadar.BaselineDays));
+
+            // Tenants are discovered from the tick's shared window scan (the calibration
+            // sweep wrote a row per tenant it saw) — no own drain.
+            var tenantIds = sweepWindow
+                .Select(s => s.TenantId)
+                .Where(t => !string.IsNullOrEmpty(t))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+            tenantIds.Add("global");
+
+            int fired = 0, refreshed = 0, rearmed = 0;
+            foreach (var partition in tenantIds)
             {
-                _logger.LogWarning(ex, "Verdict-calibration radar failed (non-fatal)");
+                try
+                {
+                    var rows = await _metricsRepo.GetVerdictCalibrationAggregatesAsync(partition, horizonStart, targetDate.Date);
+                    if (rows.Count == 0) continue;
+                    var (f, r, a) = await EvaluateVerdictCalibrationPartitionAsync(partition, rows, targetDate, report);
+                    fired += f; refreshed += r; rearmed += a;
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(ex, "Verdict-calibration radar failed for partition {Partition} (non-fatal)", partition);
+                    report.Fail($"partition {partition}", ex);
+                }
             }
+
+            sw.Stop();
+            _logger.LogInformation(
+                "Verdict-calibration radar: {Partitions} partitions, {Fired} fired, {Refreshed} refreshed, {Rearmed} re-armed in {Ms}ms (anchor {Anchor})",
+                tenantIds.Count, fired, refreshed, rearmed, sw.ElapsedMilliseconds, targetDate.ToString("yyyy-MM-dd"));
+            report.Count("fired", fired);
+            report.Count("refreshed", refreshed);
+            report.Count("re-armed", rearmed);
         }
 
         private async Task<(int Fired, int Refreshed, int Rearmed)> EvaluateVerdictCalibrationPartitionAsync(
-            string partition, List<VerdictCalibrationDailyAggregate> rows, DateTime targetDate)
+            string partition, List<VerdictCalibrationDailyAggregate> rows, DateTime targetDate, MaintenanceTaskReporter report)
         {
             var findings = VerdictCalibrationRadar.Evaluate(rows, targetDate);
             var active = await _hardwareRejectionTracker.GetVerdictCalibrationAlertsAsync(partition);
@@ -100,7 +101,7 @@ namespace AutopilotMonitor.Functions.Services
                     continue;
                 }
 
-                var dimension = await TryCorrelateVerdictDimensionsAsync(partition, finding);
+                var dimension = await TryCorrelateVerdictDimensionsAsync(partition, finding, report);
                 var alert = BuildVerdictAlert(partition, finding, dimension, DateTime.UtcNow);
                 if (!await _hardwareRejectionTracker.TryRegisterVerdictCalibrationAlertAsync(partition, alert))
                     continue;
@@ -174,9 +175,10 @@ namespace AutopilotMonitor.Functions.Services
         /// On-fire dimension correlation for a per-path finding: the window's sessions whose
         /// (derived) verdict path matches vs all window sessions. Group kinds and the "global"
         /// partition (a cross-tenant scan would dwarf the signal) carry no dimension claim.
-        /// Fail-soft: any error yields null — never a guessed dimension.
+        /// Fail-soft: any error is reported and yields null — never a guessed dimension.
         /// </summary>
-        private async Task<RuleRegressionDimension?> TryCorrelateVerdictDimensionsAsync(string partition, VerdictCalibrationFinding finding)
+        private async Task<RuleRegressionDimension?> TryCorrelateVerdictDimensionsAsync(
+            string partition, VerdictCalibrationFinding finding, MaintenanceTaskReporter report)
         {
             if (partition == "global" || finding.Kind != VerdictCalibrationAlertKinds.ShareRegression)
                 return null;
@@ -187,7 +189,7 @@ namespace AutopilotMonitor.Functions.Services
                 var windowEndExclusive = DateTime.ParseExact(finding.WindowEndDate, "yyyy-MM-dd", CultureInfo.InvariantCulture,
                     DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal).AddDays(1);
 
-                var allSessions = await _maintenanceRepo.GetSessionsByDateRangeAsync(windowStart, windowEndExclusive, partition);
+                var allSessions = await _maintenanceRepo.GetSessionsByDateRangeForMaintenanceAsync(windowStart, windowEndExclusive, partition);
                 if (allSessions.Count == 0) return null;
 
                 var hitSessions = allSessions
@@ -199,6 +201,7 @@ namespace AutopilotMonitor.Functions.Services
             catch (Exception ex)
             {
                 _logger.LogWarning(ex, "Verdict-calibration dimension correlation failed for {Path} in {Partition}", finding.VerdictPath, partition);
+                report.Fail($"dimension of {finding.VerdictPath} in partition {partition}", ex);
                 return null;
             }
         }

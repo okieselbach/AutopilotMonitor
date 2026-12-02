@@ -19,7 +19,7 @@ namespace AutopilotMonitor.Functions.DataAccess.TableStorage
         public Task InitializeAsync()
             => _storage.InitializeTablesAsync();
 
-        public Task EnsureAllAsync()
+        public Task<int> EnsureAllAsync()
             => _storage.EnsureAllTablesAsync();
     }
 }

@@ -1,3 +1,4 @@
+using AutopilotMonitor.Functions.Services.Maintenance;
 using AutopilotMonitor.Functions.Services.Notifications;
 using AutopilotMonitor.Shared;
 using AutopilotMonitor.Shared.DataAccess;
@@ -15,8 +16,9 @@ namespace AutopilotMonitor.Functions.Services.Push;
 /// (a last "sign in to resume" push) and resume by themselves once the owner is back; Paused
 /// devices are deleted <see cref="PushSettings.PausedDeviceRetentionDays"/> after the owner's
 /// last sign-in (without an owner row: after the pause itself); expired session watches go.
-/// Nothing here deletes a device a sign-in could still resume. Every step is fail-soft and
-/// reports counts; nothing here is a hot path. The device sweep also reports the inventory it
+/// Nothing here deletes a device a sign-in could still resume. Every step is fail-soft: a failed
+/// step is logged and reported, the next one still runs; the counts are reported too. Nothing
+/// here is a hot path. The device sweep also reports the inventory it
 /// found (<see cref="PushDeviceInventory"/>), the one usage figure the credential table gives.
 /// </summary>
 public class PushMaintenanceService
@@ -41,7 +43,7 @@ public class PushMaintenanceService
         _telemetry = telemetry;
     }
 
-    public async Task<PushMaintenanceResult> RunAsync(DateTime? nowUtc = null)
+    public async Task<PushMaintenanceResult> RunAsync(MaintenanceTaskReporter report, DateTime? nowUtc = null)
     {
         var now = nowUtc ?? DateTime.UtcNow;
         var result = new PushMaintenanceResult();
@@ -66,6 +68,7 @@ public class PushMaintenanceService
         catch (Exception ex)
         {
             _logger.LogWarning(ex, "Push maintenance: grant sweep failed");
+            report.Fail("grant sweep", ex);
         }
 
         try
@@ -121,6 +124,7 @@ public class PushMaintenanceService
         catch (Exception ex)
         {
             _logger.LogWarning(ex, "Push maintenance: device sweep failed");
+            report.Fail("device sweep", ex);
         }
 
         try
@@ -134,10 +138,18 @@ public class PushMaintenanceService
         catch (Exception ex)
         {
             _logger.LogWarning(ex, "Push maintenance: watch sweep failed");
+            report.Fail("watch sweep", ex);
         }
 
         if (result.Any)
             _logger.LogWarning("Push maintenance: {Result}", result);
+        report.Count("grants deleted", result.GrantsDeleted);
+        report.Count("pending deleted", result.PendingDevicesDeleted);
+        report.Count("stale deleted", result.StaleDevicesDeleted);
+        report.Count("inactive deleted", result.InactiveDevicesDeleted);
+        report.Count("paused", result.DevicesPaused);
+        report.Count("resumed", result.DevicesResumed);
+        report.Count("watches deleted", result.WatchesDeleted);
         return result;
     }
 

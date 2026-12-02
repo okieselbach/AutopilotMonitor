@@ -3,7 +3,8 @@
 import { useCallback, useState } from "react";
 import { api } from "@/lib/api";
 import { ApiError, apiErrorText, fetchOk } from "@/lib/apiClient";
-import { parseOpsDetails, useOpsRunStatus, type OpsRunLifecycle } from "@/hooks/useOpsRunStatus";
+import { parseOpsDetails, type OpsRunLifecycle } from "@/hooks/opsRunStatus";
+import { useOpsRunStatus } from "@/hooks/useOpsRunStatus";
 
 interface CompletedDetails {
   tenantsProcessed?: number;
@@ -16,24 +17,34 @@ interface CompletedDetails {
 type BannerState =
   | { kind: "loading" }
   | { kind: "active"; since: string; triggeredBy: string }
+  | { kind: "interrupted"; since: string; triggeredBy: string }
   | { kind: "budget-exceeded"; at: string; details: CompletedDetails }
   | { kind: "failed"; at: string; message: string }
   | { kind: "idle"; at: string; details: CompletedDetails }
   | { kind: "none" }; // no lifecycle events in the window — render nothing
+
+// Upper bound of one session-deletion run: the timer invocation ends at the host's functionTimeout (host.json,
+// 60 min) at the latest. The retention fanout stops itself at its 50-min budget before that, and the 60-min
+// watchdog reports anything longer as severe. A Started older than that without Completed/Failed belongs to a
+// run the host stopped (deploy, restart, timeout). The 5 min on top cover the lease's 60 s expiry and the clock
+// skew between browser and server. Should a run still hold the lease, the trigger answers 409.
+const RUN_MAX_ACTIVE_MS = 65 * 60_000;
 
 const LIFECYCLE: OpsRunLifecycle = {
   category: "Maintenance",
   started: "SessionDeletionMaintenanceStarted",
   completed: "SessionDeletionMaintenanceCompleted",
   failed: "SessionDeletionMaintenanceFailed",
+  maxActiveMs: RUN_MAX_ACTIVE_MS,
 };
 
 /**
  * Status banner for the session-deletion maintenance run (12h retention fanout + GC sweeps).
- * Derives its state purely from the SessionDeletionMaintenance* ops events: the latest
- * Started newer than the latest terminal event (Completed/Failed) means a run is active;
- * otherwise the latest terminal event decides between budget-exceeded / failed / idle.
- * The "Run now" button POSTs the manual trigger (202 = queued, 409 = already active).
+ * Derives its state purely from the SessionDeletionMaintenance* ops events (deriveOpsRunStatus):
+ * the latest Started newer than the latest terminal event (Completed/Failed) is an active run,
+ * or an interrupted one once it is older than RUN_MAX_ACTIVE_MS; otherwise the latest terminal
+ * event decides between budget-exceeded / failed / idle. The "Run now" button POSTs the manual
+ * trigger (202 = queued, 409 = already active).
  */
 export function MaintenanceStatusBanner({
   getAccessToken,
@@ -102,6 +113,19 @@ export function MaintenanceStatusBanner({
         >
           Refresh
         </button>
+      </div>
+    );
+  }
+
+  if (state.kind === "interrupted") {
+    return (
+      <div className="flex items-center justify-between gap-4 rounded-md border border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-900/20 px-4 py-3">
+        <p className="text-sm text-amber-800 dark:text-amber-200">
+          <span className="font-medium">Last maintenance run did not finish</span>
+          {" "}
+          {`— started ${new Date(state.since).toLocaleString()} (triggered by ${state.triggeredBy}), no completion after ${Math.round(RUN_MAX_ACTIVE_MS / 60_000)} min, so a deploy, a restart or the host timeout most likely stopped it. The next scheduled run comes every 12 h at 00:00 / 12:00 UTC — or trigger a run now.`}
+        </p>
+        {runNowButton}
       </div>
     );
   }

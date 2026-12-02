@@ -66,6 +66,15 @@ export function canUseAdminMode(user: TenantScopeUser | null | undefined): boole
 }
 
 /**
+ * True when the user may use the mutating controls of the cross-tenant /admin area (block devices,
+ * edit tenants, run maintenance): the client mirror of the backend's GlobalAdminOnly tier. A Global
+ * Reader reaches those pages read-only, and a view-as tab is refused every write.
+ */
+export function canMutatePlatform(user: TenantScopeUser | null | undefined): boolean {
+  return !!user && user.isGlobalAdmin === true && !user.viewAs;
+}
+
+/**
  * True when the user may run Admin Mode actions on a session of `sessionTenantId`: a Global Admin
  * on any tenant, the tenant Admin only on their own (`ownTenantId`). A delegated or Global Reader
  * view of a foreign tenant gets no write control, because the backend refuses it there.

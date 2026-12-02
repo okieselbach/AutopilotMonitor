@@ -6,6 +6,7 @@ using System.IO;
 using System.Linq;
 using System.Text;
 using System.Threading.Tasks;
+using AutopilotMonitor.Functions.Services.Maintenance;
 using AutopilotMonitor.Shared.DataAccess;
 using AutopilotMonitor.Shared.Models;
 using Azure.Storage.Blobs;
@@ -21,7 +22,11 @@ namespace AutopilotMonitor.Functions.Services
     /// </summary>
     public partial class MaintenanceService
     {
-        private async Task AggregateMetricsWithCatchUpAsync()
+        /// <summary>
+        /// Aggregates every day of the last week that has no usage snapshot yet (yesterday included). A day that fails
+        /// is reported and stays without snapshot, so the next run tries it again.
+        /// </summary>
+        internal async Task AggregateMetricsWithCatchUpAsync(MaintenanceTaskReporter report)
         {
             const int maxCatchUpDays = 7;
             var today = DateTime.UtcNow.Date;
@@ -38,14 +43,17 @@ namespace AutopilotMonitor.Functions.Services
                         continue;
 
                     _logger.LogInformation($"Catch-up: Aggregating metrics for missed date {dateStr}");
-                    await AggregateMetricsForDateAsync(date);
+                    await AggregateMetricsForDateAsync(date, report);
                     aggregatedCount++;
                 }
                 catch (Exception ex)
                 {
                     _logger.LogError(ex, $"Failed to aggregate metrics for {dateStr} during catch-up");
+                    report.Fail($"date {dateStr}", ex);
                 }
             }
+
+            report.Count("days aggregated", aggregatedCount);
 
             if (aggregatedCount > 0)
                 _logger.LogInformation($"Catch-up completed: aggregated {aggregatedCount} missed day(s)");
@@ -54,9 +62,10 @@ namespace AutopilotMonitor.Functions.Services
         }
 
         /// <summary>
-        /// Aggregates metrics for a specific date and saves them as historical snapshots
+        /// Aggregates metrics for a specific date and saves them as historical snapshots. Throws when the date fails;
+        /// a failed rule-stats reconcile of the date is reported and leaves the snapshots in place.
         /// </summary>
-        private async Task AggregateMetricsForDateAsync(DateTime targetDate)
+        internal async Task AggregateMetricsForDateAsync(DateTime targetDate, MaintenanceTaskReporter report)
         {
             _logger.LogInformation($"Aggregating metrics for {targetDate:yyyy-MM-dd}...");
             var aggregateStart = Stopwatch.StartNew();
@@ -65,7 +74,7 @@ namespace AutopilotMonitor.Functions.Services
             {
                 var targetDateStr = targetDate.ToString("yyyy-MM-dd");
 
-                var targetDateSessions = await _maintenanceRepo.GetSessionsByDateRangeAsync(targetDate, targetDate.AddDays(1));
+                var targetDateSessions = await _maintenanceRepo.GetSessionsByDateRangeForMaintenanceAsync(targetDate, targetDate.AddDays(1));
 
                 if (targetDateSessions.Count == 0)
                 {
@@ -84,10 +93,11 @@ namespace AutopilotMonitor.Functions.Services
                 }
 
                 // Aggregate rule stats from RuleResults table for this date
-                await AggregateRuleStatsForDateAsync(targetDate);
+                await AggregateRuleStatsForDateAsync(targetDate, report);
 
                 aggregateStart.Stop();
                 _logger.LogInformation($"Aggregated metrics for {targetDateSessions.Count} sessions from {targetDateStr} in {aggregateStart.ElapsedMilliseconds}ms");
+                report.Count("sessions", targetDateSessions.Count);
             }
             catch (Exception ex)
             {
@@ -197,14 +207,14 @@ namespace AutopilotMonitor.Functions.Services
         // owned by SessionDeletionMaintenanceFunction (12h cadence, dedicated watchdog OpsEvents,
         // cascade-delete dispatch via SessionRetentionFanoutService). The non-session tail of
         // this method (UserUsageLog + RuleStats cleanup) was already a separate method
-        // (CleanupOldUsageDataAsync) and is now called directly from RunAllAsync and RunManualAsync.
+        // (CleanupOldUsageDataAsync), the body of the catalog task usageData.
 
         /// <summary>
         /// Reconciles rule stats for a given date by computing global aggregate rows
         /// from per-tenant rows. This ensures consistency even if real-time global
         /// increments were missed (e.g. during transient failures).
         /// </summary>
-        private async Task AggregateRuleStatsForDateAsync(DateTime targetDate)
+        private async Task AggregateRuleStatsForDateAsync(DateTime targetDate, MaintenanceTaskReporter report)
         {
             try
             {
@@ -259,6 +269,7 @@ namespace AutopilotMonitor.Functions.Services
             catch (Exception ex)
             {
                 _logger.LogWarning(ex, "Failed to aggregate rule stats for {Date} (non-fatal)", targetDate.ToString("yyyy-MM-dd"));
+                report.Fail($"rule stats {targetDate:yyyy-MM-dd}", ex);
             }
         }
 
@@ -291,112 +302,110 @@ namespace AutopilotMonitor.Functions.Services
         /// Sessions with a deletion cascade in flight are skipped so the sweep cannot write a
         /// breakdown row after the session's deletion manifest was snapshotted.
         /// </summary>
-        private async Task SweepTimeAttributionAsync(IReadOnlyList<SessionSummary> sweepWindow)
+        internal async Task SweepTimeAttributionAsync(IReadOnlyList<SessionSummary> sweepWindow, MaintenanceTaskReporter report)
         {
-            try
+            var sw = Stopwatch.StartNew();
+            var today = DateTime.UtcNow.Date;
+            var sessions = SliceSweepWindow(sweepWindow, today.AddDays(-TimeAttributionSweepDays));
+
+            var pairs = new List<(SessionSummary Session, SessionTimeBreakdown Breakdown)>();
+            var missing = new List<SessionSummary>();
+            var computed = 0;
+
+            foreach (var session in sessions)
             {
-                var sw = Stopwatch.StartNew();
-                var today = DateTime.UtcNow.Date;
-                var sessions = SliceSweepWindow(sweepWindow, today.AddDays(-TimeAttributionSweepDays));
+                if (session.Status != SessionStatus.Succeeded && session.Status != SessionStatus.Failed)
+                    continue;
+                if (!session.DurationSeconds.HasValue || session.DurationSeconds.Value <= 0)
+                    continue;
+                if (!string.IsNullOrEmpty(session.DeletionState) && session.DeletionState != "None")
+                    continue;
 
-                var pairs = new List<(SessionSummary Session, SessionTimeBreakdown Breakdown)>();
-                var missing = new List<SessionSummary>();
-                var computed = 0;
-
-                foreach (var session in sessions)
+                var breakdown = await _metricsRepo.GetSessionTimeBreakdownAsync(session.TenantId, session.SessionId);
+                // Recompute when the row is missing, algorithm-stale, OR computed from an
+                // incomplete event stream: the inline terminal compute is one-shot, but
+                // batches can arrive AFTER the terminal transition (upload lag, replays,
+                // the agent's async esp_config re-emits) — the session's EventCount is the
+                // change signal (Codex review finding).
+                var eventCountMoved = breakdown != null && breakdown.EventCountAtCompute != session.EventCount;
+                if (breakdown == null || breakdown.AttributionVersion != TimeAttributionCalculator.CurrentVersion || eventCountMoved)
                 {
-                    if (session.Status != SessionStatus.Succeeded && session.Status != SessionStatus.Failed)
-                        continue;
-                    if (!session.DurationSeconds.HasValue || session.DurationSeconds.Value <= 0)
-                        continue;
-                    if (!string.IsNullOrEmpty(session.DeletionState) && session.DeletionState != "None")
-                        continue;
-
-                    var breakdown = await _metricsRepo.GetSessionTimeBreakdownAsync(session.TenantId, session.SessionId);
-                    // Recompute when the row is missing, algorithm-stale, OR computed from an
-                    // incomplete event stream: the inline terminal compute is one-shot, but
-                    // batches can arrive AFTER the terminal transition (upload lag, replays,
-                    // the agent's async esp_config re-emits) — the session's EventCount is the
-                    // change signal (Codex review finding).
-                    var eventCountMoved = breakdown != null && breakdown.EventCountAtCompute != session.EventCount;
-                    if (breakdown == null || breakdown.AttributionVersion != TimeAttributionCalculator.CurrentVersion || eventCountMoved)
+                    var hadNoRow = breakdown == null;
+                    breakdown = await _metricsRepo.ComputeAndStoreSessionTimeBreakdownAsync(session.TenantId, session.SessionId);
+                    if (breakdown != null) computed++;
+                    // Late batches can also carry esp_config_detected re-emits and app
+                    // events — re-join the blocking evidence from the fuller stream.
+                    // Idempotent, positive-evidence-only; also heals sessions that went
+                    // terminal before the resolution seam existed (hadNoRow backfill).
+                    if (eventCountMoved || hadNoRow)
                     {
-                        var hadNoRow = breakdown == null;
-                        breakdown = await _metricsRepo.ComputeAndStoreSessionTimeBreakdownAsync(session.TenantId, session.SessionId);
-                        if (breakdown != null) computed++;
-                        // Late batches can also carry esp_config_detected re-emits and app
-                        // events — re-join the blocking evidence from the fuller stream.
-                        // Idempotent, positive-evidence-only; also heals sessions that went
-                        // terminal before the resolution seam existed (hadNoRow backfill).
-                        if (eventCountMoved || hadNoRow)
-                        {
-                            await _metricsRepo.ResolveEspBlockingForSessionAsync(session.TenantId, session.SessionId);
-                            // Same late-batch reasoning: an app row opened after the agent's
-                            // shutdown batch was never closed — the sweep is its self-heal.
-                            await _metricsRepo.CloseOpenAppInstallsForSessionAsync(session.TenantId, session.SessionId);
-                            // And a registry failure code (D-393) that arrived with a late batch.
-                            await _metricsRepo.ResolveRegistryFailureCodesForSessionAsync(session.TenantId, session.SessionId);
-                        }
-                    }
-
-                    if (breakdown == null)
-                        missing.Add(session); // events aged out before backfill — disclosed, never guessed
-                    else
-                        pairs.Add((session, breakdown));
-                }
-
-                var now = DateTime.UtcNow;
-                var aggregates = BuildTimeAttributionAggregates(pairs, missing, now);
-                // Rolling window rows (RK "rolling30|{class}"): range statistics computed over the
-                // window's actual sessions. The daily rows can NOT be merged into a range claim
-                // (a median of per-day medians is not the range median), so the fleet panel reads
-                // these; the daily rows serve the per-day trend. Refreshed whole every sweep.
-                // "Last 30 days" means exactly 30 calendar days including today — the sweep's own
-                // query window is one day wider (backfill/late-heal coverage), so filter here.
-                var rollingWindowStart = today.AddDays(-(TimeAttributionSweepDays - 1));
-                aggregates.AddRange(BuildTimeAttributionAggregates(
-                    pairs.Where(p => p.Session.StartedAt >= rollingWindowStart).ToList(),
-                    missing.Where(s => s.StartedAt >= rollingWindowStart).ToList(),
-                    now, RollingAggregateDateKey));
-                var saved = 0;
-                foreach (var aggregate in aggregates)
-                {
-                    if (await _metricsRepo.SaveTimeAttributionAggregateAsync(aggregate))
-                        saved++;
-                }
-
-                // Stale-bucket reconcile (Codex review): a bucket that existed on a previous run
-                // but was NOT regenerated now (its sessions were deleted, or its class left the
-                // window) must not keep serving old numbers — a rolling row would otherwise stay
-                // stale forever. Scope: every partition this run wrote rows for; a partition that
-                // went FULLY quiet is not enumerable here — its rolling rows are neutralized
-                // read-side by the ComputedAt age filter in TimeAttributionResponse, and its
-                // daily rows age out of every queried window by construction.
-                var generatedKeys = new HashSet<(string TenantId, string Date, string Class)>(
-                    aggregates.Select(a => (a.TenantId, a.Date, a.EnrollmentClass)));
-                var removedStale = 0;
-                foreach (var partition in aggregates.Select(a => a.TenantId).Distinct().ToList())
-                {
-                    var existingRows = await _metricsRepo.GetRollingTimeAttributionAggregatesAsync(partition);
-                    existingRows.AddRange(await _metricsRepo.GetTimeAttributionAggregatesAsync(
-                        partition, today.AddDays(-TimeAttributionSweepDays), today));
-                    foreach (var row in existingRows)
-                    {
-                        if (generatedKeys.Contains((partition, row.Date, row.EnrollmentClass))) continue;
-                        await _metricsRepo.DeleteTimeAttributionAggregateAsync(partition, row.Date, row.EnrollmentClass);
-                        removedStale++;
+                        await _metricsRepo.ResolveEspBlockingForSessionAsync(session.TenantId, session.SessionId);
+                        // Same late-batch reasoning: an app row opened after the agent's
+                        // shutdown batch was never closed — the sweep is its self-heal.
+                        await _metricsRepo.CloseOpenAppInstallsForSessionAsync(session.TenantId, session.SessionId);
+                        // And a registry failure code (D-393) that arrived with a late batch.
+                        await _metricsRepo.ResolveRegistryFailureCodesForSessionAsync(session.TenantId, session.SessionId);
                     }
                 }
 
-                sw.Stop();
-                _logger.LogInformation(
-                    "Time-attribution sweep: {Sessions} terminal sessions in {Days}d window, {Computed} breakdowns computed, {Missing} missing, {Aggregates} aggregate rows written, {Removed} stale buckets removed in {Ms}ms",
-                    pairs.Count + missing.Count, TimeAttributionSweepDays, computed, missing.Count, saved, removedStale, sw.ElapsedMilliseconds);
+                if (breakdown == null)
+                    missing.Add(session); // events aged out before backfill — disclosed, never guessed
+                else
+                    pairs.Add((session, breakdown));
             }
-            catch (Exception ex)
+
+            var now = DateTime.UtcNow;
+            var aggregates = BuildTimeAttributionAggregates(pairs, missing, now);
+            // Rolling window rows (RK "rolling30|{class}"): range statistics computed over the
+            // window's actual sessions. The daily rows can NOT be merged into a range claim
+            // (a median of per-day medians is not the range median), so the fleet panel reads
+            // these; the daily rows serve the per-day trend. Refreshed whole every sweep.
+            // "Last 30 days" means exactly 30 calendar days including today — the sweep's own
+            // query window is one day wider (backfill/late-heal coverage), so filter here.
+            var rollingWindowStart = today.AddDays(-(TimeAttributionSweepDays - 1));
+            aggregates.AddRange(BuildTimeAttributionAggregates(
+                pairs.Where(p => p.Session.StartedAt >= rollingWindowStart).ToList(),
+                missing.Where(s => s.StartedAt >= rollingWindowStart).ToList(),
+                now, RollingAggregateDateKey));
+            var saved = 0;
+            foreach (var aggregate in aggregates)
             {
-                _logger.LogWarning(ex, "Time-attribution sweep failed (non-fatal)");
+                if (await _metricsRepo.SaveTimeAttributionAggregateAsync(aggregate))
+                    saved++;
+                else
+                    report.Fail($"aggregate row {aggregate.TenantId} {aggregate.Date} {aggregate.EnrollmentClass}");
             }
+
+            // Stale-bucket reconcile (Codex review): a bucket that existed on a previous run
+            // but was NOT regenerated now (its sessions were deleted, or its class left the
+            // window) must not keep serving old numbers — a rolling row would otherwise stay
+            // stale forever. Scope: every partition this run wrote rows for; a partition that
+            // went FULLY quiet is not enumerable here — its rolling rows are neutralized
+            // read-side by the ComputedAt age filter in TimeAttributionResponse, and its
+            // daily rows age out of every queried window by construction.
+            var generatedKeys = new HashSet<(string TenantId, string Date, string Class)>(
+                aggregates.Select(a => (a.TenantId, a.Date, a.EnrollmentClass)));
+            var removedStale = 0;
+            foreach (var partition in aggregates.Select(a => a.TenantId).Distinct().ToList())
+            {
+                var existingRows = await _metricsRepo.GetRollingTimeAttributionAggregatesAsync(partition);
+                existingRows.AddRange(await _metricsRepo.GetTimeAttributionAggregatesAsync(
+                    partition, today.AddDays(-TimeAttributionSweepDays), today));
+                foreach (var row in existingRows)
+                {
+                    if (generatedKeys.Contains((partition, row.Date, row.EnrollmentClass))) continue;
+                    await _metricsRepo.DeleteTimeAttributionAggregateAsync(partition, row.Date, row.EnrollmentClass);
+                    removedStale++;
+                }
+            }
+
+            sw.Stop();
+            _logger.LogInformation(
+                "Time-attribution sweep: {Sessions} terminal sessions in {Days}d window, {Computed} breakdowns computed, {Missing} missing, {Aggregates} aggregate rows written, {Removed} stale buckets removed in {Ms}ms",
+                pairs.Count + missing.Count, TimeAttributionSweepDays, computed, missing.Count, saved, removedStale, sw.ElapsedMilliseconds);
+            report.Count("breakdowns computed", computed);
+            report.Count("rows written", saved);
+            report.Count("stale rows removed", removedStale);
         }
 
         /// <summary>
@@ -563,14 +572,17 @@ namespace AutopilotMonitor.Functions.Services
         }
 
         /// <summary>
-        /// Deletes usage tracking records older than 90 days from UserUsageLog and McpTenantUsage.
+        /// Deletes usage tracking records older than 90 days from UserUsageLog and McpTenantUsage, plus the rule-stats,
+        /// login and presence rows past their lifetime. Each table is its own step: one that fails is reported and the
+        /// others still run.
         /// </summary>
-        private async Task CleanupOldUsageDataAsync()
+        internal async Task CleanupOldUsageDataAsync(MaintenanceTaskReporter report)
         {
             var cutoffDate = DateTime.UtcNow.AddDays(-90).ToString("yyyyMMdd");
             try
             {
                 var deleted = await _userUsageRepo.DeleteRecordsOlderThanAsync(cutoffDate);
+                report.Count("deleted", deleted);
 
                 if (deleted > 0)
                     _logger.LogInformation("Usage data cleanup: deleted {Count} records older than 90 days (cutoff: {Cutoff})", deleted, cutoffDate);
@@ -578,11 +590,13 @@ namespace AutopilotMonitor.Functions.Services
             catch (Exception ex)
             {
                 _logger.LogWarning(ex, "Failed to cleanup old usage data");
+                report.Fail("UserUsageLog cleanup", ex);
             }
 
             try
             {
                 var deleted = await _userUsageRepo.DeleteTenantRecordsOlderThanAsync(cutoffDate);
+                report.Count("deleted", deleted);
 
                 if (deleted > 0)
                     _logger.LogInformation("Tenant MCP usage cleanup: deleted {Count} counters older than 90 days (cutoff: {Cutoff})", deleted, cutoffDate);
@@ -590,6 +604,7 @@ namespace AutopilotMonitor.Functions.Services
             catch (Exception ex)
             {
                 _logger.LogWarning(ex, "Failed to cleanup old tenant MCP usage counters");
+                report.Fail("McpTenantUsage cleanup", ex);
             }
 
             // Rule stats: tenant partitions follow the tenant's retention (pruned per tenant by the
@@ -602,6 +617,7 @@ namespace AutopilotMonitor.Functions.Services
                     DateTime.UtcNow.AddDays(-DataLifetimes.TenantRowCeilingDays),
                     DateTime.UtcNow.AddDays(-DataLifetimes.GlobalRuleStatsDays),
                     ruleStatsTenantIds);
+                report.Count("deleted", deletedRuleStats);
 
                 if (deletedRuleStats > 0)
                     _logger.LogInformation("Rule stats cleanup: deleted {Count} entries beyond the tenant ceiling or platform lifetime", deletedRuleStats);
@@ -609,6 +625,7 @@ namespace AutopilotMonitor.Functions.Services
             catch (Exception ex)
             {
                 _logger.LogWarning(ex, "Failed to cleanup old rule stats");
+                report.Fail("RuleStats cleanup", ex);
             }
 
             // User activity retention: delete login rows older than 90 days. The UserActivity table is
@@ -618,6 +635,7 @@ namespace AutopilotMonitor.Functions.Services
             {
                 var userActivityCutoff = DateTime.UtcNow.AddDays(-90);
                 var deletedUserActivity = await _metricsRepo.DeleteUserActivityOlderThanAsync(userActivityCutoff);
+                report.Count("deleted", deletedUserActivity);
 
                 if (deletedUserActivity > 0)
                     _logger.LogInformation("User activity cleanup: deleted {Count} login rows older than 90 days", deletedUserActivity);
@@ -625,6 +643,7 @@ namespace AutopilotMonitor.Functions.Services
             catch (Exception ex)
             {
                 _logger.LogWarning(ex, "Failed to cleanup old user activity");
+                report.Fail("UserActivity cleanup", ex);
             }
 
             // Presence retention: delete stale presence rows older than 1 day. Presence is purely a
@@ -636,6 +655,7 @@ namespace AutopilotMonitor.Functions.Services
             {
                 var presenceCutoff = DateTime.UtcNow.AddDays(-1);
                 var deletedPresence = await _metricsRepo.DeleteUserPresenceOlderThanAsync(presenceCutoff);
+                report.Count("deleted", deletedPresence);
 
                 if (deletedPresence > 0)
                     _logger.LogInformation("Presence cleanup: deleted {Count} stale rows older than 1 day", deletedPresence);
@@ -643,6 +663,7 @@ namespace AutopilotMonitor.Functions.Services
             catch (Exception ex)
             {
                 _logger.LogWarning(ex, "Failed to cleanup stale presence rows");
+                report.Fail("UserPresence cleanup", ex);
             }
         }
 
@@ -650,92 +671,94 @@ namespace AutopilotMonitor.Functions.Services
         /// Rolls the platform-wide stats (public landing page, no auth) up from the per-tenant
         /// counters. The hot paths increment the tenant rows only; this run adds the growth of
         /// their sums since the previous run to the platform row, so the figures move in
-        /// two-hour steps.
+        /// two-hour steps. A tenant whose counter floor could not be written is reported, and so
+        /// is the rollup it holds back: the landing page figures then stay where they are.
         /// </summary>
-        private async Task RecomputePlatformStatsAsync()
+        internal async Task RecomputePlatformStatsAsync(MaintenanceTaskReporter report)
         {
             _logger.LogInformation("Recomputing platform stats...");
             var sw = Stopwatch.StartNew();
 
-            try
+            var tenantIds = await _maintenanceRepo.GetAllTenantIdsAsync();
+            var allConfigs = await _tenantConfigService.GetAllConfigurationsAsync();
+            long totalUsers = 0;
+            var liveModels = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var floorsInPlace = true;
+
+            foreach (var tid in tenantIds)
             {
-                var tenantIds = await _maintenanceRepo.GetAllTenantIdsAsync();
-                var allConfigs = await _tenantConfigService.GetAllConfigurationsAsync();
-                long totalUsers = 0;
-                var liveModels = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                var floorsInPlace = true;
+                var sessions = await _sessionRepo.GetSessionsAsync(tid);
+                long liveEvents = 0;
 
-                foreach (var tid in tenantIds)
+                foreach (var s in sessions)
                 {
-                    var sessions = await _sessionRepo.GetSessionsAsync(tid);
-                    long liveEvents = 0;
+                    var modelKey = $"{s.Manufacturer} {s.Model}".Trim();
+                    if (!string.IsNullOrEmpty(modelKey))
+                        liveModels.Add(modelKey);
+                    liveEvents += s.EventCount;
+                }
 
-                    foreach (var s in sessions)
+                var userMetrics = await _metricsRepo.GetUserActivityMetricsAsync(tid);
+                totalUsers += userMetrics.TotalUniqueUsers;
+
+                // Seed / self-heal the cumulative per-tenant counters: the live figures
+                // (within retention) are a lower bound for "since signup". Raise-only —
+                // retention prunes sessions, so overwriting would regress the counters.
+                if (sessions.Count > 0)
+                {
+                    var floorWritten = await _metricsRepo.EnsureTenantStatFloorsAsync(tid, new Dictionary<string, long>
                     {
-                        var modelKey = $"{s.Manufacturer} {s.Model}".Trim();
-                        if (!string.IsNullOrEmpty(modelKey))
-                            liveModels.Add(modelKey);
-                        liveEvents += s.EventCount;
-                    }
-
-                    var userMetrics = await _metricsRepo.GetUserActivityMetricsAsync(tid);
-                    totalUsers += userMetrics.TotalUniqueUsers;
-
-                    // Seed / self-heal the cumulative per-tenant counters: the live figures
-                    // (within retention) are a lower bound for "since signup". Raise-only —
-                    // retention prunes sessions, so overwriting would regress the counters.
-                    if (sessions.Count > 0)
+                        [nameof(TenantStats.TotalEnrollments)] = sessions.Count,
+                        [nameof(TenantStats.SuccessfulEnrollments)] = sessions.Count(s => s.Status == SessionStatus.Succeeded),
+                        [nameof(TenantStats.TotalEventsProcessed)] = liveEvents,
+                    });
+                    if (!floorWritten)
                     {
-                        floorsInPlace &= await _metricsRepo.EnsureTenantStatFloorsAsync(tid, new Dictionary<string, long>
-                        {
-                            [nameof(TenantStats.TotalEnrollments)] = sessions.Count,
-                            [nameof(TenantStats.SuccessfulEnrollments)] = sessions.Count(s => s.Status == SessionStatus.Succeeded),
-                            [nameof(TenantStats.TotalEventsProcessed)] = liveEvents,
-                        });
+                        floorsInPlace = false;
+                        report.Fail($"tenant {tid} counter floor");
                     }
                 }
-
-                // A floor that lands one run late would be counted as growth although the
-                // platform row already contains it. Skip the rollup; the baseline stays, so the
-                // next run adds the whole growth since the last successful one.
-                if (!floorsInPlace)
-                {
-                    _logger.LogWarning("Platform stats rollup skipped: a tenant counter floor could not be written");
-                    return;
-                }
-
-                var tenantStats = await _metricsRepo.GetAllTenantStatsAsync();
-                var sources = new PlatformRollupSources
-                {
-                    TotalEnrollments = tenantStats.Sum(t => t.TotalEnrollments),
-                    SuccessfulEnrollments = tenantStats.Sum(t => t.SuccessfulEnrollments),
-                    TotalEventsProcessed = tenantStats.Sum(t => t.TotalEventsProcessed),
-                    ActiveTenants = tenantStats.Count(t => t.TotalEnrollments > 0),
-                    SeenDeviceModels = await _metricsRepo.RecordSeenDeviceModelsAsync(liveModels),
-                };
-
-                var nowUtc = DateTime.UtcNow;
-                var signedUpTenants = allConfigs.Count;
-                var stats = await _metricsRepo.RollupPlatformStatsAsync(
-                    (existing, baseline) => BuildPlatformStatsRollup(existing, baseline, sources, totalUsers, signedUpTenants, nowUtc),
-                    sources);
-                if (stats == null)
-                {
-                    _logger.LogWarning("Platform stats rollup was not persisted; publish skipped");
-                    return;
-                }
-
-                await TryPublishPlatformStatsJsonAsync(stats);
-
-                sw.Stop();
-                _logger.LogInformation($"Platform stats rolled up in {sw.ElapsedMilliseconds}ms: " +
-                    $"{stats.TotalEnrollments} enrollments, {stats.TotalUsers} users, {tenantIds.Count} tenants, " +
-                    $"{stats.UniqueDeviceModels} models");
             }
-            catch (Exception ex)
+
+            // A floor that lands one run late would be counted as growth although the
+            // platform row already contains it. Skip the rollup; the baseline stays, so the
+            // next run adds the whole growth since the last successful one.
+            if (!floorsInPlace)
             {
-                _logger.LogError(ex, "Failed to recompute platform stats");
+                _logger.LogWarning("Platform stats rollup skipped: a tenant counter floor could not be written");
+                report.Fail("platform rollup skipped: a tenant counter floor could not be written");
+                return;
             }
+
+            var tenantStats = await _metricsRepo.GetAllTenantStatsAsync();
+            var sources = new PlatformRollupSources
+            {
+                TotalEnrollments = tenantStats.Sum(t => t.TotalEnrollments),
+                SuccessfulEnrollments = tenantStats.Sum(t => t.SuccessfulEnrollments),
+                TotalEventsProcessed = tenantStats.Sum(t => t.TotalEventsProcessed),
+                ActiveTenants = tenantStats.Count(t => t.TotalEnrollments > 0),
+                SeenDeviceModels = await _metricsRepo.RecordSeenDeviceModelsAsync(liveModels),
+            };
+
+            var nowUtc = DateTime.UtcNow;
+            var signedUpTenants = allConfigs.Count;
+            var stats = await _metricsRepo.RollupPlatformStatsAsync(
+                (existing, baseline) => BuildPlatformStatsRollup(existing, baseline, sources, totalUsers, signedUpTenants, nowUtc),
+                sources);
+            if (stats == null)
+            {
+                _logger.LogWarning("Platform stats rollup was not persisted; publish skipped");
+                report.Fail("platform rollup not persisted");
+                return;
+            }
+
+            await TryPublishPlatformStatsJsonAsync(stats, report);
+
+            sw.Stop();
+            _logger.LogInformation($"Platform stats rolled up in {sw.ElapsedMilliseconds}ms: " +
+                $"{stats.TotalEnrollments} enrollments, {stats.TotalUsers} users, {tenantIds.Count} tenants, " +
+                $"{stats.UniqueDeviceModels} models");
+            report.Count("tenants", tenantIds.Count);
         }
 
         /// <summary>
@@ -784,10 +807,10 @@ namespace AutopilotMonitor.Functions.Services
         }
 
         /// <summary>
-        /// Publishes versioned platform stats JSON + alias manifest to Blob Storage.
-        /// This must never fail maintenance execution.
+        /// Publishes versioned platform stats JSON + alias manifest to Blob Storage. A failed
+        /// publish is logged and reported; the rollup it publishes is already persisted.
         /// </summary>
-        private async Task TryPublishPlatformStatsJsonAsync(PlatformStats stats)
+        private async Task TryPublishPlatformStatsJsonAsync(PlatformStats stats, MaintenanceTaskReporter report)
         {
             try
             {
@@ -835,6 +858,7 @@ namespace AutopilotMonitor.Functions.Services
             catch (Exception ex)
             {
                 _logger.LogWarning(ex, "Failed to publish platform stats JSON to Blob Storage. Maintenance continues.");
+                report.Fail("platform stats JSON publish", ex);
             }
         }
 
@@ -872,101 +896,45 @@ namespace AutopilotMonitor.Functions.Services
         /// Removes distress reports older than 14 days. Distress data is unverified
         /// and low-volume; short retention keeps Table Storage lean.
         /// </summary>
-        /// <summary>
-        /// One-off reconciliation for tenants onboarded before <c>ContactEmail</c> existed:
-        /// copies the preview notification address they already supplied into their tenant
-        /// configuration, but only where no contact address is set yet.
-        /// <para>
-        /// Deliberately never overwrites an existing value — a tenant that has edited its
-        /// contact address owns it, and a maintenance run must not undo that. Going forward
-        /// the seed happens when the notification address is saved, so this converges to a
-        /// no-op and can be removed once every existing tenant has been covered.
-        /// </para>
-        /// <para>
-        /// The enumerated snapshot is only a cheap pre-filter; the authoritative "is it still
-        /// empty" check happens under an ETag inside
-        /// <see cref="TenantConfigurationService.TrySeedContactEmailAsync"/>. A full-model save
-        /// here would write a snapshot that is minutes old by the time the loop reaches this
-        /// tenant, silently reverting whatever an admin changed in between.
-        /// </para>
-        /// </summary>
-        /// <returns>Number of tenants that received a contact address.</returns>
-        private async Task<int> BackfillTenantContactEmailsAsync()
-        {
-            var filled = 0;
-            try
-            {
-                var configs = await _tenantConfigService.GetAllConfigurationsAsync();
-                foreach (var config in configs)
-                {
-                    if (config == null || string.IsNullOrWhiteSpace(config.TenantId))
-                        continue;
-                    if (!string.IsNullOrWhiteSpace(config.ContactEmail))
-                        continue;
-
-                    var email = await _previewWhitelistService.GetNotificationEmailAsync(config.TenantId);
-                    if (string.IsNullOrWhiteSpace(email))
-                        continue;
-
-                    if (await _tenantConfigService.TrySeedContactEmailAsync(config.TenantId, email))
-                        filled++;
-                }
-
-                if (filled > 0)
-                    _logger.LogInformation("Backfilled contact address for {Count} tenant(s)", filled);
-            }
-            catch (Exception ex)
-            {
-                // Housekeeping, not load-bearing: a failure here must not fail the whole run.
-                _logger.LogWarning(ex, "Tenant contact address backfill failed");
-            }
-
-            return filled;
-        }
-
-        private async Task CleanupOldDistressReportsAsync()
+        internal async Task CleanupOldDistressReportsAsync(MaintenanceTaskReporter report)
         {
             const int retentionDays = 14;
             var cutoff = DateTime.UtcNow.AddDays(-retentionDays);
             _logger.LogInformation("Starting distress report cleanup (retention: {Days} days, cutoff: {Cutoff:yyyy-MM-dd})", retentionDays, cutoff);
 
-            try
-            {
-                var tenantIds = await _maintenanceRepo.GetAllTenantIdsAsync();
-                var totalDeleted = 0;
+            var tenantIds = await _maintenanceRepo.GetAllTenantIdsAsync();
+            var totalDeleted = 0;
 
-                foreach (var tenantId in tenantIds)
+            foreach (var tenantId in tenantIds)
+            {
+                try
                 {
-                    try
+                    var deleted = await _distressReportRepo.DeleteDistressReportsOlderThanAsync(tenantId, cutoff);
+                    if (deleted > 0)
                     {
-                        var deleted = await _distressReportRepo.DeleteDistressReportsOlderThanAsync(tenantId, cutoff);
-                        if (deleted > 0)
-                        {
-                            totalDeleted += deleted;
-                            _logger.LogInformation("Tenant {TenantId}: Deleted {Count} old distress reports", tenantId, deleted);
-                        }
-                    }
-                    catch (Exception ex)
-                    {
-                        _logger.LogWarning(ex, "Failed to cleanup distress reports for tenant {TenantId}", tenantId);
+                        totalDeleted += deleted;
+                        _logger.LogInformation("Tenant {TenantId}: Deleted {Count} old distress reports", tenantId, deleted);
                     }
                 }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(ex, "Failed to cleanup distress reports for tenant {TenantId}", tenantId);
+                    report.Fail($"tenant {tenantId}", ex);
+                }
+            }
 
-                _logger.LogInformation("Distress report cleanup complete: {Total} reports deleted across all tenants", totalDeleted);
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(ex, "Distress report cleanup failed");
-            }
+            _logger.LogInformation("Distress report cleanup complete: {Total} reports deleted across all tenants", totalDeleted);
+            report.Count("deleted", totalDeleted);
         }
 
         /// <summary>
         /// Verifies that agent binaries and bootstrap script are available on the canonical
         /// download alias (Front Door → current blob origin) AND on the legacy blob keepalive
         /// account that already-deployed customer bootstrap scripts still use.
-        /// Records an OpsEvent for each missing item so Global Admins see it in the dashboard.
+        /// Records an OpsEvent for each missing item so Global Admins see it in the dashboard; an
+        /// endpoint that cannot be reached at all is an OpsEvent too, and a failed check.
         /// </summary>
-        private async Task CheckAgentBlobStorageAsync()
+        internal async Task CheckAgentBlobStorageAsync(MaintenanceTaskReporter report)
         {
             _logger.LogInformation("Checking agent download endpoint availability...");
 
@@ -991,16 +959,17 @@ namespace AutopilotMonitor.Functions.Services
                     probes.Select(p => client.SendAsync(new HttpRequestMessage(HttpMethod.Head, p.Url)))
                 );
 
-                var allOk = true;
+                var missing = 0;
                 for (var i = 0; i < probes.Length; i++)
                 {
                     if (results[i].IsSuccessStatusCode) continue;
-                    allOk = false;
+                    missing++;
                     _logger.LogError("{Item} not available: HTTP {StatusCode}", probes[i].Label, (int)results[i].StatusCode);
                     await _opsEventService.RecordBlobStorageMissingAsync(probes[i].Label, (int)results[i].StatusCode);
                 }
+                report.Count("missing", missing);
 
-                if (allOk)
+                if (missing == 0)
                 {
                     _logger.LogInformation("Agent download endpoint check passed: all binaries available on alias + legacy blob");
                 }
@@ -1009,6 +978,7 @@ namespace AutopilotMonitor.Functions.Services
             {
                 _logger.LogError(ex, "Agent download endpoint check failed — endpoints unreachable");
                 await _opsEventService.RecordBlobStorageUnreachableAsync(ex.Message);
+                report.Fail("agent download endpoints", ex);
             }
         }
 
@@ -1016,33 +986,28 @@ namespace AutopilotMonitor.Functions.Services
         /// Removes operational events older than the configured retention period.
         /// Retention is controlled by AdminConfiguration.OpsEventRetentionDays (default: 90).
         /// </summary>
-        private async Task CleanupOldOpsEventsAsync()
+        internal async Task CleanupOldOpsEventsAsync(MaintenanceTaskReporter report)
         {
-            try
+            var adminConfig = await _adminConfigurationService.GetConfigurationAsync();
+            var retentionDays = adminConfig.OpsEventRetentionDays;
+
+            if (retentionDays <= 0)
             {
-                var adminConfig = await _adminConfigurationService.GetConfigurationAsync();
-                var retentionDays = adminConfig.OpsEventRetentionDays;
-
-                if (retentionDays <= 0)
-                {
-                    _logger.LogInformation("OpsEvents cleanup disabled (OpsEventRetentionDays = 0)");
-                    return;
-                }
-
-                var cutoff = DateTime.UtcNow.AddDays(-retentionDays);
-                _logger.LogInformation("Starting OpsEvents cleanup (retention: {Days} days, cutoff: {Cutoff:yyyy-MM-dd})", retentionDays, cutoff);
-
-                var deleted = await _opsEventRepo.DeleteOpsEventsOlderThanAsync(cutoff);
-                _logger.LogInformation("OpsEvents cleanup complete: {Deleted} events deleted", deleted);
-
-                if (deleted > 0)
-                {
-                    await _opsEventService.RecordOpsEventCleanupAsync(deleted, retentionDays);
-                }
+                _logger.LogInformation("OpsEvents cleanup disabled (OpsEventRetentionDays = 0)");
+                report.Skip($"OpsEventRetentionDays is {retentionDays}");
+                return;
             }
-            catch (Exception ex)
+
+            var cutoff = DateTime.UtcNow.AddDays(-retentionDays);
+            _logger.LogInformation("Starting OpsEvents cleanup (retention: {Days} days, cutoff: {Cutoff:yyyy-MM-dd})", retentionDays, cutoff);
+
+            var deleted = await _opsEventRepo.DeleteOpsEventsOlderThanAsync(cutoff);
+            _logger.LogInformation("OpsEvents cleanup complete: {Deleted} events deleted", deleted);
+            report.Count("deleted", deleted);
+
+            if (deleted > 0)
             {
-                _logger.LogError(ex, "OpsEvents cleanup failed");
+                await _opsEventService.RecordOpsEventCleanupAsync(deleted, retentionDays);
             }
         }
 
@@ -1053,11 +1018,11 @@ namespace AutopilotMonitor.Functions.Services
         /// (365d), plus the outer bounds of the rows that follow tenant retention (see
         /// <see cref="DataLifetimes"/>): AuditLogs, time-attribution, device-journey and
         /// verdict-calibration aggregates. Each table is handled in its own try/catch so one failure
-        /// never blocks the others. Retention windows are fixed product decisions (no AdminConfig knob),
+        /// never blocks the others; a failed table is reported. Retention windows are fixed product decisions (no AdminConfig knob),
         /// mirroring the DistressReports pattern. PlatformStats is intentionally excluded — it is a
         /// single upserted row, not append-only.
         /// </summary>
-        private async Task CleanupUnboundedTablesAsync()
+        internal async Task CleanupUnboundedTablesAsync(MaintenanceTaskReporter report)
         {
             // Notifications use a hybrid policy: dismissed rows drop at the short window, but an
             // unread (still-actionable) admin warning survives until the long window so it is never
@@ -1074,23 +1039,27 @@ namespace AutopilotMonitor.Functions.Services
             try
             {
                 var deleted = await _notificationRepo.DeleteNotificationsByRetentionAsync(notificationDismissedCutoff, notificationUnreadCutoff);
+                report.Count("deleted", deleted);
                 if (deleted > 0)
                     _logger.LogInformation("Global notifications cleanup: deleted {Count} rows (dismissed {DismissedDays}d / unread {UnreadDays}d)", deleted, notificationDismissedRetentionDays, notificationUnreadRetentionDays);
             }
             catch (Exception ex)
             {
                 _logger.LogWarning(ex, "Failed to cleanup old global notifications");
+                report.Fail("GlobalNotifications cleanup", ex);
             }
 
             try
             {
                 var deleted = await _tenantNotificationRepo.DeleteNotificationsByRetentionAsync(notificationDismissedCutoff, notificationUnreadCutoff);
+                report.Count("deleted", deleted);
                 if (deleted > 0)
                     _logger.LogInformation("Tenant notifications cleanup: deleted {Count} rows (dismissed {DismissedDays}d / unread {UnreadDays}d)", deleted, notificationDismissedRetentionDays, notificationUnreadRetentionDays);
             }
             catch (Exception ex)
             {
                 _logger.LogWarning(ex, "Failed to cleanup old tenant notifications");
+                report.Fail("TenantNotifications cleanup", ex);
             }
 
             try
@@ -1098,6 +1067,7 @@ namespace AutopilotMonitor.Functions.Services
                 // Closed community rule submissions: withdrawn 30d, declined 90d (RuleSubmissionRetention);
                 // pending/approved/published rows are never swept.
                 var deleted = await _ruleSubmissionRepo.DeleteExpiredAsync(now);
+                report.Count("deleted", deleted);
                 if (deleted > 0)
                     _logger.LogInformation("Rule submissions cleanup: deleted {Count} closed rows (withdrawn {WithdrawnDays}d / declined {DeclinedDays}d)",
                         deleted, RuleSubmissionRetention.WithdrawnDays, RuleSubmissionRetention.DeclinedDays);
@@ -1105,17 +1075,20 @@ namespace AutopilotMonitor.Functions.Services
             catch (Exception ex)
             {
                 _logger.LogWarning(ex, "Failed to cleanup closed rule submissions");
+                report.Fail("RuleSubmissions cleanup", ex);
             }
 
             try
             {
                 var deleted = await _hardwareRejectionTracker.DeleteOlderThanAsync(now.AddDays(-hardwareRejectionRetentionDays));
+                report.Count("deleted", deleted);
                 if (deleted > 0)
                     _logger.LogInformation("Hardware-rejection tracker cleanup: deleted {Count} rows older than {Days} days", deleted, hardwareRejectionRetentionDays);
             }
             catch (Exception ex)
             {
                 _logger.LogWarning(ex, "Failed to cleanup old hardware-rejection tracker rows");
+                report.Fail("HardwareRejectionNotificationTracker cleanup", ex);
             }
 
             try
@@ -1123,12 +1096,14 @@ namespace AutopilotMonitor.Functions.Services
                 // Self-service delegation invitations / slot holds: all rows are terminal long before 90 days
                 // (7-day invitation TTL, 24-hour release hold) — sweep them with the audit-grade retention.
                 var deleted = await _delegationInvitationRepo.DeleteOlderThanAsync(now.AddDays(-90));
+                report.Count("deleted", deleted);
                 if (deleted > 0)
                     _logger.LogInformation("Delegation invitation cleanup: deleted {Count} rows older than 90 days", deleted);
             }
             catch (Exception ex)
             {
                 _logger.LogWarning(ex, "Failed to cleanup old delegation invitation rows");
+                report.Fail("DelegationInvitations cleanup", ex);
             }
 
             // Audit trail: each tenant's rows follow its retention with a 180-day floor, pruned per
@@ -1143,6 +1118,7 @@ namespace AutopilotMonitor.Functions.Services
                         now.AddDays(-DataLifetimes.TenantRowCeilingDays), legacyCutoffUtc: floorCutoff)
                     + await _maintenanceRepo.DeleteTenantAuditLogsOlderThanAsync(
                         AutopilotMonitor.Shared.Constants.AuditGlobalTenantId, floorCutoff);
+                report.Count("deleted", deleted);
                 if (deleted > 0)
                     _logger.LogInformation("Audit log cleanup: deleted {Count} entries beyond the tenant ceiling or the platform/legacy floor",
                         deleted);
@@ -1150,29 +1126,34 @@ namespace AutopilotMonitor.Functions.Services
             catch (Exception ex)
             {
                 _logger.LogWarning(ex, "Failed to cleanup old audit logs");
+                report.Fail("AuditLogs cleanup", ex);
             }
 
             try
             {
                 var cutoffDate = now.AddDays(-DataLifetimes.UsageMetricsDays).ToString("yyyy-MM-dd");
                 var deleted = await _metricsRepo.DeleteUsageMetricsSnapshotsOlderThanAsync(cutoffDate);
+                report.Count("deleted", deleted);
                 if (deleted > 0)
                     _logger.LogInformation("Usage metrics cleanup: deleted {Count} snapshots older than {Cutoff}", deleted, cutoffDate);
             }
             catch (Exception ex)
             {
                 _logger.LogWarning(ex, "Failed to cleanup old usage metrics snapshots");
+                report.Fail("UsageMetrics cleanup", ex);
             }
 
             try
             {
                 var deleted = await _backupJobsRepo.DeleteJobsOlderThanAsync(now.AddDays(-backupJobRetentionDays));
+                report.Count("deleted", deleted);
                 if (deleted > 0)
                     _logger.LogInformation("Backup job cleanup: deleted {Count} records older than {Days} days", deleted, backupJobRetentionDays);
             }
             catch (Exception ex)
             {
                 _logger.LogWarning(ex, "Failed to cleanup old backup job records");
+                report.Fail("BackupJobs cleanup", ex);
             }
 
             // Custom rules an offboarded tenant left behind: kept for a return, then deleted. They
@@ -1180,23 +1161,26 @@ namespace AutopilotMonitor.Functions.Services
             try
             {
                 var deleted = await _customsArchiveRepo.DeleteArchivedBeforeAsync(now.AddDays(-DataLifetimes.OffboardedCustomRulesDays));
+                report.Count("deleted", deleted);
                 if (deleted > 0)
                     _logger.LogInformation("Offboarding rule archive cleanup: deleted {Count} entries older than {Days} days", deleted, DataLifetimes.OffboardedCustomRulesDays);
             }
             catch (Exception ex)
             {
                 _logger.LogWarning(ex, "Failed to cleanup the offboarding rule archive");
+                report.Fail("TenantOffboardingCustomsArchive cleanup", ex);
             }
 
             // Bootstrap codes: main and lookup rows are deleted 7 days after the code expired
             // (the repository logs the count). The trust pages state this period.
             try
             {
-                await _bootstrapRepo.CleanupExpiredAsync();
+                report.Count("deleted", await _bootstrapRepo.CleanupExpiredAsync());
             }
             catch (Exception ex)
             {
                 _logger.LogWarning(ex, "Failed to cleanup expired bootstrap codes");
+                report.Fail("BootstrapSessions cleanup", ex);
             }
 
             // Time-attribution daily aggregates: tenant rows follow the tenant's retention (pruned per
@@ -1206,12 +1190,14 @@ namespace AutopilotMonitor.Functions.Services
             try
             {
                 var deleted = await _metricsRepo.DeleteTimeAttributionAggregatesOlderThanAsync(now.AddDays(-DataLifetimes.TimeAttributionDays));
+                report.Count("deleted", deleted);
                 if (deleted > 0)
                     _logger.LogInformation("Time-attribution aggregate cleanup: deleted {Count} rows older than {Days} days", deleted, DataLifetimes.TimeAttributionDays);
             }
             catch (Exception ex)
             {
                 _logger.LogWarning(ex, "Failed to cleanup old time-attribution aggregates");
+                report.Fail("TimeAttributionAggregates cleanup", ex);
             }
 
             // Device-journey (FTR) daily aggregates: tenant rows follow the tenant's retention (pruned
@@ -1222,12 +1208,14 @@ namespace AutopilotMonitor.Functions.Services
             try
             {
                 var deleted = await _metricsRepo.DeleteDeviceJourneyAggregatesOlderThanAsync(now.AddDays(-DataLifetimes.GlobalDeviceJourneyDays));
+                report.Count("deleted", deleted);
                 if (deleted > 0)
                     _logger.LogInformation("Device-journey aggregate cleanup: deleted {Count} rows older than {Days} days", deleted, DataLifetimes.GlobalDeviceJourneyDays);
             }
             catch (Exception ex)
             {
                 _logger.LogWarning(ex, "Failed to cleanup old device-journey aggregates");
+                report.Fail("DeviceJourneyAggregates cleanup", ex);
             }
 
             // Verdict-calibration daily aggregates (regenerable; the radar needs 35d, the matrix
@@ -1235,12 +1223,14 @@ namespace AutopilotMonitor.Functions.Services
             try
             {
                 var deleted = await _metricsRepo.DeleteVerdictCalibrationAggregatesOlderThanAsync(now.AddDays(-DataLifetimes.VerdictCalibrationDays));
+                report.Count("deleted", deleted);
                 if (deleted > 0)
                     _logger.LogInformation("Verdict-calibration aggregate cleanup: deleted {Count} rows older than {Days} days", deleted, DataLifetimes.VerdictCalibrationDays);
             }
             catch (Exception ex)
             {
                 _logger.LogWarning(ex, "Failed to cleanup old verdict-calibration aggregates");
+                report.Fail("VerdictCalibrationAggregates cleanup", ex);
             }
         }
     }

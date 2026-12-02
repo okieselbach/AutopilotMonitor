@@ -300,21 +300,27 @@ builder.Services.AddSingleton<AutopilotMonitor.Functions.Services.Analyze.Interi
 builder.Services.AddSingleton<ImeLogPatternService>();
 builder.Services.AddHttpClient<GitHubRuleRepository>()
     .AddPolicyHandler((sp, _) => sp.GetRequiredService<ResiliencePolicies>().ExternalDataApi);
-// Platform maintenance run: blob-lease gate (serializes the 2h timer, the manual trigger and a
-// second host instance), fail-hard queue producer for POST /api/maintenance/trigger, and the
-// BackgroundService worker that runs a queued manual run.
+// Platform maintenance run (D-460): the catalog bound to the services that do the work, the task
+// state, the blob-lease gate (serializes the 2h timer, a requested run and a second host instance),
+// the runner both enter through, and the fail-hard producer behind POST /api/maintenance/trigger
+// (MaintenanceTriggerQueueFunction consumes it).
 builder.Services.AddSingleton<AutopilotMonitor.Functions.Services.Maintenance.MaintenanceRunLockStore>();
 builder.Services.AddSingleton<AutopilotMonitor.Functions.Services.Maintenance.MaintenanceRunGate>();
-// Orphan-session sweep: own 4h timer (OrphanSessionSweepFunction), own lease, also run by the
-// manual maintenance trigger. The cascade for sessions that have no Sessions row.
+// Orphan-session sweep: own 4h timer (OrphanSessionSweepFunction), own lease, also the catalog
+// task orphanSweep. The cascade for sessions that have no Sessions row.
 builder.Services.AddSingleton<AutopilotMonitor.Functions.Services.Maintenance.OrphanSweepLockStore>();
 builder.Services.AddSingleton<AutopilotMonitor.Functions.Services.Maintenance.OrphanSessionSweeper>();
 builder.Services.AddSingleton<
     AutopilotMonitor.Functions.Services.Maintenance.IMaintenanceTriggerProducer,
     AutopilotMonitor.Functions.Services.Maintenance.AzureQueueMaintenanceTriggerProducer>();
 builder.Services.AddSingleton<MaintenanceService>();
-builder.Services.AddHostedService<
-    AutopilotMonitor.Functions.Services.Maintenance.MaintenanceTriggerQueueWorker>();
+builder.Services.AddSingleton<AutopilotMonitor.Functions.Services.Maintenance.MaintenanceTaskServices>();
+builder.Services.AddSingleton(sp => AutopilotMonitor.Functions.Services.Maintenance.MaintenanceTaskCatalog.Bind(
+    sp.GetRequiredService<AutopilotMonitor.Functions.Services.Maintenance.MaintenanceTaskServices>()));
+builder.Services.AddSingleton<
+    AutopilotMonitor.Functions.Services.Maintenance.IMaintenanceTaskStateStore,
+    AutopilotMonitor.Functions.DataAccess.TableStorage.TableMaintenanceTaskStateStore>();
+builder.Services.AddSingleton<AutopilotMonitor.Functions.Services.Maintenance.MaintenanceRunner>();
 builder.Services.AddSingleton<LegacyReclassificationService>();
 builder.Services.AddSingleton<OccurredUtcBackfillService>();
 builder.Services.AddSingleton<

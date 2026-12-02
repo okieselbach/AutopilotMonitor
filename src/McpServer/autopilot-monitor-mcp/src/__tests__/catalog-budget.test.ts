@@ -40,10 +40,11 @@ interface Role {
   maxCatalogChars: number;
 }
 const ROLES: Role[] = [
-  // Raised 2026-11-06 by +1,761 each: get_tenant_activity, the platform-only usage per signed-up customer tenant —
-  // three views, the window and one lifecycle stage (measured 94,774 and 79,966 chars).
-  { label: 'global-admin', isGlobalAdmin: true, isGlobalReader: false, maxCatalogChars: 94_861 },
-  { label: 'global-reader', isGlobalAdmin: false, isGlobalReader: true, maxCatalogChars: 80_061 },
+  // Raised 2026-12-02 by +2,914 (GA) and +1,053 (Reader): get_maintenance_tasks (platform scope) and run_maintenance
+  // (real GA only, its task enum is the generated catalog of 27 names) — the maintenance catalog of D-460 (measured
+  // 97,767 and 81,053 chars). Before: +1,761 each on 2026-11-06 for get_tenant_activity.
+  { label: 'global-admin', isGlobalAdmin: true, isGlobalReader: false, maxCatalogChars: 97_775 },
+  { label: 'global-reader', isGlobalAdmin: false, isGlobalReader: true, maxCatalogChars: 81_114 },
   // Raised 2026-11-04 by +400: search_sessions gained the groupTag filter and five Autopilot
   // projection keys (measured 53,318 chars; the other roles stayed under their ceilings).
   { label: 'tenant-admin', isGlobalAdmin: false, isGlobalReader: false, tenantRole: 'Admin', maxCatalogChars: 53_400 },

@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http;
 using AutopilotMonitor.Functions.Services;
+using AutopilotMonitor.Functions.Services.Maintenance;
 using AutopilotMonitor.Functions.Services.Notifications;
 using AutopilotMonitor.Functions.Services.Push;
 using AutopilotMonitor.Push;
@@ -241,7 +242,7 @@ public class PushDeliveryServiceTests
         h.Repo.Grants["fresh"] = (new PushPairingGrant { CodeHash = "fresh", TenantId = TenantId, Status = Constants.Push.PairingStatus.Pending, ExpiresUtc = now.AddMinutes(5) }, 1);
 
         var maintenance = new PushMaintenanceService(h.Repo, h.Settings, h.Sut, NullLogger<PushMaintenanceService>.Instance);
-        var result = await maintenance.RunAsync(now);
+        var result = await maintenance.RunAsync(new MaintenanceTaskReporter(), now);
 
         Assert.Equal(1, result.GrantsDeleted);
         Assert.True(h.Repo.Grants.ContainsKey("fresh"));
@@ -250,6 +251,26 @@ public class PushDeliveryServiceTests
         Assert.True(h.Repo.Devices.ContainsKey((TenantId, "stale-new")));
         Assert.Equal(Constants.Push.DeviceStatus.Paused, h.Repo.Devices[(TenantId, "active-inactive-owner")].Status);
         Assert.False(h.Repo.Devices.ContainsKey((TenantId, "paused-forgotten")));
+    }
+
+    [Fact]
+    public async Task A_failed_maintenance_step_is_reported_and_the_next_step_still_runs()
+    {
+        var h = new Harness();
+        var now = DateTime.UtcNow;
+        h.AddDevice("stale-old", Constants.Push.DeviceStatus.Stale, statusChangedUtc: now.AddDays(-20));
+        // Multi-line like the Azure SDK's messages (status, error code): the summary stays one line.
+        h.Repo.ExpiredGrantsFailure = new InvalidOperationException("storage down\nStatus: 503 (Server Busy)");
+        var report = new MaintenanceTaskReporter();
+
+        var result = await h.Maintenance.RunAsync(report, now);
+
+        Assert.Equal(1, report.FailureCount);
+        Assert.Contains("grant sweep: storage down Status: 503 (Server Busy)", report.Summary);
+        Assert.DoesNotContain('\n', report.Summary!);
+        Assert.Equal(1, result.StaleDevicesDeleted);                 // the device sweep ran regardless
+        Assert.False(h.Repo.Devices.ContainsKey((TenantId, "stale-old")));
+        Assert.Contains("stale deleted 1", report.Summary);
     }
 
     // ── Maintenance: pause, retention, resume ────────────────────────────────
@@ -261,7 +282,7 @@ public class PushDeliveryServiceTests
         var now = DateTime.UtcNow;
         var device = h.AddDevice("d1", Constants.Push.DeviceStatus.Active, upn: "unknown@contoso.invalid");
 
-        var result = await h.Maintenance.RunAsync(now);
+        var result = await h.Maintenance.RunAsync(new MaintenanceTaskReporter(), now);
 
         Assert.Equal(1, result.DevicesPaused);
         Assert.Equal(0, result.InactiveDevicesDeleted);
@@ -280,7 +301,7 @@ public class PushDeliveryServiceTests
         var now = DateTime.UtcNow;
         h.AddDevice("d1", Constants.Push.DeviceStatus.Paused, upn: "unknown@contoso.invalid", statusChangedUtc: now.AddDays(-100), statusReason: "owner_inactive");
 
-        var result = await h.Maintenance.RunAsync(now);
+        var result = await h.Maintenance.RunAsync(new MaintenanceTaskReporter(), now);
 
         Assert.Equal(1, result.InactiveDevicesDeleted);
         Assert.False(h.Repo.Devices.ContainsKey((TenantId, "d1")));
@@ -294,7 +315,7 @@ public class PushDeliveryServiceTests
         var now = DateTime.UtcNow;
         h.AddDevice("d1", Constants.Push.DeviceStatus.Paused, upn: "unknown@contoso.invalid", statusChangedUtc: now.AddDays(-10), statusReason: "owner_inactive");
 
-        var result = await h.Maintenance.RunAsync(now);
+        var result = await h.Maintenance.RunAsync(new MaintenanceTaskReporter(), now);
 
         Assert.Equal(0, result.InactiveDevicesDeleted);
         Assert.Equal(0, result.DevicesResumed);   // no sign-in row ⇒ nothing to resume from
@@ -311,7 +332,7 @@ public class PushDeliveryServiceTests
         var now = DateTime.UtcNow;
         h.AddDevice("d1", Constants.Push.DeviceStatus.Paused, upn: "unknown@contoso.invalid", pairedUtc: now.AddDays(-100));
 
-        var result = await h.Maintenance.RunAsync(now);
+        var result = await h.Maintenance.RunAsync(new MaintenanceTaskReporter(), now);
 
         Assert.Equal(1, result.InactiveDevicesDeleted);
         Assert.False(h.Repo.Devices.ContainsKey((TenantId, "d1")));
@@ -325,7 +346,7 @@ public class PushDeliveryServiceTests
         h.AddDevice("d1", Constants.Push.DeviceStatus.Paused, upn: "back@contoso.invalid", statusChangedUtc: now.AddDays(-40), statusReason: "owner_inactive");
         h.SignIn("back@contoso.invalid", now.AddDays(-1));
 
-        var result = await h.Maintenance.RunAsync(now);
+        var result = await h.Maintenance.RunAsync(new MaintenanceTaskReporter(), now);
 
         Assert.Equal(1, result.DevicesResumed);
         var row = h.Repo.Devices[(TenantId, "d1")];
@@ -343,7 +364,7 @@ public class PushDeliveryServiceTests
         h.AddDevice("d1", Constants.Push.DeviceStatus.Paused, upn: "fresh@contoso.invalid", statusChangedUtc: now.AddDays(-5), statusReason: "delivery_failures");
         h.SignIn("fresh@contoso.invalid", now.AddDays(-1));
 
-        var result = await h.Maintenance.RunAsync(now);
+        var result = await h.Maintenance.RunAsync(new MaintenanceTaskReporter(), now);
 
         Assert.Equal(0, result.DevicesResumed);
         Assert.Equal(0, result.InactiveDevicesDeleted);
@@ -473,7 +494,7 @@ public class PushDeliveryServiceTests
         h.AddDevice("pending-old", Constants.Push.DeviceStatus.Pending, pairedUtc: now.AddMinutes(-30));
         h.AddDevice("ga", Constants.Push.DeviceStatus.Active, upn: "ga@contoso.invalid", scope: Constants.Push.PlatformScope);
 
-        var result = await h.Maintenance.RunAsync(now);
+        var result = await h.Maintenance.RunAsync(new MaintenanceTaskReporter(), now);
 
         Assert.Equal(1, result.PendingDevicesDeleted);
         var e = Assert.Single(channel.Items.OfType<EventTelemetry>(), i => i.Name == PushDeviceInventory.EventName);

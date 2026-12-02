@@ -623,43 +623,25 @@ namespace AutopilotMonitor.Functions.Services
         /// <summary>
         /// Column-projected cross-tenant date-range query backing the shared maintenance sweep
         /// window. Same filter semantics as <see cref="GetSessionsByDateRangeAsync"/>; only
-        /// <see cref="MaintenanceSweepSessionProjection"/> is transferred.
+        /// <see cref="MaintenanceSweepSessionProjection"/> is transferred. Unlike it, a failed query
+        /// throws: a sweep fed an empty window would report success without having looked (D-460).
         /// </summary>
         public Task<List<SessionSummary>> GetMaintenanceWindowSessionsAsync(DateTime startDate, DateTime endDate)
-            => QuerySessionsByDateRangeAsync(startDate, endDate, tenantId: null, MaintenanceSweepSessionProjection);
+            => QuerySessionsByDateRangeCoreAsync(startDate, endDate, tenantId: null, MaintenanceSweepSessionProjection, CancellationToken.None);
 
+        /// <summary>
+        /// Fail-loud twin of <see cref="GetSessionsByDateRangeAsync"/> for the maintenance tasks (D-460): a storage
+        /// failure throws, so a task that reads no sessions never calls that a success.
+        /// </summary>
+        public Task<List<SessionSummary>> GetSessionsByDateRangeForMaintenanceAsync(DateTime startDate, DateTime endDate, string? tenantId = null)
+            => QuerySessionsByDateRangeCoreAsync(startDate, endDate, tenantId, select: null, CancellationToken.None);
+
+        /// <summary>The date-range query for readers that degrade to an empty list: a failure is logged, never thrown.</summary>
         private async Task<List<SessionSummary>> QuerySessionsByDateRangeAsync(DateTime startDate, DateTime endDate, string? tenantId, string[]? select, CancellationToken cancellationToken = default)
         {
-            if (!string.IsNullOrEmpty(tenantId))
-                SecurityValidator.EnsureValidGuid(tenantId, nameof(tenantId));
-
             try
             {
-                var tableClient = _tableServiceClient.GetTableClient(Constants.TableNames.Sessions);
-                var windowFilter = $"StartedAt ge datetime'{startDate:yyyy-MM-ddTHH:mm:ss}Z' and StartedAt lt datetime'{endDate:yyyy-MM-ddTHH:mm:ss}Z'";
-
-                List<SessionSummary> sessions;
-                if (!string.IsNullOrEmpty(tenantId))
-                {
-                    sessions = await QuerySessionsPartitionAsync(tableClient, tenantId!, windowFilter, select, cancellationToken);
-                }
-                else
-                {
-                    // Cross-tenant: StartedAt is a property, not a key, so the window cannot be a key
-                    // range on the Sessions table — but one partition query per tenant runs across
-                    // partition servers in parallel, whereas the former single cross-partition scan
-                    // walked the whole table serially. Empty config table (fresh install) keeps the
-                    // legacy scan as its safety net.
-                    var tenantIds = await GetTenantIdsCachedAsync();
-                    sessions = tenantIds.Count > 0
-                        ? await BoundedFanOut.RunAsync(tenantIds, BoundedFanOut.CrossTenantConcurrency,
-                            (t, ct) => QuerySessionsPartitionAsync(tableClient, t, windowFilter, select, ct), cancellationToken)
-                        : await QuerySessionsPartitionAsync(tableClient, partitionKey: null, windowFilter, select, cancellationToken);
-                }
-
-                _logger.LogInformation($"Found {sessions.Count} sessions between {startDate:yyyy-MM-dd} and {endDate:yyyy-MM-dd}" +
-                    (tenantId != null ? $" for tenant {tenantId}" : ""));
-                return sessions;
+                return await QuerySessionsByDateRangeCoreAsync(startDate, endDate, tenantId, select, cancellationToken);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
@@ -670,6 +652,38 @@ namespace AutopilotMonitor.Functions.Services
                 _logger.LogError(ex, $"Failed to get sessions by date range");
                 return new List<SessionSummary>();
             }
+        }
+
+        private async Task<List<SessionSummary>> QuerySessionsByDateRangeCoreAsync(DateTime startDate, DateTime endDate, string? tenantId, string[]? select, CancellationToken cancellationToken)
+        {
+            if (!string.IsNullOrEmpty(tenantId))
+                SecurityValidator.EnsureValidGuid(tenantId, nameof(tenantId));
+
+            var tableClient = _tableServiceClient.GetTableClient(Constants.TableNames.Sessions);
+            var windowFilter = $"StartedAt ge datetime'{startDate:yyyy-MM-ddTHH:mm:ss}Z' and StartedAt lt datetime'{endDate:yyyy-MM-ddTHH:mm:ss}Z'";
+
+            List<SessionSummary> sessions;
+            if (!string.IsNullOrEmpty(tenantId))
+            {
+                sessions = await QuerySessionsPartitionAsync(tableClient, tenantId!, windowFilter, select, cancellationToken);
+            }
+            else
+            {
+                // Cross-tenant: StartedAt is a property, not a key, so the window cannot be a key
+                // range on the Sessions table — but one partition query per tenant runs across
+                // partition servers in parallel, whereas the former single cross-partition scan
+                // walked the whole table serially. Empty config table (fresh install) keeps the
+                // legacy scan as its safety net.
+                var tenantIds = await GetTenantIdsCachedAsync();
+                sessions = tenantIds.Count > 0
+                    ? await BoundedFanOut.RunAsync(tenantIds, BoundedFanOut.CrossTenantConcurrency,
+                        (t, ct) => QuerySessionsPartitionAsync(tableClient, t, windowFilter, select, ct), cancellationToken)
+                    : await QuerySessionsPartitionAsync(tableClient, partitionKey: null, windowFilter, select, cancellationToken);
+            }
+
+            _logger.LogInformation($"Found {sessions.Count} sessions between {startDate:yyyy-MM-dd} and {endDate:yyyy-MM-dd}" +
+                (tenantId != null ? $" for tenant {tenantId}" : ""));
+            return sessions;
         }
 
         /// <summary>One Sessions query: the partition (null = whole table) intersected with the window filter.</summary>
@@ -735,7 +749,7 @@ namespace AutopilotMonitor.Functions.Services
         /// <summary>
         /// Gets sessions where the agent has gone completely silent for longer than the configured
         /// agent-silence window (default 2h). These are candidates for the intermediate Stalled status.
-        /// Used by the 2h maintenance sweep as a backstop for agents that cannot send session_stalled
+        /// Used by the hourly stalled-session sweep as a backstop for agents that cannot send session_stalled
         /// themselves (bluescreen, network loss, power off).
         ///
         /// Filter criteria:
@@ -904,22 +918,18 @@ namespace AutopilotMonitor.Functions.Services
         /// sessions still linger will no longer be visited by maintenance sweeps. That is
         /// acceptable — the offboarding cascade removes those sessions anyway, and a merely
         /// disabled tenant keeps its config row and is still processed.
+        ///
+        /// Fail-loud (D-460): a storage failure throws. An empty list on failure let every sweep
+        /// over it touch no tenant and still call that success; the callers handle the throw (a
+        /// maintenance task fails, the session-deletion run records its Failed event).
         /// </summary>
         public async Task<List<string>> GetAllTenantIdsAsync()
         {
-            try
-            {
-                // Uncached on purpose: maintenance/offboarding sweeps must see the live set. The HTTP
-                // fan-outs use the cached GetTenantIdsCachedAsync over the same query.
-                var tenantIds = await QueryTenantIdsAsync(CancellationToken.None);
-                _logger.LogInformation($"Found {tenantIds.Count} unique tenants");
-                return tenantIds.ToList();
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(ex, "Failed to get tenant IDs");
-                return new List<string>();
-            }
+            // Uncached on purpose: maintenance/offboarding sweeps must see the live set. The HTTP
+            // fan-outs use the cached GetTenantIdsCachedAsync over the same query.
+            var tenantIds = await QueryTenantIdsAsync(CancellationToken.None);
+            _logger.LogInformation($"Found {tenantIds.Count} unique tenants");
+            return tenantIds.ToList();
         }
 
         // ===== DELETION HELPERS =====
@@ -1011,127 +1021,38 @@ namespace AutopilotMonitor.Functions.Services
         /// <summary>
         /// Backfills the SessionsIndex table from the Sessions table.
         /// Finds sessions that don't have an IndexRowKey property and creates the corresponding
-        /// index entry. Idempotent — safe to run repeatedly.
-        /// Returns the number of sessions backfilled.
+        /// index entry. Idempotent — safe to run repeatedly. Returns the sessions indexed and the
+        /// ones whose index entry could not be written (each logged); a failed scan throws (D-460).
         /// </summary>
-        public async Task<int> BackfillSessionIndexAsync()
+        public async Task<(int Indexed, int Failed)> BackfillSessionIndexAsync()
         {
-            try
+            var sessionsTable = _tableServiceClient.GetTableClient(Constants.TableNames.Sessions);
+            var query = sessionsTable.QueryAsync<TableEntity>();
+
+            int backfilledCount = 0;
+            int failedCount = 0;
+
+            await foreach (var entity in query)
             {
-                var sessionsTable = _tableServiceClient.GetTableClient(Constants.TableNames.Sessions);
-                var query = sessionsTable.QueryAsync<TableEntity>();
+                var existingIndexRowKey = entity.GetString("IndexRowKey");
+                if (!string.IsNullOrEmpty(existingIndexRowKey))
+                    continue; // Already indexed
 
-                int backfilledCount = 0;
+                var startedAt = entity.GetDateTimeOffset("StartedAt")?.UtcDateTime ?? DateTime.UtcNow;
 
-                await foreach (var entity in query)
-                {
-                    var existingIndexRowKey = entity.GetString("IndexRowKey");
-                    if (!string.IsNullOrEmpty(existingIndexRowKey))
-                        continue; // Already indexed
-
-                    var startedAt = entity.GetDateTimeOffset("StartedAt")?.UtcDateTime ?? DateTime.UtcNow;
-
-                    try
-                    {
-                        await UpsertSessionIndexAsync(entity, startedAt);
-                        backfilledCount++;
-                    }
-                    catch (Exception ex)
-                    {
-                        _logger.LogWarning(ex, "Failed to backfill session index for {TenantId}/{SessionId}",
-                            entity.PartitionKey, entity.RowKey);
-                    }
-                }
-
-                if (backfilledCount > 0)
-                {
-                    _logger.LogInformation("Session index backfill completed: {Count} sessions indexed", backfilledCount);
-                }
-
-                return backfilledCount;
+                // The upsert logs its own failure and answers false.
+                if (await UpsertSessionIndexAsync(entity, startedAt))
+                    backfilledCount++;
+                else
+                    failedCount++;
             }
-            catch (Exception ex)
+
+            if (backfilledCount > 0 || failedCount > 0)
             {
-                _logger.LogError(ex, "Session index backfill failed");
-                return 0;
+                _logger.LogInformation("Session index backfill completed: {Count} sessions indexed, {Failed} failed", backfilledCount, failedCount);
             }
-        }
 
-        /// <summary>
-        /// One-time cleanup: removes ghost entries from SessionsIndex where a SessionId has
-        /// multiple index rows (caused by a bug where StoreSessionAsync's Replace mode deleted
-        /// IndexRowKey, preventing old index entries from being cleaned up when StartedAt shifted).
-        /// Fixed in the same release — this cleanup can be removed once all environments have run it.
-        /// TODO: Remove after 2026-06-01 (3 months grace period).
-        /// </summary>
-        public async Task<int> CleanupGhostSessionIndexEntriesAsync()
-        {
-            try
-            {
-                var indexTable = _tableServiceClient.GetTableClient(Constants.TableNames.SessionsIndex);
-                var sessionsTable = _tableServiceClient.GetTableClient(Constants.TableNames.Sessions);
-
-                // Build a map of SessionId → list of index RowKeys (across all tenants)
-                var sessionIndexEntries = new Dictionary<string, List<(string PartitionKey, string RowKey, int EventCount)>>();
-
-                var query = indexTable.QueryAsync<TableEntity>(
-                    select: new[] { "PartitionKey", "RowKey", "SessionId", "EventCount" });
-
-                await foreach (var entity in query)
-                {
-                    var sessionId = entity.GetString("SessionId") ?? ExtractSessionIdFromIndexRowKey(entity.RowKey);
-                    var key = $"{entity.PartitionKey}_{sessionId}";
-                    var eventCount = entity.GetInt32("EventCount") ?? 0;
-
-                    if (!sessionIndexEntries.ContainsKey(key))
-                        sessionIndexEntries[key] = new List<(string, string, int)>();
-
-                    sessionIndexEntries[key].Add((entity.PartitionKey, entity.RowKey, eventCount));
-                }
-
-                int deletedCount = 0;
-
-                foreach (var (key, entries) in sessionIndexEntries)
-                {
-                    if (entries.Count <= 1)
-                        continue; // No duplicates
-
-                    // Keep the entry with the highest EventCount (most up-to-date);
-                    // delete all others as ghosts.
-                    var sorted = entries.OrderByDescending(e => e.EventCount).ToList();
-                    var keep = sorted[0];
-
-                    for (int i = 1; i < sorted.Count; i++)
-                    {
-                        var ghost = sorted[i];
-                        try
-                        {
-                            await indexTable.DeleteEntityAsync(ghost.PartitionKey, ghost.RowKey);
-                            deletedCount++;
-                            _logger.LogInformation(
-                                "Deleted ghost SessionsIndex entry: {PartitionKey}/{RowKey} (EventCount={GhostCount}, kept entry has EventCount={KeptCount})",
-                                ghost.PartitionKey, ghost.RowKey, ghost.EventCount, keep.EventCount);
-                        }
-                        catch (Exception ex)
-                        {
-                            _logger.LogWarning(ex, "Failed to delete ghost index entry {PartitionKey}/{RowKey}",
-                                ghost.PartitionKey, ghost.RowKey);
-                        }
-                    }
-                }
-
-                if (deletedCount > 0)
-                {
-                    _logger.LogInformation("Ghost SessionsIndex cleanup completed: {Count} ghost entries removed", deletedCount);
-                }
-
-                return deletedCount;
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(ex, "Ghost SessionsIndex cleanup failed");
-                return 0;
-            }
+            return (backfilledCount, failedCount);
         }
 
         /// <summary>

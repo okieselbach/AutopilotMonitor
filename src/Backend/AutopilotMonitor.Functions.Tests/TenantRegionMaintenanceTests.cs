@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using AutopilotMonitor.Functions.Functions.Admin;
 using AutopilotMonitor.Functions.Services;
+using AutopilotMonitor.Functions.Services.Maintenance;
 using AutopilotMonitor.Shared.DataAccess;
 using AutopilotMonitor.Shared.Models;
 using Microsoft.Extensions.Caching.Memory;
@@ -11,8 +12,8 @@ namespace AutopilotMonitor.Functions.Tests;
 
 /// <summary>
 /// The maintenance run fills the Entra region of every tenant row without one: the backfill of the tenants
-/// that existed before, and a first login whose lookup did not answer. It never throws, writes through the
-/// one conditional write path and stops at its run budget. Entra's "tenant not found" becomes a mark on the
+/// that existed before, and a first login whose lookup did not answer. A tenant that fails only counts and is
+/// reported; a failing scan throws. It writes through the one conditional write path and stops at its run budget. Entra's "tenant not found" becomes a mark on the
 /// row; only a change of the mark is logged (D-453), and the Global Admin check asks about every tenant.
 /// </summary>
 public class TenantRegionMaintenanceTests
@@ -37,6 +38,7 @@ public class TenantRegionMaintenanceTests
     private readonly TestTimeProvider _time = new(Now);
     private readonly ConcurrentQueue<string> _asked = new();
     private readonly TenantRegionMaintenance _sut;
+    private readonly MaintenanceTaskReporter _report = new();
 
     public TenantRegionMaintenanceTests()
     {
@@ -88,7 +90,7 @@ public class TenantRegionMaintenanceTests
         tombstone.DisabledReason = TenantOffboardFunction.OffboardingDisabledReason;
         var stores = Stored(Row(NewTenant, 1), Row(FilledTenant, 2, region: "NA"), tombstone);
 
-        var filled = await _sut.RunAsync();
+        var filled = await _sut.RunAsync(_report);
 
         Assert.Equal(1, filled);
         Assert.Equal(new[] { NewTenant }, _asked);
@@ -107,7 +109,7 @@ public class TenantRegionMaintenanceTests
         row.UpdatedBy = "admin@contoso.com";
         var stores = Stored(row);
 
-        await _sut.RunAsync();
+        await _sut.RunAsync(_report);
 
         Assert.Equal("admin@contoso.com", Assert.Single(stores[NewTenant].Writes).Row.UpdatedBy);
     }
@@ -117,7 +119,7 @@ public class TenantRegionMaintenanceTests
     {
         Stored(Row(OldTenant, 300), Row(NewTenant, 1));
 
-        await _sut.RunAsync();
+        await _sut.RunAsync(_report);
 
         Assert.Equal(new[] { NewTenant, OldTenant }, _asked);
     }
@@ -129,7 +131,7 @@ public class TenantRegionMaintenanceTests
         var stores = Stored(Row(NewTenant, 1));
         stores[NewTenant].Row!.TenantRegionScope = "EU";
 
-        var filled = await _sut.RunAsync();
+        var filled = await _sut.RunAsync(_report);
 
         Assert.Equal(0, filled);
         Assert.Empty(stores[NewTenant].Writes);
@@ -141,11 +143,15 @@ public class TenantRegionMaintenanceTests
         var stores = Stored(Row(NewTenant, 1), Row(OldTenant, 300));
         Answer(NewTenant, EntraTenantRegionLookupResult.Failed("timed out"));
 
-        var filled = await _sut.RunAsync();
+        var filled = await _sut.RunAsync(_report);
 
         Assert.Equal(1, filled);
         Assert.Empty(stores[NewTenant].Writes);
         Assert.Equal("EU", Assert.Single(stores[OldTenant].Writes).Row.TenantRegionScope);
+        // The tenant without answer makes the fill partial: it stays due and the summary says which and why.
+        Assert.Equal(1, _report.FailureCount);
+        Assert.Contains($"tenant {NewTenant}: timed out", _report.Summary);
+        Assert.Contains("regions written 1", _report.Summary);
     }
 
     [Fact]
@@ -155,7 +161,7 @@ public class TenantRegionMaintenanceTests
         Answer(NewTenant, EntraTenantRegionLookupResult.Failed("timed out"));
         Answer(OldTenant, EntraTenantRegionLookupResult.Failed("HTTP 503"));
 
-        await _sut.RunAsync();
+        await _sut.RunAsync(_report);
 
         Assert.Equal(1, Warnings("2 of 2 tenant(s) without answer"));
         Assert.Equal(1, _log.Invocations.Count(i => i.Method.Name == nameof(ILogger.Log)));
@@ -169,7 +175,7 @@ public class TenantRegionMaintenanceTests
         var stores = Stored(Row(NewTenant, 1));
         Answer(NewTenant, Unknown);
 
-        var filled = await _sut.RunAsync();
+        var filled = await _sut.RunAsync(_report);
 
         Assert.Equal(0, filled);
         var (written, source, reason) = Assert.Single(stores[NewTenant].Writes);
@@ -185,13 +191,13 @@ public class TenantRegionMaintenanceTests
     {
         // Every 2 hours the fill mostly finds nothing to do; then the ops timeline stays quiet.
         var stores = Stored(Row(NewTenant, 1), Row(OldTenant, 300));
-        await _sut.RunAsync();
+        await _sut.RunAsync(_report);
         _ops.Verify(o => o.RecordEntraTenantCheckCompletedAsync(
             It.IsAny<EntraTenantCheckResult>(), It.IsAny<string>(), It.IsAny<string>()), Times.Never);
 
         Stored(Row(ThirdTenant, 1));
         Answer(ThirdTenant, Unknown);
-        await _sut.RunAsync();
+        await _sut.RunAsync(_report);
 
         _ops.Verify(o => o.RecordEntraTenantCheckCompletedAsync(
             It.Is<EntraTenantCheckResult>(r => r.NewlyNotFound == 1 && r.NewlyNotFoundTenants.Single().TenantId == ThirdTenant),
@@ -204,7 +210,7 @@ public class TenantRegionMaintenanceTests
         // Settled until it answers in a check or one of its users signs in: no lookup, no failed dependency, no log.
         var stores = Stored(Row(NewTenant, 1, notFoundSince: MarkedAt), Row(OldTenant, 300));
 
-        await _sut.RunAsync();
+        await _sut.RunAsync(_report);
 
         Assert.Equal(new[] { OldTenant }, _asked);
         Assert.Empty(stores[NewTenant].Writes);
@@ -219,7 +225,7 @@ public class TenantRegionMaintenanceTests
         stores[NewTenant].Row!.EntraTenantNotFoundSince = MarkedAt;
         Answer(NewTenant, Unknown);
 
-        await _sut.RunAsync();
+        await _sut.RunAsync(_report);
 
         Assert.Empty(stores[NewTenant].Writes);
         Assert.Equal(MarkedAt, stores[NewTenant].Row!.EntraTenantNotFoundSince);
@@ -321,10 +327,12 @@ public class TenantRegionMaintenanceTests
         var stores = Stored(Row(NewTenant, 1), Row(OldTenant, 300));
         stores[NewTenant].ThrowOnRead = new InvalidOperationException("storage outage");
 
-        var filled = await _sut.RunAsync();
+        var filled = await _sut.RunAsync(_report);
 
         Assert.Equal(1, filled);
         Assert.Single(stores[OldTenant].Writes);
+        Assert.Equal(1, _report.FailureCount);
+        Assert.Contains("storage outage", _report.Summary);
     }
 
     [Fact]
@@ -337,7 +345,7 @@ public class TenantRegionMaintenanceTests
             .Callback<string, CancellationToken>((_, ct) => seen = ct)
             .ReturnsAsync(EntraTenantRegionLookupResult.Found(new EntraTenantRegion("EU", null)));
 
-        await _sut.RunAsync();
+        await _sut.RunAsync(_report);
 
         Assert.True(seen.CanBeCanceled);
         Assert.Equal(TimeSpan.FromSeconds(3), TenantRegionMaintenance.AttemptBudget);
@@ -357,21 +365,24 @@ public class TenantRegionMaintenanceTests
             })
             .ReturnsAsync(EntraTenantRegionLookupResult.Found(new EntraTenantRegion("EU", null)));
 
-        var filled = await _sut.RunAsync();
+        var filled = await _sut.RunAsync(_report);
 
         Assert.Equal(2, filled);
         Assert.Equal(new[] { NewTenant, OldTenant }, _asked);
         Assert.Empty(stores[ThirdTenant].Writes);
+        Assert.Equal(0, _report.FailureCount);
+        Assert.Contains("left for the next run 1", _report.Summary);
     }
 
     [Fact]
-    public async Task A_failing_scan_never_throws()
+    public async Task A_failing_scan_fails_the_run_instead_of_reporting_nothing_filled()
     {
+        // "0 regions written" would read as a healthy run; the maintenance runner records the exception as a failed task.
         _repo.Setup(r => r.GetAllTenantConfigurationsAsync()).ThrowsAsync(new InvalidOperationException("storage outage"));
 
-        var filled = await _sut.RunAsync();
+        var thrown = await Assert.ThrowsAsync<InvalidOperationException>(() => _sut.RunAsync(_report));
 
-        Assert.Equal(0, filled);
+        Assert.Equal("storage outage", thrown.Message);
         Assert.Empty(_asked);
     }
 }

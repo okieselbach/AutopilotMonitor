@@ -1,6 +1,7 @@
 using System.Threading;
 using System.Threading.Tasks;
 using AutopilotMonitor.Functions.Services;
+using AutopilotMonitor.Functions.Services.Maintenance;
 using Microsoft.Azure.Functions.Worker;
 using Microsoft.Extensions.Logging;
 
@@ -40,7 +41,7 @@ namespace AutopilotMonitor.Functions.Functions.Admin
         public async Task Run([TimerTrigger("0 0 * * * *")] object timer, CancellationToken ct)
         {
             _logger.LogInformation("SignalR quota watcher fired");
-            await _maintenanceService.CheckSignalRQuotaAsync(ct);
+            await _maintenanceService.CheckSignalRQuotaAsync(new MaintenanceTaskReporter(), ct);
         }
     }
 }

@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using AutopilotMonitor.Functions.Services.Maintenance;
 using AutopilotMonitor.Shared.DataAccess;
 using Microsoft.Extensions.Logging;
 
@@ -62,17 +63,19 @@ namespace AutopilotMonitor.Functions.Services
         /// <summary>
         /// Reads SignalR ConnectionCount + MessageCount metrics from Azure Monitor
         /// and emits Warning/Error OpsEvents when the plan limits are
-        /// approached. Dedup: one event per EventType per UTC day. Fail-soft -
-        /// missing config or Azure Monitor errors yield a single log line, never
-        /// a thrown exception.
+        /// approached. Dedup: one event per EventType per UTC day. Missing config is a
+        /// skip; a failed read of the dedup index throws. The reader answers null for a failed
+        /// read (and logs it) as well as for no data, so the check fails only when BOTH metrics
+        /// come back empty — the reading <c>HealthCheckService</c> treats as "watcher blind".
         /// </summary>
-        public async Task CheckSignalRQuotaAsync(CancellationToken ct = default)
+        public async Task CheckSignalRQuotaAsync(MaintenanceTaskReporter report, CancellationToken ct = default)
         {
             var resourceId = _configuration["SignalRResourceId"];
             if (string.IsNullOrWhiteSpace(resourceId))
             {
                 _logger.LogInformation(
                     "SignalR quota watcher skipped: SignalRResourceId app setting not configured");
+                report.Skip("SignalRResourceId not configured");
                 return;
             }
 
@@ -83,19 +86,22 @@ namespace AutopilotMonitor.Functions.Services
 
             var seenToday = await BuildSignalRQuotaSeenIndexAsync();
 
-            await CheckConnectionsAsync(resourceId, connectionLimit, seenToday, ct);
-            await CheckMessagesAsync(resourceId, messageLimit, seenToday, ct);
+            var connectionsRead = await CheckConnectionsAsync(resourceId, connectionLimit, seenToday, report, ct);
+            var messagesRead = await CheckMessagesAsync(resourceId, messageLimit, seenToday, report, ct);
+            if (!connectionsRead && !messagesRead)
+                report.Fail("Azure Monitor returned no data for ConnectionCount or MessageCount (a failed read is logged as a warning)");
         }
 
-        private async Task CheckConnectionsAsync(
-            string resourceId, int limit, HashSet<string> seenToday, CancellationToken ct)
+        /// <summary>False when the metric came back without data.</summary>
+        private async Task<bool> CheckConnectionsAsync(
+            string resourceId, int limit, HashSet<string> seenToday, MaintenanceTaskReporter report, CancellationToken ct)
         {
             var observed = await _metricsReader.GetMaximumAsync(
                 resourceId, "ConnectionCount", TimeSpan.FromHours(1), ct);
             if (observed is null)
             {
                 _logger.LogDebug("SignalR ConnectionCount metric returned no data points");
-                return;
+                return false;
             }
 
             var observedInt = (int)Math.Ceiling(observed.Value);
@@ -109,6 +115,7 @@ namespace AutopilotMonitor.Functions.Services
                     {
                         await _opsEventService.RecordSignalRConnectionsCriticalAsync(
                             observedInt, limit, percent, resourceId);
+                        report.Count("alerts", 1);
                         _logger.LogError(
                             "SignalR Critical: {Observed}/{Limit} connections ({Percent}%)",
                             observedInt, limit, percent);
@@ -119,6 +126,7 @@ namespace AutopilotMonitor.Functions.Services
                     {
                         await _opsEventService.RecordSignalRConnectionsHighAsync(
                             observedInt, limit, percent, resourceId);
+                        report.Count("alerts", 1);
                         _logger.LogWarning(
                             "SignalR Warning: {Observed}/{Limit} connections ({Percent}%)",
                             observedInt, limit, percent);
@@ -130,10 +138,12 @@ namespace AutopilotMonitor.Functions.Services
                         observedInt, limit, percent);
                     break;
             }
+            return true;
         }
 
-        private async Task CheckMessagesAsync(
-            string resourceId, long limit, HashSet<string> seenToday, CancellationToken ct)
+        /// <summary>False when the metric came back without data.</summary>
+        private async Task<bool> CheckMessagesAsync(
+            string resourceId, long limit, HashSet<string> seenToday, MaintenanceTaskReporter report, CancellationToken ct)
         {
             // Quota is daily and resets at 00:00 UTC, so query that exact window.
             var nowUtc = DateTimeOffset.UtcNow;
@@ -144,7 +154,7 @@ namespace AutopilotMonitor.Functions.Services
             if (observed is null)
             {
                 _logger.LogDebug("SignalR MessageCount metric returned no data points");
-                return;
+                return false;
             }
 
             var observedLong = (long)Math.Ceiling(observed.Value);
@@ -158,6 +168,7 @@ namespace AutopilotMonitor.Functions.Services
                     {
                         await _opsEventService.RecordSignalRMessagesCriticalAsync(
                             observedLong, limit, percent, resourceId);
+                        report.Count("alerts", 1);
                         _logger.LogError(
                             "SignalR Critical: {Observed}/{Limit} messages today ({Percent}%)",
                             observedLong, limit, percent);
@@ -168,6 +179,7 @@ namespace AutopilotMonitor.Functions.Services
                     {
                         await _opsEventService.RecordSignalRMessagesHighAsync(
                             observedLong, limit, percent, resourceId);
+                        report.Count("alerts", 1);
                         _logger.LogWarning(
                             "SignalR Warning: {Observed}/{Limit} messages today ({Percent}%)",
                             observedLong, limit, percent);
@@ -179,6 +191,7 @@ namespace AutopilotMonitor.Functions.Services
                         observedLong, limit, percent);
                     break;
             }
+            return true;
         }
 
         private async Task<HashSet<string>> BuildSignalRQuotaSeenIndexAsync()

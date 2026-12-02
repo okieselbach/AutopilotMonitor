@@ -5,6 +5,7 @@ using System.Globalization;
 using System.Linq;
 using System.Threading.Tasks;
 using AutopilotMonitor.Functions.Helpers;
+using AutopilotMonitor.Functions.Services.Maintenance;
 using AutopilotMonitor.Shared.Models;
 using Microsoft.Extensions.Logging;
 
@@ -31,63 +32,61 @@ namespace AutopilotMonitor.Functions.Services
         /// <para>
         /// Anchored on <paramref name="targetDate"/> (timer path: yesterday — whole days only,
         /// a partial "today" would understate the window rate). Idempotent per anchor: re-runs
-        /// hit the tracker dedup. Fail-soft per tenant and overall.
+        /// hit the tracker dedup. A failed tenant is logged and reported; the others still run.
         /// </para>
         /// </summary>
-        private async Task RunRuleRegressionRadarAsync(DateTime targetDate)
+        internal async Task RunRuleRegressionRadarAsync(DateTime targetDate, MaintenanceTaskReporter report)
         {
-            try
+            if (string.Equals(_configuration[RadarKillSwitchSetting], "true", StringComparison.OrdinalIgnoreCase))
             {
-                if (string.Equals(_configuration[RadarKillSwitchSetting], "true", StringComparison.OrdinalIgnoreCase))
-                {
-                    _logger.LogInformation("Rule-regression radar skipped ({Setting}=true)", RadarKillSwitchSetting);
-                    return;
-                }
-
-                var sw = Stopwatch.StartNew();
-                var horizonStart = targetDate.Date.AddDays(-(RuleRegressionRadar.WindowDays - 1 + RuleRegressionRadar.BaselineDays));
-                var tenantIds = await _maintenanceRepo.GetAllTenantIdsAsync();
-                var entries = await _metricsRepo.GetRuleStatsForTenantsAsync(
-                    tenantIds,
-                    startDate: horizonStart.ToString("yyyy-MM-dd"),
-                    endDate: targetDate.Date.ToString("yyyy-MM-dd"),
-                    ruleType: "analyze",
-                    maxResultsPerTenant: int.MaxValue);
-
-                var byTenant = entries
-                    .Where(e => !string.Equals(e.TenantId, "global", StringComparison.OrdinalIgnoreCase))
-                    .GroupBy(e => e.TenantId, StringComparer.OrdinalIgnoreCase);
-
-                int fired = 0, refreshed = 0, rearmed = 0, tenants = 0;
-                foreach (var tenantGroup in byTenant)
-                {
-                    tenants++;
-                    try
-                    {
-                        var (f, r, a) = await EvaluateTenantRegressionsAsync(tenantGroup.Key, tenantGroup.ToList(), targetDate.Date);
-                        fired += f;
-                        refreshed += r;
-                        rearmed += a;
-                    }
-                    catch (Exception tenantEx)
-                    {
-                        _logger.LogWarning(tenantEx, "Rule-regression radar failed for tenant {TenantId} (non-fatal)", tenantGroup.Key);
-                    }
-                }
-
-                sw.Stop();
-                _logger.LogInformation(
-                    "Rule-regression radar: {Tenants} tenants over {Rows} stat rows — {Fired} fired, {Refreshed} refreshed, {Rearmed} re-armed in {Ms}ms (anchor {Anchor})",
-                    tenants, entries.Count, fired, refreshed, rearmed, sw.ElapsedMilliseconds, targetDate.Date.ToString("yyyy-MM-dd"));
+                _logger.LogInformation("Rule-regression radar skipped ({Setting}=true)", RadarKillSwitchSetting);
+                report.Skip($"{RadarKillSwitchSetting} is true");
+                return;
             }
-            catch (Exception ex)
+
+            var sw = Stopwatch.StartNew();
+            var horizonStart = targetDate.Date.AddDays(-(RuleRegressionRadar.WindowDays - 1 + RuleRegressionRadar.BaselineDays));
+            var tenantIds = await _maintenanceRepo.GetAllTenantIdsAsync();
+            var entries = await _metricsRepo.GetRuleStatsForTenantsAsync(
+                tenantIds,
+                startDate: horizonStart.ToString("yyyy-MM-dd"),
+                endDate: targetDate.Date.ToString("yyyy-MM-dd"),
+                ruleType: "analyze",
+                maxResultsPerTenant: int.MaxValue);
+
+            var byTenant = entries
+                .Where(e => !string.Equals(e.TenantId, "global", StringComparison.OrdinalIgnoreCase))
+                .GroupBy(e => e.TenantId, StringComparer.OrdinalIgnoreCase);
+
+            int fired = 0, refreshed = 0, rearmed = 0, tenants = 0;
+            foreach (var tenantGroup in byTenant)
             {
-                _logger.LogWarning(ex, "Rule-regression radar failed (non-fatal)");
+                tenants++;
+                try
+                {
+                    var (f, r, a) = await EvaluateTenantRegressionsAsync(tenantGroup.Key, tenantGroup.ToList(), targetDate.Date, report);
+                    fired += f;
+                    refreshed += r;
+                    rearmed += a;
+                }
+                catch (Exception tenantEx)
+                {
+                    _logger.LogWarning(tenantEx, "Rule-regression radar failed for tenant {TenantId} (non-fatal)", tenantGroup.Key);
+                    report.Fail($"tenant {tenantGroup.Key}", tenantEx);
+                }
             }
+
+            sw.Stop();
+            _logger.LogInformation(
+                "Rule-regression radar: {Tenants} tenants over {Rows} stat rows — {Fired} fired, {Refreshed} refreshed, {Rearmed} re-armed in {Ms}ms (anchor {Anchor})",
+                tenants, entries.Count, fired, refreshed, rearmed, sw.ElapsedMilliseconds, targetDate.Date.ToString("yyyy-MM-dd"));
+            report.Count("fired", fired);
+            report.Count("refreshed", refreshed);
+            report.Count("re-armed", rearmed);
         }
 
         private async Task<(int Fired, int Refreshed, int Rearmed)> EvaluateTenantRegressionsAsync(
-            string tenantId, List<RuleStatsEntry> tenantEntries, DateTime targetDate)
+            string tenantId, List<RuleStatsEntry> tenantEntries, DateTime targetDate, MaintenanceTaskReporter report)
         {
             // Entity timestamps drive the suppression gates (grace period via CreatedAt,
             // edit-in-window via UpdatedAt); a rule without an entity (deleted) never alerts.
@@ -122,7 +121,7 @@ namespace AutopilotMonitor.Functions.Services
                     continue;
                 }
 
-                var dimension = await TryCorrelateDimensionsAsync(tenantId, finding);
+                var dimension = await TryCorrelateDimensionsAsync(tenantId, finding, report);
                 var alert = BuildAlert(finding, dimension, DateTime.UtcNow);
                 if (!await _hardwareRejectionTracker.TryRegisterRuleRegressionAsync(tenantId, alert))
                     continue; // a concurrent pass won the episode — its bell suffices
@@ -170,10 +169,11 @@ namespace AutopilotMonitor.Functions.Services
         /// <summary>
         /// On-fire dimension correlation: the window's sessions vs. the rule's hit sessions
         /// (RuleResults scan intersected with the loaded window — a hit whose session started
-        /// before the window is dropped rather than skewing the shares). Fail-soft: any error
-        /// yields null, and the alert simply carries no dimension claim (never a guessed one).
+        /// before the window is dropped rather than skewing the shares). Fail-soft: any error is
+        /// reported and yields null, and the alert simply carries no dimension claim (never a guessed one).
         /// </summary>
-        private async Task<RuleRegressionDimension?> TryCorrelateDimensionsAsync(string tenantId, RuleRegressionFinding finding)
+        private async Task<RuleRegressionDimension?> TryCorrelateDimensionsAsync(
+            string tenantId, RuleRegressionFinding finding, MaintenanceTaskReporter report)
         {
             try
             {
@@ -184,7 +184,7 @@ namespace AutopilotMonitor.Functions.Services
                     finding.WindowEndDate, "yyyy-MM-dd", CultureInfo.InvariantCulture,
                     DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal).AddDays(1);
 
-                var allSessions = await _maintenanceRepo.GetSessionsByDateRangeAsync(windowStart, windowEndExclusive, tenantId);
+                var allSessions = await _maintenanceRepo.GetSessionsByDateRangeForMaintenanceAsync(windowStart, windowEndExclusive, tenantId);
                 if (allSessions.Count == 0) return null;
 
                 var hitIds = await _ruleRepo.GetRuleHitSessionIdsAsync(tenantId, finding.RuleId, windowStart);
@@ -196,6 +196,7 @@ namespace AutopilotMonitor.Functions.Services
             catch (Exception ex)
             {
                 _logger.LogWarning(ex, "Rule-regression dimension correlation failed for rule {RuleId} in tenant {TenantId}", finding.RuleId, tenantId);
+                report.Fail($"dimension of rule {finding.RuleId} in tenant {tenantId}", ex);
                 return null;
             }
         }

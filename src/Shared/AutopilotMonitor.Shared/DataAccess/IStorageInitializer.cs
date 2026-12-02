@@ -14,8 +14,9 @@ namespace AutopilotMonitor.Shared.DataAccess
         /// <summary>
         /// Unconditional full pass that (re)creates every registered table. Used by daily
         /// maintenance to repair tables that were deleted out-of-band after the startup
-        /// fast path stopped checking them.
+        /// fast path stopped checking them. Returns the number of tables that could not be
+        /// created (each is logged).
         /// </summary>
-        Task EnsureAllAsync();
+        Task<int> EnsureAllAsync();
     }
 }

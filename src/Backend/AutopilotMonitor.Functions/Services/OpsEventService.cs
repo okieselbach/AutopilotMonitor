@@ -103,73 +103,53 @@ namespace AutopilotMonitor.Functions.Services
         // ── Maintenance ────────────────────────────────────────────────────────
 
         /// <summary>
-        /// Emitted after the maintenance-run lease was acquired, so a lease-skip never
-        /// masquerades as an active run — the portal treats "latest Started newer than latest
-        /// Completed/Failed" as run-active.
+        /// Emitted after the maintenance-run lease was acquired, so a lease-skip never masquerades as an active run — the
+        /// portal treats "latest Started newer than latest Completed/Failed" as run-active. <paramref name="requested"/>
+        /// is what the run was asked for: task names, "all" or "due" (the timer).
         /// </summary>
-        public Task RecordMaintenanceStartedAsync(string triggeredBy)
+        public Task RecordMaintenanceStartedAsync(string triggeredBy, string runId, IReadOnlyList<string> requested)
             => WriteAsync(OpsEventCategory.Maintenance, OpsEventTypes.MaintenanceStarted, OpsEventSeverity.Info,
                 $"Maintenance run started (triggered by {triggeredBy})",
-                null, triggeredBy, new { triggeredBy });
+                null, triggeredBy, new { triggeredBy, runId, requested = MaintenanceRequested(requested), requestedCount = requested.Count });
 
-        /// <summary>Another run (timer, manual trigger or a second host instance) held the maintenance-run lease.</summary>
-        public Task RecordMaintenanceSkippedLockedAsync(string triggeredBy)
+        /// <summary>Another run (timer, a requested run or a second host instance) held the maintenance-run lease.</summary>
+        public Task RecordMaintenanceSkippedLockedAsync(string triggeredBy, string runId, IReadOnlyList<string> requested)
             => WriteAsync(OpsEventCategory.Maintenance, OpsEventTypes.MaintenanceSkippedLocked, OpsEventSeverity.Info,
                 $"Maintenance run skipped — another run holds the lease (triggered by {triggeredBy})",
-                null, triggeredBy, new { reason = "lease held by another run", triggeredBy });
+                null, triggeredBy, new { reason = "lease held by another run", triggeredBy, runId, requested = MaintenanceRequested(requested), requestedCount = requested.Count });
 
         /// <summary>
-        /// <paramref name="report"/> is the run report of a manual run: the trigger answers 202
-        /// before the run starts, so this event is where the operator reads what the run did.
+        /// The run's report (D-460): step times and memory, and every task that did not succeed. Its severity is the
+        /// report's: Warning when a task failed or ended partial, Error once one failed three runs in a row. A requested
+        /// run answers 202 before it starts, so this event is where the requester reads what it did.
         /// </summary>
-        public Task RecordMaintenanceCompletedAsync(int durationMs, string triggeredBy, MaintenanceResult? report = null,
-            IReadOnlyDictionary<string, long>? stepsMs = null, Maintenance.MaintenanceMemoryReport? memory = null)
-            => WriteAsync(OpsEventCategory.Maintenance, OpsEventTypes.MaintenanceCompleted, OpsEventSeverity.Info,
-                $"Maintenance completed in {durationMs}ms (triggered by {triggeredBy})",
-                null, triggeredBy,
-                report == null
-                    ? (object)new
-                    {
-                        durationMs,
-                        stepsMs,
-                        stepsPeakMb = memory?.StepsPeakMb,
-                        stepsAllocMb = memory?.StepsAllocMb,
-                        gcHeapLimitMb = memory?.GcHeapLimitMb,
-                        gcHighLoadMb = memory?.GcHighLoadMb,
-                    }
-                    : new
-                    {
-                        durationMs,
-                        stepsMs,
-                        aggregatedDate = report.AggregatedDate,
-                        stalledSessionsChecked = report.StalledSessionsChecked,
-                        dataCleanupExecuted = report.DataCleanupExecuted,
-                        platformStatsRecomputed = report.PlatformStatsRecomputed,
-                        devicesBlockedForExcessiveData = report.DevicesBlockedForExcessiveData,
-                        contactEmailsBackfilled = report.ContactEmailsBackfilled,
-                    });
+        public Task RecordMaintenanceCompletedAsync(Maintenance.MaintenanceRunReport report)
+            => WriteAsync(OpsEventCategory.Maintenance, OpsEventTypes.MaintenanceCompleted, report.Severity,
+                report.Headline(), null, report.TriggeredBy, report.ToDetails());
 
-        public Task RecordMaintenanceFailedAsync(string error, string triggeredBy)
+        /// <summary>A fault outside the run's tasks (the lease, the state, the runner itself); the tasks report on Completed.</summary>
+        public Task RecordMaintenanceFailedAsync(string error, string triggeredBy, string runId)
             => WriteAsync(OpsEventCategory.Maintenance, OpsEventTypes.MaintenanceFailed, OpsEventSeverity.Error,
                 $"Maintenance failed: {error}",
-                null, triggeredBy, new { error });
+                null, triggeredBy, new { error, runId });
 
         /// <summary>
-        /// Early-warning signal: a maintenance run finished but took longer than the soft threshold.
-        /// The 2h Maintenance timer shares the host's 60min functionTimeout; a run that is climbing
-        /// toward that ceiling (e.g. a large first-time retention backlog) surfaces here as Warning so
-        /// operators are alerted before a future run is hard-aborted (which would emit no event at all).
+        /// Early-warning signal: a maintenance run finished but took longer than its soft threshold (a timer run 10 min,
+        /// a requested run 30 min). Runs stop starting tasks after their 45-minute budget, inside the host's 60-minute
+        /// function timeout, which would abort a run without any event at all.
         /// </summary>
-        public Task RecordMaintenanceLongRunningAsync(int durationMs, int thresholdMinutes, string triggeredBy)
+        public Task RecordMaintenanceLongRunningAsync(int durationMs, int thresholdMinutes, string triggeredBy, string runId)
             => WriteAsync(OpsEventCategory.Maintenance, OpsEventTypes.MaintenanceLongRunning, OpsEventSeverity.Warning,
                 $"Maintenance took {durationMs}ms (> {thresholdMinutes}min soft threshold; host aborts at 60min) — triggered by {triggeredBy}",
-                null, triggeredBy, new { durationMs, thresholdMinutes });
+                null, triggeredBy, new { durationMs, thresholdMinutes, runId });
+
+        private static IReadOnlyList<string> MaintenanceRequested(IReadOnlyList<string> requested)
+            => requested.Take(Maintenance.MaintenanceRunReport.MaxRequestedListed).ToList();
 
         /// <summary>
-        /// Heartbeat of the hourly <c>SessionSweep</c> timer (the :30 interleave of the stalled-session
-        /// sweep — the 2h Maintenance chain still runs the same sweep at minute 0). Emitted every tick,
-        /// counts included, so a dead timer is detectable and dashboards can separate the interleave
-        /// from full maintenance runs.
+        /// Heartbeat of the hourly <c>SessionSweep</c> timer, the cadence of the stalled-session sweep (a
+        /// maintenance run does it only on request: <c>stalledSessions</c>, D-460). Emitted every tick,
+        /// counts included, so a dead timer is detectable.
         /// </summary>
         public Task RecordSessionSweepCompletedAsync(int stalledMarked, int timedOut, int durationMs)
             => WriteAsync(OpsEventCategory.Maintenance, OpsEventTypes.SessionSweepCompleted, OpsEventSeverity.Info,

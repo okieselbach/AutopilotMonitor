@@ -28,6 +28,7 @@ export const GA_STRICT_TOOL_NAMES: ReadonlySet<string> = new Set([
   'review_rule_submission',
   'reseed_rules_from_github',
   'delete_rule_submission',
+  'run_maintenance',
 ]);
 
 /** Default first-page size of get_fleet_overview's session list (a fleet snapshot, not a sweep). */
@@ -118,6 +119,7 @@ import type {
   ListRawTablesResponse,
   ListTenantConfigBackupsResponse,
   LogQueryRequest,
+  MaintenanceTasksResponse,
   OpsEventListResponse,
   PatchTenantConfigurationFieldsRequest,
   PlatformAgentMetricsResponse,
@@ -142,6 +144,8 @@ import type {
   TenantConfigPatchOutcomeResponse,
   TenantConfiguration,
   TimeAttributionMetricsResponse,
+  TriggerMaintenanceRequest,
+  TriggerMaintenanceResponse,
   UpsertSessionAnnotationDeletedResponse,
   UpsertSessionAnnotationRequest,
   UpsertSessionAnnotationResponse,
@@ -155,6 +159,8 @@ import {
   ANNOTATION_VERDICTS,
   EVENT_SEVERITIES,
   LOG_SOURCES,
+  MAINTENANCE_TASK_NAMES,
+  MAINTENANCE_TASK_OUTCOMES,
   OPS_EVENT_CATEGORIES,
   OPS_EVENT_SEVERITIES,
   RULE_SUBMISSION_DECISIONS,
@@ -1351,6 +1357,74 @@ export function registerAdminTools(server: McpServer, ga: boolean, strictGa: boo
         return toolResultText(data, MAX_RESULT_SIZE_CHARS.small);
       } catch (error: unknown) {
         return toolError('reseed_rules_from_github', args, error);
+      }
+    })
+  );
+
+  // Tool 18h: get_maintenance_tasks — platform scope (GA + Global Reader): the maintenance catalog with
+  // every task's cadence and last run, and the state of the run as a whole (D-460). Platform state, no tenant data.
+  if (ga) server.registerTool(
+    'get_maintenance_tasks',
+    {
+      title: 'Maintenance Tasks',
+      description:
+        'The platform maintenance catalog: every task in run order with group, description, cadence (periodHours 2 = ' +
+        'every run of the 2-hour timer, 24 = daily at anchorHourUtc, null = on request only), acceptsDate, nextDueAt, ' +
+        `consecutiveFailures and lastRun (runId, startedAt, durationMs, outcome: ${MAINTENANCE_TASK_OUTCOMES.join(' | ')}, ` +
+        'summary, error). Only succeeded settles a period; partial = some elements failed (the summary names them). ' +
+        'Plus runActive, lastRun (requested: task names, "all", or "due" for the timer; currentTask while it runs; ' +
+        'interrupted = no finish and no lease holder) and lastSkipped (a request the lease turned away). A task row ' +
+        'shows its latest run, which the next timer run replaces; the record of one run is its MaintenanceCompleted.',
+      inputSchema: {},
+      annotations: READ_ONLY,
+    },
+    async (args) => withToolTelemetry('get_maintenance_tasks', args, async () => {
+      try {
+        const data = await apiFetch<MaintenanceTasksResponse>('/api/maintenance/tasks');
+        return toolResultText(data, MAX_RESULT_SIZE_CHARS.small);
+      } catch (error: unknown) {
+        return toolError('get_maintenance_tasks', args, error);
+      }
+    })
+  );
+
+  // Tool 18i: run_maintenance — real Global Admin only (write): queues a maintenance run of the named tasks or of
+  // every task (D-460). The first tool on a 202/409 route: the 202 carries the runId, a 409 is an error with a hint.
+  if (strictGa) server.registerTool(
+    'run_maintenance',
+    {
+      title: 'Run Maintenance',
+      description:
+        'Queue a maintenance run of the named tasks (catalog order) or of every task (all=true). Answers at once with ' +
+        'the runId and the task list; the run takes seconds to minutes in the background. Name the tasks you ' +
+        'need: all=true includes the on-request repairs and several full scans (see the descriptions in ' +
+        'get_maintenance_tasks). date (yyyy-MM-dd, at most yesterday UTC) points the tasks with acceptsDate at that ' +
+        'day; the other tasks work on their usual day. Outcome: get_ops_events eventType=MaintenanceCompleted, the ' +
+        'event whose details.runId is this run (failed, partial, skipped, deferred); get_maintenance_tasks shows ' +
+        'progress. 409: another run holds the lease, wait as the error says. The 2-hour timer runs what is due ' +
+        'by itself; run a task when it failed, runs on request only, or a day needs redoing.',
+      inputSchema: {
+        tasks: z.array(z.enum(MAINTENANCE_TASK_NAMES)).min(1).optional()
+          .describe('The tasks to run. Give either tasks or all=true.'),
+        all: z.boolean().optional().describe('true runs every task of the catalog, the on-request ones included.'),
+        date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional()
+          .describe('yyyy-MM-dd, at most yesterday (UTC): the day the date-taking tasks work on.'),
+      },
+      annotations: MUTATING,
+    },
+    async (args) => withToolTelemetry('run_maintenance', args, async () => {
+      try {
+        const queued = await apiFetch<TriggerMaintenanceResponse>('/api/maintenance/trigger', {
+          method: 'POST',
+          body: jsonBody<TriggerMaintenanceRequest>({ tasks: args.tasks, all: args.all ?? false, date: args.date }),
+        });
+        return toolResultText({
+          ...queued,
+          followUp: `Queued as run ${queued.runId}. Progress: get_maintenance_tasks (lastRun.currentTask). Outcome: ` +
+            `get_ops_events eventType=MaintenanceCompleted, the event whose details.runId is ${queued.runId}.`,
+        }, MAX_RESULT_SIZE_CHARS.small);
+      } catch (error: unknown) {
+        return toolError('run_maintenance', args, error);
       }
     })
   );

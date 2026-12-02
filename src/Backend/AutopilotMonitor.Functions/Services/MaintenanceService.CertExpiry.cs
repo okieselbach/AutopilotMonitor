@@ -5,6 +5,7 @@ using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
 using System.Threading.Tasks;
 using AutopilotMonitor.Functions.Security;
+using AutopilotMonitor.Functions.Services.Maintenance;
 using AutopilotMonitor.Shared.DataAccess;
 using Microsoft.Extensions.Logging;
 
@@ -84,9 +85,10 @@ namespace AutopilotMonitor.Functions.Services
         /// each role bucket nears expiry. Older expiring siblings stay silent
         /// as long as a successor is present (they're chain-continuity helpers).
         /// Dedup: one event per role-bucket per tier per UTC day, by querying
-        /// today's Security ops events.
+        /// today's Security ops events. A failed read of that index throws: without it
+        /// the watcher could neither alert nor dedupe.
         /// </summary>
-        public async Task CheckEmbeddedCertExpiryAsync()
+        public async Task CheckEmbeddedCertExpiryAsync(MaintenanceTaskReporter report)
         {
             var roots = CertificateValidator.GetEmbeddedRoots();
             var intermediates = CertificateValidator.GetEmbeddedIntermediates();
@@ -95,17 +97,20 @@ namespace AutopilotMonitor.Functions.Services
             if (roots.Count == 0)
             {
                 if (seenToday.Add("EmbeddedCertBundleEmpty|"))
+                {
                     await _opsEventService.RecordEmbeddedCertBundleEmptyAsync();
+                    report.Count("alerts", 1);
+                }
                 _logger.LogError("Embedded Intune root bundle is empty - agent mTLS will fail closed");
                 return;
             }
 
-            await EmitBucketAlertIfNeededAsync(roots, "Root", seenToday);
-            await EmitBucketAlertIfNeededAsync(intermediates, "Intermediate", seenToday);
+            await EmitBucketAlertIfNeededAsync(roots, "Root", seenToday, report);
+            await EmitBucketAlertIfNeededAsync(intermediates, "Intermediate", seenToday, report);
         }
 
         private async Task EmitBucketAlertIfNeededAsync(
-            IReadOnlyList<X509Certificate2> certs, string role, HashSet<string> seenToday)
+            IReadOnlyList<X509Certificate2> certs, string role, HashSet<string> seenToday, MaintenanceTaskReporter report)
         {
             var eval = EvaluateBucket(certs, DateTime.UtcNow);
             if (eval.EventType is null || eval.Freshest is null) return;
@@ -134,6 +139,7 @@ namespace AutopilotMonitor.Functions.Services
                         role, freshest.Subject, freshest.Thumbprint, notAfterUtc, eval.DaysUntilExpiry);
                     break;
             }
+            report.Count("alerts", 1);
         }
 
         private async Task<HashSet<string>> BuildCertExpirySeenIndexAsync()

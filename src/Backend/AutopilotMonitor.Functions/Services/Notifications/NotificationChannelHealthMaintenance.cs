@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
+using AutopilotMonitor.Functions.Services.Maintenance;
 using AutopilotMonitor.Shared;
 using AutopilotMonitor.Shared.DataAccess;
 using AutopilotMonitor.Shared.Models.Notifications;
@@ -26,7 +27,8 @@ namespace AutopilotMonitor.Functions.Services.Notifications
     /// <para>
     /// The channel lists are read strictly: a failed read skips the scope, so a storage hiccup can
     /// never read as "no channels" and wipe live rows. A tenant without a configuration row has no
-    /// channels left; a missing platform configuration is an anomaly and skips the scope.
+    /// channels left; a missing platform configuration is an anomaly and skips the scope. A skipped
+    /// scope and a failed delete are reported; a failed listing of the health rows throws.
     /// </para>
     /// </summary>
     public class NotificationChannelHealthMaintenance
@@ -47,22 +49,16 @@ namespace AutopilotMonitor.Functions.Services.Notifications
             _logger = logger;
         }
 
-        /// <summary>Never throws; reports what it did and logs a Warning only when it deleted or skipped something.</summary>
-        public async Task<ChannelHealthMaintenanceResult> RunAsync(DateTime? nowUtc = null)
+        /// <summary>
+        /// Reports what it did and logs a Warning only when it deleted or skipped something. Throws only when the
+        /// health rows cannot be listed: then nothing was looked at.
+        /// </summary>
+        public async Task<ChannelHealthMaintenanceResult> RunAsync(MaintenanceTaskReporter report, DateTime? nowUtc = null)
         {
             var cutoff = (nowUtc ?? DateTime.UtcNow).AddDays(-OrphanRetentionDays);
             var result = new ChannelHealthMaintenanceResult();
 
-            List<(NotificationChannelHealth Row, string ETag)> rows;
-            try
-            {
-                rows = await _repository.ListAllAsync().ConfigureAwait(false);
-            }
-            catch (Exception ex)
-            {
-                _logger.LogWarning(ex, "Channel health maintenance: listing the health rows failed");
-                return result;
-            }
+            var rows = await _repository.ListAllAsync().ConfigureAwait(false);
             result.RowsScanned = rows.Count;
 
             foreach (var scope in rows.GroupBy(r => r.Row.ScopeKey, StringComparer.OrdinalIgnoreCase))
@@ -81,11 +77,13 @@ namespace AutopilotMonitor.Functions.Services.Notifications
                 {
                     _logger.LogWarning(ex, "Channel health maintenance: reading the channel list of scope {Scope} failed; scope skipped", scope.Key);
                     result.ScopesSkipped++;
+                    report.Fail($"scope {scope.Key}", ex);
                     continue;
                 }
                 if (liveIds == null)
                 {
                     result.ScopesSkipped++;
+                    report.Fail($"scope {scope.Key}: no platform configuration");
                     continue;
                 }
 
@@ -99,6 +97,7 @@ namespace AutopilotMonitor.Functions.Services.Notifications
                     catch (Exception ex)
                     {
                         _logger.LogWarning(ex, "Channel health maintenance: deleting {Scope}/{ChannelId} failed", row.ScopeKey, row.ChannelId);
+                        report.Fail($"row {row.ScopeKey}/{row.ChannelId}", ex);
                     }
                 }
             }
@@ -109,6 +108,8 @@ namespace AutopilotMonitor.Functions.Services.Notifications
                     "Channel health maintenance: scanned={Scanned} deleted={Deleted} scopesSkipped={Skipped}",
                     result.RowsScanned, result.RowsDeleted, result.ScopesSkipped);
             }
+            report.Count("scanned", result.RowsScanned);
+            report.Count("deleted", result.RowsDeleted);
             return result;
         }
 

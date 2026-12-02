@@ -113,6 +113,7 @@ public class DetectionOptOutRouteCoverageTests
         ["GET devices/blocked"] = Operational,
         ["GET versions/blocked"] = Operational,
         ["GET global/ops-events"] = Operational,
+        ["GET maintenance/tasks"] = Operational,
         ["GET global/notifications"] = Operational,
         ["GET feedback/all"] = Operational,
         ["GET global/backups"] = Operational,

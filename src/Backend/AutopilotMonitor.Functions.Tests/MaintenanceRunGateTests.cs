@@ -17,17 +17,19 @@ using Xunit;
 namespace AutopilotMonitor.Functions.Tests;
 
 /// <summary>
-/// Single-flight of the platform maintenance run: the 2h timer and the manual trigger enter
-/// through one gate, so a second run is skipped instead of aggregating, cleaning up and
-/// backfilling the same tables in parallel — and a skip never looks like an active run.
+/// Single-flight of the platform maintenance run: the 2h timer and a requested run enter through one gate, so a second
+/// run is skipped instead of working on the same tables in parallel — a skip never looks like an active run, and the
+/// probe that answers 409 only reads the lease (D-460).
 /// </summary>
 public class MaintenanceRunGateTests
 {
+    private static readonly string[] Due = { MaintenanceRunner.RequestedDue };
+
     private sealed class Harness
     {
         public Mock<MaintenanceRunLockStore> LockStore { get; }
         public Mock<BlobLeaseClient> Lease { get; } = new();
-        public List<string> OpsEvents { get; } = new();
+        public List<OpsEventEntry> OpsEvents { get; } = new();
         public MaintenanceRunGate Sut { get; }
 
         public Harness()
@@ -38,7 +40,7 @@ public class MaintenanceRunGateTests
 
             var opsRepo = new Mock<IOpsEventRepository>();
             opsRepo.Setup(r => r.SaveOpsEventAsync(It.IsAny<OpsEventEntry>()))
-                .Returns<OpsEventEntry>(e => { lock (OpsEvents) OpsEvents.Add(e.EventType); return Task.CompletedTask; });
+                .Returns<OpsEventEntry>(e => { lock (OpsEvents) OpsEvents.Add(e); return Task.CompletedTask; });
             var adminConfig = new Mock<AdminConfigurationService>(
                 Mock.Of<IConfigRepository>(), NullLogger<AdminConfigurationService>.Instance, new MemoryCache(new MemoryCacheOptions()));
             var opsService = new OpsEventService(opsRepo.Object, NullLogger<OpsEventService>.Instance,
@@ -46,6 +48,8 @@ public class MaintenanceRunGateTests
 
             Sut = new MaintenanceRunGate(LockStore.Object, opsService, NullLogger<MaintenanceRunGate>.Instance);
         }
+
+        public IEnumerable<string> EventTypes => OpsEvents.Select(e => e.EventType);
 
         public void HoldLease() =>
             LockStore.Setup(l => l.AcquireLeaseAsync(It.IsAny<TimeSpan?>(), It.IsAny<CancellationToken>()))
@@ -59,11 +63,27 @@ public class MaintenanceRunGateTests
         h.HoldLease();
         var ran = false;
 
-        var result = await h.Sut.RunExclusiveAsync("Timer", () => { ran = true; return Task.CompletedTask; });
+        var result = await h.Sut.RunExclusiveAsync("Timer", "run-1", Due, _ => { ran = true; return Task.CompletedTask; });
 
         Assert.False(result);
         Assert.False(ran);
-        Assert.Equal(new[] { OpsEventTypes.MaintenanceSkippedLocked }, h.OpsEvents);
+        Assert.Equal(new[] { OpsEventTypes.MaintenanceSkippedLocked }, h.EventTypes);
+    }
+
+    [Fact]
+    public async Task Started_and_SkippedLocked_name_the_run_and_what_it_asked_for()
+    {
+        var h = new Harness();
+        await h.Sut.RunExclusiveAsync("admin@example.com", "run-started", new[] { "aggregateMetrics", "platformStats" }, _ => Task.CompletedTask);
+        h.HoldLease();
+        await h.Sut.RunExclusiveAsync("Timer", "run-skipped", Due, _ => Task.CompletedTask);
+
+        var started = h.OpsEvents.Single(e => e.EventType == OpsEventTypes.MaintenanceStarted);
+        Assert.Contains("\"runId\":\"run-started\"", started.Details);
+        Assert.Contains("\"requested\":[\"aggregateMetrics\",\"platformStats\"]", started.Details);
+        var skipped = h.OpsEvents.Single(e => e.EventType == OpsEventTypes.MaintenanceSkippedLocked);
+        Assert.Contains("\"runId\":\"run-skipped\"", skipped.Details);
+        Assert.Contains("\"requested\":[\"due\"]", skipped.Details);
     }
 
     [Fact]
@@ -75,14 +95,14 @@ public class MaintenanceRunGateTests
             .Callback(() => order.Add("release"))
             .ReturnsAsync(Mock.Of<Azure.Response<Azure.Storage.Blobs.Models.ReleasedObjectInfo>>());
 
-        var result = await h.Sut.RunExclusiveAsync("admin@example.com", () =>
+        var result = await h.Sut.RunExclusiveAsync("admin@example.com", "run-1", Due, leaseLost =>
         {
-            order.Add($"body after [{string.Join(",", h.OpsEvents)}]");
+            order.Add($"body after [{string.Join(",", h.EventTypes)}], lease lost: {leaseLost.IsCancellationRequested}");
             return Task.CompletedTask;
         });
 
         Assert.True(result);
-        Assert.Equal(new[] { $"body after [{OpsEventTypes.MaintenanceStarted}]", "release" }, order);
+        Assert.Equal(new[] { $"body after [{OpsEventTypes.MaintenanceStarted}], lease lost: False", "release" }, order);
     }
 
     [Fact]
@@ -95,43 +115,23 @@ public class MaintenanceRunGateTests
             .ReturnsAsync(Mock.Of<Azure.Response<Azure.Storage.Blobs.Models.ReleasedObjectInfo>>());
 
         await Assert.ThrowsAsync<InvalidOperationException>(() =>
-            h.Sut.RunExclusiveAsync("Timer", () => throw new InvalidOperationException("boom")));
+            h.Sut.RunExclusiveAsync("Timer", "run-1", Due, _ => throw new InvalidOperationException("boom")));
 
         Assert.True(released);
     }
 
-    [Fact]
-    public async Task Probe_reports_an_active_run_while_the_lease_is_held()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task The_probe_reads_the_lease_and_never_takes_it(bool leased)
     {
+        // Taking the lease to look would push a timer run that starts in that moment aside (D-460).
         var h = new Harness();
-        h.HoldLease();
+        h.LockStore.Setup(l => l.IsLeasedAsync(It.IsAny<CancellationToken>())).ReturnsAsync(leased);
 
-        Assert.True(await h.Sut.IsRunActiveAsync());
+        Assert.Equal(leased, await h.Sut.IsRunActiveAsync());
+
+        h.LockStore.Verify(l => l.AcquireLeaseAsync(It.IsAny<TimeSpan?>(), It.IsAny<CancellationToken>()), Times.Never);
         Assert.Empty(h.OpsEvents);
-    }
-
-    [Fact]
-    public async Task Probe_releases_its_lease_and_reports_no_active_run()
-    {
-        var h = new Harness();
-        var released = false;
-        h.Lease.Setup(l => l.ReleaseAsync(It.IsAny<Azure.RequestConditions>(), It.IsAny<CancellationToken>()))
-            .Callback(() => released = true)
-            .ReturnsAsync(Mock.Of<Azure.Response<Azure.Storage.Blobs.Models.ReleasedObjectInfo>>());
-
-        Assert.False(await h.Sut.IsRunActiveAsync());
-        Assert.True(released);
-    }
-
-    [Fact]
-    public async Task Probe_lets_a_failed_release_surface_so_nothing_is_queued_behind_a_stuck_lease()
-    {
-        // A queued run picked up seconds later would find the probe's own lease still held,
-        // skip as "locked" and delete the message — the operator's run would silently vanish.
-        var h = new Harness();
-        h.Lease.Setup(l => l.ReleaseAsync(It.IsAny<Azure.RequestConditions>(), It.IsAny<CancellationToken>()))
-            .ThrowsAsync(new Azure.RequestFailedException(500, "storage down"));
-
-        await Assert.ThrowsAsync<Azure.RequestFailedException>(() => h.Sut.IsRunActiveAsync());
     }
 }

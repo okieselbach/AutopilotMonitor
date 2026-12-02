@@ -6,6 +6,7 @@ using System.Threading.Tasks;
 using AutopilotMonitor.Functions.DataAccess.TableStorage;
 using AutopilotMonitor.Functions.Functions.Config;
 using AutopilotMonitor.Functions.Services;
+using AutopilotMonitor.Functions.Services.Maintenance;
 using AutopilotMonitor.Functions.Services.Notifications;
 using AutopilotMonitor.Shared.DataAccess;
 using AutopilotMonitor.Shared.Models;
@@ -539,7 +540,7 @@ public class NotificationChannelHealthTests
         var configs = new Mock<IConfigRepository>();
         configs.Setup(c => c.GetTenantConfigurationAsync(TenantKey)).ReturnsAsync(TenantWith(TenantKey, "live-old", "never-sent"));
 
-        var result = await Sweep(repository, configs).RunAsync(T0);
+        var result = await Sweep(repository, configs).RunAsync(new MaintenanceTaskReporter(), T0);
 
         Assert.True(repository.Has(TenantKey, "live-old"));
         Assert.False(repository.Has(TenantKey, "gone-old"));
@@ -558,12 +559,17 @@ public class NotificationChannelHealthTests
         var configs = new Mock<IConfigRepository>();
         configs.Setup(c => c.GetTenantConfigurationAsync(TenantKey)).ThrowsAsync(new InvalidOperationException("storage down"));
         configs.Setup(c => c.GetTenantConfigurationAsync(OtherTenant)).ReturnsAsync(TenantWith(OtherTenant, "live"));
+        var report = new MaintenanceTaskReporter();
 
-        var result = await Sweep(repository, configs).RunAsync(T0);
+        var result = await Sweep(repository, configs).RunAsync(report, T0);
 
         Assert.True(repository.Has(TenantKey, "gone-old"));       // read failure never reads as "no channels"
         Assert.False(repository.Has(OtherTenant, "gone-old"));    // the other scope is still swept
         Assert.Equal(1, result.ScopesSkipped);
+        // The skipped scope makes the task partial: it stays due, and the summary names the scope.
+        Assert.Equal(1, report.FailureCount);
+        Assert.Contains($"scope {TenantKey}: storage down", report.Summary);
+        Assert.Contains("deleted 1", report.Summary);
     }
 
     [Fact]
@@ -575,7 +581,7 @@ public class NotificationChannelHealthTests
         var configs = new Mock<IConfigRepository>();
         configs.Setup(c => c.GetTenantConfigurationAsync(TenantKey)).ReturnsAsync((TenantConfiguration?)null);
 
-        await Sweep(repository, configs).RunAsync(T0);
+        await Sweep(repository, configs).RunAsync(new MaintenanceTaskReporter(), T0);
 
         Assert.False(repository.Has(TenantKey, "any"));
         Assert.True(repository.Has(TenantKey, "fresh"));
@@ -592,7 +598,7 @@ public class NotificationChannelHealthTests
         var configs = new Mock<IConfigRepository>();
         configs.Setup(c => c.GetTenantConfigurationAsync(TenantKey)).ReturnsAsync(legacy);
 
-        await Sweep(repository, configs).RunAsync(T0);
+        await Sweep(repository, configs).RunAsync(new MaintenanceTaskReporter(), T0);
 
         Assert.True(repository.Has(TenantKey, TenantConfiguration.LegacyChannelId));
     }
@@ -608,13 +614,13 @@ public class NotificationChannelHealthTests
         var configs = new Mock<IConfigRepository>();
         configs.Setup(c => c.GetAdminConfigurationAsync()).ReturnsAsync(admin);
 
-        await Sweep(repository, configs).RunAsync(T0);
+        await Sweep(repository, configs).RunAsync(new MaintenanceTaskReporter(), T0);
         Assert.True(repository.Has("platform", "ops-live"));
         Assert.False(repository.Has("platform", "ops-gone"));
 
         repository.Seed("platform", "ops-gone", Old);
         configs.Setup(c => c.GetAdminConfigurationAsync()).ReturnsAsync((AdminConfiguration?)null);
-        var result = await Sweep(repository, configs).RunAsync(T0);
+        var result = await Sweep(repository, configs).RunAsync(new MaintenanceTaskReporter(), T0);
         Assert.True(repository.Has("platform", "ops-gone"));
         Assert.Equal(1, result.ScopesSkipped);
     }
@@ -629,20 +635,22 @@ public class NotificationChannelHealthTests
         // A revert brought the channel back and it sent between the sweep's read and its delete.
         repository.BeforeWrite = repo => repo.Seed(TenantKey, "gone-old", T0);
 
-        var result = await Sweep(repository, configs).RunAsync(T0);
+        var result = await Sweep(repository, configs).RunAsync(new MaintenanceTaskReporter(), T0);
 
         Assert.True(repository.Has(TenantKey, "gone-old"));
         Assert.Equal(0, result.RowsDeleted);
     }
 
     [Fact]
-    public async Task A_failed_listing_never_reaches_the_maintenance_run()
+    public async Task A_failed_listing_fails_the_run_instead_of_reporting_nothing_scanned()
     {
+        // Nothing was looked at: the maintenance runner records the exception as a failed task, never "0 scanned".
         var repository = new FakeRepository { Throw = true };
 
-        var result = await Sweep(repository, new Mock<IConfigRepository>()).RunAsync(T0);
+        var thrown = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => Sweep(repository, new Mock<IConfigRepository>()).RunAsync(new MaintenanceTaskReporter(), T0));
 
-        Assert.Equal(0, result.RowsScanned);
+        Assert.Equal("storage down", thrown.Message);
     }
 
     // ── Table mapping ─────────────────────────────────────────────────────

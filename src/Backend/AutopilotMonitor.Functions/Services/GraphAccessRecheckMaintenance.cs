@@ -3,6 +3,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using AutopilotMonitor.Functions.Security;
+using AutopilotMonitor.Functions.Services.Maintenance;
 using AutopilotMonitor.Shared.DataAccess;
 using AutopilotMonitor.Shared.Models;
 using Microsoft.Extensions.Logging;
@@ -37,20 +38,14 @@ namespace AutopilotMonitor.Functions.Services
             _logger = logger;
         }
 
-        /// <summary>Never throws; returns how many tenants it asked about.</summary>
-        public async Task<int> RunAsync()
+        /// <summary>
+        /// Returns how many tenants it asked about. A tenant that fails is logged and reported, the next one still
+        /// runs; a failed read of the tenant configurations throws, because then no tenant was asked.
+        /// </summary>
+        public async Task<int> RunAsync(MaintenanceTaskReporter report)
         {
-            TenantConfiguration[] due;
-            try
-            {
-                var configs = await _configRepository.GetAllTenantConfigurationsAsync().ConfigureAwait(false);
-                due = configs.Where(c => NeedsToken(c) || AddOnValidation.All.Any(a => a.MissingSince(c) != null)).ToArray();
-            }
-            catch (Exception ex)
-            {
-                _logger.LogWarning(ex, "Graph access recheck: reading the tenant configurations failed");
-                return 0;
-            }
+            var configs = await _configRepository.GetAllTenantConfigurationsAsync().ConfigureAwait(false);
+            var due = configs.Where(c => NeedsToken(c) || AddOnValidation.All.Any(a => a.MissingSince(c) != null)).ToArray();
 
             foreach (var config in due)
             {
@@ -71,9 +66,11 @@ namespace AutopilotMonitor.Functions.Services
                 catch (Exception ex)
                 {
                     _logger.LogWarning(ex, "Graph access recheck failed for tenant {TenantId}", config.TenantId);
+                    report.Fail($"tenant {config.TenantId}", ex);
                 }
             }
 
+            report.Count("rechecked", due.Length);
             return due.Length;
         }
 
