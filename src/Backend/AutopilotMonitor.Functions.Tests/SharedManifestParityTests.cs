@@ -136,6 +136,11 @@ public sealed class SharedManifestParityTests
             ["opsEventSeverities"] = ConstStrings(typeof(OpsEventSeverity)),
             // Declaration order (grouped by category) — the MCP renders this catalog verbatim.
             ["opsEventTypes"] = OpsEventTypes.All,
+            // The maintenance catalog (D-460): task names in run order, their groups, and the outcomes a
+            // task's run ends with. The portal's selection and the MCP's run_maintenance enumerate these.
+            ["maintenanceTaskNames"] = MaintenanceTaskNames.All,
+            ["maintenanceTaskGroups"] = MaintenanceTaskGroups.All,
+            ["maintenanceTaskOutcomes"] = MaintenanceTaskOutcomes.All,
             // Telemetry stores behind the operator KQL proxy (query_backend_logs `source`).
             ["logSources"] = LogQuerySources.All,
             // Every machine-readable `code` an error envelope (IApiErrorResponse) can carry: the

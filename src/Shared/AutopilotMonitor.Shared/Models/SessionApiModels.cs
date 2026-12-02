@@ -514,7 +514,7 @@ namespace AutopilotMonitor.Shared.Models
         /// <summary>
         /// Timestamp when the session was marked as Stalled.
         /// Set when the agent sends a session_stalled event (after 60 min without progress)
-        /// or when the backend 2h maintenance sweep detects agent silence.
+        /// or when the backend's hourly session sweep detects agent silence.
         /// Cleared (null) when the session heals back to InProgress via a new real event.
         /// </summary>
         public DateTime? StalledAt { get; set; }

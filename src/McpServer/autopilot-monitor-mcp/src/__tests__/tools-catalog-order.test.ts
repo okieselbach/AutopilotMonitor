@@ -131,6 +131,8 @@ describe('role catalog snapshot — privilege-leak guard', () => {
     'get_growth_metrics',
     'get_ime_pattern_health',
     'get_ime_version_history',
+    // Platform scope (GA + Global Reader): GlobalReadOrAdmin endpoint, the maintenance catalog and its last runs.
+    'get_maintenance_tasks',
     'get_metrics',
     'get_ops_events',
     'get_platform_metrics',
@@ -176,6 +178,8 @@ describe('role catalog snapshot — privilege-leak guard', () => {
     'reseed_rules_from_github',
     'revert_tenant_config',
     'review_rule_submission',
+    // Maintenance write surface (strictGa): queues a maintenance run (GlobalAdminOnly route).
+    'run_maintenance',
     'search_events',
     'search_knowledge',
     'search_sessions',
@@ -217,6 +221,10 @@ describe('role catalog snapshot — privilege-leak guard', () => {
   // lists and reads submissions but never decides one or triggers the reseed that publishes.
   const RULE_SUBMISSION_WRITE_GA_STRICT = ['delete_rule_submission', 'reseed_rules_from_github', 'review_rule_submission'];
 
+  // Maintenance write surface: strictGa only — a read-only Global Reader reads the task catalog
+  // (get_maintenance_tasks) but never queues a run (POST maintenance/trigger is GlobalAdminOnly).
+  const MAINTENANCE_WRITE_GA_STRICT = ['run_maintenance'];
+
   // Platform-only tools: a non-platform caller (tenant or delegated) gets no
   // cross-fleet aggregate surface at all. Superset of RAW_GA_STRICT and
   // CONFIG_WRITE_GA_STRICT (those are also platform-only) plus the curated
@@ -230,6 +238,7 @@ describe('role catalog snapshot — privilege-leak guard', () => {
     'get_fleet_overview',
     'get_growth_metrics',
     'get_ime_pattern_health',
+    'get_maintenance_tasks',
     'get_ops_events',
     'get_platform_metrics',
     'get_rule_submission',
@@ -250,6 +259,7 @@ describe('role catalog snapshot — privilege-leak guard', () => {
     'reseed_rules_from_github',
     'revert_tenant_config',
     'review_rule_submission',
+    'run_maintenance',
     'update_tenant_config',
   ];
 
@@ -274,7 +284,7 @@ describe('role catalog snapshot — privilege-leak guard', () => {
 
   it('Global Reader = GA minus the secret-bearing raw tools, the config-write surface and the annotation write (strictGa split)', () => {
     expect(registeredToolNames(true, false)).toEqual(
-      without(GA_FULL, [...RAW_GA_STRICT, ...CONFIG_WRITE_GA_STRICT, ...ANNOTATION_WRITE_GA_STRICT, ...RULE_SUBMISSION_WRITE_GA_STRICT]));
+      without(GA_FULL, [...RAW_GA_STRICT, ...CONFIG_WRITE_GA_STRICT, ...ANNOTATION_WRITE_GA_STRICT, ...RULE_SUBMISSION_WRITE_GA_STRICT, ...MAINTENANCE_WRITE_GA_STRICT]));
   });
 
   it('Tenant Admin = GA minus all platform-only tools', () => {
@@ -304,6 +314,7 @@ describe('role catalog snapshot — privilege-leak guard', () => {
       ['CONFIG_WRITE_GA_STRICT', CONFIG_WRITE_GA_STRICT],
       ['ANNOTATION_WRITE_GA_STRICT', ANNOTATION_WRITE_GA_STRICT],
       ['RULE_SUBMISSION_WRITE_GA_STRICT', RULE_SUBMISSION_WRITE_GA_STRICT],
+      ['MAINTENANCE_WRITE_GA_STRICT', MAINTENANCE_WRITE_GA_STRICT],
       ['PLATFORM_ONLY', PLATFORM_ONLY],
       ['DELEGATED_HIDDEN', DELEGATED_HIDDEN],
       ['DELEGATED_ADDED', DELEGATED_ADDED],
@@ -322,7 +333,7 @@ describe('role catalog snapshot — privilege-leak guard', () => {
     const registeredDiff = registeredToolNames(true, true).filter((n) => !readerNames.includes(n)).sort();
     expect([...GA_STRICT_TOOL_NAMES].sort()).toEqual(registeredDiff);
     expect([...GA_STRICT_TOOL_NAMES].sort()).toEqual(
-      [...RAW_GA_STRICT, ...CONFIG_WRITE_GA_STRICT, ...ANNOTATION_WRITE_GA_STRICT, ...RULE_SUBMISSION_WRITE_GA_STRICT].sort());
+      [...RAW_GA_STRICT, ...CONFIG_WRITE_GA_STRICT, ...ANNOTATION_WRITE_GA_STRICT, ...RULE_SUBMISSION_WRITE_GA_STRICT, ...MAINTENANCE_WRITE_GA_STRICT].sort());
   });
 
   it('the secret-bearing raw tools are a subset of the platform-only tools', () => {

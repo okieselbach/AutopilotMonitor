@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Http;
 using AutopilotMonitor.Functions.Security;
 using AutopilotMonitor.Functions.Services;
+using AutopilotMonitor.Functions.Services.Maintenance;
 using AutopilotMonitor.Functions.Tests.GraphResolution;
 using AutopilotMonitor.Shared.DataAccess;
 using AutopilotMonitor.Shared.Models;
@@ -34,6 +35,7 @@ public class GraphAccessRecheckMaintenanceTests
     private readonly Mock<ILogger<GraphTokenService>> _tokenLog = new();
     private readonly GraphTokenService _tokens;
     private readonly GraphAccessRecheckMaintenance _sut;
+    private readonly MaintenanceTaskReporter _report = new();
 
     public GraphAccessRecheckMaintenanceTests()
     {
@@ -108,7 +110,7 @@ public class GraphAccessRecheckMaintenanceTests
         _store.Row!.GraphAccessRejectionConfirmedAt = Now.UtcDateTime - TimeSpan.FromHours(4);
         _entra.Answer(HttpStatusCode.BadRequest, ConditionalAccessBody);
 
-        await _sut.RunAsync();
+        await _sut.RunAsync(_report);
 
         Assert.Equal(0, TokenWarnings("rejected by Entra"));
         Assert.Equal(0, TokenWarnings("Failed to acquire Graph token"));
@@ -122,7 +124,7 @@ public class GraphAccessRecheckMaintenanceTests
         _store.Row!.GraphAccessRejectionConfirmedAt = Now.UtcDateTime - TimeSpan.FromHours(4);
         _entra.Answer(HttpStatusCode.BadRequest, ConditionalAccessBody);
 
-        await _sut.RunAsync();
+        await _sut.RunAsync(_report);
 
         Assert.Equal(1, TokenWarnings("rejected by Entra"));
     }
@@ -133,7 +135,7 @@ public class GraphAccessRecheckMaintenanceTests
         Suspect(TimeSpan.FromMinutes(10), "AADSTS53003");
         _entra.Answer(HttpStatusCode.BadRequest, ConditionalAccessBody);
 
-        await _sut.RunAsync();
+        await _sut.RunAsync(_report);
 
         Assert.Equal(1, TokenWarnings("rejected by Entra"));
     }
@@ -145,7 +147,7 @@ public class GraphAccessRecheckMaintenanceTests
         Suspect(TimeSpan.FromMinutes(20));
         _entra.Answer(HttpStatusCode.Unauthorized, MissingAppBody);
 
-        Assert.Equal(1, await _sut.RunAsync());
+        Assert.Equal(1, await _sut.RunAsync(_report));
 
         Assert.Equal(Now.UtcDateTime, _store.Row!.GraphAccessRejectionConfirmedAt);
         Assert.Equal(OpsEventTypes.GraphAccessRejected, Assert.Single(_events).EventType);
@@ -157,7 +159,7 @@ public class GraphAccessRecheckMaintenanceTests
         Suspect(TimeSpan.FromMinutes(10));
         _entra.Answer(HttpStatusCode.BadRequest, ConditionalAccessBody);
 
-        await _sut.RunAsync();
+        await _sut.RunAsync(_report);
 
         Assert.Null(_store.Row!.GraphAccessRejectionConfirmedAt);
         Assert.Empty(_events);
@@ -170,7 +172,7 @@ public class GraphAccessRecheckMaintenanceTests
         _store.Row!.GraphAccessRejectionConfirmedAt = Now.UtcDateTime - TimeSpan.FromHours(4);
         _entra.Answer(HttpStatusCode.OK, TokenBody);
 
-        await _sut.RunAsync();
+        await _sut.RunAsync(_report);
 
         Assert.Null(_store.Row!.GraphAccessRejectedSince);
         Assert.Null(_store.Row.GraphAccessRejectionConfirmedAt);
@@ -185,7 +187,7 @@ public class GraphAccessRecheckMaintenanceTests
         _store.Row!.GraphAccessRejectionConfirmedAt = Now.UtcDateTime - TimeSpan.FromHours(4);
         _entra.Answer(HttpStatusCode.OK, TestGraphToken.Body());
 
-        await _sut.RunAsync();
+        await _sut.RunAsync(_report);
 
         Assert.NotNull(_store.Row!.GraphAccessRejectedSince);
         Assert.NotNull(_store.Row.GraphAccessRejectionConfirmedAt);
@@ -198,7 +200,7 @@ public class GraphAccessRecheckMaintenanceTests
         Suspect(TimeSpan.FromMinutes(20));
         _entra.Answer(HttpStatusCode.OK, TestGraphToken.Body());
 
-        await _sut.RunAsync();
+        await _sut.RunAsync(_report);
 
         Assert.NotNull(_store.Row!.GraphAccessRejectionConfirmedAt);
         Assert.Equal("NoApplicationRole", _store.Row.GraphAccessRejectedCode);
@@ -216,7 +218,7 @@ public class GraphAccessRecheckMaintenanceTests
         Suspect(TimeSpan.FromMinutes(20));
         _entra.Answer(HttpStatusCode.BadRequest, ConditionalAccessBody);
 
-        await _sut.RunAsync();
+        await _sut.RunAsync(_report);
 
         Assert.Equal(2, _entra.Posts);
         Assert.NotNull(_store.Row!.GraphAccessRejectionConfirmedAt);
@@ -228,7 +230,7 @@ public class GraphAccessRecheckMaintenanceTests
         Suspect(TimeSpan.FromMinutes(20));
         _entra.Answer(HttpStatusCode.ServiceUnavailable, "{}");
 
-        await _sut.RunAsync();
+        await _sut.RunAsync(_report);
 
         Assert.NotNull(_store.Row!.GraphAccessRejectedSince);
         Assert.Null(_store.Row.GraphAccessRejectionConfirmedAt);
@@ -238,7 +240,7 @@ public class GraphAccessRecheckMaintenanceTests
     [Fact]
     public async Task A_tenant_without_a_suspicion_is_not_asked()
     {
-        Assert.Equal(0, await _sut.RunAsync());
+        Assert.Equal(0, await _sut.RunAsync(_report));
 
         Assert.Equal(0, _entra.Posts);
     }
@@ -249,17 +251,21 @@ public class GraphAccessRecheckMaintenanceTests
         Suspect(TimeSpan.FromMinutes(20));
         _store.Row!.ValidateAutopilotDevice = false;
 
-        Assert.Equal(0, await _sut.RunAsync());
+        Assert.Equal(0, await _sut.RunAsync(_report));
 
         Assert.Equal(0, _entra.Posts);
     }
 
     [Fact]
-    public async Task A_failing_read_ends_the_run_quietly()
+    public async Task A_failing_read_fails_the_run_instead_of_reporting_no_tenant_asked()
     {
+        // "0 rechecked" would read as a healthy run; the maintenance runner records the exception as a failed task.
         _repo.Setup(r => r.GetAllTenantConfigurationsAsync()).ThrowsAsync(new InvalidOperationException("storage down"));
 
-        Assert.Equal(0, await _sut.RunAsync());
+        var thrown = await Assert.ThrowsAsync<InvalidOperationException>(() => _sut.RunAsync(_report));
+
+        Assert.Equal("storage down", thrown.Message);
+        Assert.Equal(0, _entra.Posts);
     }
 
     [Fact]
@@ -280,10 +286,15 @@ public class GraphAccessRecheckMaintenanceTests
         var sut = new GraphAccessRecheckMaintenance(
             repo.Object, NewTokenService(new StubHttpClientFactory(handler), recorder.Object, tenantConfig), recorder.Object,
             NullLogger<GraphAccessRecheckMaintenance>.Instance);
+        var report = new MaintenanceTaskReporter();
 
-        Assert.Equal(2, await sut.RunAsync());
+        Assert.Equal(2, await sut.RunAsync(report));
 
         recorder.Verify(r => r.RecordMintedAsync(OtherTenantId, It.IsAny<IReadOnlyCollection<string>>()), Times.Once);
+        // The failed tenant makes the task partial: it stays due, and the summary names the tenant.
+        Assert.Equal(1, report.FailureCount);
+        Assert.Contains($"tenant {TenantId}", report.Summary);
+        Assert.Contains("rechecked 2", report.Summary);
     }
 
     // ── Add-on episodes ─────────────────────────────────────────────────────
@@ -302,7 +313,7 @@ public class GraphAccessRecheckMaintenanceTests
         AddOnSuspect(TimeSpan.FromMinutes(20));
         _entra.Answer(HttpStatusCode.OK, TokenBody);
 
-        Assert.Equal(1, await _sut.RunAsync());
+        Assert.Equal(1, await _sut.RunAsync(_report));
 
         Assert.Equal(Now.UtcDateTime, _store.Row!.IntuneDeviceBindingPermissionMissingConfirmedAt);
         Assert.Equal(OpsEventTypes.AddOnPermissionMissing, Assert.Single(_events).EventType);
@@ -315,7 +326,7 @@ public class GraphAccessRecheckMaintenanceTests
         _entra.Answer(HttpStatusCode.OK,
             TestGraphToken.Body(TestGraphToken.ValidationRole, GraphAppPermissions.DeviceManagementManagedDevicesReadAll));
 
-        await _sut.RunAsync();
+        await _sut.RunAsync(_report);
 
         Assert.Null(_store.Row!.IntuneDeviceBindingPermissionMissingSince);
         Assert.Null(_store.Row.IntuneDeviceBindingPermissionMissingConfirmedAt);
@@ -329,7 +340,7 @@ public class GraphAccessRecheckMaintenanceTests
     {
         AddOnSuspect(TimeSpan.FromHours(5), confirmedAgo: TimeSpan.FromHours(4), switchedOn: false);
 
-        Assert.Equal(1, await _sut.RunAsync());
+        Assert.Equal(1, await _sut.RunAsync(_report));
 
         Assert.Equal(0, _entra.Posts);
         Assert.Null(_store.Row!.IntuneDeviceBindingPermissionMissingSince);

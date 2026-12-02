@@ -445,30 +445,120 @@ public class AdminWireParityTests
             });
     }
 
-    // ---- TriggerMaintenance --------------------------------------------------------------
+    // ---- TriggerMaintenance / GetMaintenanceTasks (D-460) ------------------------------------
 
     [Fact]
-    public void TriggerMaintenanceResponse_matches_the_queued_trigger_shape()
+    public void TriggerMaintenanceResponse_matches_the_queued_run_shape()
     {
         var userEmail = "admin@contoso.com";
-        var triggeredAt = new DateTime(2026, 8, 30, 13, 10, 5, DateTimeKind.Utc);
+        var triggeredAt = new DateTime(2026, 12, 2, 9, 30, 5, DateTimeKind.Utc);
+        var tasks = new List<string> { MaintenanceTaskNames.AggregateMetrics, MaintenanceTaskNames.PlatformStats };
 
         AssertParity(
             new
             {
                 message = "Maintenance run queued",
+                runId = "4f6c0a52b3e14b2c9d0a7e3f1c2b5a6d",
                 triggeredBy = userEmail,
                 triggeredAt,
-                targetDate = "2026-08-29",
-                aggregateOnly = true
+                tasks,
+                targetDate = "2026-11-30"
             },
             new TriggerMaintenanceResponse
             {
                 Message = "Maintenance run queued",
+                RunId = "4f6c0a52b3e14b2c9d0a7e3f1c2b5a6d",
                 TriggeredBy = userEmail,
                 TriggeredAt = triggeredAt,
-                TargetDate = "2026-08-29",
-                AggregateOnly = true
+                Tasks = tasks,
+                TargetDate = "2026-11-30"
+            });
+
+        // Without a date the key vanishes.
+        AssertParity(
+            new { message = "Maintenance run queued", runId = "r", triggeredBy = userEmail, triggeredAt, tasks },
+            new TriggerMaintenanceResponse { Message = "Maintenance run queued", RunId = "r", TriggeredBy = userEmail, TriggeredAt = triggeredAt, Tasks = tasks });
+    }
+
+    [Fact]
+    public void MaintenanceTasksResponse_matches_the_task_overview_shape()
+    {
+        var started = new DateTime(2026, 12, 2, 6, 0, 1, DateTimeKind.Utc);
+        var finished = new DateTime(2026, 12, 2, 6, 6, 9, DateTimeKind.Utc);
+        var next = new DateTime(2026, 12, 2, 10, 0, 0, DateTimeKind.Utc);
+
+        AssertParity(
+            new
+            {
+                runActive = false,
+                lastRun = new
+                {
+                    runId = "run-1",
+                    triggeredBy = "Timer",
+                    requested = new List<string> { "due" },
+                    startedAt = started,
+                    finishedAt = finished,
+                    interrupted = false
+                },
+                tasks = new[]
+                {
+                    new
+                    {
+                        name = MaintenanceTaskNames.TimeAttribution,
+                        group = MaintenanceTaskGroups.Analyses,
+                        description = "Recomputes the time-attribution breakdowns.",
+                        periodHours = 4,
+                        anchorHourUtc = 2,
+                        acceptsDate = false,
+                        nextDueAt = next,
+                        lastRun = new
+                        {
+                            runId = "run-1",
+                            triggeredBy = "Timer",
+                            startedAt = started,
+                            durationMs = 95_000L,
+                            outcome = MaintenanceTaskOutcomes.Partial,
+                            summary = "sessions 410; 1 failed: day 2026-11-30: timeout"
+                        },
+                        lastSucceededAt = started.AddHours(-4),
+                        consecutiveFailures = 1
+                    },
+                }.ToList()
+            },
+            new MaintenanceTasksResponse
+            {
+                RunActive = false,
+                LastRun = new MaintenanceRunInfo
+                {
+                    RunId = "run-1",
+                    TriggeredBy = "Timer",
+                    Requested = new List<string> { "due" },
+                    StartedAt = started,
+                    FinishedAt = finished,
+                },
+                Tasks = new List<MaintenanceTaskInfo>
+                {
+                    new MaintenanceTaskInfo
+                    {
+                        Name = MaintenanceTaskNames.TimeAttribution,
+                        Group = MaintenanceTaskGroups.Analyses,
+                        Description = "Recomputes the time-attribution breakdowns.",
+                        PeriodHours = 4,
+                        AnchorHourUtc = 2,
+                        NextDueAt = next,
+                        LastRun = new MaintenanceTaskLastRun
+                        {
+                            RunId = "run-1",
+                            TriggeredBy = "Timer",
+                            StartedAt = started,
+                            DurationMs = 95_000,
+                            Outcome = MaintenanceTaskOutcomes.Partial,
+                            Summary = "sessions 410; 1 failed: day 2026-11-30: timeout",
+                        },
+                        LastSucceededAt = started.AddHours(-4),
+                        ConsecutiveFailures = 1,
+                    },
+                },
             });
     }
 

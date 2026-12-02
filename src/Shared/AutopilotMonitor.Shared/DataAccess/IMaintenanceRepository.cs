@@ -78,6 +78,12 @@ namespace AutopilotMonitor.Shared.DataAccess
         /// <paramref name="cancellationToken"/> stops the fan-out when the caller goes away.
         /// </summary>
         Task<List<SessionSummary>> GetSessionsByDateRangeAsync(DateTime startDate, DateTime endDate, string? tenantId = null, CancellationToken cancellationToken = default);
+
+        /// <summary>
+        /// Fail-loud twin of <see cref="GetSessionsByDateRangeAsync"/> for the maintenance tasks: a storage failure
+        /// throws instead of degrading to an empty list, so a task that read no sessions never reports success (D-460).
+        /// </summary>
+        Task<List<SessionSummary>> GetSessionsByDateRangeForMaintenanceAsync(DateTime startDate, DateTime endDate, string? tenantId = null);
         /// <summary>
         /// Column-projected variant of <see cref="GetSessionsByDateRangeAsync"/> for the usage-metrics
         /// compute: identical filter and result semantics, but only the columns that compute consumes
@@ -94,9 +100,10 @@ namespace AutopilotMonitor.Shared.DataAccess
         Task<List<SessionSummary>> GetGeoWindowSessionsAsync(DateTime startDate, DateTime endDate, string? tenantId = null, CancellationToken cancellationToken = default);
         /// <summary>
         /// Column-projected cross-tenant variant of <see cref="GetSessionsByDateRangeAsync"/> that
-        /// the maintenance tick drains ONCE and shares across its rolling sweeps (time attribution,
+        /// a maintenance run drains ONCE and shares across its rolling sweeps (time attribution,
         /// device journeys, verdict calibration, calibration radar discovery). Fields outside the
-        /// projection come back as defaults — sweeps must not read them.
+        /// projection come back as defaults — sweeps must not read them. Unlike the date-range read,
+        /// a failure throws: the sweeps fail instead of succeeding on an empty window (D-460).
         /// </summary>
         Task<List<SessionSummary>> GetMaintenanceWindowSessionsAsync(DateTime startDate, DateTime endDate);
         Task<List<SessionSummary>> GetStalledSessionsAsync(string tenantId, DateTime cutoffTime);
@@ -127,14 +134,15 @@ namespace AutopilotMonitor.Shared.DataAccess
         Task<List<SessionSummary>> GetSessionsLeanAsync(string tenantId);
 
         // --- Tenant Discovery ---
+        /// <summary>Every configured tenant. Fail-loud: a storage failure throws rather than yield an empty list (D-460).</summary>
         Task<List<string>> GetAllTenantIdsAsync();
 
         // --- Cleanup ---
         Task<int> DeleteSessionRuleResultsAsync(string tenantId, string sessionId);
 
         // --- Index Maintenance ---
-        Task<int> BackfillSessionIndexAsync();
-        Task<int> CleanupGhostSessionIndexEntriesAsync();
+        /// <summary>Indexes sessions missing from SessionsIndex: how many were indexed and how many failed; a failed scan throws.</summary>
+        Task<(int Indexed, int Failed)> BackfillSessionIndexAsync();
         Task<bool> IsSessionIndexEmptyAsync();
 
         // --- Orphan session sweep (rows of sessions that have no Sessions row) ---

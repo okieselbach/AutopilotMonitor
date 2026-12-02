@@ -642,6 +642,8 @@ public static class EndpointAccessPolicyCatalog
         new("POST",   "versions/block",             EndpointPolicy.GlobalAdminOnly),
         new("DELETE", "versions/block/{encodedPattern}", EndpointPolicy.GlobalAdminOnly),
         new("POST",   "maintenance/trigger",        EndpointPolicy.GlobalAdminOnly),
+        // The maintenance catalog with every task's cadence and last run (D-460): platform state, no tenant data.
+        new("GET",    "maintenance/tasks",          EndpointPolicy.GlobalReadOrAdmin),
         // Ops › Maintenance: ask Entra's public sign-in metadata about every tenant (D-453).
         new("POST",   "maintenance/entra-tenant-check", EndpointPolicy.GlobalAdminOnly),
         // Transactional email templates (welcome / farewell): read, override, reset, test send.

@@ -4,6 +4,7 @@ using System.Linq;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using AutopilotMonitor.Functions.Services.Maintenance;
 using AutopilotMonitor.Functions.Services.Monitoring;
 using AutopilotMonitor.Shared;
 using AutopilotMonitor.Shared.DataAccess;
@@ -51,26 +52,16 @@ namespace AutopilotMonitor.Functions.Services
         /// <summary>
         /// Enumerates all existing poison queues and emits Warning/Error OpsEvents when
         /// the configured thresholds are crossed. Dedup: one event per
-        /// <c>{EventType}|{queueName}</c> per UTC day. Fail-soft — a single queue's
-        /// probe error is logged and recorded but does not halt the other probes; an
-        /// enumeration failure skips the whole tick (the health card independently
-        /// surfaces the same failure as a warning, so it cannot go unnoticed).
+        /// <c>{EventType}|{queueName}</c> per UTC day. A single queue's probe error is
+        /// logged and reported but does not halt the other probes; an enumeration failure
+        /// throws (the health card independently surfaces the same failure as a warning).
         /// </summary>
-        public async Task CheckPoisonQueueBacklogAsync(CancellationToken ct = default)
+        public async Task CheckPoisonQueueBacklogAsync(MaintenanceTaskReporter report, CancellationToken ct = default)
         {
-            IReadOnlyList<string> poisonQueues;
-            try
-            {
-                poisonQueues = await _poisonQueueProbe
-                    .ListPoisonQueuesAsync(ct)
-                    .ConfigureAwait(false);
-            }
-            catch (Exception ex)
-            {
-                _logger.LogWarning(ex,
-                    "Poison queue enumeration failed — skipping this tick");
-                return;
-            }
+            var poisonQueues = await _poisonQueueProbe
+                .ListPoisonQueuesAsync(ct)
+                .ConfigureAwait(false);
+            report.Count("queues", poisonQueues.Count);
 
             if (poisonQueues.Count == 0) return;
 
@@ -83,14 +74,15 @@ namespace AutopilotMonitor.Functions.Services
 
             foreach (var queueName in poisonQueues)
             {
-                if (ct.IsCancellationRequested) break;
-                await CheckOnePoisonQueueAsync(queueName, warningThreshold, criticalThreshold, seenToday, ct);
+                // A stop signal must not end as "succeeded" with queues unchecked: the maintenance runner counts it deferred.
+                ct.ThrowIfCancellationRequested();
+                await CheckOnePoisonQueueAsync(queueName, warningThreshold, criticalThreshold, seenToday, report, ct);
             }
         }
 
         private async Task CheckOnePoisonQueueAsync(
             string queueName, int warningThreshold, int criticalThreshold,
-            HashSet<string> seenToday, CancellationToken ct)
+            HashSet<string> seenToday, MaintenanceTaskReporter report, CancellationToken ct)
         {
             long count;
             try
@@ -106,6 +98,7 @@ namespace AutopilotMonitor.Functions.Services
                 _logger.LogWarning(ex,
                     "Poison queue probe failed for {QueueName} — skipping this tick",
                     queueName);
+                report.Fail($"queue {queueName}", ex);
                 return;
             }
 
@@ -118,6 +111,7 @@ namespace AutopilotMonitor.Functions.Services
                     {
                         await _opsEventService.RecordPoisonQueueBacklogCriticalAsync(
                             queueName, count, criticalThreshold);
+                        report.Count("alerts", 1);
                         _logger.LogError(
                             "Poison queue {QueueName} CRITICAL backlog: {Count} messages (threshold {Threshold})",
                             queueName, count, criticalThreshold);
@@ -128,6 +122,7 @@ namespace AutopilotMonitor.Functions.Services
                     {
                         await _opsEventService.RecordPoisonQueueBacklogHighAsync(
                             queueName, count, warningThreshold);
+                        report.Count("alerts", 1);
                         _logger.LogWarning(
                             "Poison queue {QueueName} backlog: {Count} messages (threshold {Threshold})",
                             queueName, count, warningThreshold);

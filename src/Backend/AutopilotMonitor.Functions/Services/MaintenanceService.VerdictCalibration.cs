@@ -5,6 +5,7 @@ using System.Globalization;
 using System.Linq;
 using System.Threading.Tasks;
 using AutopilotMonitor.Functions.Helpers;
+using AutopilotMonitor.Functions.Services.Maintenance;
 using AutopilotMonitor.Shared.Models;
 using Microsoft.Extensions.Logging;
 
@@ -34,60 +35,58 @@ namespace AutopilotMonitor.Functions.Services
         /// scan per tenant) for the re-enrollment proxy. Stale date rows a run did not regenerate
         /// are deleted so window sums never serve ghost counts.
         /// </summary>
-        private async Task SweepVerdictCalibrationAsync(IReadOnlyList<SessionSummary> sweepWindow)
+        internal async Task SweepVerdictCalibrationAsync(IReadOnlyList<SessionSummary> sweepWindow, MaintenanceTaskReporter report)
         {
-            try
+            if (string.Equals(_configuration[VerdictCalibrationKillSwitchSetting], "true", StringComparison.OrdinalIgnoreCase))
             {
-                if (string.Equals(_configuration[VerdictCalibrationKillSwitchSetting], "true", StringComparison.OrdinalIgnoreCase))
-                {
-                    _logger.LogInformation("Verdict-calibration sweep skipped ({Setting}=true)", VerdictCalibrationKillSwitchSetting);
-                    return;
-                }
-
-                var sw = Stopwatch.StartNew();
-                var now = DateTime.UtcNow;
-                var today = now.Date;
-                var windowStart = today.AddDays(-VerdictCalibrationSweepDays);
-                var windowEnd = today.AddDays(1);
-
-                var sessions = SliceSweepWindow(sweepWindow, windowStart);
-
-                var historiesByTenant = new Dictionary<string, List<DeviceHistory>>(StringComparer.OrdinalIgnoreCase);
-                foreach (var tenantId in sessions.Select(s => s.TenantId).Distinct(StringComparer.OrdinalIgnoreCase))
-                {
-                    historiesByTenant[tenantId] = await _metricsRepo.GetDeviceHistoriesByTenantAsync(tenantId);
-                }
-
-                var aggregates = BuildVerdictCalibrationAggregates(sessions, historiesByTenant, now);
-                var saved = 0;
-                foreach (var aggregate in aggregates)
-                {
-                    if (await _metricsRepo.SaveVerdictCalibrationAggregateAsync(aggregate))
-                        saved++;
-                }
-
-                var generatedKeys = new HashSet<(string TenantId, string Date)>(aggregates.Select(a => (a.TenantId, a.Date)));
-                var removedStale = 0;
-                foreach (var partition in aggregates.Select(a => a.TenantId).Distinct().ToList())
-                {
-                    var existingRows = await _metricsRepo.GetVerdictCalibrationAggregatesAsync(partition, windowStart, windowEnd.AddDays(-1));
-                    foreach (var row in existingRows)
-                    {
-                        if (generatedKeys.Contains((partition, row.Date))) continue;
-                        await _metricsRepo.DeleteVerdictCalibrationAggregateAsync(partition, row.Date);
-                        removedStale++;
-                    }
-                }
-
-                sw.Stop();
-                _logger.LogInformation(
-                    "Verdict-calibration sweep: {Sessions} window sessions across {Tenants} tenants, {Rows} rows written, {Removed} stale rows removed in {Ms}ms",
-                    sessions.Count, historiesByTenant.Count, saved, removedStale, sw.ElapsedMilliseconds);
+                _logger.LogInformation("Verdict-calibration sweep skipped ({Setting}=true)", VerdictCalibrationKillSwitchSetting);
+                report.Skip($"{VerdictCalibrationKillSwitchSetting} is true");
+                return;
             }
-            catch (Exception ex)
+
+            var sw = Stopwatch.StartNew();
+            var now = DateTime.UtcNow;
+            var today = now.Date;
+            var windowStart = today.AddDays(-VerdictCalibrationSweepDays);
+            var windowEnd = today.AddDays(1);
+
+            var sessions = SliceSweepWindow(sweepWindow, windowStart);
+
+            var historiesByTenant = new Dictionary<string, List<DeviceHistory>>(StringComparer.OrdinalIgnoreCase);
+            foreach (var tenantId in sessions.Select(s => s.TenantId).Distinct(StringComparer.OrdinalIgnoreCase))
             {
-                _logger.LogWarning(ex, "Verdict-calibration sweep failed (non-fatal)");
+                historiesByTenant[tenantId] = await _metricsRepo.GetDeviceHistoriesByTenantAsync(tenantId);
             }
+
+            var aggregates = BuildVerdictCalibrationAggregates(sessions, historiesByTenant, now);
+            var saved = 0;
+            foreach (var aggregate in aggregates)
+            {
+                if (await _metricsRepo.SaveVerdictCalibrationAggregateAsync(aggregate))
+                    saved++;
+                else
+                    report.Fail($"aggregate row {aggregate.TenantId} {aggregate.Date}");
+            }
+
+            var generatedKeys = new HashSet<(string TenantId, string Date)>(aggregates.Select(a => (a.TenantId, a.Date)));
+            var removedStale = 0;
+            foreach (var partition in aggregates.Select(a => a.TenantId).Distinct().ToList())
+            {
+                var existingRows = await _metricsRepo.GetVerdictCalibrationAggregatesAsync(partition, windowStart, windowEnd.AddDays(-1));
+                foreach (var row in existingRows)
+                {
+                    if (generatedKeys.Contains((partition, row.Date))) continue;
+                    await _metricsRepo.DeleteVerdictCalibrationAggregateAsync(partition, row.Date);
+                    removedStale++;
+                }
+            }
+
+            sw.Stop();
+            _logger.LogInformation(
+                "Verdict-calibration sweep: {Sessions} window sessions across {Tenants} tenants, {Rows} rows written, {Removed} stale rows removed in {Ms}ms",
+                sessions.Count, historiesByTenant.Count, saved, removedStale, sw.ElapsedMilliseconds);
+            report.Count("rows written", saved);
+            report.Count("stale rows removed", removedStale);
         }
 
         /// <summary>

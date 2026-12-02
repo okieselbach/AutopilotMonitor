@@ -271,17 +271,16 @@ namespace AutopilotMonitor.Functions.Services
         /// the tenant has none, and only if nothing else wrote the configuration in the meantime.
         /// Returns true when the seed landed.
         /// <para>
-        /// Single owner for both seed paths (preview notification-email save and the maintenance
-        /// backfill), because both need the same three things: the conditional single-property
-        /// write, the "never overwrite what the tenant owns" invariant, and the cache invalidation
-        /// below — the repository writes behind this cache, so without it a freshly seeded address
-        /// stays invisible for the 5-minute TTL.
+        /// The seed path of the preview notification-email save. It owns three things: the
+        /// conditional single-property write, the "never overwrite what the tenant owns" invariant,
+        /// and the cache invalidation below — the repository writes behind this cache, so without it
+        /// a freshly seeded address stays invisible for the 5-minute TTL.
         /// </para>
         /// <para>
         /// Fail-soft by design, unlike <see cref="UpdateAsync"/>: every caller is a side
-        /// effect of an operation that has already succeeded, and a lost seed is recoverable on the
-        /// next maintenance run. Enforced here rather than left to the repository, so the guarantee
-        /// holds for any implementation.
+        /// effect of an operation that has already succeeded, and a lost seed is recovered by the
+        /// next save of the notification address. Enforced here rather than left to the repository,
+        /// so the guarantee holds for any implementation.
         /// </para>
         /// </summary>
         public virtual async Task<bool> TrySeedContactEmailAsync(string tenantId, string? email)

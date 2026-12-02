@@ -49,8 +49,8 @@ public class TableInitializerService : IHostedService
                 && await _tableStorageService.TryClaimSessionIndexBackfillAsync())
             {
                 _logger.LogInformation("SessionsIndex table is empty — starting startup backfill");
-                var count = await _tableStorageService.BackfillSessionIndexAsync();
-                _logger.LogInformation("Startup backfill completed: {Count} sessions indexed", count);
+                var (indexed, failed) = await _tableStorageService.BackfillSessionIndexAsync();
+                _logger.LogInformation("Startup backfill completed: {Count} sessions indexed, {Failed} failed", indexed, failed);
             }
         }
         catch (Exception ex)

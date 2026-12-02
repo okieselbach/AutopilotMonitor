@@ -3,6 +3,7 @@ import {
   canAdministerTenant,
   canChangeOwnTenantSettings,
   canManageBootstrapSessions,
+  canMutatePlatform,
   canUseAdminMode,
   hasOwnTenantOrPlatformRole,
   hasTenantReadScope,
@@ -197,5 +198,28 @@ describe("canManageBootstrapSessions (mirror of BootstrapManagerOrGA)", () => {
     expect(canManageBootstrapSessions(user({ role: "Viewer", canManageBootstrapTokens: true }))).toBe(false);
     expect(canManageBootstrapSessions(user({ isGlobalReader: true }))).toBe(false);
     expect(canManageBootstrapSessions(user({ isDelegated: true }))).toBe(false);
+  });
+});
+
+describe("canMutatePlatform (mirror of GlobalAdminOnly: the write controls of /admin)", () => {
+  it("is true for a Global Admin only", () => {
+    expect(canMutatePlatform(user({ isGlobalAdmin: true }))).toBe(true);
+    expect(canMutatePlatform(user({ isGlobalAdmin: true, isTenantAdmin: true, role: "Admin" }))).toBe(true);
+  });
+
+  it("refuses the read-only Global Reader, every tenant role and a delegated admin", () => {
+    expect(canMutatePlatform(user({ isGlobalReader: true }))).toBe(false);
+    expect(canMutatePlatform(user({ isTenantAdmin: true, role: "Admin" }))).toBe(false);
+    expect(canMutatePlatform(user({ role: "Operator", canManageBootstrapTokens: true }))).toBe(false);
+    expect(canMutatePlatform(user({ role: "Viewer" }))).toBe(false);
+    expect(canMutatePlatform(user({ isDelegated: true, isTenantAdmin: true, role: "Admin" }))).toBe(false);
+  });
+
+  it("refuses a view-as tab (the backend refuses every write there) and no user", () => {
+    const home = "11111111-1111-1111-1111-111111111111";
+    expect(canMutatePlatform(user({ isGlobalAdmin: true, viewAs: { homeTenantId: home } }))).toBe(false);
+    expect(canMutatePlatform(user({ role: "Admin", viewAs: { homeTenantId: home } }))).toBe(false);
+    expect(canMutatePlatform(null)).toBe(false);
+    expect(canMutatePlatform(undefined)).toBe(false);
   });
 });

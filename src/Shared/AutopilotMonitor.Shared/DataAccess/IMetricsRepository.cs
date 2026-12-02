@@ -194,7 +194,7 @@ namespace AutopilotMonitor.Shared.DataAccess
         // --- F2 Device History / First-Time-Right (insights spec §F2, PR4) ---
         /// <summary>Point-reads one device's history row by NORMALIZED serial; null when absent, throws when the read fails.</summary>
         Task<DeviceHistory?> GetDeviceHistoryAsync(string tenantId, string serialKey);
-        /// <summary>All device-history rows of one tenant (sweep's tombstone-cleanup scan).</summary>
+        /// <summary>All device-history rows of one tenant (sweep's tombstone-cleanup scan). Fail-loud: a storage failure throws.</summary>
         Task<List<DeviceHistory>> GetDeviceHistoriesByTenantAsync(string tenantId);
         Task<bool> UpsertDeviceHistoryAsync(DeviceHistory history);
         /// <summary>Deletes a device's history row (used when every chain ref belonged to deleted sessions).</summary>

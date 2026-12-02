@@ -480,14 +480,14 @@ public class OrphanSessionSweeperTests
     public async Task A_timer_run_writes_the_heartbeat_and_EventsCleaned_only_when_something_was_cleaned()
     {
         var quiet = new Harness();
-        Assert.True(await quiet.Build().RunAsync(OrphanSessionSweeper.TimerTrigger, CancellationToken.None));
+        Assert.Equal(OrphanSweepOutcome.Ran, await quiet.Build().RunAsync(OrphanSessionSweeper.TimerTrigger, CancellationToken.None));
         Assert.Single(quiet.Ops, e => e.EventType == OpsEventTypes.OrphanSweepCompleted && e.Severity == OpsEventSeverity.Info);
         Assert.DoesNotContain(quiet.Ops, e => e.EventType == OpsEventTypes.OrphanEventsCleaned);
         Assert.DoesNotContain(quiet.Ops, e => e.EventType == OpsEventTypes.OrphanReconcileCompleted);
 
         var busy = new Harness();
         busy.AddHandle(SessionA, TimeSpan.FromDays(3));
-        Assert.True(await busy.Build().RunAsync(OrphanSessionSweeper.TimerTrigger, CancellationToken.None));
+        Assert.Equal(OrphanSweepOutcome.Ran, await busy.Build().RunAsync(OrphanSessionSweeper.TimerTrigger, CancellationToken.None));
         var cleaned = Assert.Single(busy.Ops, e => e.EventType == OpsEventTypes.OrphanEventsCleaned);
         Assert.Equal(OpsEventSeverity.Warning, cleaned.Severity);
         Assert.Contains(SessionA, cleaned.Details ?? string.Empty);
@@ -497,7 +497,7 @@ public class OrphanSessionSweeperTests
     public async Task A_manual_run_always_includes_the_reconciliation()
     {
         var h = new Harness();
-        Assert.True(await h.Build().RunAsync("alice@contoso.com", CancellationToken.None));
+        Assert.Equal(OrphanSweepOutcome.Ran, await h.Build().RunAsync("alice@contoso.com", CancellationToken.None));
         Assert.Single(h.Ops, e => e.EventType == OpsEventTypes.OrphanReconcileCompleted);
     }
 
@@ -506,23 +506,52 @@ public class OrphanSessionSweeperTests
     {
         var h = new Harness { LeaseHeld = true };
         h.AddHandle(SessionA, TimeSpan.FromDays(3));
+        var report = new MaintenanceTaskReporter();
 
-        Assert.False(await h.Build().RunAsync(OrphanSessionSweeper.TimerTrigger, CancellationToken.None));
+        Assert.Equal(OrphanSweepOutcome.SkippedLocked,
+            await h.Build().RunAsync(OrphanSessionSweeper.TimerTrigger, CancellationToken.None, report));
 
         Assert.Single(h.Ops, e => e.EventType == OpsEventTypes.OrphanSweepSkippedLocked);
         Assert.Empty(h.Log);
+        Assert.NotNull(report.SkipReason);
+        Assert.Equal(0, report.FailureCount);
     }
 
     [Fact]
-    public async Task A_failing_scan_records_OrphanSweepFailed()
+    public async Task A_failing_scan_records_OrphanSweepFailed_and_says_so()
     {
+        // The run used to answer "true" here, so a caller could not tell a failed sweep from a finished one.
         var h = new Harness();
         h.Maint.Setup(m => m.GetSessionKeysAsync(It.IsAny<CancellationToken>())).ThrowsAsync(new InvalidOperationException("storage down"));
+        var report = new MaintenanceTaskReporter();
 
-        Assert.True(await h.Build().RunAsync(OrphanSessionSweeper.TimerTrigger, CancellationToken.None));
+        Assert.Equal(OrphanSweepOutcome.Failed,
+            await h.Build().RunAsync(OrphanSessionSweeper.TimerTrigger, CancellationToken.None, report));
 
         var failed = Assert.Single(h.Ops, e => e.EventType == OpsEventTypes.OrphanSweepFailed);
         Assert.Equal(OpsEventSeverity.Error, failed.Severity);
         Assert.DoesNotContain(h.Ops, e => e.EventType == OpsEventTypes.OrphanSweepCompleted);
+        Assert.Equal(1, report.FailureCount);
+        Assert.Contains("storage down", report.Summary);
+    }
+
+    [Fact]
+    public async Task A_run_reports_its_counts_and_every_session_it_could_not_clean()
+    {
+        var h = new Harness { FailingTable = Constants.TableNames.Signals };
+        h.AddHandle(SessionA, TimeSpan.FromDays(4));
+        h.AddHandle(SessionB, TimeSpan.FromDays(3));
+        // Only session A's Signals delete fails (see A_failing_table_leaves_the_handle_...).
+        h.Maint.Setup(m => m.DeleteOrphanSessionRowsAsync(Constants.TableNames.Signals, TenantId, SessionB, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(1);
+        var report = new MaintenanceTaskReporter();
+
+        Assert.Equal(OrphanSweepOutcome.Ran,
+            await h.Build().RunAsync(OrphanSessionSweeper.TimerTrigger, CancellationToken.None, report));
+
+        Assert.Equal(1, report.FailureCount);
+        Assert.Contains($"session {SessionA}: storage said no", report.Summary);
+        Assert.Contains("cleaned 1, remaining 0", report.Summary);
+        Assert.Null(report.SkipReason);
     }
 }

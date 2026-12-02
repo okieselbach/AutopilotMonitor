@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.Linq;
 using System.Threading.Tasks;
 using AutopilotMonitor.Functions.Helpers;
+using AutopilotMonitor.Functions.Services.Maintenance;
 using AutopilotMonitor.Shared.DataAccess;
 using AutopilotMonitor.Shared.Models;
 using Microsoft.Extensions.Logging;
@@ -37,136 +38,147 @@ namespace AutopilotMonitor.Functions.Services
         /// per window device per tick — same order as the F1 sweep; negligible at current fleet
         /// size (the scaling lever is gating the per-device RMW on new terminal sessions).
         /// </summary>
-        private async Task SweepDeviceJourneysAsync(IReadOnlyList<SessionSummary> sweepWindow)
+        internal async Task SweepDeviceJourneysAsync(IReadOnlyList<SessionSummary> sweepWindow, MaintenanceTaskReporter report)
         {
-            try
+            var sw = Stopwatch.StartNew();
+            var today = DateTime.UtcNow.Date;
+            var windowStart = today.AddDays(-DeviceJourneySweepDays);
+            var windowEnd = today.AddDays(1);
+
+            // ---- Phase 1: drop chain refs of deleted sessions (tombstone-driven). ----
+            var tombstones = await _maintenanceRepo.GetAllSessionTombstoneKeysAsync();
+            var deletedByTenant = tombstones
+                .GroupBy(t => t.TenantId, StringComparer.OrdinalIgnoreCase)
+                .ToDictionary(
+                    g => g.Key,
+                    g => (ISet<string>)new HashSet<string>(g.Select(x => x.SessionId), StringComparer.Ordinal),
+                    StringComparer.OrdinalIgnoreCase);
+
+            var refsCleaned = 0;
+            var rowsDeleted = 0;
+            foreach (var pair in deletedByTenant)
             {
-                var sw = Stopwatch.StartNew();
-                var today = DateTime.UtcNow.Date;
-                var windowStart = today.AddDays(-DeviceJourneySweepDays);
-                var windowEnd = today.AddDays(1);
-
-                // ---- Phase 1: drop chain refs of deleted sessions (tombstone-driven). ----
-                var tombstones = await _maintenanceRepo.GetAllSessionTombstoneKeysAsync();
-                var deletedByTenant = tombstones
-                    .GroupBy(t => t.TenantId, StringComparer.OrdinalIgnoreCase)
-                    .ToDictionary(
-                        g => g.Key,
-                        g => (ISet<string>)new HashSet<string>(g.Select(x => x.SessionId), StringComparer.Ordinal),
-                        StringComparer.OrdinalIgnoreCase);
-
-                var refsCleaned = 0;
-                var rowsDeleted = 0;
-                foreach (var pair in deletedByTenant)
+                List<DeviceHistory> histories;
+                try
                 {
-                    var histories = await _metricsRepo.GetDeviceHistoriesByTenantAsync(pair.Key);
-                    foreach (var history in histories)
-                    {
-                        if (!history.Chain.Any(r => pair.Value.Contains(r.SessionId)))
-                            continue;
-
-                        var cleaned = DeviceJourneyCalculator.RemoveSessionRefs(history.Chain, pair.Value);
-                        if (cleaned.Count == 0)
-                        {
-                            await _metricsRepo.DeleteDeviceHistoryAsync(pair.Key, history.SerialKey);
-                            rowsDeleted++;
-                            continue;
-                        }
-
-                        var (journeyCount, currentAttempts) = DeviceJourneyCalculator.Derive(cleaned);
-                        history.Chain = cleaned;
-                        history.JourneyCount = journeyCount;
-                        history.CurrentJourneyAttempts = currentAttempts;
-                        history.JourneyVersion = DeviceJourneyCalculator.CurrentVersion;
-                        history.LastUpdated = DateTime.UtcNow;
-                        await _metricsRepo.UpsertDeviceHistoryAsync(history);
-                        refsCleaned++;
-                    }
+                    histories = await _metricsRepo.GetDeviceHistoriesByTenantAsync(pair.Key);
                 }
-
-                // ---- Phase 2: merge the window's terminal sessions into their device chains. ----
-                var sessions = SliceSweepWindow(sweepWindow, windowStart);
-                var excludedSessions = new List<SessionSummary>();
-                var byDevice = new Dictionary<(string TenantId, string SerialKey), List<SessionSummary>>();
-
-                foreach (var session in sessions)
+                catch (Exception ex)
                 {
-                    if (!DeviceJourneyCalculator.IsTerminal(session.Status))
-                        continue;
-                    // Never (re-)add a ref for a session inside a deletion cascade — its
-                    // tombstone may already have been consumed by an earlier pass.
-                    if (!string.IsNullOrEmpty(session.DeletionState) && session.DeletionState != "None")
+                    _logger.LogWarning(ex, "Device-journey sweep: the device histories of tenant {TenantId} could not be read; their deleted-session refs stay until the next run", pair.Key);
+                    report.Fail($"device histories of tenant {pair.Key}", ex);
+                    continue;
+                }
+                foreach (var history in histories)
+                {
+                    if (!history.Chain.Any(r => pair.Value.Contains(r.SessionId)))
                         continue;
 
-                    var serialKey = DeviceJourneyCalculator.NormalizeSerial(session.SerialNumber);
-                    if (serialKey == null)
+                    var cleaned = DeviceJourneyCalculator.RemoveSessionRefs(history.Chain, pair.Value);
+                    if (cleaned.Count == 0)
                     {
-                        excludedSessions.Add(session); // junk serial — disclosed, never silently dropped
+                        await _metricsRepo.DeleteDeviceHistoryAsync(pair.Key, history.SerialKey);
+                        rowsDeleted++;
                         continue;
                     }
 
-                    var key = (session.TenantId, serialKey);
-                    if (!byDevice.TryGetValue(key, out var list))
-                    {
-                        list = new List<SessionSummary>();
-                        byDevice[key] = list;
-                    }
-                    list.Add(session);
+                    var (journeyCount, currentAttempts) = DeviceJourneyCalculator.Derive(cleaned);
+                    history.Chain = cleaned;
+                    history.JourneyCount = journeyCount;
+                    history.CurrentJourneyAttempts = currentAttempts;
+                    history.JourneyVersion = DeviceJourneyCalculator.CurrentVersion;
+                    history.LastUpdated = DateTime.UtcNow;
+                    await _metricsRepo.UpsertDeviceHistoryAsync(history);
+                    refsCleaned++;
                 }
-
-                var (mergedHistories, historyReadFailures, firstReadError) =
-                    await MergeWindowIntoDeviceHistoriesAsync(_metricsRepo, byDevice, deletedByTenant);
-
-                // ---- Phase 3: daily FTR aggregates from the merged chains. ----
-                // Only from a complete Phase 2: aggregates built without the skipped devices would
-                // overwrite complete rows with smaller counts, and the stale reconcile below would
-                // delete buckets those devices alone fill.
-                if (historyReadFailures > 0)
-                {
-                    _logger.LogWarning(firstReadError,
-                        "Device-journey sweep: {Failures} of {Devices} device-history reads failed — those devices wait for the next tick and the FTR aggregates are left unchanged",
-                        historyReadFailures, byDevice.Count);
-                    return;
-                }
-
-                var aggregates = BuildDeviceJourneyAggregates(
-                    mergedHistories, excludedSessions, windowStart, windowEnd, DateTime.UtcNow);
-                var saved = 0;
-                foreach (var aggregate in aggregates)
-                {
-                    if (await _metricsRepo.SaveDeviceJourneyAggregateAsync(aggregate))
-                        saved++;
-                }
-
-                // Stale-bucket reconcile (Codex review): a date row that was not regenerated this
-                // run (its last completing journey was deleted or reclassified) must not keep
-                // serving old counts — FTR window rates are SUMS over these rows. Scope: every
-                // partition this run wrote rows for; fully-quiet partitions' rows age out of any
-                // queried window by construction (the FTR query is always today-anchored).
-                var generatedKeys = new HashSet<(string TenantId, string Date)>(
-                    aggregates.Select(a => (a.TenantId, a.Date)));
-                var removedStale = 0;
-                foreach (var partition in aggregates.Select(a => a.TenantId).Distinct().ToList())
-                {
-                    var existingRows = await _metricsRepo.GetDeviceJourneyAggregatesAsync(
-                        partition, windowStart, windowEnd.AddDays(-1));
-                    foreach (var row in existingRows)
-                    {
-                        if (generatedKeys.Contains((partition, row.Date))) continue;
-                        await _metricsRepo.DeleteDeviceJourneyAggregateAsync(partition, row.Date);
-                        removedStale++;
-                    }
-                }
-
-                sw.Stop();
-                _logger.LogInformation(
-                    "Device-journey sweep: {Devices} devices from {Sessions} terminal window sessions, {RefsCleaned} chains cleaned / {RowsDeleted} rows deleted (tombstones), {Excluded} junk-serial sessions excluded, {Aggregates} FTR rows written, {Removed} stale buckets removed in {Ms}ms",
-                    mergedHistories.Count, byDevice.Sum(d => d.Value.Count), refsCleaned, rowsDeleted, excludedSessions.Count, saved, removedStale, sw.ElapsedMilliseconds);
             }
-            catch (Exception ex)
+
+            // ---- Phase 2: merge the window's terminal sessions into their device chains. ----
+            var sessions = SliceSweepWindow(sweepWindow, windowStart);
+            var excludedSessions = new List<SessionSummary>();
+            var byDevice = new Dictionary<(string TenantId, string SerialKey), List<SessionSummary>>();
+
+            foreach (var session in sessions)
             {
-                _logger.LogWarning(ex, "Device-journey sweep failed (non-fatal)");
+                if (!DeviceJourneyCalculator.IsTerminal(session.Status))
+                    continue;
+                // Never (re-)add a ref for a session inside a deletion cascade — its
+                // tombstone may already have been consumed by an earlier pass.
+                if (!string.IsNullOrEmpty(session.DeletionState) && session.DeletionState != "None")
+                    continue;
+
+                var serialKey = DeviceJourneyCalculator.NormalizeSerial(session.SerialNumber);
+                if (serialKey == null)
+                {
+                    excludedSessions.Add(session); // junk serial — disclosed, never silently dropped
+                    continue;
+                }
+
+                var key = (session.TenantId, serialKey);
+                if (!byDevice.TryGetValue(key, out var list))
+                {
+                    list = new List<SessionSummary>();
+                    byDevice[key] = list;
+                }
+                list.Add(session);
             }
+
+            var (mergedHistories, historyReadFailures, firstReadError) =
+                await MergeWindowIntoDeviceHistoriesAsync(_metricsRepo, byDevice, deletedByTenant);
+            report.Count("chains cleaned", refsCleaned);
+            report.Count("histories deleted", rowsDeleted);
+            report.Count("devices merged", mergedHistories.Count);
+
+            // ---- Phase 3: daily FTR aggregates from the merged chains. ----
+            // Only from a complete Phase 2: aggregates built without the skipped devices would
+            // overwrite complete rows with smaller counts, and the stale reconcile below would
+            // delete buckets those devices alone fill.
+            if (historyReadFailures > 0)
+            {
+                _logger.LogWarning(firstReadError,
+                    "Device-journey sweep: {Failures} of {Devices} device-history reads failed — those devices wait for the next tick and the FTR aggregates are left unchanged",
+                    historyReadFailures, byDevice.Count);
+                report.Fail($"device-history reads ({historyReadFailures} of {byDevice.Count}); FTR aggregates left unchanged", firstReadError);
+                return;
+            }
+
+            var aggregates = BuildDeviceJourneyAggregates(
+                mergedHistories, excludedSessions, windowStart, windowEnd, DateTime.UtcNow);
+            var saved = 0;
+            foreach (var aggregate in aggregates)
+            {
+                if (await _metricsRepo.SaveDeviceJourneyAggregateAsync(aggregate))
+                    saved++;
+                else
+                    report.Fail($"aggregate row {aggregate.TenantId} {aggregate.Date}");
+            }
+
+            // Stale-bucket reconcile (Codex review): a date row that was not regenerated this
+            // run (its last completing journey was deleted or reclassified) must not keep
+            // serving old counts — FTR window rates are SUMS over these rows. Scope: every
+            // partition this run wrote rows for; fully-quiet partitions' rows age out of any
+            // queried window by construction (the FTR query is always today-anchored).
+            var generatedKeys = new HashSet<(string TenantId, string Date)>(
+                aggregates.Select(a => (a.TenantId, a.Date)));
+            var removedStale = 0;
+            foreach (var partition in aggregates.Select(a => a.TenantId).Distinct().ToList())
+            {
+                var existingRows = await _metricsRepo.GetDeviceJourneyAggregatesAsync(
+                    partition, windowStart, windowEnd.AddDays(-1));
+                foreach (var row in existingRows)
+                {
+                    if (generatedKeys.Contains((partition, row.Date))) continue;
+                    await _metricsRepo.DeleteDeviceJourneyAggregateAsync(partition, row.Date);
+                    removedStale++;
+                }
+            }
+
+            sw.Stop();
+            _logger.LogInformation(
+                "Device-journey sweep: {Devices} devices from {Sessions} terminal window sessions, {RefsCleaned} chains cleaned / {RowsDeleted} rows deleted (tombstones), {Excluded} junk-serial sessions excluded, {Aggregates} FTR rows written, {Removed} stale buckets removed in {Ms}ms",
+                mergedHistories.Count, byDevice.Sum(d => d.Value.Count), refsCleaned, rowsDeleted, excludedSessions.Count, saved, removedStale, sw.ElapsedMilliseconds);
+            report.Count("rows written", saved);
+            report.Count("stale rows removed", removedStale);
         }
 
         /// <summary>

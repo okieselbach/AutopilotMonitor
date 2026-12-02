@@ -110,25 +110,20 @@ namespace AutopilotMonitor.Functions.Services
             return result.HasValue ? MapToDeviceHistory(result.Value!) : null;
         }
 
-        /// <summary>All device-history rows of one tenant (the sweep's tombstone-cleanup scan; bounded by the tenant's device count).</summary>
+        /// <summary>
+        /// All device-history rows of one tenant (the sweep's tombstone-cleanup scan; bounded by the tenant's device count).
+        /// Fail-loud (D-460): a storage failure throws, so neither a sweep nor the calibration computes from "no history".
+        /// </summary>
         public async Task<List<DeviceHistory>> GetDeviceHistoriesByTenantAsync(string tenantId)
         {
             SecurityValidator.EnsureValidGuid(tenantId, nameof(tenantId));
-            try
+            var tableClient = _tableServiceClient.GetTableClient(Constants.TableNames.DeviceHistories);
+            var results = new List<DeviceHistory>();
+            await foreach (var entity in tableClient.QueryAsync<TableEntity>(filter: $"PartitionKey eq '{tenantId}'"))
             {
-                var tableClient = _tableServiceClient.GetTableClient(Constants.TableNames.DeviceHistories);
-                var results = new List<DeviceHistory>();
-                await foreach (var entity in tableClient.QueryAsync<TableEntity>(filter: $"PartitionKey eq '{tenantId}'"))
-                {
-                    results.Add(MapToDeviceHistory(entity));
-                }
-                return results;
+                results.Add(MapToDeviceHistory(entity));
             }
-            catch (Exception ex)
-            {
-                _logger.LogError(ex, "Failed to query device histories for tenant {TenantId}", tenantId);
-                return new List<DeviceHistory>();
-            }
+            return results;
         }
 
         /// <summary>Upserts the history row (Replace — chain maintenance is read-modify-write, the caller owns the whole row).</summary>

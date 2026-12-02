@@ -3366,6 +3366,67 @@ export interface LogQueryRequest {
   budgetSeconds?: number | null;
 }
 
+/** One maintenance run as GET maintenance/tasks shows it. */
+export interface MaintenanceRunInfo {
+  runId: string;
+  triggeredBy: string;
+  /** The task names asked for, "all" for every task, "due" for a timer run. */
+  requested: string[];
+  startedAt: string;
+  /** The task the run was on when it was last seen; null once it finished. */
+  currentTask?: string;
+  finishedAt?: string;
+  /** The run has no finish although no run holds the lease: it stopped at CurrentTask (host restart, timeout). */
+  interrupted: boolean;
+}
+
+/** One task of the maintenance catalog as GET maintenance/tasks shows it. */
+export interface MaintenanceTaskInfo {
+  /** MaintenanceTaskNames. */
+  name: string;
+  /** MaintenanceTaskGroups. */
+  group: string;
+  description: string;
+  /** Hours between the timer's runs of the task (2 = every run); null = only on request. */
+  periodHours?: number;
+  /** The UTC hour the task's periods start at. */
+  anchorHourUtc: number;
+  /** A requested run may point the task at another day (POST maintenance/trigger, date). */
+  acceptsDate: boolean;
+  /** When the timer runs the task next; null for an on-request task. */
+  nextDueAt?: string;
+  /** Null when the task has not run since the catalog exists. */
+  lastRun?: MaintenanceTaskLastRun;
+  lastSucceededAt?: string;
+  /** Runs in a row that ended failed or partial; 3 turn the run's report into an Error. */
+  consecutiveFailures: number;
+}
+
+/** The last run of one maintenance task. */
+export interface MaintenanceTaskLastRun {
+  runId: string;
+  triggeredBy: string;
+  startedAt: string;
+  durationMs: number;
+  /** MaintenanceTaskOutcomes. */
+  outcome: string;
+  /** What the task counted, its element failures and its skip reason (at most 512 characters). */
+  summary?: string;
+  /** The exception of a failed task (at most 1,024 characters). */
+  error?: string;
+}
+
+/** Response of GET maintenance/tasks (D-460): the maintenance catalog in run order with every task's cadence, next timer run and last run, and the state of the run as a whole. */
+export interface MaintenanceTasksResponse {
+  /** A run holds the maintenance lease right now. */
+  runActive: boolean;
+  /** The latest run, timer or requested; null before the first. */
+  lastRun?: MaintenanceRunInfo;
+  /** The latest requested run the lease turned away, while it is newer than LastRun. */
+  lastSkipped?: MaintenanceRunInfo;
+  tasks: MaintenanceTaskInfo[];
+}
+
 /** One managed tenant as the managing tenant sees it. */
 export interface ManagedTenantItem {
   tenantId: string;
@@ -5213,7 +5274,7 @@ export interface SessionSummary {
   resumedAtServer?: string;
   /** The session end on the server clock: the activity event CompletedAt points at, minus the device clock offset. Set when the session completes; null while it runs and for agents without the send time. */
   completedAtServer?: string;
-  /** Timestamp when the session was marked as Stalled. Set when the agent sends a session_stalled event (after 60 min without progress) or when the backend 2h maintenance sweep detects agent silence. Cleared (null) when the session heals back to InProgress via a new real event. */
+  /** Timestamp when the session was marked as Stalled. Set when the agent sends a session_stalled event (after 60 min without progress) or when the backend's hourly session sweep detects agent silence. Cleared (null) when the session heals back to InProgress via a new real event. */
   stalledAt?: string;
   /** Whether the Autopilot profile indicates Hybrid Azure AD Join. Derived from CloudAssignedDomainJoinMethod == 1 in the Autopilot profile. */
   isHybridJoin: boolean;
@@ -6464,14 +6525,27 @@ export interface TriggerEpssSyncResponse {
   syncedAt: string;
 }
 
-/** Response of POST maintenance/trigger (202 Accepted): the run is queued, not done. Its progress and its report surface as Maintenance* ops events (Started, Completed, Failed, SkippedLocked). */
+/** Body of POST maintenance/trigger (D-460): exactly one of Tasks or All; a request without a body runs every task. */
+export interface TriggerMaintenanceRequest {
+  /** Task names (MaintenanceTaskNames); they run in catalog order. */
+  tasks?: string[];
+  /** Every task of the catalog, the on-request ones included. */
+  all: boolean;
+  /** yyyy-MM-dd, at most yesterday (UTC): the day the date-taking tasks work on. Only with a task that takes a date. */
+  date?: string | null;
+}
+
+/** Response of POST maintenance/trigger (202 Accepted): the run is queued, not done (D-460). It reports under RunId through the Maintenance* ops events (Started, Completed, Failed, SkippedLocked) and GET maintenance/tasks. */
 export interface TriggerMaintenanceResponse {
   message: string;
+  /** The id the run's ops events and task state carry. */
+  runId: string;
   triggeredBy: string;
   triggeredAt: string;
-  /** Date to aggregate (yyyy-MM-dd); null = yesterday. */
+  /** The tasks the run will do (MaintenanceTaskNames), in run order. */
+  tasks: string[];
+  /** The day the date-taking tasks work on (yyyy-MM-dd); null = their usual day. */
   targetDate?: string;
-  aggregateOnly: boolean;
 }
 
 /** Response of POST vulnerability/sync-msrc (dual-purpose: success reflects whether the MSRC index refresh finished without error). */

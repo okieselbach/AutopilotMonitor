@@ -1,60 +1,35 @@
+using System.Threading;
 using System.Threading.Tasks;
-using AutopilotMonitor.Functions.Services;
+using AutopilotMonitor.Functions.Services.Maintenance;
 using Microsoft.Azure.Functions.Worker;
 using Microsoft.Extensions.Logging;
 
 namespace AutopilotMonitor.Functions.Functions.Admin
 {
     /// <summary>
-    /// Timer-triggered Azure Function that runs periodic maintenance.
-    /// Delegates all logic to MaintenanceService.
+    /// The 2-hour maintenance timer: runs the catalog tasks that are due (D-460). Which task runs when is the catalog's
+    /// cadence (<see cref="MaintenanceTaskCatalog"/>); the run itself is <see cref="MaintenanceRunner"/>.
     /// </summary>
     public class MaintenanceFunction
     {
-        private readonly MaintenanceService _maintenanceService;
-        private readonly Services.Push.PushMaintenanceService _pushMaintenance;
-        private readonly Services.Notifications.NotificationChannelHealthMaintenance _channelHealthMaintenance;
-        private readonly GraphAccessRecheckMaintenance _graphAccessRecheck;
-        private readonly TenantRegionMaintenance _tenantRegion;
+        private readonly MaintenanceRunner _runner;
         private readonly ILogger<MaintenanceFunction> _logger;
 
-        public MaintenanceFunction(
-            MaintenanceService maintenanceService,
-            Services.Push.PushMaintenanceService pushMaintenance,
-            Services.Notifications.NotificationChannelHealthMaintenance channelHealthMaintenance,
-            GraphAccessRecheckMaintenance graphAccessRecheck,
-            TenantRegionMaintenance tenantRegion,
-            ILogger<MaintenanceFunction> logger)
+        public MaintenanceFunction(MaintenanceRunner runner, ILogger<MaintenanceFunction> logger)
         {
-            _maintenanceService = maintenanceService;
-            _pushMaintenance = pushMaintenance;
-            _channelHealthMaintenance = channelHealthMaintenance;
-            _graphAccessRecheck = graphAccessRecheck;
-            _tenantRegion = tenantRegion;
+            _runner = runner;
             _logger = logger;
         }
 
         /// <summary>
-        /// Timer trigger: Runs every 2 hours
-        /// NCRONTAB format: {second} {minute} {hour} {day} {month} {day-of-week}
-        /// Reduced from daily (2:00 UTC) to every 2 hours to catch stalled sessions faster.
-        /// MarkStalledSessionsAsTimedOutAsync is idempotent (terminal states not overwritten).
-        /// The stalled-session sweep additionally runs hourly at minute 30 via the dedicated
-        /// SessionSweepFunction interleave — this chain keeps it as its first step regardless.
+        /// Every even UTC hour (NCRONTAB {second} {minute} {hour} {day} {month} {day-of-week}). The ticks are the cadence
+        /// anchors: a task's period starts on one of them, and the run that falls in a period does what is still due in it.
         /// </summary>
         [Function("Maintenance")]
-        public async Task Run([TimerTrigger("0 0 */2 * * *")] object timer)
+        public async Task Run([TimerTrigger("0 0 */2 * * *")] object timer, CancellationToken cancellationToken)
         {
             _logger.LogInformation("Maintenance timer trigger fired");
-            await _maintenanceService.RunAllAsync();
-            // Push channel retention rides on this timer (no timer of its own — K27); fail-soft inside.
-            await _pushMaintenance.RunAsync();
-            // Health rows of deleted notification channels (D-342); fail-soft inside.
-            await _channelHealthMaintenance.RunAsync();
-            // Confirms or clears Graph access suspicions without waiting for device traffic; fail-soft inside.
-            await _graphAccessRecheck.RunAsync();
-            // Fills the Entra region of tenants that have none (the backfill, and a failed first-login lookup); fail-soft inside.
-            await _tenantRegion.RunAsync();
+            await _runner.RunScheduledAsync(cancellationToken);
         }
     }
 }

@@ -51,6 +51,7 @@ public class TableLifecycleBucketTests
         [Constants.TableNames.GlobalNotifications] = "GA notifications; time-retention only",
         [Constants.TableNames.VulnerabilityCache] = "CPE/CVE cache without tenant dimension",
         [Constants.TableNames.OpsEvents] = "platform ops stream; time-retention only",
+        [Constants.TableNames.MaintenanceTaskState] = "one row per maintenance task plus two run rows (D-460), no tenant rows; rows of retired tasks are pruned by the timer run",
         [Constants.TableNames.ImeVersionHistory] = "permanent platform archive by design",
         [Constants.TableNames.ImePatternStats] = "permanent per-IME-version pattern statistic (PK=version); the drift baseline needs old versions",
         [Constants.TableNames.OffboardingAudit] = "the audit trail OF the offboarding itself",

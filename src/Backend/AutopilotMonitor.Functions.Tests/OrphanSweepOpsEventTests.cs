@@ -33,36 +33,30 @@ public class OrphanSweepOpsEventTests
     }
 
     [Fact]
-    public async Task MaintenanceCompleted_carries_the_step_timings()
+    public async Task MaintenanceCompleted_carries_the_run_report_with_its_severity_and_headline()
     {
         var (service, saved) = Rig();
         var steps = new Dictionary<string, long> { ["stalledSessions"] = 1200, ["aggregateMetrics"] = 90000 };
+        var memory = new MaintenanceMemoryReport(
+            new Dictionary<string, long> { ["aggregateMetrics"] = 1900 },
+            new Dictionary<string, long> { ["aggregateMetrics"] = 1300 },
+            GcHeapLimitMb: 1740,
+            GcHighLoadMb: 2088);
+        var report = new MaintenanceRunReport("run-1", "Timer", new[] { MaintenanceRunner.RequestedDue }, 123456, steps, memory,
+            new[] { new KeyValuePair<string, string>("usageData", "timeout") }, new List<string>(), new List<string>(), new List<string>(),
+            new List<string> { "embeddedCertExpiry" }, Escalated: false, StateUnreadable: false);
 
-        await service.RecordMaintenanceCompletedAsync(123456, "Timer", stepsMs: steps);
+        await service.RecordMaintenanceCompletedAsync(report);
 
         var evt = Assert.Single(saved);
         Assert.Equal(OpsEventTypes.MaintenanceCompleted, evt.EventType);
-        Assert.Contains("\"stepsMs\"", evt.Details);
+        Assert.Equal(OpsEventSeverity.Warning, evt.Severity);
+        Assert.Equal("Timer", evt.UserId);
+        Assert.Equal(report.Headline(), evt.Message);
         Assert.Contains("\"aggregateMetrics\":90000", evt.Details);
-    }
-
-    [Fact]
-    public async Task MaintenanceCompleted_carries_the_step_memory_and_the_gc_limits()
-    {
-        var (service, saved) = Rig();
-        var memory = new MaintenanceMemoryReport(
-            new Dictionary<string, long> { ["appVersionRadar"] = 1900 },
-            new Dictionary<string, long> { ["appVersionRadar"] = 1300 },
-            GcHeapLimitMb: 1740,
-            GcHighLoadMb: 2088);
-
-        await service.RecordMaintenanceCompletedAsync(123456, "Timer", memory: memory);
-
-        var evt = Assert.Single(saved);
-        Assert.Contains("\"stepsPeakMb\":{\"appVersionRadar\":1900}", evt.Details);
-        Assert.Contains("\"stepsAllocMb\":{\"appVersionRadar\":1300}", evt.Details);
-        Assert.Contains("\"gcHeapLimitMb\":1740", evt.Details);
+        Assert.Contains("\"stepsPeakMb\":{\"aggregateMetrics\":1900}", evt.Details);
         Assert.Contains("\"gcHighLoadMb\":2088", evt.Details);
+        Assert.Contains("\"failed\":{\"usageData\":\"timeout\"}", evt.Details);
     }
 
     [Fact]

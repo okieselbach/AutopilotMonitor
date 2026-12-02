@@ -733,6 +733,54 @@
     "PushDeliveryFailed",
     "PushEndpointRefused"
   ],
+  "maintenanceTaskNames": [
+    "ensureTables",
+    "stalledSessions",
+    "excessiveEvents",
+    "aggregateMetrics",
+    "ruleRegressionRadar",
+    "appVersionRadar",
+    "timeAttribution",
+    "deviceJourneys",
+    "verdictCalibration",
+    "verdictCalibrationRadar",
+    "usageData",
+    "distressReports",
+    "opsEvents",
+    "unboundedTables",
+    "identityLeftovers",
+    "renameEvidence",
+    "agentBlobStorage",
+    "embeddedCertExpiry",
+    "poisonQueues",
+    "platformStats",
+    "pushRetention",
+    "channelHealth",
+    "graphAccessRecheck",
+    "tenantRegion",
+    "orphanSweep",
+    "signalRQuota",
+    "sessionIndexBackfill"
+  ],
+  "maintenanceTaskGroups": [
+    "platform",
+    "sessions",
+    "aggregation",
+    "radars",
+    "analyses",
+    "cleanup",
+    "identity",
+    "checks",
+    "integrations",
+    "repair"
+  ],
+  "maintenanceTaskOutcomes": [
+    "succeeded",
+    "partial",
+    "skipped",
+    "failed",
+    "deferred"
+  ],
   "logSources": [
     "backend",
     "web",
@@ -16011,6 +16059,259 @@
         }
       ]
     },
+    "MaintenanceRunInfo": {
+      "kind": "object",
+      "doc": "One maintenance run as GET maintenance/tasks shows it.",
+      "fields": [
+        {
+          "name": "runId",
+          "type": {
+            "kind": "primitive",
+            "name": "string"
+          }
+        },
+        {
+          "name": "triggeredBy",
+          "type": {
+            "kind": "primitive",
+            "name": "string"
+          }
+        },
+        {
+          "name": "requested",
+          "type": {
+            "kind": "array",
+            "element": {
+              "kind": "primitive",
+              "name": "string"
+            }
+          },
+          "doc": "The task names asked for, \"all\" for every task, \"due\" for a timer run."
+        },
+        {
+          "name": "startedAt",
+          "type": {
+            "kind": "primitive",
+            "name": "string"
+          }
+        },
+        {
+          "name": "currentTask",
+          "type": {
+            "kind": "primitive",
+            "name": "string"
+          },
+          "optional": true,
+          "doc": "The task the run was on when it was last seen; null once it finished."
+        },
+        {
+          "name": "finishedAt",
+          "type": {
+            "kind": "primitive",
+            "name": "string"
+          },
+          "optional": true
+        },
+        {
+          "name": "interrupted",
+          "type": {
+            "kind": "primitive",
+            "name": "boolean"
+          },
+          "doc": "The run has no finish although no run holds the lease: it stopped at CurrentTask (host restart, timeout)."
+        }
+      ]
+    },
+    "MaintenanceTaskInfo": {
+      "kind": "object",
+      "doc": "One task of the maintenance catalog as GET maintenance/tasks shows it.",
+      "fields": [
+        {
+          "name": "name",
+          "type": {
+            "kind": "primitive",
+            "name": "string"
+          },
+          "doc": "MaintenanceTaskNames."
+        },
+        {
+          "name": "group",
+          "type": {
+            "kind": "primitive",
+            "name": "string"
+          },
+          "doc": "MaintenanceTaskGroups."
+        },
+        {
+          "name": "description",
+          "type": {
+            "kind": "primitive",
+            "name": "string"
+          }
+        },
+        {
+          "name": "periodHours",
+          "type": {
+            "kind": "primitive",
+            "name": "number"
+          },
+          "optional": true,
+          "doc": "Hours between the timer's runs of the task (2 = every run); null = only on request."
+        },
+        {
+          "name": "anchorHourUtc",
+          "type": {
+            "kind": "primitive",
+            "name": "number"
+          },
+          "doc": "The UTC hour the task's periods start at."
+        },
+        {
+          "name": "acceptsDate",
+          "type": {
+            "kind": "primitive",
+            "name": "boolean"
+          },
+          "doc": "A requested run may point the task at another day (POST maintenance/trigger, date)."
+        },
+        {
+          "name": "nextDueAt",
+          "type": {
+            "kind": "primitive",
+            "name": "string"
+          },
+          "optional": true,
+          "doc": "When the timer runs the task next; null for an on-request task."
+        },
+        {
+          "name": "lastRun",
+          "type": {
+            "kind": "ref",
+            "name": "MaintenanceTaskLastRun"
+          },
+          "optional": true,
+          "doc": "Null when the task has not run since the catalog exists."
+        },
+        {
+          "name": "lastSucceededAt",
+          "type": {
+            "kind": "primitive",
+            "name": "string"
+          },
+          "optional": true
+        },
+        {
+          "name": "consecutiveFailures",
+          "type": {
+            "kind": "primitive",
+            "name": "number"
+          },
+          "doc": "Runs in a row that ended failed or partial; 3 turn the run's report into an Error."
+        }
+      ]
+    },
+    "MaintenanceTaskLastRun": {
+      "kind": "object",
+      "doc": "The last run of one maintenance task.",
+      "fields": [
+        {
+          "name": "runId",
+          "type": {
+            "kind": "primitive",
+            "name": "string"
+          }
+        },
+        {
+          "name": "triggeredBy",
+          "type": {
+            "kind": "primitive",
+            "name": "string"
+          }
+        },
+        {
+          "name": "startedAt",
+          "type": {
+            "kind": "primitive",
+            "name": "string"
+          }
+        },
+        {
+          "name": "durationMs",
+          "type": {
+            "kind": "primitive",
+            "name": "number"
+          }
+        },
+        {
+          "name": "outcome",
+          "type": {
+            "kind": "primitive",
+            "name": "string"
+          },
+          "doc": "MaintenanceTaskOutcomes."
+        },
+        {
+          "name": "summary",
+          "type": {
+            "kind": "primitive",
+            "name": "string"
+          },
+          "optional": true,
+          "doc": "What the task counted, its element failures and its skip reason (at most 512 characters)."
+        },
+        {
+          "name": "error",
+          "type": {
+            "kind": "primitive",
+            "name": "string"
+          },
+          "optional": true,
+          "doc": "The exception of a failed task (at most 1,024 characters)."
+        }
+      ]
+    },
+    "MaintenanceTasksResponse": {
+      "kind": "object",
+      "doc": "Response of GET maintenance/tasks (D-460): the maintenance catalog in run order with every task's cadence, next timer run and last run, and the state of the run as a whole.",
+      "fields": [
+        {
+          "name": "runActive",
+          "type": {
+            "kind": "primitive",
+            "name": "boolean"
+          },
+          "doc": "A run holds the maintenance lease right now."
+        },
+        {
+          "name": "lastRun",
+          "type": {
+            "kind": "ref",
+            "name": "MaintenanceRunInfo"
+          },
+          "optional": true,
+          "doc": "The latest run, timer or requested; null before the first."
+        },
+        {
+          "name": "lastSkipped",
+          "type": {
+            "kind": "ref",
+            "name": "MaintenanceRunInfo"
+          },
+          "optional": true,
+          "doc": "The latest requested run the lease turned away, while it is newer than LastRun."
+        },
+        {
+          "name": "tasks",
+          "type": {
+            "kind": "array",
+            "element": {
+              "kind": "ref",
+              "name": "MaintenanceTaskInfo"
+            }
+          }
+        }
+      ]
+    },
     "ManagedTenantItem": {
       "kind": "object",
       "doc": "One managed tenant as the managing tenant sees it.",
@@ -24021,7 +24322,7 @@
             "name": "string"
           },
           "optional": true,
-          "doc": "Timestamp when the session was marked as Stalled. Set when the agent sends a session_stalled event (after 60 min without progress) or when the backend 2h maintenance sweep detects agent silence. Cleared (null) when the session heals back to InProgress via a new real event."
+          "doc": "Timestamp when the session was marked as Stalled. Set when the agent sends a session_stalled event (after 60 min without progress) or when the backend's hourly session sweep detects agent silence. Cleared (null) when the session heals back to InProgress via a new real event."
         },
         {
           "name": "isHybridJoin",
@@ -29433,9 +29734,45 @@
         }
       ]
     },
+    "TriggerMaintenanceRequest": {
+      "kind": "object",
+      "doc": "Body of POST maintenance/trigger (D-460): exactly one of Tasks or All; a request without a body runs every task.",
+      "fields": [
+        {
+          "name": "tasks",
+          "type": {
+            "kind": "array",
+            "element": {
+              "kind": "primitive",
+              "name": "string"
+            }
+          },
+          "optional": true,
+          "doc": "Task names (MaintenanceTaskNames); they run in catalog order."
+        },
+        {
+          "name": "all",
+          "type": {
+            "kind": "primitive",
+            "name": "boolean"
+          },
+          "doc": "Every task of the catalog, the on-request ones included."
+        },
+        {
+          "name": "date",
+          "type": {
+            "kind": "primitive",
+            "name": "string",
+            "nullable": true
+          },
+          "optional": true,
+          "doc": "yyyy-MM-dd, at most yesterday (UTC): the day the date-taking tasks work on. Only with a task that takes a date."
+        }
+      ]
+    },
     "TriggerMaintenanceResponse": {
       "kind": "object",
-      "doc": "Response of POST maintenance/trigger (202 Accepted): the run is queued, not done. Its progress and its report surface as Maintenance* ops events (Started, Completed, Failed, SkippedLocked).",
+      "doc": "Response of POST maintenance/trigger (202 Accepted): the run is queued, not done (D-460). It reports under RunId through the Maintenance* ops events (Started, Completed, Failed, SkippedLocked) and GET maintenance/tasks.",
       "fields": [
         {
           "name": "message",
@@ -29443,6 +29780,14 @@
             "kind": "primitive",
             "name": "string"
           }
+        },
+        {
+          "name": "runId",
+          "type": {
+            "kind": "primitive",
+            "name": "string"
+          },
+          "doc": "The id the run's ops events and task state carry."
         },
         {
           "name": "triggeredBy",
@@ -29459,20 +29804,24 @@
           }
         },
         {
+          "name": "tasks",
+          "type": {
+            "kind": "array",
+            "element": {
+              "kind": "primitive",
+              "name": "string"
+            }
+          },
+          "doc": "The tasks the run will do (MaintenanceTaskNames), in run order."
+        },
+        {
           "name": "targetDate",
           "type": {
             "kind": "primitive",
             "name": "string"
           },
           "optional": true,
-          "doc": "Date to aggregate (yyyy-MM-dd); null = yesterday."
-        },
-        {
-          "name": "aggregateOnly",
-          "type": {
-            "kind": "primitive",
-            "name": "boolean"
-          }
+          "doc": "The day the date-taking tasks work on (yyyy-MM-dd); null = their usual day."
         }
       ]
     },

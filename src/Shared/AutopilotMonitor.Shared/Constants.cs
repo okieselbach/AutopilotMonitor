@@ -1689,6 +1689,11 @@ namespace AutopilotMonitor.Shared
             // Operational events (vital infrastructure signals for Global Admin Ops dashboard)
             public const string OpsEvents = "OpsEvents";
 
+            // The last run of every maintenance task and of the run as a whole (D-460): PartitionKey "task"
+            // (RowKey = task name) or "run" (RowKey "last" / "lastSkipped"). No tenant rows, no backup: an
+            // empty table only means every scheduled task is due once.
+            public const string MaintenanceTaskState = "MaintenanceTaskState";
+
             // IME version history (permanent archive, survives data retention)
             public const string ImeVersionHistory = "ImeVersionHistory";
 
@@ -1857,6 +1862,7 @@ namespace AutopilotMonitor.Shared
                 UserUsageLog,
                 McpTenantUsage,
                 OpsEvents,
+                MaintenanceTaskState,
                 ImeVersionHistory,
                 ImePatternStats,
                 RuleStats,
@@ -2087,13 +2093,12 @@ namespace AutopilotMonitor.Shared
             public const string SessionDeletionMaintenancePoison = "session-deletion-maintenance-poison";
 
             /// <summary>
-            /// Manual-trigger queue for the platform maintenance run. Producer = HTTP trigger
+            /// Queue of requested platform maintenance runs (D-460). Producer = HTTP trigger
             /// <c>/api/maintenance/trigger</c> (fail-hard, answers 202); consumer =
-            /// <c>MaintenanceTriggerQueueWorker</c> (self-managed BackgroundService,
-            /// VisibilityTimeout=60min = the host functionTimeout). Envelope
-            /// <c>{ triggeredBy, targetDate, aggregateOnly }</c>; concurrency against the 2h timer
-            /// is serialized by the maintenance-run blob lease, not the queue.
-            /// Poison-suffix <c>-poison</c>, max-dequeue 5.
+            /// <c>MaintenanceTriggerQueueFunction</c> (host-managed queue trigger that never throws,
+            /// so a run is not delivered twice). Envelope <c>{ runId, triggeredBy, tasks, targetDate }</c>;
+            /// concurrency against the 2h timer is serialized by the maintenance-run blob lease, not the
+            /// queue. Poison-suffix <c>-poison</c>, max-dequeue 5.
             /// </summary>
             public const string MaintenanceTrigger = "maintenance-trigger";
 

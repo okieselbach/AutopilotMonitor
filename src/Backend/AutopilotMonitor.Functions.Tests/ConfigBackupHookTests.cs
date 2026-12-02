@@ -338,6 +338,22 @@ public class ConfigBackupHookTests
     }
 
     [Fact]
+    public async Task NoiseOnlyChange_OrphanDeepCheckStamp_NoAdminSnapshot()
+    {
+        // The orphan sweep stamps its deep check on every run that does one; a requested maintenance run can start it.
+        var stored = new AdminConfiguration { UpdatedBy = "ga@operator.example", OrphanDeepCheckLastRunUtc = "2026-11-25T02:00:00.0000000Z" };
+        var harness = new Harness(TableConfigRepository.ConvertToAdminTableEntity(stored));
+
+        var result = await harness.Sut.UpdateAdminConfigurationAsync(
+            c => { c.OrphanDeepCheckLastRunUtc = "2026-12-02T09:31:00.0000000Z"; return null; }, "orphan-sweep");
+
+        Assert.Null(result.Error);
+        Assert.Single(harness.Upserts);
+        harness.Backup.Verify(
+            b => b.UpsertAsync(It.IsAny<ConfigBackupEntry>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
     public async Task AdminConfigSave_SnapshotsUnderGlobalConfigPartition()
     {
         var stored = new AdminConfiguration

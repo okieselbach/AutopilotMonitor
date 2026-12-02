@@ -874,8 +874,10 @@ export const api = {
 
   // ── Maintenance ───────────────────────────────────────────────────────────
   maintenance: {
-    trigger: (date?: string) =>
-      `${API_BASE_URL}/api/maintenance/trigger${qs({ date })}`,
+    /** GET → MaintenanceTasksResponse: the task catalog with cadence and last run, and the run state (Global Admin + Global Reader). */
+    tasks: () => `${API_BASE_URL}/api/maintenance/tasks`,
+    /** POST TriggerMaintenanceRequest → 202 TriggerMaintenanceResponse (queued); 409 while a run is active (Global Admin). */
+    trigger: () => `${API_BASE_URL}/api/maintenance/trigger`,
     entraTenantCheck: () => `${API_BASE_URL}/api/maintenance/entra-tenant-check`,
   },
 

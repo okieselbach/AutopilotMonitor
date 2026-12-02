@@ -5,6 +5,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using AutopilotMonitor.Functions.Functions.Admin;
+using AutopilotMonitor.Functions.Services.Maintenance;
 using AutopilotMonitor.Shared.DataAccess;
 using AutopilotMonitor.Shared.Models;
 using Microsoft.Extensions.Logging;
@@ -87,28 +88,20 @@ namespace AutopilotMonitor.Functions.Services
 
         /// <summary>
         /// Asks Entra about every row without a region that is not marked as unknown to Entra, newest first. A
-        /// marked tenant is settled until it answers again in a check or one of its users signs in. Never
-        /// throws; returns how many tenants received a region.
+        /// marked tenant is settled until it answers again in a check or one of its users signs in. Returns how many
+        /// tenants received a region; a tenant without answer or with a failing write is reported, and a failing
+        /// scan of the tenant configurations throws, because then no tenant was asked.
         /// </summary>
-        public async Task<int> RunAsync()
+        public async Task<int> RunAsync(MaintenanceTaskReporter report)
         {
-            TenantConfiguration[] due;
-            try
-            {
-                var configs = await _configRepository.GetAllTenantConfigurationsAsync().ConfigureAwait(false);
-                due = configs
-                    .Where(c => IsLiveRow(c)
-                                && string.IsNullOrEmpty(c.TenantRegionScope)
-                                && c.EntraTenantNotFoundSince == null)
-                    // The newest first: a fresh signup whose first-login lookup failed is not stuck behind the backfill.
-                    .OrderByDescending(c => c.OnboardedAt ?? DateTime.MinValue)
-                    .ToArray();
-            }
-            catch (Exception ex)
-            {
-                _logger.LogWarning(ex, "Entra tenant region fill: reading the tenant configurations failed");
-                return 0;
-            }
+            var configs = await _configRepository.GetAllTenantConfigurationsAsync().ConfigureAwait(false);
+            var due = configs
+                .Where(c => IsLiveRow(c)
+                            && string.IsNullOrEmpty(c.TenantRegionScope)
+                            && c.EntraTenantNotFoundSince == null)
+                // The newest first: a fresh signup whose first-login lookup failed is not stuck behind the backfill.
+                .OrderByDescending(c => c.OnboardedAt ?? DateTime.MinValue)
+                .ToArray();
 
             var started = _time.GetUtcNow();
             var tally = new Tally();
@@ -119,13 +112,15 @@ namespace AutopilotMonitor.Functions.Services
                     _logger.LogWarning(
                         "Entra tenant region fill stopped after {Budget}: {Remaining} tenant(s) left for the next run",
                         RunBudget, due.Length - i);
+                    report.Count("left for the next run", due.Length - i);
                     break;
                 }
 
-                await CheckOneAsync(due[i], tally).ConfigureAwait(false);
+                await CheckOneAsync(due[i], tally, report).ConfigureAwait(false);
             }
 
             LogFailures(tally);
+            report.Count("regions written", tally.RegionsWritten);
             // Silent unless a mark changed: the fill runs every 2 hours and mostly finds nothing to do.
             if (tally.NewlyNotFound + tally.FoundAgain > 0)
             {
@@ -195,9 +190,10 @@ namespace AutopilotMonitor.Functions.Services
 
         /// <summary>
         /// Asks Entra about one tenant and brings its row in line with the answer. Logs only a change of the mark;
-        /// a lookup without answer or a failing write only counts. Never throws.
+        /// a lookup without answer or a failing write only counts, and goes to <paramref name="report"/> when the
+        /// caller passes one (the sequential fill does; the button's parallel check does not). Never throws.
         /// </summary>
-        private async Task CheckOneAsync(TenantConfiguration scanned, Tally tally)
+        private async Task CheckOneAsync(TenantConfiguration scanned, Tally tally, MaintenanceTaskReporter? report = null)
         {
             var tenantId = scanned.TenantId;
             tally.CountChecked();
@@ -247,11 +243,13 @@ namespace AutopilotMonitor.Functions.Services
                 else
                 {
                     tally.CountFailed(tenantId, lookup.Failure ?? "no answer", null);
+                    report?.Fail($"tenant {tenantId}: {lookup.Failure ?? "no answer"}");
                 }
             }
             catch (Exception ex)
             {
                 tally.CountFailed(tenantId, ex.GetType().Name, ex);
+                report?.Fail($"tenant {tenantId}", ex);
             }
         }
 

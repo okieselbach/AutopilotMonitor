@@ -14,6 +14,9 @@ internal sealed class InMemoryPushDeviceRepository : IPushDeviceRepository
     public Dictionary<(string Tenant, string Oid), PushOwner> Owners { get; } = new();
     public Dictionary<(string Tenant, string Session, string Oid), PushSessionWatch> Watches { get; } = new();
 
+    /// <summary>Set to make <see cref="GetExpiredGrantsAsync"/> fail, as a storage outage would.</summary>
+    public Exception? ExpiredGrantsFailure { get; set; }
+
     public Task<PushDevice?> GetDeviceAsync(string scope, string deviceId)
         => Task.FromResult(Devices.TryGetValue((scope, deviceId), out var d) ? Clone(d) : null);
 
@@ -90,7 +93,9 @@ internal sealed class InMemoryPushDeviceRepository : IPushDeviceRepository
     }
 
     public Task<List<PushPairingGrant>> GetExpiredGrantsAsync(DateTime cutoffUtc)
-        => Task.FromResult(Grants.Values.Where(g => g.Grant.ExpiresUtc < cutoffUtc).Select(g => Clone(g.Grant)).ToList());
+        => ExpiredGrantsFailure is { } failure
+            ? Task.FromException<List<PushPairingGrant>>(failure)
+            : Task.FromResult(Grants.Values.Where(g => g.Grant.ExpiresUtc < cutoffUtc).Select(g => Clone(g.Grant)).ToList());
 
     public Task<PushOwner?> GetOwnerAsync(string homeTenantId, string objectId)
         => Task.FromResult(Owners.TryGetValue((homeTenantId.ToLowerInvariant(), objectId.ToLowerInvariant()), out var o) ? o : null);

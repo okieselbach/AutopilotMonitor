@@ -116,11 +116,14 @@ namespace AutopilotMonitor.Functions.Services.Maintenance
         }
 
         /// <summary>
-        /// One run under the sweep lease: timer and manual maintenance enter here. Returns false
-        /// when another run held the lease. A manual run always includes the reconciliation.
-        /// Every outcome is an ops event; nothing propagates to the caller.
+        /// One run under the sweep lease: timer and manual maintenance enter here. A manual run always
+        /// includes the reconciliation. Every outcome is an ops event and the returned
+        /// <see cref="OrphanSweepOutcome"/>; nothing propagates to the caller. A caller that passes
+        /// <paramref name="report"/> also gets the counts, the sessions that could not be cleaned, the
+        /// skip and the run's failure there.
         /// </summary>
-        public async Task<bool> RunAsync(string triggeredBy, CancellationToken cancellationToken)
+        public async Task<OrphanSweepOutcome> RunAsync(
+            string triggeredBy, CancellationToken cancellationToken, MaintenanceTaskReporter? report = null)
         {
             BlobLeaseClient lease;
             try
@@ -131,7 +134,8 @@ namespace AutopilotMonitor.Functions.Services.Maintenance
             {
                 _logger.LogWarning("OrphanSweep: lease held by another run — skipping (triggeredBy={TriggeredBy})", triggeredBy);
                 await _opsEvents.RecordOrphanSweepSkippedLockedAsync(triggeredBy).ConfigureAwait(false);
-                return false;
+                report?.Skip("orphan sweep lease held by another run");
+                return OrphanSweepOutcome.SkippedLocked;
             }
 
             using var runCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -141,19 +145,27 @@ namespace AutopilotMonitor.Functions.Services.Maintenance
                 OrphanSweepRunResult result;
                 try
                 {
-                    result = await RunCoreAsync(forceDeepCheck: triggeredBy != TimerTrigger, runCts.Token).ConfigureAwait(false);
+                    result = await RunCoreAsync(forceDeepCheck: triggeredBy != TimerTrigger, runCts.Token, report).ConfigureAwait(false);
                 }
                 catch (Exception ex)
                 {
                     _logger.LogError(ex, "OrphanSweep: run failed (triggeredBy={TriggeredBy})", triggeredBy);
                     await _opsEvents.RecordOrphanSweepFailedAsync(ex.Message, triggeredBy).ConfigureAwait(false);
-                    return true;
+                    report?.Fail("orphan sweep run", ex);
+                    return OrphanSweepOutcome.Failed;
                 }
 
                 await _opsEvents.RecordOrphanSweepCompletedAsync(result, triggeredBy).ConfigureAwait(false);
                 if (result.Cleaned.Count > 0)
                     await _opsEvents.RecordOrphanEventsCleanedAsync(result).ConfigureAwait(false);
-                return true;
+                if (report != null)
+                {
+                    report.Count("cleaned", result.Cleaned.Count);
+                    report.Count("remaining", result.Remaining);
+                    if (result.Reconcile != null)
+                        report.Count("residue", result.Reconcile.ResidueSessions);
+                }
+                return OrphanSweepOutcome.Ran;
             }
             finally
             {
@@ -164,7 +176,7 @@ namespace AutopilotMonitor.Functions.Services.Maintenance
         }
 
         /// <summary>The run without lease and ops events (unit-testable).</summary>
-        internal async Task<OrphanSweepRunResult> RunCoreAsync(bool forceDeepCheck, CancellationToken ct)
+        internal async Task<OrphanSweepRunResult> RunCoreAsync(bool forceDeepCheck, CancellationToken ct, MaintenanceTaskReporter? report = null)
         {
             var sw = Stopwatch.StartNew();
             var now = _clock();
@@ -198,7 +210,7 @@ namespace AutopilotMonitor.Functions.Services.Maintenance
                 processed++;
                 try
                 {
-                    await CleanCandidateAsync(candidate, result, ct).ConfigureAwait(false);
+                    await CleanCandidateAsync(candidate, result, report, ct).ConfigureAwait(false);
                 }
                 catch (Exception ex)
                 {
@@ -206,6 +218,7 @@ namespace AutopilotMonitor.Functions.Services.Maintenance
                     _logger.LogError(ex,
                         "OrphanSweep: cleaning tenant={TenantId} session={SessionId} failed — the handle stays for the next run",
                         candidate.TenantId, candidate.SessionId);
+                    report?.Fail($"session {candidate.SessionId}", ex);
                 }
             }
             result.Remaining = candidates.Count - processed;
@@ -217,7 +230,8 @@ namespace AutopilotMonitor.Functions.Services.Maintenance
             return result;
         }
 
-        private async Task CleanCandidateAsync(OrphanSessionHandle candidate, OrphanSweepRunResult result, CancellationToken ct)
+        private async Task CleanCandidateAsync(
+            OrphanSessionHandle candidate, OrphanSweepRunResult result, MaintenanceTaskReporter? report, CancellationToken ct)
         {
             var tenantId = candidate.TenantId;
             var sessionId = candidate.SessionId;
@@ -282,6 +296,7 @@ namespace AutopilotMonitor.Functions.Services.Maintenance
                             _logger.LogWarning(ex,
                                 "OrphanSweep: inventory decrement failed tenant={TenantId} session={SessionId} key={Vendor}/{Name}/{Version}",
                                 tenantId, sessionId, key.Vendor, key.Name, key.Version);
+                            report?.Fail($"inventory decrement of session {sessionId}", ex);
                         }
                     }
                 }
@@ -366,6 +381,19 @@ namespace AutopilotMonitor.Functions.Services.Maintenance
             await _adminConfig.UpdateAsync(c => { c.OrphanDeepCheckLastRunUtc = stamp; return null; }, Actor, "orphan-sweep").ConfigureAwait(false);
             return result;
         }
+    }
+
+    /// <summary>How one <see cref="OrphanSessionSweeper.RunAsync"/> call ended; each case also writes its ops event.</summary>
+    public enum OrphanSweepOutcome
+    {
+        /// <summary>The run went through (OrphanSweepCompleted). Sessions it could not clean wait for the next run.</summary>
+        Ran,
+
+        /// <summary>Another run held the sweep lease, so nothing ran (OrphanSweepSkippedLocked).</summary>
+        SkippedLocked,
+
+        /// <summary>The run threw (OrphanSweepFailed).</summary>
+        Failed,
     }
 
     /// <summary>One session the sweep cleaned in a run.</summary>

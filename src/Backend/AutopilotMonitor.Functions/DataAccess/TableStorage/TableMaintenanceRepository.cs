@@ -58,6 +58,9 @@ namespace AutopilotMonitor.Functions.DataAccess.TableStorage
         public Task<List<SessionSummary>> GetSessionsByDateRangeAsync(DateTime startDate, DateTime endDate, string? tenantId = null, CancellationToken cancellationToken = default)
             => _storage.GetSessionsByDateRangeAsync(startDate, endDate, tenantId, cancellationToken);
 
+        public Task<List<SessionSummary>> GetSessionsByDateRangeForMaintenanceAsync(DateTime startDate, DateTime endDate, string? tenantId = null)
+            => _storage.GetSessionsByDateRangeForMaintenanceAsync(startDate, endDate, tenantId);
+
         public Task<List<SessionSummary>> GetUsageWindowSessionsAsync(DateTime startDate, DateTime endDate, string? tenantId = null)
             => _storage.GetUsageWindowSessionsAsync(startDate, endDate, tenantId);
 
@@ -88,11 +91,8 @@ namespace AutopilotMonitor.Functions.DataAccess.TableStorage
         public Task<int> DeleteSessionRuleResultsAsync(string tenantId, string sessionId)
             => _storage.DeleteSessionRuleResultsAsync(tenantId, sessionId);
 
-        public Task<int> BackfillSessionIndexAsync()
+        public Task<(int Indexed, int Failed)> BackfillSessionIndexAsync()
             => _storage.BackfillSessionIndexAsync();
-
-        public Task<int> CleanupGhostSessionIndexEntriesAsync()
-            => _storage.CleanupGhostSessionIndexEntriesAsync();
 
         public Task<bool> IsSessionIndexEmptyAsync()
             => _storage.IsSessionIndexEmptyAsync();

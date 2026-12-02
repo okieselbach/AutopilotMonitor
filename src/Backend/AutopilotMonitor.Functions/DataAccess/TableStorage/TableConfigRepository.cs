@@ -47,9 +47,14 @@ namespace AutopilotMonitor.Functions.DataAccess.TableStorage
             "SetupGuideSettingsReviewedAt", "SetupGuideHardwareReviewedAt", "SetupGuideDismissedAt", "SetupGuideDismissedBy",
         };
 
+        /// <summary>
+        /// Changes to ONLY these properties do not snapshot the admin-config row: the orphan sweep stamps its weekly deep
+        /// check there, and a maintenance run can now start that sweep on request (D-460) — each stamp would push a real
+        /// configuration out of the two backup slots.
+        /// </summary>
         private static readonly HashSet<string> AdminBackupNoiseProperties = new(StringComparer.OrdinalIgnoreCase)
         {
-            "LastUpdated", "UpdatedBy",
+            "LastUpdated", "UpdatedBy", "OrphanDeepCheckLastRunUtc",
         };
 
         public TableConfigRepository(

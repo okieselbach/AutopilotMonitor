@@ -146,19 +146,97 @@ namespace AutopilotMonitor.Shared.Models
     }
 
     /// <summary>
-    /// Response of POST maintenance/trigger (202 Accepted): the run is queued, not done. Its
-    /// progress and its report surface as Maintenance* ops events (Started, Completed, Failed,
-    /// SkippedLocked).
+    /// Response of POST maintenance/trigger (202 Accepted): the run is queued, not done (D-460). It reports under
+    /// <see cref="RunId"/> through the Maintenance* ops events (Started, Completed, Failed, SkippedLocked) and
+    /// GET maintenance/tasks.
     /// </summary>
     // Declaration order == wire order.
     public class TriggerMaintenanceResponse : IApiResponse
     {
         public string Message { get; set; } = default!;
+        /// <summary>The id the run's ops events and task state carry.</summary>
+        public string RunId { get; set; } = default!;
         public string TriggeredBy { get; set; } = default!;
         public DateTime TriggeredAt { get; set; }
-        /// <summary>Date to aggregate (yyyy-MM-dd); null = yesterday.</summary>
+        /// <summary>The tasks the run will do (<see cref="MaintenanceTaskNames"/>), in run order.</summary>
+        public List<string> Tasks { get; set; } = new List<string>();
+        /// <summary>The day the date-taking tasks work on (yyyy-MM-dd); null = their usual day.</summary>
         public string? TargetDate { get; set; }
-        public bool AggregateOnly { get; set; }
+    }
+
+    /// <summary>
+    /// Response of GET maintenance/tasks (D-460): the maintenance catalog in run order with every task's cadence, next
+    /// timer run and last run, and the state of the run as a whole.
+    /// </summary>
+    // Declaration order == wire order.
+    public class MaintenanceTasksResponse : IApiResponse
+    {
+        /// <summary>A run holds the maintenance lease right now.</summary>
+        public bool RunActive { get; set; }
+        /// <summary>The latest run, timer or requested; null before the first.</summary>
+        public MaintenanceRunInfo? LastRun { get; set; }
+        /// <summary>The latest requested run the lease turned away, while it is newer than <see cref="LastRun"/>.</summary>
+        public MaintenanceRunInfo? LastSkipped { get; set; }
+        public List<MaintenanceTaskInfo> Tasks { get; set; } = new List<MaintenanceTaskInfo>();
+    }
+
+    /// <summary>One maintenance run as GET maintenance/tasks shows it.</summary>
+    // Declaration order == wire order.
+    [WireContract]
+    public class MaintenanceRunInfo
+    {
+        public string RunId { get; set; } = default!;
+        public string TriggeredBy { get; set; } = default!;
+        /// <summary>The task names asked for, "all" for every task, "due" for a timer run.</summary>
+        public List<string> Requested { get; set; } = new List<string>();
+        public DateTime StartedAt { get; set; }
+        /// <summary>The task the run was on when it was last seen; null once it finished.</summary>
+        public string? CurrentTask { get; set; }
+        public DateTime? FinishedAt { get; set; }
+        /// <summary>The run has no finish although no run holds the lease: it stopped at <see cref="CurrentTask"/> (host restart, timeout).</summary>
+        public bool Interrupted { get; set; }
+    }
+
+    /// <summary>One task of the maintenance catalog as GET maintenance/tasks shows it.</summary>
+    // Declaration order == wire order.
+    [WireContract]
+    public class MaintenanceTaskInfo
+    {
+        /// <summary><see cref="MaintenanceTaskNames"/>.</summary>
+        public string Name { get; set; } = default!;
+        /// <summary><see cref="MaintenanceTaskGroups"/>.</summary>
+        public string Group { get; set; } = default!;
+        public string Description { get; set; } = default!;
+        /// <summary>Hours between the timer's runs of the task (2 = every run); null = only on request.</summary>
+        public int? PeriodHours { get; set; }
+        /// <summary>The UTC hour the task's periods start at.</summary>
+        public int AnchorHourUtc { get; set; }
+        /// <summary>A requested run may point the task at another day (POST maintenance/trigger, date).</summary>
+        public bool AcceptsDate { get; set; }
+        /// <summary>When the timer runs the task next; null for an on-request task.</summary>
+        public DateTime? NextDueAt { get; set; }
+        /// <summary>Null when the task has not run since the catalog exists.</summary>
+        public MaintenanceTaskLastRun? LastRun { get; set; }
+        public DateTime? LastSucceededAt { get; set; }
+        /// <summary>Runs in a row that ended failed or partial; 3 turn the run's report into an Error.</summary>
+        public int ConsecutiveFailures { get; set; }
+    }
+
+    /// <summary>The last run of one maintenance task.</summary>
+    // Declaration order == wire order.
+    [WireContract]
+    public class MaintenanceTaskLastRun
+    {
+        public string RunId { get; set; } = default!;
+        public string TriggeredBy { get; set; } = default!;
+        public DateTime StartedAt { get; set; }
+        public long DurationMs { get; set; }
+        /// <summary><see cref="MaintenanceTaskOutcomes"/>.</summary>
+        public string Outcome { get; set; } = default!;
+        /// <summary>What the task counted, its element failures and its skip reason (at most 512 characters).</summary>
+        public string? Summary { get; set; }
+        /// <summary>The exception of a failed task (at most 1,024 characters).</summary>
+        public string? Error { get; set; }
     }
 
     /// <summary>
@@ -267,24 +345,6 @@ namespace AutopilotMonitor.Shared.Models
         public string OldStatus { get; set; } = string.Empty;
         public string NewStatus { get; set; } = string.Empty;
         public string Reason { get; set; } = string.Empty;
-    }
-
-    /// <summary>Run report of a manual maintenance run; its figures travel in the MaintenanceCompleted ops event.</summary>
-    // Declaration order == wire order.
-    public class MaintenanceResult
-    {
-        public bool Success { get; set; }
-        public string? Error { get; set; }
-        public string TriggeredBy { get; set; } = string.Empty;
-        public DateTime TriggeredAt { get; set; }
-        public int DurationMs { get; set; }
-        public bool StalledSessionsChecked { get; set; }
-        public bool MetricsAggregated { get; set; }
-        public string? AggregatedDate { get; set; }
-        public bool DataCleanupExecuted { get; set; }
-        public bool PlatformStatsRecomputed { get; set; }
-        public int DevicesBlockedForExcessiveData { get; set; }
-        public int ContactEmailsBackfilled { get; set; }
     }
 
     /// <summary>
@@ -615,6 +675,20 @@ namespace AutopilotMonitor.Shared.Models
     }
 
     // ── Request bodies (D-207: every body the web/MCP sends is an IApiRequest here) ──
+
+    /// <summary>
+    /// Body of POST maintenance/trigger (D-460): exactly one of <see cref="Tasks"/> or <see cref="All"/>; a request
+    /// without a body runs every task.
+    /// </summary>
+    public class TriggerMaintenanceRequest : IApiRequest
+    {
+        /// <summary>Task names (<see cref="MaintenanceTaskNames"/>); they run in catalog order.</summary>
+        public List<string>? Tasks { get; set; }
+        /// <summary>Every task of the catalog, the on-request ones included.</summary>
+        public bool All { get; set; }
+        /// <summary>yyyy-MM-dd, at most yesterday (UTC): the day the date-taking tasks work on. Only with a task that takes a date.</summary>
+        public string? Date { get; set; }
+    }
 
     /// <summary>Body of POST global/delegated-admins.</summary>
     public class GrantDelegatedAdminRequest : IApiRequest
