@@ -12,6 +12,21 @@ export interface EventArt {
   height: number;
 }
 
+/**
+ * Colours borrowed from the event's own website for a dark hero stage. A page borrows colours only,
+ * never the event's logo, font or artwork, so it never passes for an official asset of the event.
+ */
+export interface EventLook {
+  /** The event's gradient, left to right: the event tag and the light on the stage. */
+  gradient: readonly [string, string, string];
+  /** Lighter steps of the three stops, for light on the dark stage. */
+  light: readonly [string, string, string];
+  /** The stage: its lit corner and the night it falls off to. */
+  stage: { lit: string; night: string };
+  ink: string;
+  inkSoft: string;
+}
+
 export interface FollowupEvent {
   /** URL segment: /events/<slug>/. It is in sent emails, so never rename or reuse one. */
   slug: string;
@@ -21,7 +36,21 @@ export interface FollowupEvent {
   walkthroughWith: string;
   /** Event artwork beside the hero and pointing at the GitHub star. */
   art?: { hero: EventArt; starPointer: EventArt };
+  /** The event's colours for the hero; without it the hero stays on the light landing surface. */
+  look?: EventLook;
 }
+
+/**
+ * Microsoft Ignite: the gradient of the event tag and the two text colours, measured on
+ * ignite.microsoft.com on 2026-11-09. The lighter steps and the stage are our own.
+ */
+const IGNITE_LOOK: EventLook = {
+  gradient: ["#2c8189", "#2e64b6", "#7656ad"],
+  light: ["#56c7d2", "#6ea4ff", "#b094f0"],
+  stage: { lit: "#10164a", night: "#05071a" },
+  ink: "#f4fafd",
+  inkSoft: "#b3daf0",
+};
 
 export const WALKTHROUGH_EMAIL = SUPPORT_EMAIL;
 
@@ -41,6 +70,12 @@ export const FOLLOWUP_EVENTS: readonly FollowupEvent[] = [
       hero: { src: "/events/wpns/ninja-crouch.png", width: 500, height: 482 },
       starPointer: { src: "/events/wpns/ninja-pointing.png", width: 144, height: 121 },
     },
+  },
+  {
+    slug: "ignite-2026",
+    name: "Microsoft Ignite 2026",
+    walkthroughWith: "Oliver Kieselbach",
+    look: IGNITE_LOOK,
   },
 ];
 

@@ -64,6 +64,19 @@ describe("event follow-up pages", () => {
     }
   });
 
+  it("put the hero on a stage only for an event with a look, in colours CSS takes verbatim", async () => {
+    for (const event of FOLLOWUP_EVENTS) {
+      const html = await renderEventPage(event.slug);
+      // The stage re-themes the hero's ink; without a look the hero stays on the light landing surface.
+      expect(html.includes("--lp-ink:"), event.slug).toBe(Boolean(event.look));
+      if (!event.look) continue;
+      const { gradient, light, stage, ink, inkSoft } = event.look;
+      for (const colour of [...gradient, ...light, stage.lit, stage.night, ink, inkSoft]) {
+        expect(colour, event.slug).toMatch(/^#[0-9a-f]{6}$/);
+      }
+    }
+  });
+
   it("mark every call to action for the click event", async () => {
     for (const event of FOLLOWUP_EVENTS) {
       const html = await renderEventPage(event.slug);

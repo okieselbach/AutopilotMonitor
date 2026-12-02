@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import type { ReactNode } from "react";
+import type { CSSProperties, ReactNode } from "react";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { BrandMark } from "@/components/BrandMark";
@@ -15,6 +15,7 @@ import {
   findFollowupEvent,
   walkthroughMailto,
   type EventArt,
+  type EventLook,
 } from "../events";
 import { EventClickTracker } from "./EventClickTracker";
 
@@ -73,10 +74,28 @@ export default async function EventFollowupPage({ params }: PageProps) {
         </header>
 
         <main className="flex-1">
-          <section className="px-4 sm:px-6 pt-12 sm:pt-16 pb-10">
+          <section
+            className={
+              event.look
+                ? "relative isolate overflow-hidden px-4 sm:px-6 pt-14 sm:pt-20 pb-24 sm:pb-28"
+                : "px-4 sm:px-6 pt-12 sm:pt-16 pb-10"
+            }
+            style={event.look ? stageInk(event.look) : undefined}
+          >
+            {event.look && <EventStage look={event.look} />}
             <div className="max-w-6xl mx-auto flex items-center gap-6">
               <div className="flex-1 min-w-0">
-                <p className="text-xs font-semibold uppercase tracking-[0.22em] text-[var(--lp-accent-ink)]">{event.name}</p>
+                {event.look ? (
+                  // White, not the event's ink: on the gradient's first stop the ink falls short of 4.5:1
+                  <p
+                    className="inline-flex items-center h-7 px-3.5 rounded-full text-xs font-semibold uppercase tracking-[0.18em] text-white"
+                    style={{ background: eventGradient(event.look.gradient) }}
+                  >
+                    {event.name}
+                  </p>
+                ) : (
+                  <p className="text-xs font-semibold uppercase tracking-[0.22em] text-[var(--lp-accent-ink)]">{event.name}</p>
+                )}
                 <h1 className="mt-4 text-[34px] sm:text-5xl lg:text-6xl font-bold tracking-tight leading-[1.05] text-[var(--lp-ink)] text-balance">
                   Thanks for stopping by.
                 </h1>
@@ -88,7 +107,8 @@ export default async function EventFollowupPage({ params }: PageProps) {
             </div>
           </section>
 
-          <section className="px-4 sm:px-6 pb-16 sm:pb-20">
+          {/* On a stage, the cards rise into it */}
+          <section className={event.look ? "relative -mt-12 sm:-mt-14 px-4 sm:px-6 pb-16 sm:pb-20" : "px-4 sm:px-6 pb-16 sm:pb-20"}>
             <div className="max-w-6xl mx-auto grid gap-5 md:grid-cols-3">
               <ActionCard icon={<ArrowIcon />} title="Try it today">
                 <p className={CARD_TEXT}>
@@ -186,6 +206,87 @@ function ActionCard({ icon, title, children }: { icon: ReactNode; title: string;
       </span>
       <h2 className="text-xl font-bold text-[var(--lp-ink)]">{title}</h2>
       {children}
+    </div>
+  );
+}
+
+function eventGradient([from, via, to]: EventLook["gradient"]): string {
+  return `linear-gradient(90deg, ${from} 0%, ${via} 54%, ${to} 100%)`;
+}
+
+/** The hero text keeps its landing tokens; on a stage they take the event's two text colours. */
+function stageInk(look: EventLook): CSSProperties {
+  return { "--lp-ink": look.ink, "--lp-ink-soft": look.inkSoft } as CSSProperties;
+}
+
+interface Beam {
+  /** Centre as a share of the stage, length as a share of its width, thickness of the bright core in px. */
+  x: number;
+  y: number;
+  length: number;
+  size: number;
+  from: string;
+  to: string;
+  opacity: number;
+}
+
+/** Slanted light in the event's colours: one bundle through the lit corner, one at the top right. */
+function beamsOf({ light: [l0, l1, l2], gradient: [g0, g1, g2] }: EventLook): Beam[] {
+  return [
+    { x: 0.84, y: 0.86, length: 0.9, size: 7, from: l0, to: l1, opacity: 0.85 },
+    { x: 0.9, y: 0.84, length: 0.9, size: 3, from: l1, to: l2, opacity: 0.7 },
+    { x: 0.95, y: 0.86, length: 0.9, size: 12, from: g1, to: g2, opacity: 0.6 },
+    { x: 0.98, y: 0.1, length: 0.5, size: 4, from: l2, to: l1, opacity: 0.6 },
+    { x: 1.02, y: 0.16, length: 0.5, size: 9, from: g0, to: g1, opacity: 0.5 },
+  ];
+}
+
+const BEAM_ANGLE = -27;
+
+/**
+ * The stage behind the hero: deep night, the lit corner with a fine grid, slanted light in the
+ * event's colours. The shapes are our own; nothing of the event's artwork is redrawn.
+ */
+function EventStage({ look }: { look: EventLook }) {
+  const grid = `color-mix(in srgb, ${look.inkSoft} 8%, transparent)`;
+  const litCorner = "radial-gradient(ellipse 80% 70% at 82% 84%, #000 0%, transparent 78%)";
+  return (
+    <div aria-hidden="true" className="pointer-events-none absolute inset-0 -z-10 overflow-hidden" style={{ background: look.stage.night }}>
+      <div
+        className="absolute inset-0"
+        style={{
+          background: [
+            `radial-gradient(ellipse 85% 80% at 80% 90%, ${look.stage.lit} 0%, transparent 72%)`,
+            `radial-gradient(ellipse 60% 55% at 4% 0%, color-mix(in srgb, ${look.gradient[1]} 22%, transparent) 0%, transparent 70%)`,
+          ].join(", "),
+        }}
+      />
+      <div
+        className="absolute inset-0"
+        style={{
+          backgroundImage: `linear-gradient(${grid} 1px, transparent 1px), linear-gradient(90deg, ${grid} 1px, transparent 1px)`,
+          backgroundSize: "48px 48px",
+          maskImage: litCorner,
+          WebkitMaskImage: litCorner,
+        }}
+      />
+      {beamsOf(look).map((beam, i) => {
+        const place = (thickness: number): CSSProperties => ({
+          left: `${beam.x * 100}%`,
+          top: `${beam.y * 100}%`,
+          width: `${beam.length * 100}%`,
+          height: thickness,
+          borderRadius: thickness,
+          background: `linear-gradient(90deg, transparent 0%, ${beam.from} 28%, ${beam.to} 72%, transparent 100%)`,
+          transform: `translate(-50%, -50%) rotate(${BEAM_ANGLE}deg)`,
+        });
+        return (
+          <div key={i}>
+            <div className="absolute" style={{ ...place(beam.size * 7), opacity: beam.opacity * 0.3, filter: `blur(${beam.size * 2.4}px)` }} />
+            <div className="absolute" style={{ ...place(beam.size), opacity: beam.opacity, filter: "blur(1px)" }} />
+          </div>
+        );
+      })}
     </div>
   );
 }
