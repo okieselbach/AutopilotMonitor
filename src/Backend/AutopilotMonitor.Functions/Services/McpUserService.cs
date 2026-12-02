@@ -226,14 +226,17 @@ public class McpUserService
     /// </summary>
     /// <param name="homeTenantId">The Entra tenant the person signs in from (JWT tid).</param>
     /// <param name="objectId">The person's Entra object id, or null to pin it on their first sign-in.</param>
+    /// <param name="signIn">The newest sign-in under the UPN, a hint that never pins.</param>
     /// <exception cref="IdentityBindingConflictException">The UPN is already bound to a different identity.</exception>
-    public async Task<McpUserEntry> AddMcpUserAsync(string upn, string addedBy, string homeTenantId, string? objectId)
+    public async Task<McpUserEntry> AddMcpUserAsync(string upn, string addedBy, string homeTenantId, string? objectId,
+        SignInHint? signIn = null)
     {
         upn = upn.ToLowerInvariant();
         addedBy = addedBy.ToLowerInvariant();
 
-        await _bindings.EnsureBoundAsync(upn, homeTenantId, objectId, addedBy);
+        await _bindings.EnsureBoundAsync(upn, homeTenantId, objectId, addedBy, signIn);
         await _adminRepo.AddMcpUserAsync(upn, addedBy);
+        await _bindings.EnsureStillBoundAsync(upn, homeTenantId, objectId, addedBy);
         _cache.Remove(PrincipalCacheKeys.McpUser(upn));
 
         _logger.LogInformation("MCP user added: {Upn} by {AddedBy}", upn, addedBy);
@@ -255,7 +258,10 @@ public class McpUserService
         _cache.Remove(PrincipalCacheKeys.McpUser(upn));
 
         if (removed)
+        {
             _logger.LogInformation("MCP user removed: {Upn}", upn);
+            await _bindings.ReleaseIfUnusedAsync(upn);
+        }
         return removed;
     }
 

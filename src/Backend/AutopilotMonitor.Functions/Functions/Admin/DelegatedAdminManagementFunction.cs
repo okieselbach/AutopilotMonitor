@@ -89,7 +89,7 @@ public class DelegatedAdminManagementFunction
 
         // Slot limit of the HOME tenant (the MSP seat's plan): a new managed tenant needs a free slot. Fresh
         // read, so a Global Admin's "raise the limit, then retry" round trip works on every instance.
-        var violation = await _slots.CheckAsync(identity.Value.TenantId, new[] { body.TenantId });
+        var violation = await _slots.CheckAsync(identity.TenantId, new[] { body.TenantId });
         if (violation != null)
             return await DelegatedSlotResponses.ConflictAsync(req, violation);
 
@@ -99,7 +99,7 @@ public class DelegatedAdminManagementFunction
             entry = await _delegatedAdminService.UpsertAsync(
                 body.Upn, body.TenantId, role,
                 Constants.DelegatedStatus.Active, Constants.DelegatedSource.OperatorGranted, currentUpn ?? "",
-                identity.Value.TenantId, identity.Value.ObjectId);
+                identity.TenantId, identity.ObjectId, identity.SignIn);
         }
         catch (IdentityBindingConflictException ex)
         {
@@ -113,10 +113,10 @@ public class DelegatedAdminManagementFunction
                 { "Role", entry.Role },
                 { "Status", entry.Status },
                 { "Source", entry.Source },
-                { "HomeTenantId", identity.Value.TenantId.ToLowerInvariant() },
+                { "HomeTenantId", identity.TenantId.ToLowerInvariant() },
             });
 
-        _slots.Invalidate(identity.Value.TenantId);
+        _slots.Invalidate(identity.TenantId);
         _logger.LogInformation("Delegated grant: {Upn} -> {TenantId} ({Role}) by {By}",
             entry.Upn, entry.TenantId, entry.Role, currentUpn);
 

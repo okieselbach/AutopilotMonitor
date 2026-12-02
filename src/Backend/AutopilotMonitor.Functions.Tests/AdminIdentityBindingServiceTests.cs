@@ -24,9 +24,12 @@ public class AdminIdentityBindingServiceTests
     private const string Oid = "aaaaaaaa-1111-1111-1111-aaaaaaaaaaaa";
     private const string OtherOid = "bbbbbbbb-2222-2222-2222-bbbbbbbbbbbb";
 
-    private static (AdminIdentityBindingService Svc, Mock<IAdminRepository> Repo) Build(AdminIdentityBinding? stored)
+    private static (AdminIdentityBindingService Svc, Mock<IAdminRepository> Repo) Build(AdminIdentityBinding? stored,
+        IReadOnlyList<string>? crossTenantRowTables = null)
     {
         var repo = new Mock<IAdminRepository>();
+        // The tables holding a cross-tenant row of the UPN: none unless a test says so.
+        repo.Setup(r => r.GetCrossTenantRowTablesAsync(It.IsAny<string>())).ReturnsAsync(crossTenantRowTables ?? Array.Empty<string>());
         // Stateful stand-in for the row: reads return `stored`, a pin mutates it under the repo's contract
         // (only onto an unpinned row homed in the caller's tenant), upserts replace it.
         repo.Setup(r => r.GetIdentityBindingAsync(It.IsAny<string>())).ReturnsAsync(() => stored);
@@ -43,6 +46,8 @@ public class AdminIdentityBindingServiceTests
                 stored = new AdminIdentityBinding { Upn = upn, TenantId = tid, ObjectId = oid ?? string.Empty, BoundBy = by };
                 return true;
             });
+        // The grant's stamp after its row (D-458): lands on whatever binding is stored, never creates one.
+        repo.Setup(r => r.TouchIdentityBindingAsync(It.IsAny<string>())).ReturnsAsync(() => stored != null);
         // Insert-only creation (D-456): only onto a UPN without a binding.
         repo.Setup(r => r.TryAddIdentityBindingAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<string>()))
             .ReturnsAsync((string upn, string tid, string? oid, string by) =>
@@ -57,8 +62,10 @@ public class AdminIdentityBindingServiceTests
         return (svc, repo);
     }
 
+    private static readonly DateTime PinnedAt = new(2026, 11, 20, 9, 0, 0, DateTimeKind.Utc);
+
     private static AdminIdentityBinding Binding(string tenantId, string objectId = "") =>
-        new() { Upn = Upn, TenantId = tenantId, ObjectId = objectId };
+        new() { Upn = Upn, TenantId = tenantId, ObjectId = objectId, ObjectIdPinnedAt = objectId.Length > 0 ? PinnedAt : null };
 
     private static AdminIdentity Caller(string tenantId = HomeTenant, string oid = Oid) => new(Upn, tenantId, oid);
 
@@ -262,6 +269,132 @@ public class AdminIdentityBindingServiceTests
         var (svc, repo) = Build(stored: null);
         await svc.EnsureBoundAsync("Admin@Vendor.Example", HomeTenant.ToUpperInvariant(), Oid.ToUpperInvariant(), "ga@vendor.example");
         repo.Verify(r => r.TryAddIdentityBindingAsync(Upn, HomeTenant, Oid, "ga@vendor.example"), Times.Once);
+    }
+
+    // ── Grants pin only what an operator supplied; bindings live as long as their roles (D-458) ──
+
+    [Fact]
+    public async Task Ensure_TheSignInHistoryNeverPinsAFreshBinding()
+    {
+        // The finding's second test: the newest sign-in under the name may be its previous holder's.
+        var (svc, repo) = Build(stored: null);
+
+        var b = await svc.EnsureBoundAsync(Upn, HomeTenant, null, "ga@vendor.example", new SignInHint(Oid, PinnedAt));
+
+        Assert.False(b.IsObjectIdPinned);
+        repo.Verify(r => r.TryAddIdentityBindingAsync(Upn, HomeTenant, null, "ga@vendor.example"), Times.Once);
+        repo.Verify(r => r.TryPinIdentityObjectIdAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task Ensure_TheSignInHistoryNeverPinsAnUnpinnedBinding()
+    {
+        var (svc, repo) = Build(Binding(HomeTenant));
+
+        var b = await svc.EnsureBoundAsync(Upn, HomeTenant, null, "ga@vendor.example", new SignInHint(Oid, PinnedAt));
+
+        Assert.False(b.IsObjectIdPinned);
+        repo.Verify(r => r.TryPinIdentityObjectIdAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task Ensure_APinnedBindingWhoseNameAnotherAccountSignedInWithAfterThePin_Conflicts()
+    {
+        var (svc, _) = Build(Binding(HomeTenant, Oid));
+
+        await Assert.ThrowsAsync<IdentityBindingConflictException>(
+            () => svc.EnsureBoundAsync(Upn, HomeTenant, null, "ga@vendor.example", new SignInHint(OtherOid, PinnedAt.AddMinutes(1))));
+        Assert.Equal(Oid, (await svc.EnsureBoundAsync(Upn, HomeTenant, null, "ga@vendor.example", new SignInHint(Oid, PinnedAt.AddDays(1)))).ObjectId);
+    }
+
+    [Fact]
+    public async Task Ensure_ASignInFromBeforeThePinSaysNothing()
+    {
+        // An operator rebound the name to the account that holds it now (or the account moved to it): the previous
+        // holder's older sign-ins must not refuse every grant until the new holder signs in.
+        var (svc, _) = Build(Binding(HomeTenant, Oid));
+
+        var b = await svc.EnsureBoundAsync(Upn, HomeTenant, null, "ga@vendor.example", new SignInHint(OtherOid, PinnedAt.AddMinutes(-1)));
+
+        Assert.Equal(Oid, b.ObjectId);
+    }
+
+    [Fact]
+    public async Task Ensure_APinWithoutADateLosesToAnyOtherSignIn()
+    {
+        var stored = Binding(HomeTenant, Oid);
+        stored.ObjectIdPinnedAt = null;
+        var (svc, _) = Build(stored);
+
+        await Assert.ThrowsAsync<IdentityBindingConflictException>(
+            () => svc.EnsureBoundAsync(Upn, HomeTenant, null, "ga@vendor.example", new SignInHint(OtherOid, PinnedAt.AddYears(-1))));
+    }
+
+    [Fact]
+    public async Task Ensure_RowsWithoutABinding_RefuseANewBindingInsteadOfUnlockingThem()
+    {
+        // A wiped binding (offboarded home tenant, hand edit) leaves rows behind: a new binding would hand them to
+        // whoever signs in next.
+        var (svc, repo) = Build(stored: null, crossTenantRowTables: new[] { "GlobalAdmins" });
+
+        await Assert.ThrowsAsync<IdentityBindingConflictException>(
+            () => svc.EnsureBoundAsync(Upn, HomeTenant, null, "ga@vendor.example"));
+        repo.Verify(r => r.TryAddIdentityBindingAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<string>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task EnsureStillBound_CreatesABindingReleasedWhileTheGrantWroteItsRow()
+    {
+        var (svc, repo) = Build(stored: null);
+
+        await svc.EnsureStillBoundAsync(Upn, HomeTenant, null, "ga@vendor.example");
+        await svc.EnsureStillBoundAsync(Upn, HomeTenant, null, "ga@vendor.example");
+
+        repo.Verify(r => r.TryAddIdentityBindingAsync(Upn, HomeTenant, null, "ga@vendor.example"), Times.Once);
+    }
+
+    [Fact]
+    public async Task EnsureStillBound_StampsTheBindingSoARacingReleaseLoses()
+    {
+        var (svc, repo) = Build(Binding(HomeTenant, Oid));
+
+        await svc.EnsureStillBoundAsync("Admin@Vendor.Example", HomeTenant, null, "ga@vendor.example");
+
+        repo.Verify(r => r.TouchIdentityBindingAsync(Upn), Times.Once);
+        repo.Verify(r => r.TryAddIdentityBindingAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<string>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task ReleaseIfUnused_LeavesTheDecisionToTheRepositoryCheckAndForgetsTheCachedBinding()
+    {
+        var (svc, repo) = Build(Binding(HomeTenant, Oid));
+        Assert.True(await svc.IsBoundAsync(Caller()));
+        repo.Setup(r => r.RemoveIdentityBindingIfUnusedAsync(Upn, null)).ReturnsAsync(true);
+        repo.Setup(r => r.GetIdentityBindingAsync(It.IsAny<string>())).ReturnsAsync((AdminIdentityBinding?)null);
+
+        await svc.ReleaseIfUnusedAsync("Admin@Vendor.Example");
+
+        repo.Verify(r => r.RemoveIdentityBindingIfUnusedAsync(Upn, null), Times.Once);
+        Assert.False(await svc.IsBoundAsync(Caller()));
+    }
+
+    [Fact]
+    public async Task RemoveLeftovers_RemovesOnlyWhatIsOlderThanAnHour()
+    {
+        var (svc, repo) = Build(stored: null);
+        var now = new DateTimeOffset(2026, 12, 2, 12, 0, 0, TimeSpan.Zero);
+        var before = now - AdminIdentityBindingService.LeftoverMinAge;
+        repo.Setup(r => r.GetAllIdentityBindingsAsync()).ReturnsAsync(new List<AdminIdentityBinding>
+        {
+            Binding(HomeTenant, Oid),
+            new() { Upn = "other@vendor.example", TenantId = HomeTenant },
+        });
+        repo.Setup(r => r.RemoveIdentityBindingIfUnusedAsync(Upn, before)).ReturnsAsync(true);
+        repo.Setup(r => r.RemoveIdentityBindingIfUnusedAsync("other@vendor.example", before)).ReturnsAsync(false);
+        repo.Setup(r => r.RemoveRowsWithoutBindingAsync(before)).ReturnsAsync(new[] { "McpUsers McpUsers/gone@vendor.example" });
+
+        Assert.Equal(2, await svc.RemoveLeftoversAsync(now));
+        repo.Verify(r => r.RemoveRowsWithoutBindingAsync(before), Times.Once);
     }
 
     // ── AdminIdentity construction ────────────────────────────────────────────────

@@ -17,9 +17,10 @@ interface IdentityBindingsSectionProps {
 /**
  * Collapsed-by-default view of the identity bindings HOMED in this tenant: every UPN that holds a
  * cross-tenant role (platform GlobalAdmin/GlobalReader, delegated MSP grants) and signs in from here,
- * with the Entra tenant + object id the role is bound to. Maintained automatically (resolved from sign-in
- * history at grant time, object id pinned on the first sign-in); this is the inspection / correction
- * surface so a re-created account or a re-homed UPN never needs a table edit.
+ * with the Entra tenant + object id the role is bound to. Maintained automatically: a grant creates the
+ * binding (object id pinned on the first sign-in), the removal of the last role deletes it. This is the
+ * inspection / correction surface so a re-created account or a re-homed UPN never needs a table edit;
+ * there is no remove, because a binding without its roles would only be a leftover.
  */
 export function IdentityBindingsSection({
   tenantId,
@@ -87,21 +88,6 @@ export function IdentityBindingsSection({
       await load();
     } catch (err) {
       fail(err, "Failed to update binding");
-    } finally {
-      setBusy(null);
-    }
-  };
-
-  const remove = async (upn: string) => {
-    if (!confirm(`Remove the identity binding for ${upn}? Every platform/delegated role of this UPN stops working until it is granted again.`)) return;
-    try {
-      setBusy(upn);
-      setError(null);
-      await fetchOk(api.identityBindings.remove(upn), getAccessToken, { method: "DELETE" });
-      setSuccessMessage(`Identity binding for ${upn} removed.`);
-      await load();
-    } catch (err) {
-      fail(err, "Failed to remove binding");
     } finally {
       setBusy(null);
     }
@@ -191,13 +177,6 @@ export function IdentityBindingsSection({
                             className="text-xs text-sky-700 hover:text-sky-900 disabled:opacity-50"
                           >
                             Edit
-                          </button>
-                          <button
-                            onClick={() => remove(b.upn)}
-                            disabled={busy === b.upn}
-                            className="text-xs text-red-600 hover:text-red-800 disabled:opacity-50"
-                          >
-                            Remove
                           </button>
                         </span>
                       )}

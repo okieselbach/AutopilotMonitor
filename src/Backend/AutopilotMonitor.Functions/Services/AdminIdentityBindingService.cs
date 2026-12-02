@@ -16,8 +16,12 @@ namespace AutopilotMonitor.Functions.Services;
 /// Binding model: <c>TenantId</c> is mandatory at grant time (the operator states which tenant the person is
 /// homed in). <c>ObjectId</c> is either supplied at grant time or <b>pinned on the first sign-in from the bound
 /// tenant</b> and enforced from then on; a later token with the same UPN and tid but a different oid (the UPN
-/// re-assigned to another account) is refused until an operator explicitly rebinds. No binding at all ⇒ no role
-/// — legacy role rows without a binding are inert until bound.
+/// re-assigned to another account) is refused until an operator explicitly rebinds. No binding at all ⇒ no role.
+/// </para>
+/// <para>
+/// Lifecycle (D-458): a binding exists exactly as long as its UPN holds a cross-tenant row. A grant creates it, the
+/// removal of the last row deletes it, and the maintenance run (every two hours) removes whatever escaped both (a
+/// binding without rows, rows without a binding).
 /// </para>
 /// <para>
 /// Every non-match is logged at Warning (the one level the worker forwards to App Insights) with the reason,
@@ -99,22 +103,38 @@ public class AdminIdentityBindingService
     }
 
     /// <summary>
-    /// Creates the binding a grant requires. When a binding already exists it is kept if compatible (same
-    /// tenant, and the supplied object id — if any — equals the pinned one) and the call is a no-op; an
-    /// incompatible existing binding throws <see cref="IdentityBindingConflictException"/> so a grant can never
-    /// silently re-home a UPN — that is an explicit, audited <see cref="RebindAsync"/>.
+    /// Creates the binding a grant requires before the grant writes its row, or keeps a compatible one (D-122, D-458).
+    /// <list type="bullet">
+    /// <item>No binding: created, pinned only to an object id the operator supplied. The sign-in history never pins, it
+    /// may name a previous holder of the UPN; the current holder pins on its first sign-in. Rows the UPN still holds
+    /// without a binding refuse the grant instead of being unlocked for whoever signs in next.</item>
+    /// <item>Another tenant, or another pinned object id than the supplied one: refused, that is an explicit, audited
+    /// <see cref="RebindAsync"/>.</item>
+    /// <item>Pinned while the newest sign-in under the UPN (<paramref name="signIn"/>) came from another account after the
+    /// pin: refused, the name has most likely changed hands. A sign-in from before the pin says nothing; the pin is the
+    /// newer fact (an operator's rebind, or the account's own move to this UPN).</item>
+    /// <item>Unpinned with a supplied object id: pinned to it, conditionally.</item>
+    /// </list>
+    /// Refusals throw <see cref="IdentityBindingConflictException"/> (HTTP 409).
     /// </summary>
-    public virtual async Task<AdminIdentityBinding> EnsureBoundAsync(string upn, string tenantId, string? objectId, string boundBy)
+    public virtual async Task<AdminIdentityBinding> EnsureBoundAsync(string upn, string tenantId, string? objectId, string boundBy,
+        SignInHint? signIn = null)
     {
         upn = upn.ToLowerInvariant();
         tenantId = tenantId.ToLowerInvariant();
-        objectId = string.IsNullOrWhiteSpace(objectId) ? null : objectId.ToLowerInvariant();
+        objectId = NormalizeId(objectId);
 
         // Insert-only creation and a conditional pin (D-456): a grant never overwrites a binding another writer
         // made in the meantime (the UPN-change move creates bindings too), it re-reads and checks against it.
         var existing = await _adminRepo.GetIdentityBindingAsync(upn);
         if (existing == null)
         {
+            // A binding makes every cross-tenant row of the UPN usable: rows standing without one are leftovers this
+            // grant must not hand to the next sign-in (D-458).
+            var leftovers = await _adminRepo.GetCrossTenantRowTablesAsync(upn);
+            if (leftovers.Count > 0)
+                throw new IdentityBindingConflictException(
+                    $"{upn} still holds role rows without an identity binding ({string.Join(", ", leftovers)}); remove them first, or wait for the maintenance run to remove them within a few hours");
             if (await _adminRepo.TryAddIdentityBindingAsync(upn, tenantId, objectId, boundBy))
             {
                 _cache.Remove(CacheKey(upn));
@@ -131,6 +151,11 @@ public class AdminIdentityBindingService
             && !string.Equals(existing.ObjectId, objectId, StringComparison.OrdinalIgnoreCase))
             throw new IdentityBindingConflictException(
                 $"{upn} is already pinned to a different object id; rebind explicitly to replace it");
+        if (objectId == null && existing.IsObjectIdPinned && signIn != null
+            && !string.Equals(existing.ObjectId, signIn.ObjectId, StringComparison.OrdinalIgnoreCase)
+            && (existing.ObjectIdPinnedAt is not { } pinnedAt || signIn.At > pinnedAt))
+            throw new IdentityBindingConflictException(
+                $"{upn} is bound to another account than the one that signed in with it last; the name may have changed hands, rebind explicitly");
 
         if (objectId == null || existing.IsObjectIdPinned)
             return existing;
@@ -154,11 +179,63 @@ public class AdminIdentityBindingService
         return (await _adminRepo.GetIdentityBindingAsync(upn))!;
     }
 
-    public virtual async Task RemoveAsync(string upn)
+    /// <summary>
+    /// After a grant wrote its row: writes to the binding, so a concurrent release of the UPN's last other row that
+    /// counted the rows before this one existed fails its conditional delete. When the release won instead, the binding
+    /// is created again (pinned only to a supplied object id), so the row never stands without one (D-458).
+    /// </summary>
+    public virtual async Task EnsureStillBoundAsync(string upn, string tenantId, string? objectId, string boundBy)
     {
         upn = upn.ToLowerInvariant();
-        await _adminRepo.RemoveIdentityBindingAsync(upn);
+        if (await _adminRepo.TouchIdentityBindingAsync(upn))
+            return;
+        if (await _adminRepo.TryAddIdentityBindingAsync(upn, tenantId.ToLowerInvariant(), NormalizeId(objectId), boundBy))
+            _logger.LogWarning("[IdentityBinding] Created the binding of {Upn} again: it was released while a grant wrote its row", upn);
         _cache.Remove(CacheKey(upn));
+    }
+
+    /// <summary>
+    /// After a cross-tenant row was removed: deletes the UPN's binding when no such row is left. A binding lives exactly
+    /// as long as its UPN holds a cross-tenant role, so a later grant never attaches to the pin of an account that may
+    /// have left the name (D-458).
+    /// </summary>
+    public virtual async Task ReleaseIfUnusedAsync(string upn)
+    {
+        upn = upn.ToLowerInvariant();
+        if (!await _adminRepo.RemoveIdentityBindingIfUnusedAsync(upn, writtenBefore: null))
+            return;
+        _cache.Remove(CacheKey(upn));
+        _logger.LogInformation("[IdentityBinding] Released the binding of {Upn}: its last cross-tenant role was removed", upn);
+    }
+
+    /// <summary>A leftover younger than this is left alone: it may be a grant or a removal still in flight.</summary>
+    internal static readonly TimeSpan LeftoverMinAge = TimeSpan.FromHours(1);
+
+    /// <summary>
+    /// The safety net of the binding lifecycle, run by the maintenance every two hours (D-458): deletes bindings without
+    /// a cross-tenant row and cross-tenant rows without a binding, each last written more than <see cref="LeftoverMinAge"/>
+    /// before <paramref name="now"/>, and logs every one at Warning. It catches what the release on removal cannot see: an
+    /// offboarded home tenant (its bindings are wiped, the rows stayed), hand edits, restores. Returns how many it removed.
+    /// </summary>
+    public async Task<int> RemoveLeftoversAsync(DateTimeOffset now)
+    {
+        var before = now - LeftoverMinAge;
+        var removed = 0;
+        foreach (var binding in await _adminRepo.GetAllIdentityBindingsAsync())
+        {
+            if (!await _adminRepo.RemoveIdentityBindingIfUnusedAsync(binding.Upn, before))
+                continue;
+            _cache.Remove(CacheKey(binding.Upn));
+            _logger.LogWarning("[IdentityBinding] Removed the binding of {Upn} (home tenant {TenantId}): it guarded no role",
+                binding.Upn, binding.TenantId);
+            removed++;
+        }
+        foreach (var row in await _adminRepo.RemoveRowsWithoutBindingAsync(before))
+        {
+            _logger.LogWarning("[IdentityBinding] Removed {Row}: a role row without an identity binding", row);
+            removed++;
+        }
+        return removed;
     }
 
     public virtual Task<AdminIdentityBinding?> GetAsync(string upn) => _adminRepo.GetIdentityBindingAsync(upn.ToLowerInvariant());
@@ -177,6 +254,8 @@ public class AdminIdentityBindingService
     }
 
     private static string CacheKey(string upn) => PrincipalCacheKeys.IdentityBinding(upn);
+
+    private static string? NormalizeId(string? objectId) => string.IsNullOrWhiteSpace(objectId) ? null : objectId.Trim().ToLowerInvariant();
 }
 
 /// <summary>A grant tried to bind a UPN that is already bound to a different tenant / object id (⇒ HTTP 409).</summary>
@@ -221,4 +300,7 @@ public class AdminIdentityBindingEntity : ITableEntity
 
     /// <summary>When the binding last took part in a UPN move (the rename brake reads it).</summary>
     public DateTime? RenamedAt { get; set; }
+
+    /// <summary>When a grant last wrote a role row behind this binding (D-458): the write a concurrent release loses to.</summary>
+    public DateTime? LastGrantedAt { get; set; }
 }

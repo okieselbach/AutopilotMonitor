@@ -41,7 +41,7 @@ export interface AddGlobalAdminRequest {
   upn: string;
   /** The grantee's home Entra tenant id (optional override) — resolved from sign-in history / UPN domain when omitted. */
   homeTenantId?: string | null;
-  /** The grantee's Entra object id (optional) — taken from sign-in history, else pinned on their first sign-in. */
+  /** The grantee's Entra object id (optional); without it the object id is pinned on their first sign-in, never taken from the sign-in history. */
   objectId?: string | null;
 }
 
@@ -69,7 +69,7 @@ export interface AddMcpUserRequest {
   applicationId?: string | null;
   /** The grantee's HOME Entra tenant id (optional override) — resolved from sign-in history / UPN domain when omitted. */
   homeTenantId?: string | null;
-  /** The grantee's Entra object id (optional) — taken from sign-in history, else pinned on their first sign-in. */
+  /** The grantee's Entra object id (optional); without it the object id is pinned on their first sign-in, never taken from the sign-in history. */
   objectId?: string | null;
 }
 
@@ -731,7 +731,7 @@ export interface AssignGroupRequest {
   role?: string | null;
   /** The assignee's HOME Entra tenant id (optional override) — resolved from sign-in history / UPN domain when omitted. */
   homeTenantId?: string | null;
-  /** The assignee's Entra object id (optional) — taken from sign-in history, else pinned on their first sign-in. */
+  /** The assignee's Entra object id (optional); without it the object id is pinned on their first sign-in, never taken from the sign-in history. */
   objectId?: string | null;
 }
 
@@ -2726,7 +2726,7 @@ export interface GrantDelegatedAdminRequest {
   role?: string | null;
   /** The grantee's HOME Entra tenant id (optional override) — resolved from sign-in history / UPN domain when omitted. */
   homeTenantId?: string | null;
-  /** The grantee's Entra object id (optional) — taken from sign-in history, else pinned on their first sign-in. */
+  /** The grantee's Entra object id (optional); without it the object id is pinned on their first sign-in, never taken from the sign-in history. */
   objectId?: string | null;
 }
 
@@ -2941,7 +2941,7 @@ export interface IdentityBindingRequest {
   objectId?: string | null;
 }
 
-/** Response of PUT global/identity-bindings/{upn}: the created/replaced binding. */
+/** Response of PUT global/identity-bindings/{upn}: the replaced binding. */
 export interface IdentityBindingResponse {
   binding: AdminIdentityBinding;
 }

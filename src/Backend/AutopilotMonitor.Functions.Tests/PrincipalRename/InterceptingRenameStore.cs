@@ -23,6 +23,9 @@ internal sealed class InterceptingRenameStore : IPrincipalRenameStore
     /// <summary>Runs before every read; a test pauses a run here to let another one act in between.</summary>
     public Func<Task>? BeforeRead { get; set; }
 
+    /// <summary>Runs on the row a write wrote (the target of a move) once the store answered; a test can change what came back.</summary>
+    public Action<TableEntity>? AfterWrite { get; set; }
+
     /// <summary>Every write attempted through this store, in order.</summary>
     public List<StoreWrite> Writes { get; } = new();
 
@@ -36,6 +39,18 @@ internal sealed class InterceptingRenameStore : IPrincipalRenameStore
     {
         await BeforeReadAsync();
         return await _inner.FindMemberAnchorsAsync(tenantId, objectId);
+    }
+
+    public async Task<IReadOnlyList<TableEntity>> FindEvidenceAsync(string tenantId, string objectId)
+    {
+        await BeforeReadAsync();
+        return await _inner.FindEvidenceAsync(tenantId, objectId);
+    }
+
+    public async Task RecordEvidenceAsync(TableEntity evidence)
+    {
+        await BeforeAsync("RecordEvidence", RenameTable.IdentityBindings, evidence);
+        await _inner.RecordEvidenceAsync(evidence);
     }
 
     public async Task<TableEntity?> GetAsync(RenameTable table, string partitionKey, string rowKey)
@@ -53,7 +68,7 @@ internal sealed class InterceptingRenameStore : IPrincipalRenameStore
     public async Task<RowWriteResult> InsertAsync(RenameTable table, TableEntity row)
     {
         await BeforeAsync("Insert", table, row);
-        return await _inner.InsertAsync(table, row);
+        return After(row, await _inner.InsertAsync(table, row));
     }
 
     public async Task<RowWriteResult> DeleteAsync(RenameTable table, TableEntity row)
@@ -65,16 +80,23 @@ internal sealed class InterceptingRenameStore : IPrincipalRenameStore
     public async Task<RowWriteResult> MergeAsync(RenameTable table, TableEntity row)
     {
         await BeforeAsync("Merge", table, row);
-        return await _inner.MergeAsync(table, row);
+        return After(row, await _inner.MergeAsync(table, row));
     }
 
     public async Task<RowWriteResult> MoveWithinPartitionAsync(RenameTable table, TableEntity source, TableEntity target)
     {
         await BeforeAsync("Move", table, source);
-        return await _inner.MoveWithinPartitionAsync(table, source, target);
+        return After(target, await _inner.MoveWithinPartitionAsync(table, source, target));
     }
 
     private Task BeforeReadAsync() => BeforeRead?.Invoke() ?? Task.CompletedTask;
+
+    private RowWriteResult After(TableEntity written, RowWriteResult result)
+    {
+        if (result == RowWriteResult.Done)
+            AfterWrite?.Invoke(written);
+        return result;
+    }
 
     private async Task BeforeAsync(string operation, RenameTable table, TableEntity row)
     {

@@ -681,12 +681,14 @@ namespace AutopilotMonitor.Functions.Services
         /// that vanished during the move. Recorded against the account's home tenant.
         /// </summary>
         public Task RecordPrincipalRenamedAsync(string tenantId, string objectId, string previousUpn, string upn,
-            bool dryRun, bool warning, object summary)
+            bool dryRun, bool warning, object summary, bool heldBackOnly = false)
             => WriteAsync(OpsEventCategory.Security, OpsEventTypes.PrincipalRenamed,
                 warning ? OpsEventSeverity.Warning : OpsEventSeverity.Info,
                 dryRun
                     ? $"UPN change detected (dry run, nothing moved): {previousUpn} -> {upn}"
-                    : $"UPN change followed: {previousUpn} -> {upn}",
+                    : heldBackOnly
+                        ? $"UPN change detected, nothing followed: the rows under {previousUpn} were granted or changed after the account last held them; they stay for an operator ({upn})"
+                        : $"UPN change followed: {previousUpn} -> {upn}",
                 tenantId, upn,
                 new { tid = tenantId, oid = objectId, previousUpn, upn, dryRun, summary });
 

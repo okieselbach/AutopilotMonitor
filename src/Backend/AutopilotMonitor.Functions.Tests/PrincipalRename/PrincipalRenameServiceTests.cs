@@ -1,4 +1,5 @@
 using System.Text.Json;
+using AutopilotMonitor.Functions.DataAccess.TableStorage;
 using AutopilotMonitor.Functions.Security;
 using AutopilotMonitor.Functions.Services;
 using AutopilotMonitor.Functions.Services.PrincipalRename;
@@ -88,15 +89,22 @@ public class PrincipalRenameServiceTests
         => Row(upn, groupId, ("Upn", upn), ("GroupId", groupId), ("Role", role), ("IsEnabled", enabled),
             ("AssignedBy", "operator@ops.example"), ("AssignedDate", Earlier));
 
-    /// <summary>Every row an account with a binding can hold.</summary>
+    /// <summary>Seeds the row and the evidence that <paramref name="objectId"/> holds it in the version stored (D-458).</summary>
+    private static async Task SeedHeldAsync(Harness h, RenameTable table, TableEntity row, string objectId = Oid)
+    {
+        await h.Fixture.SeedAsync(table, row);
+        await h.Fixture.HoldAsync(table, row.PartitionKey, row.RowKey, Tid, objectId);
+    }
+
+    /// <summary>Every row an account with a binding can hold, each with the account's evidence.</summary>
     private static async Task SeedAccountAsync(Harness h, string upn = A)
     {
         await h.Fixture.SeedAsync(RenameTable.IdentityBindings, Binding(upn, Tid, Oid));
-        await h.Fixture.SeedAsync(RenameTable.GlobalAdmins, GlobalAdmin(upn, Constants.GlobalRoles.GlobalReader));
-        await h.Fixture.SeedAsync(RenameTable.McpUsers, McpUser(upn, "unlimited", enabled: false));
-        await h.Fixture.SeedAsync(RenameTable.TenantAdmins, Member(Tid, upn, Oid, Constants.TenantRoles.Operator));
-        await h.Fixture.SeedAsync(RenameTable.DelegatedAdmins, Delegation(upn, ManagedTid));
-        await h.Fixture.SeedAsync(RenameTable.TenantGroupAssignments, Assignment(upn, Group, enabled: false));
+        await SeedHeldAsync(h, RenameTable.GlobalAdmins, GlobalAdmin(upn, Constants.GlobalRoles.GlobalReader));
+        await SeedHeldAsync(h, RenameTable.McpUsers, McpUser(upn, "unlimited", enabled: false));
+        await SeedHeldAsync(h, RenameTable.TenantAdmins, Member(Tid, upn, Oid, Constants.TenantRoles.Operator));
+        await SeedHeldAsync(h, RenameTable.DelegatedAdmins, Delegation(upn, ManagedTid));
+        await SeedHeldAsync(h, RenameTable.TenantGroupAssignments, Assignment(upn, Group, enabled: false));
     }
 
     /// <summary>Where each row of <see cref="SeedAccountAsync"/> lives for <paramref name="upn"/>.</summary>
@@ -153,6 +161,10 @@ public class PrincipalRenameServiceTests
         var assignment = (await h.Fixture.GetAsync(RenameTable.TenantGroupAssignments, N, Group))!;
         Assert.False(assignment.GetBoolean("IsEnabled"));
         Assert.Equal(N, assignment.GetString("Upn"));
+
+        // The copies are the account's own in exactly the version the move wrote, so a later rename carries them on (D-458).
+        foreach (var (table, pk, rk) in AccountRows(N).Where(r => r.Table != RenameTable.IdentityBindings))
+            Assert.True(await h.Fixture.IsHeldAsync(table, pk, rk, Tid, Oid), $"{table} copy carries no evidence");
     }
 
     [Fact]
@@ -211,7 +223,7 @@ public class PrincipalRenameServiceTests
         // The binding was never used, so it is no anchor: nothing proves the Global Admin row is this account's.
         await h.Fixture.SeedAsync(RenameTable.IdentityBindings, Binding(A, Tid, ""));
         await h.Fixture.SeedAsync(RenameTable.GlobalAdmins, GlobalAdmin(A));
-        await h.Fixture.SeedAsync(RenameTable.TenantAdmins, Member(Tid, A, Oid));
+        await SeedHeldAsync(h, RenameTable.TenantAdmins, Member(Tid, A, Oid));
 
         var outcome = await h.Service().FollowAsync(Caller(), FreshToken);
 
@@ -243,8 +255,8 @@ public class PrincipalRenameServiceTests
     {
         await using var h = await Harness.CreateAsync(store);
         await h.Fixture.SeedAsync(RenameTable.IdentityBindings, Binding(A, Tid, Oid));
-        await h.Fixture.SeedAsync(RenameTable.GlobalAdmins, GlobalAdmin(A));
-        await h.Fixture.SeedAsync(RenameTable.TenantAdmins, Member(Tid, Older, Oid));
+        await SeedHeldAsync(h, RenameTable.GlobalAdmins, GlobalAdmin(A));
+        await SeedHeldAsync(h, RenameTable.TenantAdmins, Member(Tid, Older, Oid));
 
         var outcome = await h.Service().FollowAsync(Caller(), FreshToken);
 
@@ -307,7 +319,7 @@ public class PrincipalRenameServiceTests
     {
         // Chain or swap: the new UPN's row belongs to an account that has not signed in under its own new name yet.
         await using var h = await Harness.CreateAsync(store);
-        await h.Fixture.SeedAsync(RenameTable.TenantAdmins, Member(Tid, A, Oid));
+        await SeedHeldAsync(h, RenameTable.TenantAdmins, Member(Tid, A, Oid));
         await h.Fixture.SeedAsync(RenameTable.TenantAdmins, Member(Tid, N, OtherOid, Constants.TenantRoles.Operator));
 
         var outcome = await h.Service().FollowAsync(Caller(), FreshToken);
@@ -350,6 +362,7 @@ public class PrincipalRenameServiceTests
         // has no binding. Creating one for the attacker would hand over the role.
         await using var h = await Harness.CreateAsync(store);
         await h.Fixture.SeedAsync(RenameTable.IdentityBindings, Binding(A, Tid, Oid));
+        await SeedHeldAsync(h, RenameTable.McpUsers, McpUser(A, "pro"));
         await h.Fixture.SeedAsync(RenameTable.GlobalAdmins, GlobalAdmin(N));
 
         var outcome = await h.Service().FollowAsync(Caller(), FreshToken);
@@ -365,6 +378,7 @@ public class PrincipalRenameServiceTests
     {
         await using var h = await Harness.CreateAsync(Azurite.Memory);
         await h.Fixture.SeedAsync(RenameTable.IdentityBindings, Binding(A, Tid, Oid));
+        await SeedHeldAsync(h, RenameTable.GlobalAdmins, GlobalAdmin(A));
         await h.Fixture.SeedAsync(RenameTable.IdentityBindings, Binding(N, OtherTid, OtherOid));
         var service = h.Service();
 
@@ -430,7 +444,7 @@ public class PrincipalRenameServiceTests
     public async Task A_member_row_added_again_in_the_window_stays_with_its_new_owner(string store)
     {
         await using var h = await Harness.CreateAsync(store);
-        await h.Fixture.SeedAsync(RenameTable.TenantAdmins, Member(Tid, A, Oid));
+        await SeedHeldAsync(h, RenameTable.TenantAdmins, Member(Tid, A, Oid));
         var readded = false;
         h.Fixture.Store.BeforeWrite = async w =>
         {
@@ -458,6 +472,50 @@ public class PrincipalRenameServiceTests
         await Task.WhenAll(
             Task.Run(() => h.Service().FollowAsync(Caller(), FreshToken)),
             Task.Run(() => h.Service().FollowAsync(Caller(), FreshToken)));
+
+        foreach (var (table, pk, rk) in AccountRows(A))
+            Assert.Null(await h.Fixture.GetAsync(table, pk, rk));
+        foreach (var (table, pk, rk) in AccountRows(N))
+            Assert.NotNull(await h.Fixture.GetAsync(table, pk, rk));
+        Assert.Equal(new[] { "AdminIdentityBinding", "DelegatedAdmin", "DelegatedGroupAccess", "TenantAdmin" },
+            h.Audits.Select(a => a.EntityType).OrderBy(t => t, StringComparer.Ordinal));
+    }
+
+    [Theory, MemoryStore, AzuriteStore]
+    public async Task A_run_whose_rows_another_run_moved_still_reports_the_binding_it_deletes(string store)
+    {
+        // One interleaving of the two runs above, pinned: the first run creates the new binding and pauses; the second
+        // claims it, moves every row and pauses right before deleting the previous binding; the first finds its rows gone
+        // and deletes the previous binding itself. Nothing is taken back (the second run's claim changed the new binding),
+        // and the binding is audited once, by the run that deleted the previous one.
+        await using var h = await Harness.CreateAsync(store);
+        await SeedAccountAsync(h);
+        h.GroupTenants[Group] = new List<string> { GroupTid1 };
+        var first = new InterceptingRenameStore(h.Fixture.Store);
+        var second = new InterceptingRenameStore(h.Fixture.Store);
+        var firstPaused = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var firstGoes = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var secondPaused = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var secondGoes = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        first.BeforeWrite = async w =>
+        {
+            if (w.Operation == "Move" && firstPaused.TrySetResult())
+                await firstGoes.Task;
+        };
+        second.BeforeWrite = async w =>
+        {
+            if (w.Operation == "Delete" && w.Table == RenameTable.IdentityBindings && w.RowKey == A && secondPaused.TrySetResult())
+                await secondGoes.Task;
+        };
+
+        var firstRun = Task.Run(() => h.Service(first).FollowAsync(Caller(), FreshToken));
+        await firstPaused.Task;
+        var secondRun = Task.Run(() => h.Service(second).FollowAsync(Caller(), FreshToken));
+        await secondPaused.Task;
+        firstGoes.SetResult();
+        await firstRun;
+        secondGoes.SetResult();
+        await secondRun;
 
         foreach (var (table, pk, rk) in AccountRows(A))
             Assert.Null(await h.Fixture.GetAsync(table, pk, rk));
@@ -549,11 +607,11 @@ public class PrincipalRenameServiceTests
     {
         await using var h = await Harness.CreateAsync(store);
         await h.Fixture.SeedAsync(RenameTable.IdentityBindings, Binding(A, Tid, Oid));
-        await h.Fixture.SeedAsync(RenameTable.GlobalAdmins, GlobalAdmin(A));
+        await SeedHeldAsync(h, RenameTable.GlobalAdmins, GlobalAdmin(A));
         h.Fixture.Store.BeforeWrite = async w =>
         {
             if (w.Operation == "Delete" && w.Table == RenameTable.IdentityBindings)
-                await h.Fixture.ChangeAsync(RenameTable.IdentityBindings, AdminIdentityBindingEntity.Partition, A, "BoundBy", "operator2@ops.example");
+                await h.Fixture.ChangeAsync(RenameTable.IdentityBindings, AdminIdentityBindingEntity.Partition, A, "ObjectId", OtherOid);
         };
 
         var outcome = await h.Service().FollowAsync(Caller(), FreshToken);
@@ -561,6 +619,40 @@ public class PrincipalRenameServiceTests
         Assert.Equal((RenameStatus.Refused, "BindingChangedDuringMove"), (outcome.Aliases[0].Status, outcome.Aliases[0].Reason));
         Assert.NotNull(await h.Fixture.GetAsync(RenameTable.IdentityBindings, AdminIdentityBindingEntity.Partition, A));
         Assert.Contains(h.Events, e => e.EventType == OpsEventTypes.PrincipalRenameRefused && e.Severity == OpsEventSeverity.Critical);
+    }
+
+    [Theory, MemoryStore, AzuriteStore]
+    public async Task A_grant_to_the_previous_name_during_the_move_keeps_the_binding_its_row_needs(string store)
+    {
+        // An operator grants to the previous name while the move runs: the grant writes its row and stamps the binding,
+        // so the move's delete of that binding fails. No alarm; the binding stays for the new row, which is not the
+        // account's and is held back on the next run (D-458).
+        await using var h = await Harness.CreateAsync(store);
+        await h.Fixture.SeedAsync(RenameTable.IdentityBindings, Binding(A, Tid, Oid));
+        await SeedHeldAsync(h, RenameTable.GlobalAdmins, GlobalAdmin(A));
+        h.Fixture.Store.BeforeWrite = async w =>
+        {
+            if (w.Operation == "Delete" && w.Table == RenameTable.IdentityBindings)
+            {
+                h.Fixture.Store.BeforeWrite = null;
+                await h.Fixture.SeedAsync(RenameTable.McpUsers, McpUser(A, "pro"));
+                await h.Fixture.ChangeAsync(RenameTable.IdentityBindings, AdminIdentityBindingEntity.Partition, A, "LastGrantedAt", DateTimeOffset.UtcNow);
+            }
+        };
+
+        var outcome = await h.Service().FollowAsync(Caller(), FreshToken);
+
+        Assert.Equal(RenameStatus.Incomplete, Assert.Single(outcome.Aliases).Status);
+        Assert.NotNull(await h.Fixture.GetAsync(RenameTable.GlobalAdmins, GlobalAdminEntity.Partition, N));
+        Assert.NotNull(await h.Fixture.GetAsync(RenameTable.IdentityBindings, AdminIdentityBindingEntity.Partition, A));
+        Assert.DoesNotContain(h.Events, e => e.EventType == OpsEventTypes.PrincipalRenameRefused);
+
+        var next = await h.Service().FollowAsync(Caller(), FreshToken);
+
+        Assert.Equal(RenameStatus.HeldBack, Assert.Single(next.Aliases).Status);
+        Assert.NotNull(await h.Fixture.GetAsync(RenameTable.McpUsers, McpUserEntity.Partition, A));
+        Assert.Null(await h.Fixture.GetAsync(RenameTable.McpUsers, McpUserEntity.Partition, N));
+        Assert.NotNull(await h.Fixture.GetAsync(RenameTable.IdentityBindings, AdminIdentityBindingEntity.Partition, A));
     }
 
     [Theory, MemoryStore, AzuriteStore]
@@ -604,6 +696,400 @@ public class PrincipalRenameServiceTests
         }
     }
 
+    // ── Evidence: only what the account itself held moves (D-458) ────────────
+
+    [Theory, MemoryStore, AzuriteStore]
+    public async Task A_role_granted_to_the_previous_name_after_the_account_left_it_stays_there(string store)
+    {
+        // The finding: the account held the previous name and left it; the name went to someone else, and an operator
+        // then granted Global Admin to it. The account's own rows move; the new grant stays with the name, and so does
+        // the binding guarding it, so neither the account nor anybody else gets it through the move.
+        await using var h = await Harness.CreateAsync(store);
+        await h.Fixture.SeedAsync(RenameTable.IdentityBindings, Binding(A, Tid, Oid));
+        await SeedHeldAsync(h, RenameTable.McpUsers, McpUser(A, "pro"));
+        await h.Fixture.SeedAsync(RenameTable.GlobalAdmins, GlobalAdmin(A));
+
+        var outcome = await h.Service().FollowAsync(Caller(), FreshToken);
+
+        Assert.Equal(RenameStatus.HeldBack, Assert.Single(outcome.Aliases).Status);
+        Assert.Null(await h.Fixture.GetAsync(RenameTable.GlobalAdmins, GlobalAdminEntity.Partition, N));
+        Assert.NotNull(await h.Fixture.GetAsync(RenameTable.GlobalAdmins, GlobalAdminEntity.Partition, A));
+        Assert.NotNull(await h.Fixture.GetAsync(RenameTable.McpUsers, McpUserEntity.Partition, N));
+        Assert.Null(await h.Fixture.GetAsync(RenameTable.McpUsers, McpUserEntity.Partition, A));
+        Assert.NotNull(await h.Fixture.GetAsync(RenameTable.IdentityBindings, AdminIdentityBindingEntity.Partition, A));
+        var renamed = Assert.Single(h.Events, e => e.EventType == OpsEventTypes.PrincipalRenamed);
+        Assert.Equal(OpsEventSeverity.Warning, renamed.Severity);
+        Assert.Equal(new[] { "GlobalAdmins" }, Strings(Json(renamed).GetProperty("summary").GetProperty("heldBack")));
+    }
+
+    [Theory, MemoryStore, AzuriteStore]
+    public async Task An_old_token_under_the_previous_name_never_confirms_a_role_granted_after_the_rename(string store)
+    {
+        // The account still holds a token naming the previous UPN, issued before the grant, and calls with it: that
+        // proves nothing about the grant. Its next token under the new name finds the grant without evidence.
+        await using var h = await Harness.CreateAsync(store);
+        await h.Fixture.SeedAsync(RenameTable.IdentityBindings, Binding(A, Tid, Oid));
+        await h.Fixture.SeedAsync(RenameTable.GlobalAdmins, GlobalAdmin(A));
+        var granted = (await h.Fixture.GetAsync(RenameTable.GlobalAdmins, GlobalAdminEntity.Partition, A))!.Timestamp!.Value.UtcDateTime;
+
+        await h.Service().FollowAsync(Caller(A), granted.AddMinutes(-10));
+        Assert.Empty(h.Fixture.Store.Writes);
+
+        var outcome = await h.Service().FollowAsync(Caller(), granted.AddHours(3));
+
+        Assert.Equal(RenameStatus.HeldBack, Assert.Single(outcome.Aliases).Status);
+        Assert.Null(await h.Fixture.GetAsync(RenameTable.GlobalAdmins, GlobalAdminEntity.Partition, N));
+        Assert.NotNull(await h.Fixture.GetAsync(RenameTable.GlobalAdmins, GlobalAdminEntity.Partition, A));
+    }
+
+    [Theory, MemoryStore, AzuriteStore]
+    public async Task When_nothing_under_the_previous_name_was_the_accounts_the_run_writes_nothing(string store)
+    {
+        await using var h = await Harness.CreateAsync(store);
+        await h.Fixture.SeedAsync(RenameTable.IdentityBindings, Binding(A, Tid, Oid));
+        await h.Fixture.SeedAsync(RenameTable.GlobalAdmins, GlobalAdmin(A));
+        await h.Fixture.SeedAsync(RenameTable.DelegatedAdmins, Delegation(A, ManagedTid));
+        await h.Fixture.SeedAsync(RenameTable.TenantGroupAssignments, Assignment(A, Constants.TenantGroupIds.ForHomeTenant(Tid)));
+        var service = h.Service();
+
+        var outcome = await service.FollowAsync(Caller(), FreshToken);
+        await service.FollowAsync(Caller(), FreshToken);
+
+        Assert.Equal(RenameStatus.HeldBack, Assert.Single(outcome.Aliases).Status);
+        Assert.Empty(h.Fixture.Store.Writes);
+        Assert.Null(await h.Fixture.GetAsync(RenameTable.IdentityBindings, AdminIdentityBindingEntity.Partition, N));
+        // Reported once a day, however often the account comes back.
+        var report = Assert.Single(h.Events);
+        Assert.Equal(OpsEventTypes.PrincipalRenamed, report.EventType);
+        Assert.Equal(OpsEventSeverity.Warning, report.Severity);
+        Assert.Equal(
+            new[] { "GlobalAdmins", $"DelegatedAdmins:{ManagedTid}", $"TenantGroupAssignments:{Constants.TenantGroupIds.ForHomeTenant(Tid)}" },
+            Strings(Json(report).GetProperty("summary").GetProperty("heldBack")));
+    }
+
+    [Theory, MemoryStore, AzuriteStore]
+    public async Task A_member_row_widened_or_disabled_and_enabled_again_after_the_account_left_stays_there(string store)
+    {
+        // A tenant admin edits the entry of the name, meaning its new holder: a higher role, or the entry disabled and
+        // enabled again. The second leaves the content exactly as the account held it; the version is new (D-458).
+        foreach (var edits in new[]
+                 {
+                     new (string Column, object Value)[] { ("Role", Constants.TenantRoles.Admin) },
+                     new (string Column, object Value)[] { ("IsEnabled", false), ("IsEnabled", true) },
+                 })
+        {
+            await using var h = await Harness.CreateAsync(store);
+            await SeedHeldAsync(h, RenameTable.TenantAdmins, Member(Tid, A, Oid, Constants.TenantRoles.Viewer));
+            foreach (var (column, value) in edits)
+                await h.Fixture.ChangeAsync(RenameTable.TenantAdmins, Tid, A, column, value);
+
+            var outcome = await h.Service().FollowAsync(Caller(), FreshToken);
+
+            Assert.Equal(RenameStatus.HeldBack, Assert.Single(outcome.Aliases).Status);
+            Assert.Null(await h.Fixture.GetAsync(RenameTable.TenantAdmins, Tid, N));
+            var (lastColumn, lastValue) = edits[^1];
+            Assert.Equal(lastValue, (await h.Fixture.GetAsync(RenameTable.TenantAdmins, Tid, A))![lastColumn]);
+        }
+    }
+
+    [Theory, MemoryStore, AzuriteStore]
+    public async Task A_hand_edit_that_promotes_a_held_row_voids_its_evidence(string store)
+    {
+        // A Global Reader row is made by hand; editing it to Global Admin by hand changes its content, so the evidence the
+        // account recorded for the reader row no longer covers it.
+        await using var h = await Harness.CreateAsync(store);
+        await h.Fixture.SeedAsync(RenameTable.IdentityBindings, Binding(A, Tid, Oid));
+        await SeedHeldAsync(h, RenameTable.GlobalAdmins, GlobalAdmin(A, Constants.GlobalRoles.GlobalReader));
+        await h.Fixture.ChangeAsync(RenameTable.GlobalAdmins, GlobalAdminEntity.Partition, A, "Role", Constants.GlobalRoles.GlobalAdmin);
+
+        var outcome = await h.Service().FollowAsync(Caller(), FreshToken);
+
+        Assert.Equal(RenameStatus.HeldBack, Assert.Single(outcome.Aliases).Status);
+        Assert.Null(await h.Fixture.GetAsync(RenameTable.GlobalAdmins, GlobalAdminEntity.Partition, N));
+    }
+
+    [Theory, MemoryStore, AzuriteStore]
+    public async Task A_disabled_row_moves_without_evidence_so_a_lock_follows_the_account(string store)
+    {
+        await using var h = await Harness.CreateAsync(store);
+        await h.Fixture.SeedAsync(RenameTable.IdentityBindings, Binding(A, Tid, Oid));
+        await h.Fixture.SeedAsync(RenameTable.McpUsers, McpUser(A, "pro", enabled: false));
+        await h.Fixture.SeedAsync(RenameTable.TenantAdmins, Member(Tid, A, Oid, enabled: false));
+
+        var outcome = await h.Service().FollowAsync(Caller(), FreshToken);
+
+        Assert.Equal(RenameStatus.Moved, Assert.Single(outcome.Aliases).Status);
+        Assert.False((await h.Fixture.GetAsync(RenameTable.McpUsers, McpUserEntity.Partition, N))!.GetBoolean("IsEnabled"));
+        Assert.False((await h.Fixture.GetAsync(RenameTable.TenantAdmins, Tid, N))!.GetBoolean("IsEnabled"));
+    }
+
+    [Theory, MemoryStore, AzuriteStore]
+    public async Task Rows_last_written_before_the_rule_move_without_evidence_and_are_named(string store)
+    {
+        await using var h = await Harness.CreateAsync(store, evidenceRequiredSince: DateTimeOffset.UtcNow.AddDays(1));
+        await h.Fixture.SeedAsync(RenameTable.IdentityBindings, Binding(A, Tid, Oid));
+        await h.Fixture.SeedAsync(RenameTable.GlobalAdmins, GlobalAdmin(A));
+        await h.Fixture.SeedAsync(RenameTable.TenantAdmins, Member(Tid, A, Oid));
+
+        var outcome = await h.Service().FollowAsync(Caller(), FreshToken);
+
+        Assert.Equal(RenameStatus.Moved, Assert.Single(outcome.Aliases).Status);
+        Assert.NotNull(await h.Fixture.GetAsync(RenameTable.GlobalAdmins, GlobalAdminEntity.Partition, N));
+        Assert.NotNull(await h.Fixture.GetAsync(RenameTable.TenantAdmins, Tid, N));
+        var renamed = Assert.Single(h.Events, e => e.EventType == OpsEventTypes.PrincipalRenamed);
+        Assert.Equal(new[] { "GlobalAdmins", "TenantAdmins" }, Strings(Json(renamed).GetProperty("summary").GetProperty("predatesEvidence")));
+    }
+
+    [Theory, MemoryStore, AzuriteStore]
+    public async Task A_row_changed_while_it_moves_is_held_back_unless_the_change_disables_it(string store)
+    {
+        foreach (var (target, column, value) in new (RenameTable, string, object)[]
+                 {
+                     (RenameTable.GlobalAdmins, "Role", Constants.GlobalRoles.GlobalAdmin),
+                     (RenameTable.TenantAdmins, "Role", Constants.TenantRoles.Admin),
+                     (RenameTable.DelegatedAdmins, "Role", Constants.DelegatedRoles.DelegatedReader),
+                 })
+        {
+            await using var h = await Harness.CreateAsync(store);
+            await SeedAccountAsync(h);
+            var (_, pk, rk) = AccountRows(A).Single(r => r.Table == target);
+            var changed = false;
+            h.Fixture.Store.BeforeWrite = async w =>
+            {
+                if (!changed && w.Table == target && w.RowKey == rk && w.PartitionKey == pk)
+                {
+                    changed = true;
+                    await h.Fixture.ChangeAsync(target, pk, rk, column, value);
+                }
+            };
+
+            var outcome = await h.Service().FollowAsync(Caller(), FreshToken);
+
+            Assert.Equal(RenameStatus.HeldBack, Assert.Single(outcome.Aliases).Status);
+            var (_, npk, nrk) = AccountRows(N).Single(r => r.Table == target);
+            Assert.Null(await h.Fixture.GetAsync(target, npk, nrk));
+            Assert.Equal(value, (await h.Fixture.GetAsync(target, pk, rk))![column]);
+        }
+    }
+
+    [Theory, MemoryStore, AzuriteStore]
+    public async Task A_held_row_is_never_deleted_by_the_row_the_new_name_already_has(string store)
+    {
+        await using var h = await Harness.CreateAsync(store);
+        await h.Fixture.SeedAsync(RenameTable.IdentityBindings, Binding(A, Tid, Oid));
+        await h.Fixture.SeedAsync(RenameTable.IdentityBindings, Binding(N, Tid, Oid));
+        await SeedHeldAsync(h, RenameTable.McpUsers, McpUser(A, "pro"));
+        await h.Fixture.SeedAsync(RenameTable.GlobalAdmins, GlobalAdmin(A));
+        await h.Fixture.SeedAsync(RenameTable.GlobalAdmins, GlobalAdmin(N, Constants.GlobalRoles.GlobalReader));
+
+        await h.Service().FollowAsync(Caller(), FreshToken);
+
+        Assert.Equal(Constants.GlobalRoles.GlobalAdmin, (await h.Fixture.GetAsync(RenameTable.GlobalAdmins, GlobalAdminEntity.Partition, A))!.GetString("Role"));
+        Assert.Equal(Constants.GlobalRoles.GlobalReader, (await h.Fixture.GetAsync(RenameTable.GlobalAdmins, GlobalAdminEntity.Partition, N))!.GetString("Role"));
+        Assert.NotNull(await h.Fixture.GetAsync(RenameTable.McpUsers, McpUserEntity.Partition, N));
+    }
+
+    [Theory, MemoryStore, AzuriteStore]
+    public async Task A_binding_without_rows_is_released_not_moved(string store)
+    {
+        await using var h = await Harness.CreateAsync(store);
+        await h.Fixture.SeedAsync(RenameTable.IdentityBindings, Binding(A, Tid, Oid));
+
+        var outcome = await h.Service().FollowAsync(Caller(), FreshToken);
+
+        Assert.Equal(RenameStatus.NothingToMove, Assert.Single(outcome.Aliases).Status);
+        Assert.Null(await h.Fixture.GetAsync(RenameTable.IdentityBindings, AdminIdentityBindingEntity.Partition, A));
+        Assert.Null(await h.Fixture.GetAsync(RenameTable.IdentityBindings, AdminIdentityBindingEntity.Partition, N));
+        Assert.Empty(h.Events);
+    }
+
+    [Theory, MemoryStore, AzuriteStore]
+    public async Task A_write_whose_version_does_not_come_back_moves_the_row_without_evidence(string store)
+    {
+        // The store clears the ETag when the service reports none: the move lands, and the copies wait for the account's
+        // next token instead of carrying evidence for a version nobody knows.
+        await using var h = await Harness.CreateAsync(store);
+        await SeedAccountAsync(h);
+        h.Fixture.Store.AfterWrite = RenameRows.ForgetVersion;
+
+        var outcome = await h.Service().FollowAsync(Caller(), FreshToken);
+
+        Assert.Equal(RenameStatus.Moved, Assert.Single(outcome.Aliases).Status);
+        foreach (var (table, pk, rk) in AccountRows(N))
+            Assert.NotNull(await h.Fixture.GetAsync(table, pk, rk));
+        foreach (var (table, pk, rk) in AccountRows(N).Where(r => r.Table != RenameTable.IdentityBindings))
+            Assert.False(await h.Fixture.IsHeldAsync(table, pk, rk, Tid, Oid), $"{table} copy carries evidence for an unknown version");
+        Assert.DoesNotContain(h.Fixture.Store.Writes, w => w.Operation == "RecordEvidence");
+    }
+
+    [Theory, MemoryStore, AzuriteStore]
+    public async Task Rows_held_back_on_a_second_look_are_reported_and_leave_no_binding_behind(string store)
+    {
+        // The only row is changed while it moves: it stays, nothing moved, and the binding the run created for it under
+        // the new name is taken back; an operator still hears about the held row.
+        await using var h = await Harness.CreateAsync(store);
+        await h.Fixture.SeedAsync(RenameTable.IdentityBindings, Binding(A, Tid, Oid));
+        await SeedHeldAsync(h, RenameTable.GlobalAdmins, GlobalAdmin(A, Constants.GlobalRoles.GlobalReader));
+        h.Fixture.Store.BeforeWrite = async w =>
+        {
+            if (w.Table == RenameTable.GlobalAdmins)
+            {
+                h.Fixture.Store.BeforeWrite = null;
+                await h.Fixture.ChangeAsync(RenameTable.GlobalAdmins, GlobalAdminEntity.Partition, A, "Role", Constants.GlobalRoles.GlobalAdmin);
+            }
+        };
+
+        var outcome = await h.Service().FollowAsync(Caller(), FreshToken);
+
+        Assert.Equal(RenameStatus.HeldBack, Assert.Single(outcome.Aliases).Status);
+        Assert.Null(await h.Fixture.GetAsync(RenameTable.IdentityBindings, AdminIdentityBindingEntity.Partition, N));
+        Assert.NotNull(await h.Fixture.GetAsync(RenameTable.IdentityBindings, AdminIdentityBindingEntity.Partition, A));
+        var report = Assert.Single(h.Events, e => e.EventType == OpsEventTypes.PrincipalRenamed);
+        Assert.Equal(OpsEventSeverity.Warning, report.Severity);
+        Assert.Equal(new[] { "GlobalAdmins" }, Strings(Json(report).GetProperty("summary").GetProperty("heldBack")));
+    }
+
+    [Theory, MemoryStore, AzuriteStore]
+    public async Task A_row_that_moves_only_because_it_predates_the_evidence_makes_the_report_a_warning(string store)
+    {
+        await using var h = await Harness.CreateAsync(store, evidenceRequiredSince: DateTimeOffset.UtcNow.AddDays(1));
+        await h.Fixture.SeedAsync(RenameTable.TenantAdmins, Member(Tid, A, Oid, Constants.TenantRoles.Viewer));
+
+        var outcome = await h.Service().FollowAsync(Caller(), FreshToken);
+
+        Assert.Equal(RenameStatus.Moved, Assert.Single(outcome.Aliases).Status);
+        Assert.Equal(OpsEventSeverity.Warning, Assert.Single(h.Events, e => e.EventType == OpsEventTypes.PrincipalRenamed).Severity);
+    }
+
+    [Theory, AzuriteStore]
+    public async Task A_role_disabled_and_enabled_again_by_the_real_writers_after_the_rename_stays_with_the_name(string store)
+    {
+        // The review's sequence through the production writers on storage: the account holds a delegation and an MCP seat
+        // and proves it with its own sign-in; an operator disables the delegation, the account is renamed, the operator
+        // enables the delegation again for the name's next holder. Its content is exactly what the account held, its
+        // version is not: only the seat moves (D-458).
+        _ = store;
+        await using var tables = await AzuriteTables.CreateAsync(new[]
+        {
+            Constants.TableNames.AdminIdentityBindings, Constants.TableNames.GlobalAdmins, Constants.TableNames.McpUsers,
+            Constants.TableNames.TenantAdmins, Constants.TableNames.DelegatedAdmins, Constants.TableNames.TenantGroups,
+            Constants.TableNames.TenantGroupAssignments,
+        });
+        var repo = new TableAdminRepository(name => tables[name], NullLogger<TableAdminRepository>.Instance);
+        var renames = new TablePrincipalRenameStore(table => tables[TablePrincipalRenameStore.TableName(table)]);
+        await using var h = await Harness.CreateAsync(Azurite.Memory);
+        var service = h.Service(renames);
+        Assert.True(await repo.TryAddIdentityBindingAsync(A, Tid, Oid, "operator@ops.example"));
+        await repo.UpsertDelegatedAdminAsync(A, ManagedTid, Constants.DelegatedRoles.DelegatedAdmin, Constants.DelegatedStatus.Active,
+            "manual", "operator@ops.example");
+        await repo.AddMcpUserAsync(A, "operator@ops.example");
+        await service.FollowAsync(Caller(A), DateTime.UtcNow.AddHours(2));
+        Assert.Equal(2, (await renames.FindEvidenceAsync(Tid, Oid)).Count);
+
+        Assert.True(await repo.SetDelegatedAdminEnabledAsync(A, ManagedTid, false));
+        Assert.True(await repo.SetDelegatedAdminEnabledAsync(A, ManagedTid, true));
+        var outcome = await service.FollowAsync(Caller(), DateTime.UtcNow.AddHours(3));
+
+        Assert.Equal(RenameStatus.HeldBack, Assert.Single(outcome.Aliases).Status);
+        Assert.True((await renames.GetAsync(RenameTable.DelegatedAdmins, A, ManagedTid))!.GetBoolean("IsEnabled"));
+        Assert.Null(await renames.GetAsync(RenameTable.DelegatedAdmins, N, ManagedTid));
+        Assert.NotNull(await renames.GetAsync(RenameTable.McpUsers, McpUserEntity.Partition, N));
+        Assert.Equal(Oid, (await repo.GetIdentityBindingAsync(A))!.ObjectId);
+        Assert.Equal(new[] { $"DelegatedAdmins:{ManagedTid}" },
+            Strings(Json(Assert.Single(h.Events, e => e.EventType == OpsEventTypes.PrincipalRenamed)).GetProperty("summary").GetProperty("heldBack")));
+    }
+
+    // ── Recording the evidence ────────────────────────────────────────────────
+
+    [Theory, MemoryStore, AzuriteStore]
+    public async Task The_account_records_evidence_only_with_a_token_issued_an_hour_after_the_row_was_written(string store)
+    {
+        await using var h = await Harness.CreateAsync(store);
+        await h.Fixture.SeedAsync(RenameTable.IdentityBindings, Binding(N, Tid, Oid));
+        await h.Fixture.SeedAsync(RenameTable.GlobalAdmins, GlobalAdmin(N));
+        await h.Fixture.SeedAsync(RenameTable.TenantAdmins, Member(Tid, N, Oid));
+        var written = new[]
+        {
+            (await h.Fixture.GetAsync(RenameTable.GlobalAdmins, GlobalAdminEntity.Partition, N))!.Timestamp!.Value,
+            (await h.Fixture.GetAsync(RenameTable.TenantAdmins, Tid, N))!.Timestamp!.Value,
+        }.Max().UtcDateTime;
+
+        // A token from before the last write, or less than an hour after it, or without iat, proves nothing.
+        await h.Service().FollowAsync(Caller(), written.AddMinutes(-5));
+        await h.Service().FollowAsync(Caller(), written.AddMinutes(59));
+        await h.Service().FollowAsync(Caller(), null);
+        Assert.Empty(h.Fixture.Store.Writes);
+
+        await h.Service().FollowAsync(Caller(), written.AddMinutes(61));
+
+        Assert.True(await h.Fixture.IsHeldAsync(RenameTable.GlobalAdmins, GlobalAdminEntity.Partition, N, Tid, Oid));
+        Assert.True(await h.Fixture.IsHeldAsync(RenameTable.TenantAdmins, Tid, N, Tid, Oid));
+        Assert.Equal(2, h.Fixture.Store.Writes.Count);
+
+        // Recorded once: a second run finds the evidence and writes nothing.
+        await h.Service().FollowAsync(Caller(), written.AddMinutes(90));
+        Assert.Equal(2, h.Fixture.Store.Writes.Count);
+    }
+
+    [Theory, MemoryStore, AzuriteStore]
+    public async Task Only_the_account_the_current_name_is_anchored_to_records_evidence(string store)
+    {
+        // The name now belongs to someone else's anchors: presenting it proves nothing for this account.
+        await using var h = await Harness.CreateAsync(store);
+        await h.Fixture.SeedAsync(RenameTable.IdentityBindings, Binding(N, Tid, OtherOid));
+        await h.Fixture.SeedAsync(RenameTable.GlobalAdmins, GlobalAdmin(N));
+        await h.Fixture.SeedAsync(RenameTable.TenantAdmins, Member(Tid, N, OtherOid));
+
+        await h.Service().FollowAsync(Caller(), DateTime.UtcNow.AddHours(2));
+
+        Assert.Empty(h.Fixture.Store.Writes);
+    }
+
+    [Theory]
+    [InlineData("DryRun", null, true)]
+    [InlineData(null, OtherTid, true)]
+    [InlineData("Off", null, false)]
+    public async Task Evidence_is_recorded_in_a_dry_run_and_outside_the_canary_list_but_not_when_off(string? mode, string? tenants, bool recorded)
+    {
+        await using var h = await Harness.CreateAsync(Azurite.Memory, mode, tenants);
+        await h.Fixture.SeedAsync(RenameTable.TenantAdmins, Member(Tid, N, Oid));
+
+        await h.Service().FollowAsync(Caller(), DateTime.UtcNow.AddHours(2));
+
+        Assert.Equal(recorded, await h.Fixture.IsHeldAsync(RenameTable.TenantAdmins, Tid, N, Tid, Oid));
+    }
+
+    [Theory, MemoryStore, AzuriteStore]
+    public async Task The_upkeep_removes_evidence_whose_row_is_gone_or_written_since_and_keeps_the_rest(string store)
+    {
+        await using var h = await Harness.CreateAsync(store);
+        await SeedHeldAsync(h, RenameTable.GlobalAdmins, GlobalAdmin(N));
+        await SeedHeldAsync(h, RenameTable.McpUsers, McpUser(N, "pro"));
+        await SeedHeldAsync(h, RenameTable.DelegatedAdmins, Delegation(N, ManagedTid));
+        await h.Fixture.SeedAsync(RenameTable.IdentityBindings, Row(RenameEvidence.Partition, $"{Tid}|{Oid}|Unknown|x|y",
+            ("RoleTable", "Unknown"), ("RolePartitionKey", "x"), ("RoleRowKey", "y"), ("RoleETag", "W/\"1\"")));
+        await h.Fixture.ChangeAsync(RenameTable.McpUsers, McpUserEntity.Partition, N, "UsagePlan", "unlimited");
+        await h.Fixture.RemoveAsync(RenameTable.DelegatedAdmins, N, ManagedTid);
+
+        Assert.Equal(3, await h.Service().RemoveStaleEvidenceAsync());
+
+        var left = Assert.Single(await h.Fixture.EvidenceAsync());
+        Assert.Equal((RenameTable.GlobalAdmins, GlobalAdminEntity.Partition, N), RenameEvidence.RoleOf(left));
+        Assert.True(await h.Fixture.IsHeldAsync(RenameTable.GlobalAdmins, GlobalAdminEntity.Partition, N, Tid, Oid));
+        Assert.Equal(0, await h.Service().RemoveStaleEvidenceAsync());
+    }
+
+    [Fact]
+    public async Task The_upkeep_writes_nothing_while_the_feature_is_off()
+    {
+        await using var h = await Harness.CreateAsync(Azurite.Memory, mode: "Off");
+        await SeedHeldAsync(h, RenameTable.McpUsers, McpUser(N, "pro"));
+        await h.Fixture.RemoveAsync(RenameTable.McpUsers, McpUserEntity.Partition, N);
+
+        Assert.Equal(0, await h.Service().RemoveStaleEvidenceAsync());
+        Assert.Single(await h.Fixture.EvidenceAsync());
+    }
+
     // ── The brake ────────────────────────────────────────────────────────────
 
     [Theory, MemoryStore, AzuriteStore]
@@ -635,7 +1121,7 @@ public class PrincipalRenameServiceTests
         await using var h = await Harness.CreateAsync(store);
         await h.Fixture.SeedAsync(RenameTable.IdentityBindings, Binding(A, Tid, Oid));
         await h.Fixture.SeedAsync(RenameTable.IdentityBindings, Binding(N, Tid, Oid));
-        await h.Fixture.SeedAsync(RenameTable.TenantAdmins, Member(Tid, A, Oid));
+        await SeedHeldAsync(h, RenameTable.TenantAdmins, Member(Tid, A, Oid));
         await h.Fixture.SeedAsync(RenameTable.TenantAdmins, Member(Tid, N, Oid));
         await h.Service().FollowAsync(Caller(), FreshToken);
 
@@ -652,7 +1138,7 @@ public class PrincipalRenameServiceTests
     public async Task Push_devices_of_the_account_name_the_new_upn()
     {
         await using var h = await Harness.CreateAsync(Azurite.Memory);
-        await h.Fixture.SeedAsync(RenameTable.TenantAdmins, Member(Tid, A, Oid));
+        await SeedHeldAsync(h, RenameTable.TenantAdmins, Member(Tid, A, Oid));
         h.Devices.AddRange(new[]
         {
             new PushDevice { Scope = Tid, DeviceId = "own-tenant", OwnerUpn = A, OwnerObjectId = Oid, OwnerHomeTenantId = Tid },
@@ -722,6 +1208,7 @@ public class PrincipalRenameServiceTests
     {
         await using var h = await Harness.CreateAsync(Azurite.Memory, mode: "DryRun");
         await h.Fixture.SeedAsync(RenameTable.IdentityBindings, Binding(A, Tid, Oid));
+        await SeedHeldAsync(h, RenameTable.GlobalAdmins, GlobalAdmin(A));
         await h.Fixture.SeedAsync(RenameTable.IdentityBindings, Binding(N, OtherTid, OtherOid));
 
         var outcome = await h.Service().FollowAsync(Caller(), FreshToken);
@@ -749,6 +1236,8 @@ public class PrincipalRenameServiceTests
 
     private static JsonElement Json(OpsEventEntry entry) => JsonDocument.Parse(entry.Details!).RootElement;
 
+    private static IEnumerable<string?> Strings(JsonElement array) => array.EnumerateArray().Select(e => e.GetString());
+
     private static async Task WaitForAsync(Func<bool> condition)
     {
         for (var i = 0; i < 100 && !condition(); i++)
@@ -761,10 +1250,12 @@ public class PrincipalRenameServiceTests
     private sealed class Harness : IAsyncDisposable
     {
         private readonly IConfiguration _configuration;
+        private readonly DateTimeOffset _evidenceRequiredSince;
 
-        private Harness(RenameStoreFixture fixture, string? mode, string? tenants)
+        private Harness(RenameStoreFixture fixture, string? mode, string? tenants, DateTimeOffset evidenceRequiredSince)
         {
             Fixture = fixture;
+            _evidenceRequiredSince = evidenceRequiredSince;
             var settings = new Dictionary<string, string?>();
             if (mode != null)
                 settings[PrincipalRenameService.ModeSetting] = mode;
@@ -773,8 +1264,13 @@ public class PrincipalRenameServiceTests
             _configuration = new ConfigurationBuilder().AddInMemoryCollection(settings).Build();
         }
 
-        public static async Task<Harness> CreateAsync(string store, string? mode = null, string? tenants = null)
-            => new(await RenameStoreFixture.CreateAsync(store), mode, tenants);
+        /// <summary>
+        /// A fresh store; by default no row predates the evidence rule (D-458), so a row moves only with evidence or
+        /// disabled, whatever the store's clock says.
+        /// </summary>
+        public static async Task<Harness> CreateAsync(string store, string? mode = null, string? tenants = null,
+            DateTimeOffset? evidenceRequiredSince = null)
+            => new(await RenameStoreFixture.CreateAsync(store), mode, tenants, evidenceRequiredSince ?? DateTimeOffset.MinValue);
 
         public RenameStoreFixture Fixture { get; }
         public List<OpsEventEntry> Events { get; } = new();
@@ -824,7 +1320,7 @@ public class PrincipalRenameServiceTests
             var pin = new MemberObjectIdPin(_configuration, new Lazy<OpsEventService>(() => ops), Cache, NullLogger<MemberObjectIdPin>.Instance);
 
             return new PrincipalRenameService(_configuration, store ?? Fixture.Store, admins.Object, push.Object, audit.Object, ops, streams, slots,
-                pin, Cache, NullLogger<PrincipalRenameService>.Instance, Clock);
+                pin, Cache, NullLogger<PrincipalRenameService>.Instance, Clock, _evidenceRequiredSince);
         }
 
         private static PushDevice Copy(PushDevice d) => new()

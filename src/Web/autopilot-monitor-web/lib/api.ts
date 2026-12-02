@@ -767,7 +767,6 @@ export const api = {
   identityBindings: {
     list: () => `${API_BASE_URL}/api/global/identity-bindings`,
     put: (upn: string) => `${API_BASE_URL}/api/global/identity-bindings/${encodeURIComponent(upn)}`,
-    remove: (upn: string) => `${API_BASE_URL}/api/global/identity-bindings/${encodeURIComponent(upn)}`,
   },
 
   // ── Delegated (MSP) tenant slots — GA read of a managing tenant's slot usage + hold release ──

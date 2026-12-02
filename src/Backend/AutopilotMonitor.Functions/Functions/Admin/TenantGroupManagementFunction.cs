@@ -374,7 +374,7 @@ public class TenantGroupManagementFunction
         }
 
         // Slot limit of the assignee's HOME tenant: the whole group's tenant set must fit (fresh read).
-        var violation = await _slots.CheckAsync(identity.Value.TenantId, group.TenantIds);
+        var violation = await _slots.CheckAsync(identity.TenantId, group.TenantIds);
         if (violation != null)
             return await DelegatedSlotResponses.ConflictAsync(req, violation);
 
@@ -383,7 +383,7 @@ public class TenantGroupManagementFunction
         try
         {
             assigned = await _delegatedAdminService.AssignGroupAsync(
-                upn, groupId, role, true, currentUpn ?? "", identity.Value.TenantId, identity.Value.ObjectId);
+                upn, groupId, role, true, currentUpn ?? "", identity.TenantId, identity.ObjectId, identity.SignIn);
         }
         catch (IdentityBindingConflictException ex)
         {
@@ -391,7 +391,7 @@ public class TenantGroupManagementFunction
         }
         if (!assigned)
             return await NotFound(req);
-        _slots.Invalidate(identity.Value.TenantId);
+        _slots.Invalidate(identity.TenantId);
 
         // The UPN just gained read access to every tenant in the group — audit under each.
         await AuditPerTenantAsync(group.TenantIds, "CREATE", upn, currentUpn,

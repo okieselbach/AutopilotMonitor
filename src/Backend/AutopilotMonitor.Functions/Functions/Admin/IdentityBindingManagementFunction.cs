@@ -14,13 +14,13 @@ namespace AutopilotMonitor.Functions.Functions.Admin;
 /// <summary>
 /// GlobalAdmin management of <b>admin identity bindings</b> — the immutable Entra identity (home tenant id +
 /// object id) behind every UPN that holds a cross-tenant role (GlobalAdmins, DelegatedAdmins, TenantGroupAssignments).
-/// Grants create a binding implicitly and REFUSE to overwrite one (409); this surface is the explicit, audited
-/// path for the two legitimate changes: re-homing a UPN in another tenant, and re-pinning the object id after
-/// the UPN was re-assigned to a new account (PUT without objectId clears the pin so the next sign-in from the
-/// bound tenant re-pins). DELETE makes every role row of the UPN inert without touching the rows. Replacing or
-/// deleting a binding cuts the live streams signed in under the previous one.
+/// Grants create a binding implicitly and REFUSE to overwrite one (409), and the removal of a UPN's last role deletes it
+/// (D-458): a binding lives exactly as long as its roles. This surface is the explicit, audited path for the two
+/// legitimate changes of an existing binding: re-homing a UPN in another tenant, and re-pinning the object id after the
+/// UPN was re-assigned to a new account (PUT without objectId clears the pin so the next sign-in from the bound tenant
+/// re-pins). Replacing a binding cuts the live streams signed in under the previous one.
 ///
-/// Reads are GlobalReadOrAdmin; mutations are GlobalAdminOnly (route catalog). Audited under the binding's
+/// Reads are GlobalReadOrAdmin; the mutation is GlobalAdminOnly (route catalog). Audited under the binding's
 /// HOME tenant with entity <c>AdminIdentityBinding</c>.
 /// </summary>
 public class IdentityBindingManagementFunction
@@ -57,9 +57,9 @@ public class IdentityBindingManagementFunction
     }
 
     /// <summary>
-    /// PUT /api/global/identity-bindings/{upn} — create or REPLACE the binding. GlobalAdminOnly.
-    /// Body: { "homeTenantId": "&lt;GUID&gt;", "objectId": "&lt;GUID, optional&gt;" }. Omitting objectId clears
-    /// any pinned object id (re-pinned on the next sign-in from the home tenant).
+    /// PUT /api/global/identity-bindings/{upn} — REPLACE an existing binding; 404 when the UPN has none (a grant creates
+    /// it). GlobalAdminOnly. Body: { "homeTenantId": "&lt;GUID&gt;", "objectId": "&lt;GUID, optional&gt;" }. Omitting
+    /// objectId clears any pinned object id (re-pinned on the next sign-in from the home tenant).
     /// </summary>
     [Function("PutIdentityBinding")]
     [Authorize]
@@ -77,69 +77,32 @@ public class IdentityBindingManagementFunction
         if (error != null)
             return await Bad(req, error);
 
+        // A binding lives exactly as long as its roles (D-458): one without roles would be a leftover from the start.
         var previous = await _bindings.GetAsync(upn);
+        if (previous == null)
+            return await req.NotFoundAsync("This UPN has no identity binding; granting it a role creates one");
+
         var binding = await _bindings.RebindAsync(upn, body!.HomeTenantId!, body.ObjectId, currentUpn ?? "");
 
         var details = new Dictionary<string, string>
         {
             { "HomeTenantId", binding.TenantId },
             { "ObjectId", binding.IsObjectIdPinned ? binding.ObjectId : "(unpinned)" },
+            { "PreviousHomeTenantId", previous.TenantId },
+            { "PreviousObjectId", previous.IsObjectIdPinned ? previous.ObjectId : "(unpinned)" },
         };
-        if (previous != null)
-        {
-            details["PreviousHomeTenantId"] = previous.TenantId;
-            details["PreviousObjectId"] = previous.IsObjectIdPinned ? previous.ObjectId : "(unpinned)";
-        }
-        await _maintenanceRepo.LogAuditEntryAsync(
-            binding.TenantId, previous == null ? "CREATE" : "UPDATE", AuditEntity, upn, currentUpn ?? "", details);
+        await _maintenanceRepo.LogAuditEntryAsync(binding.TenantId, "UPDATE", AuditEntity, upn, currentUpn ?? "", details);
         // Warning on purpose: every rebind is a security-relevant, operator-initiated identity change.
-        _logger.LogWarning("[IdentityBinding] {Action} binding for {Upn}: tenant {TenantId}, objectId {ObjectId} by {By}",
-            previous == null ? "Created" : "Replaced", upn, binding.TenantId,
-            binding.IsObjectIdPinned ? binding.ObjectId : "(unpinned)", currentUpn);
+        _logger.LogWarning("[IdentityBinding] Replaced binding for {Upn}: tenant {TenantId}, objectId {ObjectId} by {By}",
+            upn, binding.TenantId, binding.IsObjectIdPinned ? binding.ObjectId : "(unpinned)", currentUpn);
 
         // Every platform and delegated grant of the UPN resolved under the previous binding: cut those
         // connections, so their re-join meets the new one.
-        if (previous != null)
-            await _streams.CutAsync(previous.TenantId, upn);
+        await _streams.CutAsync(previous.TenantId, upn);
 
         var response = req.CreateResponse(HttpStatusCode.OK);
         await response.WriteAsJsonAsync(new IdentityBindingResponse { Binding = binding });
         return response;
-    }
-
-    /// <summary>DELETE /api/global/identity-bindings/{upn} — remove the binding (all role rows of the UPN become inert). GlobalAdminOnly.</summary>
-    [Function("DeleteIdentityBinding")]
-    [Authorize]
-    public async Task<HttpResponseData> DeleteIdentityBinding(
-        [HttpTrigger(AuthorizationLevel.Anonymous, "delete", Route = "global/identity-bindings/{upn}")] HttpRequestData req,
-        string upn, FunctionContext context)
-    {
-        var currentUpn = context.GetRequestContext().UserPrincipalName;
-        upn = upn.ToLowerInvariant();
-
-        // Self-removal would lock the acting GA out of every GlobalAdminOnly route, including this one.
-        if (string.Equals(upn, currentUpn, StringComparison.OrdinalIgnoreCase))
-            return await Bad(req, "You cannot remove your own identity binding");
-
-        var previous = await _bindings.GetAsync(upn);
-        if (previous == null)
-        {
-            return await req.NotFoundAsync("Binding not found");
-        }
-
-        await _bindings.RemoveAsync(upn);
-        await _maintenanceRepo.LogAuditEntryAsync(
-            previous.TenantId, "DELETE", AuditEntity, upn, currentUpn ?? "",
-            new Dictionary<string, string>
-            {
-                { "HomeTenantId", previous.TenantId },
-                { "ObjectId", previous.IsObjectIdPinned ? previous.ObjectId : "(unpinned)" },
-            });
-        _logger.LogWarning("[IdentityBinding] Removed binding for {Upn} (was tenant {TenantId}) by {By}",
-            upn, previous.TenantId, currentUpn);
-        await _streams.CutAsync(previous.TenantId, upn);
-
-        return await req.OkAsync(new MessageResponse { Message = "Binding removed" });
     }
 
     private static async Task<HttpResponseData> Bad(HttpRequestData req, string error)
@@ -152,19 +115,21 @@ public class IdentityBindingManagementFunction
 public static class IdentityBindingRules
 {
     /// <summary>
-    /// The identity a grant binds: the operator-supplied values when present, otherwise the resolver's answer.
-    /// Returns null when neither yields a home tenant — the endpoint answers 422 <see cref="HomeTenantUnresolvedCode"/>
-    /// and the UI offers a tenant picker. A supplied object id always wins over a resolved one.
+    /// The identity a grant binds: the operator-supplied home tenant when present, otherwise the resolver's. Returns null
+    /// when neither yields a home tenant — the endpoint answers 422 <see cref="HomeTenantUnresolvedCode"/> and the UI
+    /// offers a tenant picker. Only an operator-supplied object id may pin. The newest sign-in under the UPN from the home
+    /// tenant, possibly a previous holder of the name, travels as a hint that can refuse but never pin (D-458), whichever
+    /// way the home tenant was found.
     /// </summary>
-    public static async Task<(string TenantId, string? ObjectId)?> ResolveForGrantAsync(
+    public static async Task<GrantIdentity?> ResolveForGrantAsync(
         AdminIdentityResolver resolver, string upn, string? homeTenantId, string? objectId)
     {
         objectId = string.IsNullOrWhiteSpace(objectId) ? null : objectId;
         if (!string.IsNullOrWhiteSpace(homeTenantId))
-            return (homeTenantId, objectId);
+            return new GrantIdentity(homeTenantId, objectId, await resolver.SignInHintAsync(upn, homeTenantId));
 
         var resolved = await resolver.ResolveAsync(upn);
-        return resolved == null ? null : (resolved.TenantId, objectId ?? resolved.ObjectId);
+        return resolved == null ? null : new GrantIdentity(resolved.TenantId, objectId, resolved.SignIn);
     }
 
     /// <summary>Returns the 400 message, or null when the fields are valid (home tenant = GUID required; object id = GUID or absent).</summary>
@@ -193,3 +158,9 @@ public static class IdentityBindingRules
     public const string HomeTenantUnresolvedMessage =
         "The person's home tenant could not be resolved automatically (no previous sign-in, and the UPN domain does not belong to an onboarded tenant). Select the tenant they sign in from.";
 }
+
+/// <summary>
+/// The identity a grant binds (D-458): the home tenant, the object id the operator supplied (the only one that may pin),
+/// and the newest sign-in under the UPN (a hint that can refuse a grant, never pin).
+/// </summary>
+public sealed record GrantIdentity(string TenantId, string? ObjectId, SignInHint? SignIn);

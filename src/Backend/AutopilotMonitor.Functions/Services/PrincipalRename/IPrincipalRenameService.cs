@@ -38,6 +38,12 @@ public enum RenameStatus
 
     /// <summary>Rows moved, but some stay under the previous UPN for a later run (a target row bound to another account, or contention).</summary>
     Incomplete,
+
+    /// <summary>
+    /// Rows the account never held as they are now (granted, enabled or changed after it last held the previous UPN) stay
+    /// there for an operator, and the previous binding with them; whatever the account did hold moved (D-458).
+    /// </summary>
+    HeldBack,
 }
 
 /// <summary>The result for one previous UPN.</summary>
@@ -58,4 +64,11 @@ public interface IPrincipalRenameService
     /// <paramref name="issuedAtUtc"/> is the token's <c>iat</c>; the rename brake needs it.
     /// </summary>
     Task<RenameOutcome> FollowAsync(AdminIdentity caller, DateTime? issuedAtUtc);
+
+    /// <summary>
+    /// The upkeep of the evidence in the maintenance run, every two hours (D-458): deletes every evidence row whose role
+    /// row is gone or has been written since, because nothing can make it true again. Writes nothing while the feature is
+    /// Off. Returns how many it deleted.
+    /// </summary>
+    Task<int> RemoveStaleEvidenceAsync();
 }

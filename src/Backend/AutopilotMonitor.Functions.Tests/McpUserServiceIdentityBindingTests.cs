@@ -67,6 +67,19 @@ public class McpUserServiceIdentityBindingTests
         _adminRepo.Setup(x => x.GetMcpUserAsync(Upn))
             .ReturnsAsync(new McpUserEntry { Upn = Upn, IsEnabled = enabled, UsagePlan = plan });
 
+    [Fact]
+    public async Task Removing_the_whitelist_row_lets_the_binding_go_when_it_held_the_last_role()
+    {
+        // D-458: the binding service deletes the binding only if no cross-tenant row of the UPN is left.
+        _adminRepo.Setup(x => x.RemoveMcpUserAsync(Upn)).ReturnsAsync(true);
+        Assert.True(await _sut.RemoveMcpUserAsync(Upn));
+        Assert.Equal(new[] { Upn }, _bindings.Released);
+
+        _adminRepo.Setup(x => x.RemoveMcpUserAsync(Upn)).ReturnsAsync(false);
+        Assert.False(await _sut.RemoveMcpUserAsync(Upn));
+        Assert.Single(_bindings.Released);
+    }
+
     // ── grant ────────────────────────────────────────────────────────────────────
 
     [Fact]
