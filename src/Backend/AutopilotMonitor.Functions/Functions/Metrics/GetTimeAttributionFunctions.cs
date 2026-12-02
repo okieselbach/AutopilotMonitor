@@ -146,7 +146,7 @@ namespace AutopilotMonitor.Functions.Functions.Metrics
         internal const int WindowDays = 30;
 
         /// <summary>
-        /// Rolling rows are rewritten by every 2h sweep as long as the partition has window
+        /// Rolling rows are rewritten by every sweep (every 4 h, D-460) as long as the partition has window
         /// sessions; a partition that went fully quiet stops being rewritten, so its rows would
         /// otherwise serve arbitrarily old numbers as "last 30 days" (Codex review). 48h
         /// tolerates a full day of sweep outage before the panel honestly goes empty.

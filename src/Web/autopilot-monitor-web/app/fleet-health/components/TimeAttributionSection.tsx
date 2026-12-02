@@ -85,7 +85,7 @@ export default function TimeAttributionSection({
 
       {classes.length === 0 ? (
         <div className="text-center py-6 text-gray-400 text-sm">
-          No attribution data yet — breakdowns appear after the next maintenance run following terminal enrollments.
+          No attribution data yet — it appears after the maintenance analysis pass (every four hours) that follows the first finished enrollments.
         </div>
       ) : (
         <div className="space-y-6 mt-4">

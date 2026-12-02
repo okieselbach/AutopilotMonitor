@@ -1048,7 +1048,7 @@ export function registerAdminTools(server: McpServer, ga: boolean, strictGa: boo
         'boldly; an Incomplete path at the Succeeded background is too cautious; a rising sweep:*/maxlife:* share ' +
         'is an agent-liveness signal, not a classifier one. minSharePct / top trim the long tail (rows carrying ' +
         'overrides are never trimmed); `omitted` reports what was dropped, totals and trend always cover the full ' +
-        'window. Rows come from the 2-hourly maintenance sweep (computedAt); empty before its first run.',
+        'window. Rows come from the 4-hourly maintenance sweep (computedAt); empty before its first run.',
       inputSchema: {
         tenantId: z.string().optional().describe(tenantIdDescription(ga, delegated)),
         days: z.coerce.number().int().min(1).max(180).optional()

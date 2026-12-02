@@ -120,7 +120,7 @@ export function SectionVerdictCalibration() {
           <p className="text-sm text-gray-500">Loading…</p>
         ) : !data || data.paths.length === 0 ? (
           <p className="text-sm text-gray-500">
-            No calibration rows yet. The maintenance sweep writes them every two hours; the first rows appear after its
+            No calibration rows yet. The maintenance sweep writes them every four hours; the first rows appear after its
             next pass.
           </p>
         ) : (
