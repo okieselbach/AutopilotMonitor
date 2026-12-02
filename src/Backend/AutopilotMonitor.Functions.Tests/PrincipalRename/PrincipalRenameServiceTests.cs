@@ -482,6 +482,50 @@ public class PrincipalRenameServiceTests
     }
 
     [Theory, MemoryStore, AzuriteStore]
+    public async Task A_run_whose_rows_another_run_moved_still_reports_the_binding_it_deletes(string store)
+    {
+        // One interleaving of the two runs above, pinned: the first run creates the new binding and pauses; the second
+        // claims it, moves every row and pauses right before deleting the previous binding; the first finds its rows gone
+        // and deletes the previous binding itself. Nothing is taken back (the second run's claim changed the new binding),
+        // and the binding is audited once, by the run that deleted the previous one.
+        await using var h = await Harness.CreateAsync(store);
+        await SeedAccountAsync(h);
+        h.GroupTenants[Group] = new List<string> { GroupTid1 };
+        var first = new InterceptingRenameStore(h.Fixture.Store);
+        var second = new InterceptingRenameStore(h.Fixture.Store);
+        var firstPaused = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var firstGoes = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var secondPaused = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var secondGoes = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        first.BeforeWrite = async w =>
+        {
+            if (w.Operation == "Move" && firstPaused.TrySetResult())
+                await firstGoes.Task;
+        };
+        second.BeforeWrite = async w =>
+        {
+            if (w.Operation == "Delete" && w.Table == RenameTable.IdentityBindings && w.RowKey == A && secondPaused.TrySetResult())
+                await secondGoes.Task;
+        };
+
+        var firstRun = Task.Run(() => h.Service(first).FollowAsync(Caller(), FreshToken));
+        await firstPaused.Task;
+        var secondRun = Task.Run(() => h.Service(second).FollowAsync(Caller(), FreshToken));
+        await secondPaused.Task;
+        firstGoes.SetResult();
+        await firstRun;
+        secondGoes.SetResult();
+        await secondRun;
+
+        foreach (var (table, pk, rk) in AccountRows(A))
+            Assert.Null(await h.Fixture.GetAsync(table, pk, rk));
+        foreach (var (table, pk, rk) in AccountRows(N))
+            Assert.NotNull(await h.Fixture.GetAsync(table, pk, rk));
+        Assert.Equal(new[] { "AdminIdentityBinding", "DelegatedAdmin", "DelegatedGroupAccess", "TenantAdmin" },
+            h.Audits.Select(a => a.EntityType).OrderBy(t => t, StringComparer.Ordinal));
+    }
+
+    [Theory, MemoryStore, AzuriteStore]
     public async Task A_run_overtaken_at_any_read_by_a_complete_second_run_never_refuses_or_doubles(string store)
     {
         // The second run pauses at its k-th read while the first one moves everything. Whatever it read before the pause

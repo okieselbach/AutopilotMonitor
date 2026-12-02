@@ -440,13 +440,13 @@ public sealed class PrincipalRenameService : IPrincipalRenameService
         // 5. The previous binding last, and only once nothing cross-tenant is left behind it (held back or contended):
         // it is what lets the next request resume an interrupted move, and what keeps held rows from anyone else.
         string? refusal = null;
+        var previousBindingDeleted = false;
         if (bindingMoves && !move.CrossTenantRowsLeft)
         {
             var deleted = await _store.DeleteAsync(RenameTable.IdentityBindings, bindingA!);
-            if (deleted == RowWriteResult.Done && move.CrossTenantRowArrived)
+            if (deleted == RowWriteResult.Done)
             {
-                (move.BindingCreated ? move.Moved : move.Merged).Add(nameof(RenameTable.IdentityBindings));
-                await AuditAsync(caller.TenantId, AuditEntityTypes.AdminIdentityBinding, move, merged: !move.BindingCreated);
+                previousBindingDeleted = true;
             }
             else if (deleted == RowWriteResult.Changed)
             {
@@ -461,10 +461,19 @@ public sealed class PrincipalRenameService : IPrincipalRenameService
         }
 
         // 6. A binding step 1 created for rows that then all stayed behind (held back on a second look, revoked, contended)
-        // guards nothing: it is taken back, conditional on the version this run wrote, so a grant that stamped it since keeps it.
-        // Without that version it is left to the leftover sweep of the maintenance run.
-        if (move.CreatedBinding is { } created && created.ETag != default && !move.CrossTenantRowArrived)
-            await _store.DeleteAsync(RenameTable.IdentityBindings, created);
+        // guards nothing: it is taken back, conditional on the version this run wrote. A concurrent run of the account
+        // that moved the rows claimed it first, and a grant may have stamped it: then it stays. Without that version it is
+        // left to the leftover sweep of the maintenance run.
+        var takenBack = move.CreatedBinding is { } created && created.ETag != default && !move.CrossTenantRowArrived
+            && await _store.DeleteAsync(RenameTable.IdentityBindings, created) == RowWriteResult.Done;
+
+        // The binding moved with its rows, whichever of two concurrent runs moved them: the run that deleted the previous
+        // binding reports it, unless nothing arrived under the new UPN and it took the new binding back.
+        if (previousBindingDeleted && !takenBack)
+        {
+            (move.BindingCreated ? move.Moved : move.Merged).Add(nameof(RenameTable.IdentityBindings));
+            await AuditAsync(caller.TenantId, AuditEntityTypes.AdminIdentityBinding, move, merged: !move.BindingCreated);
+        }
 
         await FinishAsync(move);
         if (refusal != null)
