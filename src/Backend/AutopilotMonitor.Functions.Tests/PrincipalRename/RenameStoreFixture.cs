@@ -13,12 +13,14 @@ namespace AutopilotMonitor.Functions.Tests.PrincipalRename;
 /// </summary>
 internal sealed class RenameStoreFixture : IAsyncDisposable
 {
+    private readonly IPrincipalRenameStore _inner;
     private readonly InMemoryRenameStore? _memory;
     private readonly AzuriteTables? _tables;
 
     private RenameStoreFixture(IPrincipalRenameStore inner, InMemoryRenameStore? memory, AzuriteTables? tables)
     {
         Store = new InterceptingRenameStore(inner);
+        _inner = inner;
         _memory = memory;
         _tables = tables;
     }
@@ -65,6 +67,28 @@ internal sealed class RenameStoreFixture : IAsyncDisposable
         var patch = new TableEntity(partitionKey, rowKey) { [column] = value };
         await _tables![table.ToString()].UpdateEntityAsync(patch, ETag.All, TableUpdateMode.Merge);
     }
+
+    /// <summary>
+    /// Records, as the account's own sign-in would, that it holds the row in the version stored now (D-458); like a seed,
+    /// past the intercepting store.
+    /// </summary>
+    public async Task HoldAsync(RenameTable table, string partitionKey, string rowKey, string tenantId, string objectId)
+    {
+        var row = await _inner.GetAsync(table, partitionKey, rowKey)
+            ?? throw new InvalidOperationException($"No {table} row {partitionKey}/{rowKey} to hold.");
+        await _inner.RecordEvidenceAsync(RenameEvidence.For(tenantId, objectId, table, row, DateTimeOffset.UtcNow));
+    }
+
+    /// <summary>Whether the account holds evidence for exactly the version of the row stored now.</summary>
+    public async Task<bool> IsHeldAsync(RenameTable table, string partitionKey, string rowKey, string tenantId, string objectId)
+    {
+        var row = await _inner.GetAsync(table, partitionKey, rowKey);
+        var evidence = (await _inner.FindEvidenceAsync(tenantId, objectId)).ToDictionary(e => e.RowKey, StringComparer.Ordinal);
+        return row != null && RenameEvidence.Proves(evidence, tenantId, objectId, table, row);
+    }
+
+    /// <summary>Every evidence row, read past the intercepting store.</summary>
+    public Task<IReadOnlyList<TableEntity>> EvidenceAsync() => _inner.GetPartitionAsync(RenameTable.IdentityBindings, RenameEvidence.Partition);
 
     public Task<TableEntity?> GetAsync(RenameTable table, string partitionKey, string rowKey)
         => Store.GetAsync(table, partitionKey, rowKey);

@@ -1530,7 +1530,7 @@
             "nullable": true
           },
           "optional": true,
-          "doc": "The grantee's Entra object id (optional) — taken from sign-in history, else pinned on their first sign-in."
+          "doc": "The grantee's Entra object id (optional); without it the object id is pinned on their first sign-in, never taken from the sign-in history."
         }
       ]
     },
@@ -1622,7 +1622,7 @@
             "nullable": true
           },
           "optional": true,
-          "doc": "The grantee's Entra object id (optional) — taken from sign-in history, else pinned on their first sign-in."
+          "doc": "The grantee's Entra object id (optional); without it the object id is pinned on their first sign-in, never taken from the sign-in history."
         }
       ]
     },
@@ -4589,7 +4589,7 @@
             "nullable": true
           },
           "optional": true,
-          "doc": "The assignee's Entra object id (optional) — taken from sign-in history, else pinned on their first sign-in."
+          "doc": "The assignee's Entra object id (optional); without it the object id is pinned on their first sign-in, never taken from the sign-in history."
         }
       ]
     },
@@ -13024,7 +13024,7 @@
             "nullable": true
           },
           "optional": true,
-          "doc": "The grantee's Entra object id (optional) — taken from sign-in history, else pinned on their first sign-in."
+          "doc": "The grantee's Entra object id (optional); without it the object id is pinned on their first sign-in, never taken from the sign-in history."
         }
       ]
     },
@@ -13902,7 +13902,7 @@
     },
     "IdentityBindingResponse": {
       "kind": "object",
-      "doc": "Response of PUT global/identity-bindings/{upn}: the created/replaced binding.",
+      "doc": "Response of PUT global/identity-bindings/{upn}: the replaced binding.",
       "fields": [
         {
           "name": "binding",

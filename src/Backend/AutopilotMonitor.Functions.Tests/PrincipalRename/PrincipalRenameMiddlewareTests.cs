@@ -26,6 +26,8 @@ public class PrincipalRenameMiddlewareTests
             Calls.Add((caller, issuedAtUtc));
             return Throw != null ? Task.FromException<RenameOutcome>(Throw) : Task.FromResult(RenameOutcome.None);
         }
+
+        public Task<int> RemoveStaleEvidenceAsync() => Task.FromResult(0);
     }
 
     private static ClaimsPrincipal Person(string upn = "Adm.Person@New.Example", string tid = Tid, bool withIat = true)

@@ -97,7 +97,28 @@ namespace AutopilotMonitor.Shared.DataAccess
         /// binding as stored after the attempt (null when no binding exists) so the caller can re-verify.
         /// </summary>
         Task<AdminIdentityBinding?> TryPinIdentityObjectIdAsync(string upn, string tenantId, string objectId);
-        Task<bool> RemoveIdentityBindingAsync(string upn);
+        /// <summary>
+        /// Stamps the binding's last grant (a merge of that one column, whatever version is stored): a concurrent
+        /// conditional delete read before it then fails. False when the UPN has no binding.
+        /// </summary>
+        Task<bool> TouchIdentityBindingAsync(string upn);
+        /// <summary>
+        /// The cross-tenant role tables (GlobalAdmins, McpUsers, DelegatedAdmins, TenantGroupAssignments) holding at least
+        /// one row for the UPN, disabled rows included; empty when it holds none.
+        /// </summary>
+        Task<IReadOnlyList<string>> GetCrossTenantRowTablesAsync(string upn);
+        /// <summary>
+        /// Deletes the UPN's binding when the UPN holds no cross-tenant row any more, and with <paramref name="writtenBefore"/>
+        /// only a binding last written before it; conditional on the binding as read. True when it was deleted. A binding
+        /// lives exactly as long as its UPN holds a cross-tenant row.
+        /// </summary>
+        Task<bool> RemoveIdentityBindingIfUnusedAsync(string upn, DateTimeOffset? writtenBefore);
+        /// <summary>
+        /// Deletes cross-tenant role rows whose UPN has no binding and that were last written before
+        /// <paramref name="writtenBefore"/> (leftovers of an offboarding, a hand edit or a restore). Returns each removed
+        /// row as "table partition/row".
+        /// </summary>
+        Task<IReadOnlyList<string>> RemoveRowsWithoutBindingAsync(DateTimeOffset writtenBefore);
 
         // --- Tenant Members ---
         Task<List<TenantMember>> GetTenantMembersAsync(string tenantId);

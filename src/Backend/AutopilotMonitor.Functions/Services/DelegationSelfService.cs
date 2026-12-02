@@ -101,6 +101,7 @@ public class DelegationSelfService : ISelfServiceAssignees
     private readonly IMaintenanceRepository _audit;
     private readonly LiveStreamRevoker _streams;
     private readonly ProConferralService _proConferral;
+    private readonly AdminIdentityResolver _identityResolver;
     private readonly ILogger<DelegationSelfService> _logger;
     private readonly TimeProvider _time;
 
@@ -114,8 +115,9 @@ public class DelegationSelfService : ISelfServiceAssignees
         IMaintenanceRepository audit,
         LiveStreamRevoker streams,
         ProConferralService proConferral,
+        AdminIdentityResolver identityResolver,
         ILogger<DelegationSelfService> logger)
-        : this(adminRepo, invitations, delegatedAdmins, slots, entitlements, configRepo, audit, streams, proConferral, logger, TimeProvider.System)
+        : this(adminRepo, invitations, delegatedAdmins, slots, entitlements, configRepo, audit, streams, proConferral, identityResolver, logger, TimeProvider.System)
     {
     }
 
@@ -130,6 +132,7 @@ public class DelegationSelfService : ISelfServiceAssignees
         IMaintenanceRepository audit,
         LiveStreamRevoker streams,
         ProConferralService proConferral,
+        AdminIdentityResolver identityResolver,
         ILogger<DelegationSelfService> logger,
         TimeProvider time)
     {
@@ -142,6 +145,7 @@ public class DelegationSelfService : ISelfServiceAssignees
         _audit = audit;
         _streams = streams;
         _proConferral = proConferral;
+        _identityResolver = identityResolver;
         _logger = logger;
         _time = time;
     }
@@ -363,9 +367,11 @@ public class DelegationSelfService : ISelfServiceAssignees
         var groupId = await EnsureOwnedGroupAsync(home);
         try
         {
-            // Bound to THIS tenant as home; the object id is pinned on the person's next sign-in. No slot
-            // check: the group's tenants already occupy this tenant's slots regardless of who is assigned.
-            await _delegatedAdmins.AssignGroupAsync(normalizedUpn, groupId, Constants.DelegatedRoles.DelegatedReader, true, actor.ToLowerInvariant(), home, objectId: null);
+            // Bound to THIS tenant as home; the object id is pinned on the person's next sign-in. The newest sign-in
+            // under the name here only checks an existing binding, it never pins: it may be a previous holder's (D-458).
+            // No slot check: the group's tenants already occupy this tenant's slots regardless of who is assigned.
+            await _delegatedAdmins.AssignGroupAsync(normalizedUpn, groupId, Constants.DelegatedRoles.DelegatedReader, true,
+                actor.ToLowerInvariant(), home, objectId: null, await _identityResolver.SignInHintAsync(normalizedUpn, home));
         }
         catch (IdentityBindingConflictException ex)
         {

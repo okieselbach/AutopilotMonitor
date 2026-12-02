@@ -465,6 +465,32 @@ public class DelegatedAdminServiceTests
     }
 
     [Fact]
+    public async Task Every_removal_lets_the_binding_go_when_it_held_the_last_role()
+    {
+        // D-458: a binding lives exactly as long as its UPN holds a cross-tenant role; the binding service checks the rows.
+        var (svc, repo, bindings) = BuildWithBindings();
+        repo.Setup(r => r.RemoveDelegatedAdminAsync(It.IsAny<string>(), It.IsAny<string>())).ReturnsAsync(true);
+        ReturnsGroups(repo, Assignment(GroupId1));
+        repo.Setup(r => r.UnassignGroupAsync(It.IsAny<string>(), It.IsAny<string>())).ReturnsAsync(true);
+        repo.Setup(r => r.DeleteTenantGroupAsync(It.IsAny<string>())).ReturnsAsync(true);
+        repo.Setup(r => r.GetGroupAssigneesAsync(GroupId2)).ReturnsAsync(new List<TenantGroupAssignment>
+        {
+            new() { Upn = "other@partner.example", GroupId = GroupId2, Role = Constants.DelegatedRoles.DelegatedReader, IsEnabled = true },
+        });
+
+        await svc.RemoveAsync(Upn, TenantA);
+        await svc.UnassignGroupAsync(Upn, GroupId1);
+        await svc.DeleteGroupAsync(GroupId2);
+
+        Assert.Equal(new[] { Upn, Upn, "other@partner.example" }, bindings.Released);
+
+        // A removal that removed nothing releases nothing.
+        repo.Setup(r => r.RemoveDelegatedAdminAsync(It.IsAny<string>(), It.IsAny<string>())).ReturnsAsync(false);
+        await svc.RemoveAsync(Upn, TenantA);
+        Assert.Equal(3, bindings.Released.Count);
+    }
+
+    [Fact]
     public async Task UnassignGroup_NotAssigned_IsNoOp()
     {
         var (svc, repo) = Build();

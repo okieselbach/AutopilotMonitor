@@ -321,7 +321,7 @@ namespace AutopilotMonitor.Shared.Models
         public string? ApplicationId { get; set; }
         /// <summary>The grantee's HOME Entra tenant id (optional override) — resolved from sign-in history / UPN domain when omitted.</summary>
         public string? HomeTenantId { get; set; }
-        /// <summary>The grantee's Entra object id (optional) — taken from sign-in history, else pinned on their first sign-in.</summary>
+        /// <summary>The grantee's Entra object id (optional); without it the object id is pinned on their first sign-in, never taken from the sign-in history.</summary>
         public string? ObjectId { get; set; }
     }
 

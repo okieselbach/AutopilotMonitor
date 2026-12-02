@@ -87,8 +87,11 @@ public class PrincipalRenameStoreContractTests
         Assert.Equal(Oid, merged.GetString("ObjectId"));
         Assert.Equal("old@x.example", merged.GetString("RenamedFrom"));
 
-        // The first merge changed the ETag: a second one with the stale read is refused.
-        Assert.Equal(RowWriteResult.Changed, await f.Store.MergeAsync(RenameTable.TenantAdmins, patch));
+        // The first merge changed the ETag and handed the new one back on its patch: a second one with the stale read is refused.
+        Assert.Equal(merged.ETag, patch.ETag);
+        var stale = RenameRows.Patch(read);
+        stale["RenamedFrom"] = "other@x.example";
+        Assert.Equal(RowWriteResult.Changed, await f.Store.MergeAsync(RenameTable.TenantAdmins, stale));
 
         Assert.Equal(RowWriteResult.Done, await f.Store.DeleteAsync(RenameTable.TenantAdmins, merged));
         var gone = RenameRows.Patch(merged);
@@ -265,5 +268,99 @@ public class PrincipalRenameStoreContractTests
         await Assert.ThrowsAsync<ArgumentException>(() => f.Store.MergeAsync(RenameTable.GlobalAdmins, unread));
         await Assert.ThrowsAsync<ArgumentException>(() => f.Store.MoveWithinPartitionAsync(RenameTable.GlobalAdmins, unread, Row("GlobalAdmins", "n@x.example")));
         Assert.NotNull(await f.Store.GetAsync(RenameTable.GlobalAdmins, "GlobalAdmins", "a@x.example"));
+    }
+
+    // ── The evidence relies on these (D-458) ──────────────────────────────────
+
+    [Theory, MemoryStore, AzuriteStore]
+    public async Task Every_write_moves_the_server_timestamp_and_every_read_carries_it(string store)
+    {
+        await using var f = await RenameStoreFixture.CreateAsync(store);
+        await f.SeedAsync(RenameTable.TenantAdmins, Row(Tid, "a@x.example", ("Role", "Viewer"), ("ObjectId", Oid)));
+        var first = (await f.Store.GetAsync(RenameTable.TenantAdmins, Tid, "a@x.example"))!;
+        Assert.NotNull(first.Timestamp);
+        Assert.Equal(first.Timestamp, (await f.Store.FindMemberAnchorsAsync(Tid, Oid)).Single().Timestamp);
+
+        await Task.Delay(20);
+        Assert.Equal(RowWriteResult.Done, await f.Store.MergeAsync(RenameTable.TenantAdmins, new TableEntity(Tid, "a@x.example") { ETag = first.ETag, ["Role"] = "Admin" }));
+
+        var second = (await f.Store.GetAsync(RenameTable.TenantAdmins, Tid, "a@x.example"))!;
+        Assert.True(second.Timestamp > first.Timestamp);
+    }
+
+    [Theory, MemoryStore, AzuriteStore]
+    public async Task A_write_that_succeeds_hands_back_the_version_a_later_read_shows(string store)
+    {
+        await using var f = await RenameStoreFixture.CreateAsync(store);
+
+        var inserted = Row("McpUsers", "a@x.example", ("UsagePlan", "pro"));
+        Assert.Equal(RowWriteResult.Done, await f.Store.InsertAsync(RenameTable.McpUsers, inserted));
+        Assert.Equal((await f.Store.GetAsync(RenameTable.McpUsers, "McpUsers", "a@x.example"))!.ETag, inserted.ETag);
+
+        var patch = new TableEntity("McpUsers", "a@x.example") { ETag = inserted.ETag, ["UsagePlan"] = "unlimited" };
+        Assert.Equal(RowWriteResult.Done, await f.Store.MergeAsync(RenameTable.McpUsers, patch));
+        var merged = (await f.Store.GetAsync(RenameTable.McpUsers, "McpUsers", "a@x.example"))!;
+        Assert.Equal(merged.ETag, patch.ETag);
+        Assert.NotEqual(inserted.ETag, patch.ETag);
+
+        // The target of a move gets the version from inside the transaction.
+        var target = Row("McpUsers", "n@x.example", ("UsagePlan", "unlimited"));
+        Assert.Equal(RowWriteResult.Done, await f.Store.MoveWithinPartitionAsync(RenameTable.McpUsers, merged, target));
+        Assert.Equal((await f.Store.GetAsync(RenameTable.McpUsers, "McpUsers", "n@x.example"))!.ETag, target.ETag);
+    }
+
+    [Theory, MemoryStore, AzuriteStore]
+    public async Task A_query_and_a_point_read_name_the_same_version(string store)
+    {
+        // Evidence recorded from a query result is checked against point reads and the other way round.
+        await using var f = await RenameStoreFixture.CreateAsync(store);
+        await f.SeedAsync(RenameTable.TenantAdmins, Row(Tid, "a@x.example", ("ObjectId", Oid)));
+        await f.SeedAsync(RenameTable.DelegatedAdmins, Row("a@x.example", OtherTid, ("IsEnabled", true)));
+
+        Assert.Equal((await f.Store.GetAsync(RenameTable.TenantAdmins, Tid, "a@x.example"))!.ETag,
+            (await f.Store.FindMemberAnchorsAsync(Tid, Oid)).Single().ETag);
+        Assert.Equal((await f.Store.GetAsync(RenameTable.DelegatedAdmins, "a@x.example", OtherTid))!.ETag,
+            (await f.Store.GetPartitionAsync(RenameTable.DelegatedAdmins, "a@x.example")).Single().ETag);
+    }
+
+    [Theory, MemoryStore, AzuriteStore]
+    public async Task Evidence_is_found_by_its_account_only_and_names_one_version_for_good(string store)
+    {
+        await using var f = await RenameStoreFixture.CreateAsync(store);
+        await f.SeedAsync(RenameTable.GlobalAdmins, Row("GlobalAdmins", "a@x.example", ("Role", "GlobalReader")));
+        var read = (await f.Store.GetAsync(RenameTable.GlobalAdmins, "GlobalAdmins", "a@x.example"))!;
+        foreach (var (tenantId, objectId) in new[] { (Tid, Oid), (Tid, OtherOid), (OtherTid, Oid) })
+            await f.Store.RecordEvidenceAsync(RenameEvidence.For(tenantId, objectId, RenameTable.GlobalAdmins, read, DateTimeOffset.UtcNow));
+
+        var evidence = Assert.Single(await f.Store.FindEvidenceAsync(Tid.ToUpperInvariant(), Oid));
+        Assert.True(RenameEvidence.Matches(evidence, read));
+        Assert.Equal((RenameTable.GlobalAdmins, "GlobalAdmins", "a@x.example"), RenameEvidence.RoleOf(evidence));
+
+        // Changed and changed back: the content is the old one, the version never is.
+        await f.ChangeAsync(RenameTable.GlobalAdmins, "GlobalAdmins", "a@x.example", "Role", "GlobalAdmin");
+        await f.ChangeAsync(RenameTable.GlobalAdmins, "GlobalAdmins", "a@x.example", "Role", "GlobalReader");
+        Assert.False(RenameEvidence.Matches(evidence, (await f.Store.GetAsync(RenameTable.GlobalAdmins, "GlobalAdmins", "a@x.example"))!));
+    }
+
+    [Theory, MemoryStore, AzuriteStore]
+    public async Task Evidence_keys_never_collide_and_a_new_record_replaces_the_old_one(string store)
+    {
+        await using var f = await RenameStoreFixture.CreateAsync(store);
+        // Without escaping, both rows would make the key "...|DelegatedAdmins|a@x.example|t|1".
+        await f.SeedAsync(RenameTable.DelegatedAdmins, Row("a@x.example", "t|1", ("IsEnabled", true)));
+        await f.SeedAsync(RenameTable.DelegatedAdmins, Row("a@x.example|t", "1", ("IsEnabled", true)));
+        var rows = (await f.Store.GetPartitionAsync(RenameTable.DelegatedAdmins, "a@x.example"))
+            .Concat(await f.Store.GetPartitionAsync(RenameTable.DelegatedAdmins, "a@x.example|t"));
+        foreach (var row in rows)
+            await f.Store.RecordEvidenceAsync(RenameEvidence.For(Tid, Oid, RenameTable.DelegatedAdmins, row, DateTimeOffset.UtcNow));
+        Assert.Equal(2, (await f.Store.FindEvidenceAsync(Tid, Oid)).Count);
+
+        await f.ChangeAsync(RenameTable.DelegatedAdmins, "a@x.example", "t|1", "IsEnabled", false);
+        var changed = (await f.Store.GetAsync(RenameTable.DelegatedAdmins, "a@x.example", "t|1"))!;
+        await f.Store.RecordEvidenceAsync(RenameEvidence.For(Tid, Oid, RenameTable.DelegatedAdmins, changed, DateTimeOffset.UtcNow));
+
+        var all = await f.Store.FindEvidenceAsync(Tid, Oid);
+        Assert.Equal(2, all.Count);
+        Assert.Single(all, e => RenameEvidence.Matches(e, changed));
     }
 }

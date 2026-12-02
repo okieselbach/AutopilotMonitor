@@ -166,8 +166,8 @@ namespace AutopilotMonitor.Functions.Services.Offboarding
             // intentionally NOT wiped here.
             Constants.TableNames.TenantGroups,
             // Identity bindings HOMED in this tenant (PK="Bindings", RK=UPN, TenantId = the admin's home
-            // tenant). Once the home tenant is gone its admins' cross-tenant role rows must be inert; the
-            // tenant; tenant offboarding purges bindings homed in that tenant.
+            // tenant): once the home tenant is gone, its admins' cross-tenant role rows must be inert. The
+            // same TenantId wipe takes the rename evidence of those admins (PK="Evidence", D-458).
             Constants.TableNames.AdminIdentityBindings,
             // Delegation invitation / hold rows where this tenant is the MANAGED side (TenantId property set on
             // accept). Pending rows carry no TenantId and belong to the managing tenant's partition.

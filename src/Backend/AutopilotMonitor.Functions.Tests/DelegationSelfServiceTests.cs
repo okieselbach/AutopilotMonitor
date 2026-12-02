@@ -45,6 +45,9 @@ public class DelegationSelfServiceTests
         public required List<DelegationInvitation> Rows { get; init; }
         public required List<string> GroupTenants { get; init; }
         public required Mock<ProConferralService> ProConferral { get; init; }
+
+        /// <summary>The newest sign-in per (UPN, tenant) the identity resolver answers with.</summary>
+        public required Dictionary<(string Upn, string TenantId), SignInHint> SignIns { get; init; }
     }
 
     /// <summary>Pro by conferral only (managed by a Pro MSP): the shape that must never delegate onward.</summary>
@@ -129,10 +132,21 @@ public class DelegationSelfServiceTests
             ManagedTenantProIndex.None,
             NullLogger<ProConferralService>.Instance) { CallBase = false };
 
+        var signIns = new Dictionary<(string Upn, string TenantId), SignInHint>();
+        var resolver = new Mock<AdminIdentityResolver>(Mock.Of<IMetricsRepository>(),
+            new TenantConfigurationService(configRepo.Object, NullLogger<TenantConfigurationService>.Instance, cache),
+            NullLogger<AdminIdentityResolver>.Instance) { CallBase = false };
+        resolver.Setup(r => r.SignInHintAsync(It.IsAny<string>(), It.IsAny<string>()))
+            .ReturnsAsync((string upn, string tenantId) => signIns.TryGetValue((upn, tenantId), out var hint) ? hint : null);
+
         var streams = new LiveStreamRevoker(signalR, bindings, NullLogger<LiveStreamRevoker>.Instance);
         var svc = new DelegationSelfService(repo.Object, invitations.Object, delegatedAdmins, slots, entitlements, configRepo.Object, audit.Object, streams,
-            proConferral.Object, NullLogger<DelegationSelfService>.Instance, time);
-        return new Harness { Svc = svc, Repo = repo, Invitations = invitations, Audit = audit, SignalR = signalR, Bindings = bindings, Rows = rows, GroupTenants = groupTenants, ProConferral = proConferral };
+            proConferral.Object, resolver.Object, NullLogger<DelegationSelfService>.Instance, time);
+        return new Harness
+        {
+            Svc = svc, Repo = repo, Invitations = invitations, Audit = audit, SignalR = signalR, Bindings = bindings, Rows = rows,
+            GroupTenants = groupTenants, ProConferral = proConferral, SignIns = signIns,
+        };
     }
 
     // ── Conferred Pro hooks ───────────────────────────────────────────────────────
@@ -487,6 +501,26 @@ public class DelegationSelfServiceTests
         Assert.Equal(MspUser, ok.Value!.Upn);
         h.Repo.Verify(x => x.AssignGroupAsync(MspUser, GroupId, Constants.DelegatedRoles.DelegatedReader, true, MspAdmin), Times.Once);
         h.Repo.Verify(x => x.EnsureOwnedTenantGroupAsync(GroupId, It.IsAny<string>(), Home), Times.Once);
+    }
+
+    [Fact]
+    public async Task Assign_NeverPinsTheMemberRowsAccount_TheNewestSignInOnlyChecksAnExistingBinding()
+    {
+        // The member row may still be pinned to an account that has since left the name (D-458): the assignment binds
+        // the name to this tenant unpinned, and hands the newest sign-in here along as a hint that can refuse, never pin.
+        var h = Build();
+        var hint = new SignInHint("cccccccc-0000-0000-0000-00000000000c", Now.AddDays(-1));
+        h.SignIns[(MspUser, Home)] = hint;
+        h.Repo.Setup(x => x.GetTenantMemberAsync(Home, MspUser)).ReturnsAsync(new TenantMember
+        {
+            Upn = MspUser, TenantId = Home, Role = "Operator", IsEnabled = true, ObjectId = "dddddddd-0000-0000-0000-00000000000d",
+        });
+
+        var r = await h.Svc.AssignAsync(Home, MspUser, MspAdmin);
+
+        Assert.True(r.Ok);
+        Assert.Equal((MspUser, Home, (string?)null), Assert.Single(h.Bindings.Bindings));
+        Assert.Equal(hint, Assert.Single(h.Bindings.SignIns));
     }
 
     [Fact]

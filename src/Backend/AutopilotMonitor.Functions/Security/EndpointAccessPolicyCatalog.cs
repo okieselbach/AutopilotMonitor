@@ -756,7 +756,6 @@ public static class EndpointAccessPolicyCatalog
         new("GET",    "delegations/managers",                     EndpointPolicy.TenantAdminOrGlobalReader),
         new("POST",   "delegations/managers/revoke",              EndpointPolicy.TenantAdminOrGA),
         new("PUT",    "global/identity-bindings/{upn}",                         EndpointPolicy.GlobalAdminOnly),
-        new("DELETE", "global/identity-bindings/{upn}",                         EndpointPolicy.GlobalAdminOnly),
         new("PATCH",  "config/{tenantId}/plan",                            EndpointPolicy.GlobalAdminOnly, TenantScoping.RouteParam),
         // Self-service Pro trial — a tenant admin may start their own tenant's one-time
         // trial; the handler enforces the once-per-tenant + already-Pro conflicts (409).

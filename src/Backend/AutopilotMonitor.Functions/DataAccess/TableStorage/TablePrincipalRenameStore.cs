@@ -45,6 +45,22 @@ namespace AutopilotMonitor.Functions.DataAccess.TableStorage
             => QueryAsync(RenameTable.TenantAdmins, TableClient.CreateQueryFilter(
                 $"PartitionKey eq {Normalize(tenantId)} and ObjectId eq {Normalize(objectId)}"));
 
+        public Task<IReadOnlyList<TableEntity>> FindEvidenceAsync(string tenantId, string objectId)
+        {
+            // A prefix as a key range: '}' is the character after the '|' that ends the prefix.
+            var prefix = RenameEvidence.Prefix(tenantId, objectId);
+            var end = prefix[..^1] + "}";
+            return QueryAsync(RenameTable.IdentityBindings, TableClient.CreateQueryFilter(
+                $"PartitionKey eq {RenameEvidence.Partition} and RowKey ge {prefix} and RowKey lt {end}"));
+        }
+
+        public async Task RecordEvidenceAsync(TableEntity evidence)
+        {
+            if (evidence.PartitionKey != RenameEvidence.Partition)
+                throw new ArgumentException("Not an evidence row.", nameof(evidence));
+            await _tables(RenameTable.IdentityBindings).UpsertEntityAsync(evidence, TableUpdateMode.Replace);
+        }
+
         public async Task<TableEntity?> GetAsync(RenameTable table, string partitionKey, string rowKey)
         {
             var response = await _tables(table).GetEntityIfExistsAsync<TableEntity>(partitionKey, rowKey);
@@ -58,7 +74,7 @@ namespace AutopilotMonitor.Functions.DataAccess.TableStorage
         {
             try
             {
-                await _tables(table).AddEntityAsync(row);
+                Stored(row, await _tables(table).AddEntityAsync(row));
                 return RowWriteResult.Done;
             }
             catch (RequestFailedException ex) when (ex.Status == 409)
@@ -87,7 +103,7 @@ namespace AutopilotMonitor.Functions.DataAccess.TableStorage
             var ifMatch = ReadETag(row);
             try
             {
-                await _tables(table).UpdateEntityAsync(row, ifMatch, TableUpdateMode.Merge);
+                Stored(row, await _tables(table).UpdateEntityAsync(row, ifMatch, TableUpdateMode.Merge));
                 return RowWriteResult.Done;
             }
             catch (RequestFailedException ex) when (ex.Status is 404 or 412)
@@ -104,11 +120,12 @@ namespace AutopilotMonitor.Functions.DataAccess.TableStorage
 
             try
             {
-                await _tables(table).SubmitTransactionAsync(new[]
+                var responses = await _tables(table).SubmitTransactionAsync(new[]
                 {
                     new TableTransactionAction(TableTransactionActionType.Delete, source, ifMatch),
                     new TableTransactionAction(TableTransactionActionType.Add, target),
                 });
+                Stored(target, responses.Value[1]);
                 return RowWriteResult.Done;
             }
             // Each status can only come from one of the two actions: 404 and 412 from the conditional delete,
@@ -130,6 +147,16 @@ namespace AutopilotMonitor.Functions.DataAccess.TableStorage
             await foreach (var row in _tables(table).QueryAsync<TableEntity>(filter))
                 rows.Add(row);
             return rows;
+        }
+
+        // The version the service answered with becomes the row's ETag. Without one it is cleared: nobody may record
+        // evidence for a version it does not know, and the write itself has landed.
+        private static void Stored(TableEntity row, Response response)
+        {
+            if (response.Headers.ETag is { } etag)
+                row.ETag = etag;
+            else
+                RenameRows.ForgetVersion(row);
         }
 
         // A default ETag would make the SDK delete or update unconditionally, and with it a revoke between read and

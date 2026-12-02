@@ -15,10 +15,13 @@ internal static class RenameRows
     public const string RenamedFrom = "RenamedFrom";
     public const string RenamedAt = "RenamedAt";
 
+    // Where a TableEntity keeps its ETag, next to the columns.
+    private const string ETagKey = "odata.etag";
+
     // Keys the SDK keeps in a TableEntity next to the columns; a copy under new keys never carries them.
     private static readonly HashSet<string> SystemKeys = new(StringComparer.Ordinal)
     {
-        "PartitionKey", "RowKey", "Timestamp", "odata.etag",
+        "PartitionKey", "RowKey", "Timestamp", ETagKey,
     };
 
     /// <summary>
@@ -60,6 +63,12 @@ internal static class RenameRows
     /// <summary>An empty merge for the row, conditional on the ETag it was read with.</summary>
     public static TableEntity Patch(TableEntity row) => new(row.PartitionKey, row.RowKey) { ETag = row.ETag };
 
+    /// <summary>
+    /// Leaves the row without an ETag. Assigning <c>default</c> would not: the SDK stores the text of the default ETag,
+    /// which reads back as a version.
+    /// </summary>
+    public static void ForgetVersion(TableEntity row) => row.Remove(ETagKey);
+
     public static string? Text(TableEntity row, string column) => row.TryGetValue(column, out var value) ? value as string : null;
 
     /// <summary>A boolean column; a missing one counts as true, like the typed entities' default for IsEnabled.</summary>
@@ -78,4 +87,7 @@ internal static class RenameRows
     /// <summary>Two ids (GUID text) are the same account or tenant, whatever their letter case.</summary>
     public static bool SameId(string? left, string? right)
         => !string.IsNullOrEmpty(left) && string.Equals(left.Trim(), right?.Trim(), StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>The row grants nothing. Moving it can only restrict the account its anchor binds (D-458).</summary>
+    public static bool IsDisabled(TableEntity row) => !Flag(row, IsEnabled);
 }

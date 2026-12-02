@@ -36,6 +36,9 @@ public enum RowWriteResult
 /// copy keeps every column, including ones no typed entity declares. Deletes, merges and moves are conditional on the
 /// ETag the row was read with, and their outcome is what the move protocol decides on: a revoke between read and
 /// write surfaces as <see cref="RowWriteResult.Gone"/> or <see cref="RowWriteResult.Changed"/>, never as a lost update.
+/// An insert, merge or move that answers <see cref="RowWriteResult.Done"/> sets the ETag of the row it wrote (the
+/// target of a move) to the stored version, so evidence can name exactly that version (D-458); it clears it when the
+/// service reports none.
 /// </summary>
 public interface IPrincipalRenameStore
 {
@@ -44,6 +47,12 @@ public interface IPrincipalRenameStore
 
     /// <summary>Member rows in the tenant's own partition pinned to <paramref name="objectId"/>.</summary>
     Task<IReadOnlyList<TableEntity>> FindMemberAnchorsAsync(string tenantId, string objectId);
+
+    /// <summary>The evidence rows of the account (<see cref="RenameEvidence"/>).</summary>
+    Task<IReadOnlyList<TableEntity>> FindEvidenceAsync(string tenantId, string objectId);
+
+    /// <summary>Writes an evidence row, replacing the one under the same key: the newest evidence for a role row counts.</summary>
+    Task RecordEvidenceAsync(TableEntity evidence);
 
     /// <summary>One row, or null when it does not exist.</summary>
     Task<TableEntity?> GetAsync(RenameTable table, string partitionKey, string rowKey);

@@ -1,3 +1,4 @@
+using AutopilotMonitor.Functions.Helpers;
 using AutopilotMonitor.Functions.Services;
 using AutopilotMonitor.Shared;
 using AutopilotMonitor.Shared.DataAccess;
@@ -210,49 +211,16 @@ namespace AutopilotMonitor.Functions.DataAccess.TableStorage
             return response.Status != 404;
         }
 
-        public async Task<bool> SetMcpUserEnabledAsync(string upn, bool isEnabled)
-        {
-            upn = upn.ToLowerInvariant();
+        public Task<bool> SetMcpUserEnabledAsync(string upn, bool isEnabled)
+            => UpdateExistingAsync<McpUserEntity>(_mcpUsersTableClient, Constants.TableNames.McpUsers,
+                McpUserEntity.Partition, upn.ToLowerInvariant(), entity => entity.IsEnabled = isEnabled, "SetMcpUserEnabled");
 
-            try
-            {
-                var result = await _mcpUsersTableClient.GetEntityAsync<McpUserEntity>(
-                    McpUserEntity.Partition, upn);
-                var entity = result.Value;
-                if (entity != null)
-                {
-                    entity.IsEnabled = isEnabled;
-                    await _mcpUsersTableClient.UpdateEntityAsync(entity, ETag.All);
-                }
-                return true;
-            }
-            catch (RequestFailedException ex) when (ex.Status == 404)
-            {
-                return false;
-            }
-        }
-
-        public async Task<bool> SetMcpUserUsagePlanAsync(string upn, string? usagePlan)
-        {
-            upn = upn.ToLowerInvariant();
-
-            try
-            {
-                var result = await _mcpUsersTableClient.GetEntityAsync<McpUserEntity>(
-                    McpUserEntity.Partition, upn);
-                var entity = result.Value;
-                if (entity != null)
-                {
-                    entity.UsagePlan = usagePlan;
-                    await _mcpUsersTableClient.UpdateEntityAsync(entity, ETag.All);
-                }
-                return true;
-            }
-            catch (RequestFailedException ex) when (ex.Status == 404)
-            {
-                return false;
-            }
-        }
+        // Replace, not merge: back to the inherited plan is a null UsagePlan, and a merge never writes a null column, so it
+        // would keep the old plan.
+        public Task<bool> SetMcpUserUsagePlanAsync(string upn, string? usagePlan)
+            => UpdateExistingAsync<McpUserEntity>(_mcpUsersTableClient, Constants.TableNames.McpUsers,
+                McpUserEntity.Partition, upn.ToLowerInvariant(), entity => entity.UsagePlan = usagePlan, "SetMcpUserUsagePlan",
+                TableUpdateMode.Replace);
 
         // --- Delegated Admins (scoped-global / "MSP mode") ---
 
@@ -326,26 +294,9 @@ namespace AutopilotMonitor.Functions.DataAccess.TableStorage
             return true;
         }
 
-        public async Task<bool> SetDelegatedAdminEnabledAsync(string upn, string tenantId, bool isEnabled)
-        {
-            upn = upn.ToLowerInvariant();
-            tenantId = tenantId.ToLowerInvariant();
-
-            try
-            {
-                var result = await _delegatedAdminsTableClient.GetEntityAsync<DelegatedAdminEntity>(upn, tenantId);
-                var entity = result.Value;
-                if (entity == null) return false;
-
-                entity.IsEnabled = isEnabled;
-                await _delegatedAdminsTableClient.UpdateEntityAsync(entity, ETag.All);
-                return true;
-            }
-            catch (RequestFailedException ex) when (ex.Status == 404)
-            {
-                return false;
-            }
-        }
+        public Task<bool> SetDelegatedAdminEnabledAsync(string upn, string tenantId, bool isEnabled)
+            => UpdateExistingAsync<DelegatedAdminEntity>(_delegatedAdminsTableClient, Constants.TableNames.DelegatedAdmins,
+                upn.ToLowerInvariant(), tenantId.ToLowerInvariant(), entity => entity.IsEnabled = isEnabled, "SetDelegatedAdminEnabled");
 
         public async Task<bool> RemoveDelegatedAdminAsync(string upn, string tenantId)
         {
@@ -793,17 +744,94 @@ namespace AutopilotMonitor.Functions.DataAccess.TableStorage
             }
         }
 
-        public async Task<bool> RemoveIdentityBindingAsync(string upn)
+        // --- A binding lives exactly as long as its UPN holds a cross-tenant row (D-458) ---
+
+        public async Task<bool> TouchIdentityBindingAsync(string upn)
         {
-            await DeleteIfPresentAsync(_identityBindingsTableClient, AdminIdentityBindingEntity.Partition, upn.ToLowerInvariant());
-            return true;
+            var touch = new TableEntity(AdminIdentityBindingEntity.Partition, upn.ToLowerInvariant())
+            {
+                [nameof(AdminIdentityBindingEntity.LastGrantedAt)] = DateTime.UtcNow,
+            };
+            try
+            {
+                // If-Match * on a merge: update whatever version is stored, never create one.
+                await _identityBindingsTableClient.UpdateEntityAsync(touch, ETag.All, TableUpdateMode.Merge);
+                return true;
+            }
+            catch (RequestFailedException ex) when (ex.Status == 404)
+            {
+                return false;
+            }
+        }
+
+        public async Task<IReadOnlyList<string>> GetCrossTenantRowTablesAsync(string upn)
+        {
+            upn = upn.ToLowerInvariant();
+            var tables = new List<string>();
+            if (await RowExistsAsync(_globalAdminsTableClient, GlobalAdminEntity.Partition, upn))
+                tables.Add(Constants.TableNames.GlobalAdmins);
+            if (await RowExistsAsync(_mcpUsersTableClient, McpUserEntity.Partition, upn))
+                tables.Add(Constants.TableNames.McpUsers);
+            if (await PartitionHasRowsAsync(_delegatedAdminsTableClient, upn))
+                tables.Add(Constants.TableNames.DelegatedAdmins);
+            if (await PartitionHasRowsAsync(_tenantGroupAssignmentsTableClient, upn))
+                tables.Add(Constants.TableNames.TenantGroupAssignments);
+            return tables;
+        }
+
+        public async Task<bool> RemoveIdentityBindingIfUnusedAsync(string upn, DateTimeOffset? writtenBefore)
+        {
+            upn = upn.ToLowerInvariant();
+            var read = await _identityBindingsTableClient.GetEntityIfExistsAsync<TableEntity>(AdminIdentityBindingEntity.Partition, upn);
+            if (!read.HasValue || read.Value == null)
+                return false;
+            var binding = read.Value;
+            if (writtenBefore.HasValue && (binding.Timestamp is not { } written || written >= writtenBefore.Value))
+                return false;
+            if ((await GetCrossTenantRowTablesAsync(upn)).Count > 0)
+                return false;
+            return await DeleteIfUnchangedAsync(_identityBindingsTableClient, binding);
+        }
+
+        public async Task<IReadOnlyList<string>> RemoveRowsWithoutBindingAsync(DateTimeOffset writtenBefore)
+        {
+            var bound = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            await foreach (var binding in _identityBindingsTableClient.QueryAsync<TableEntity>(
+                TableClient.CreateQueryFilter($"PartitionKey eq {AdminIdentityBindingEntity.Partition}"), select: new[] { "RowKey" }))
+            {
+                bound.Add(binding.RowKey);
+            }
+
+            // The UPN is the row key in the two single-partition tables (only their role partition is read, nothing else in
+            // them is ever touched) and the partition key in the two others.
+            var tables = new (TableClient Client, string Name, string? Partition, Func<TableEntity, string> UpnOf)[]
+            {
+                (_globalAdminsTableClient, Constants.TableNames.GlobalAdmins, GlobalAdminEntity.Partition, row => row.RowKey),
+                (_mcpUsersTableClient, Constants.TableNames.McpUsers, McpUserEntity.Partition, row => row.RowKey),
+                (_delegatedAdminsTableClient, Constants.TableNames.DelegatedAdmins, null, row => row.PartitionKey),
+                (_tenantGroupAssignmentsTableClient, Constants.TableNames.TenantGroupAssignments, null, row => row.PartitionKey),
+            };
+            var removed = new List<string>();
+            foreach (var (client, name, partition, upnOf) in tables)
+            {
+                var filter = partition == null ? null : TableClient.CreateQueryFilter($"PartitionKey eq {partition}");
+                await foreach (var row in client.QueryAsync<TableEntity>(filter, select: new[] { "PartitionKey", "RowKey", "Timestamp" }))
+                {
+                    if (bound.Contains(upnOf(row)) || row.Timestamp is not { } written || written >= writtenBefore)
+                        continue;
+                    if (await DeleteIfUnchangedAsync(client, row))
+                        removed.Add($"{name} {row.PartitionKey}/{row.RowKey}");
+                }
+            }
+            return removed;
         }
 
         private static AdminIdentityBinding MapToBinding(AdminIdentityBindingEntity entity)
         {
             return new AdminIdentityBinding
             {
-                Upn = entity.Upn,
+                // The row key is what every lookup uses; the Upn column is only its copy.
+                Upn = string.IsNullOrEmpty(entity.RowKey) ? entity.Upn : entity.RowKey,
                 TenantId = entity.TenantId,
                 ObjectId = entity.ObjectId ?? string.Empty,
                 BoundBy = entity.BoundBy,
@@ -883,48 +911,17 @@ namespace AutopilotMonitor.Functions.DataAccess.TableStorage
             return response.Status != 404;
         }
 
-        public async Task<bool> UpdateMemberPermissionsAsync(string tenantId, string upn, string role, bool canManageBootstrapTokens)
-        {
-            tenantId = tenantId.ToLowerInvariant();
-            upn = upn.ToLowerInvariant();
+        public Task<bool> UpdateMemberPermissionsAsync(string tenantId, string upn, string role, bool canManageBootstrapTokens)
+            => UpdateExistingAsync<TenantAdminEntity>(_tenantAdminsTableClient, Constants.TableNames.TenantAdmins,
+                tenantId.ToLowerInvariant(), upn.ToLowerInvariant(), entity =>
+                {
+                    entity.Role = role;
+                    entity.CanManageBootstrapTokens = canManageBootstrapTokens;
+                }, "UpdateMemberPermissions");
 
-            try
-            {
-                var result = await _tenantAdminsTableClient.GetEntityAsync<TenantAdminEntity>(tenantId, upn);
-                var entity = result.Value;
-                if (entity == null) return false;
-
-                entity.Role = role;
-                entity.CanManageBootstrapTokens = canManageBootstrapTokens;
-                await _tenantAdminsTableClient.UpdateEntityAsync(entity, ETag.All);
-                return true;
-            }
-            catch (RequestFailedException ex) when (ex.Status == 404)
-            {
-                return false;
-            }
-        }
-
-        public async Task<bool> SetTenantMemberEnabledAsync(string tenantId, string upn, bool isEnabled)
-        {
-            tenantId = tenantId.ToLowerInvariant();
-            upn = upn.ToLowerInvariant();
-
-            try
-            {
-                var result = await _tenantAdminsTableClient.GetEntityAsync<TenantAdminEntity>(tenantId, upn);
-                var entity = result.Value;
-                if (entity == null) return false;
-
-                entity.IsEnabled = isEnabled;
-                await _tenantAdminsTableClient.UpdateEntityAsync(entity, ETag.All);
-                return true;
-            }
-            catch (RequestFailedException ex) when (ex.Status == 404)
-            {
-                return false;
-            }
-        }
+        public Task<bool> SetTenantMemberEnabledAsync(string tenantId, string upn, bool isEnabled)
+            => UpdateExistingAsync<TenantAdminEntity>(_tenantAdminsTableClient, Constants.TableNames.TenantAdmins,
+                tenantId.ToLowerInvariant(), upn.ToLowerInvariant(), entity => entity.IsEnabled = isEnabled, "SetTenantMemberEnabled");
 
         public async Task<TenantMember?> GetTenantMemberAsync(string tenantId, string upn)
         {
@@ -1034,6 +1031,63 @@ namespace AutopilotMonitor.Functions.DataAccess.TableStorage
                 AssignedBy = entity.AssignedBy,
                 AssignedAt = entity.AssignedDate
             };
+        }
+
+        /// <summary>
+        /// Read-modify-write of one typed row, conditional on the ETag it was read with: a concurrent write (the member added
+        /// again, a pin, another admin's edit) makes this one read again and apply its change to the fresh row instead of
+        /// overwriting it (D-458). False when the row does not exist; a row that keeps changing fails loudly.
+        /// </summary>
+        private async Task<bool> UpdateExistingAsync<T>(TableClient table, string tableName, string partitionKey, string rowKey,
+            Action<T> change, string operation, TableUpdateMode mode = TableUpdateMode.Merge) where T : class, ITableEntity, new()
+        {
+            var found = true;
+            var written = await TableCasRetry.RunAsync(async () =>
+            {
+                try
+                {
+                    var entity = (await table.GetEntityAsync<T>(partitionKey, rowKey)).Value;
+                    change(entity);
+                    await table.UpdateEntityAsync(entity, entity.ETag, mode);
+                    return true;
+                }
+                catch (RequestFailedException ex) when (ex.Status == 404)
+                {
+                    found = false;
+                    return false;
+                }
+            }, operation, tableName, $"{partitionKey}/{rowKey}", metrics: null, _logger);
+            if (!written && found)
+                throw new InvalidOperationException($"{operation} on {tableName} {partitionKey}/{rowKey} kept losing to concurrent writes; try again.");
+            return written;
+        }
+
+        private static async Task<bool> RowExistsAsync(TableClient client, string partitionKey, string rowKey)
+            => (await client.GetEntityIfExistsAsync<TableEntity>(partitionKey, rowKey, select: new[] { "PartitionKey" })).HasValue;
+
+        private static async Task<bool> PartitionHasRowsAsync(TableClient client, string partitionKey)
+        {
+            await foreach (var _ in client.QueryAsync<TableEntity>(
+                TableClient.CreateQueryFilter($"PartitionKey eq {partitionKey}"), maxPerPage: 1, select: new[] { "PartitionKey" }))
+            {
+                return true;
+            }
+            return false;
+        }
+
+        /// <summary>Deletes the row as read: false when it changed or went away meanwhile.</summary>
+        private static async Task<bool> DeleteIfUnchangedAsync(TableClient client, TableEntity row)
+        {
+            try
+            {
+                // A missing row answers 404 without throwing; a changed one throws 412.
+                var response = await client.DeleteEntityAsync(row.PartitionKey, row.RowKey, row.ETag);
+                return response.Status != 404;
+            }
+            catch (RequestFailedException ex) when (ex.Status is 404 or 412)
+            {
+                return false;
+            }
         }
 
         /// <summary>Deletes a row, tolerating a concurrent delete (404) so cascade/cleanup stays idempotent.</summary>

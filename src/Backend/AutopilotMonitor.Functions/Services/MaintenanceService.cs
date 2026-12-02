@@ -58,6 +58,8 @@ namespace AutopilotMonitor.Functions.Services
         private readonly IStorageInitializer _storageInitializer;
         private readonly Maintenance.MaintenanceRunGate _runGate;
         private readonly Maintenance.OrphanSessionSweeper _orphanSweeper;
+        private readonly AdminIdentityBindingService _identityBindings;
+        private readonly PrincipalRename.IPrincipalRenameService _renames;
         private readonly ILogger<MaintenanceService> _logger;
 
         private const string PlatformStatsAliasFileName = "platform-stats.json";
@@ -97,6 +99,8 @@ namespace AutopilotMonitor.Functions.Services
             IStorageInitializer storageInitializer,
             Maintenance.MaintenanceRunGate runGate,
             Maintenance.OrphanSessionSweeper orphanSweeper,
+            AdminIdentityBindingService identityBindings,
+            PrincipalRename.IPrincipalRenameService renames,
             ILogger<MaintenanceService> logger)
         {
             _maintenanceRepo = maintenanceRepo;
@@ -130,6 +134,8 @@ namespace AutopilotMonitor.Functions.Services
             _storageInitializer = storageInitializer;
             _runGate = runGate;
             _orphanSweeper = orphanSweeper;
+            _identityBindings = identityBindings;
+            _renames = renames;
             _logger = logger;
         }
 
@@ -150,6 +156,35 @@ namespace AutopilotMonitor.Functions.Services
         /// manual trigger: skipped when another run holds the maintenance-run lease.
         /// </summary>
         public Task RunAllAsync() => _runGate.RunExclusiveAsync("Timer", RunAllCoreAsync);
+
+        /// <summary>D-458: bindings without a role and role rows without a binding, older than an hour. Fail-soft.</summary>
+        private async Task RemoveIdentityLeftoversAsync()
+        {
+            try
+            {
+                await _identityBindings.RemoveLeftoversAsync(DateTimeOffset.UtcNow);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Identity binding leftover sweep failed");
+            }
+        }
+
+        /// <summary>
+        /// D-458: evidence that an account held a role row names one version of that row; once the row is gone or written
+        /// again it can never be true again. Fail-soft.
+        /// </summary>
+        private async Task RemoveStaleRenameEvidenceAsync()
+        {
+            try
+            {
+                await _renames.RemoveStaleEvidenceAsync();
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Rename evidence upkeep failed");
+            }
+        }
 
         private async Task RunAllCoreAsync()
         {
@@ -202,6 +237,11 @@ namespace AutopilotMonitor.Functions.Services
                 await steps.RunAsync("distressReports", async () => { await CleanupOldDistressReportsAsync(); });
                 await steps.RunAsync("opsEvents", async () => { await CleanupOldOpsEventsAsync(); });
                 await steps.RunAsync("unboundedTables", async () => { await CleanupUnboundedTablesAsync(); });
+                // D-458: an identity binding lives exactly as long as its roles. The removal paths release it inline; this
+                // catches what they cannot see (offboarded home tenants, hand edits, restores). Each removal is a Warning.
+                // Fail-soft, like the evidence upkeep after it.
+                await steps.RunAsync("identityLeftovers", async () => { await RemoveIdentityLeftoversAsync(); });
+                await steps.RunAsync("renameEvidence", async () => { await RemoveStaleRenameEvidenceAsync(); });
                 await steps.RunAsync("agentBlobStorage", async () => { await CheckAgentBlobStorageAsync(); });
                 await steps.RunAsync("embeddedCertExpiry", async () => { await CheckEmbeddedCertExpiryAsync(); });
                 await steps.RunAsync("poisonQueues", async () => { await CheckPoisonQueueBacklogAsync(); });

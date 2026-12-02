@@ -476,7 +476,7 @@ namespace AutopilotMonitor.Shared.Models
         public IReadOnlyList<AdminIdentityBinding> Bindings { get; set; } = default!;
     }
 
-    /// <summary>Response of PUT global/identity-bindings/{upn}: the created/replaced binding.</summary>
+    /// <summary>Response of PUT global/identity-bindings/{upn}: the replaced binding.</summary>
     // Declaration order == wire order.
     public class IdentityBindingResponse : IApiResponse
     {
@@ -625,7 +625,7 @@ namespace AutopilotMonitor.Shared.Models
         public string? Role { get; set; }
         /// <summary>The grantee's HOME Entra tenant id (optional override) — resolved from sign-in history / UPN domain when omitted.</summary>
         public string? HomeTenantId { get; set; }
-        /// <summary>The grantee's Entra object id (optional) — taken from sign-in history, else pinned on their first sign-in.</summary>
+        /// <summary>The grantee's Entra object id (optional); without it the object id is pinned on their first sign-in, never taken from the sign-in history.</summary>
         public string? ObjectId { get; set; }
     }
 
@@ -685,7 +685,7 @@ namespace AutopilotMonitor.Shared.Models
         public string? Role { get; set; }
         /// <summary>The assignee's HOME Entra tenant id (optional override) — resolved from sign-in history / UPN domain when omitted.</summary>
         public string? HomeTenantId { get; set; }
-        /// <summary>The assignee's Entra object id (optional) — taken from sign-in history, else pinned on their first sign-in.</summary>
+        /// <summary>The assignee's Entra object id (optional); without it the object id is pinned on their first sign-in, never taken from the sign-in history.</summary>
         public string? ObjectId { get; set; }
     }
 
@@ -695,7 +695,7 @@ namespace AutopilotMonitor.Shared.Models
         public string Upn { get; set; } = string.Empty;
         /// <summary>The grantee's home Entra tenant id (optional override) — resolved from sign-in history / UPN domain when omitted.</summary>
         public string? HomeTenantId { get; set; }
-        /// <summary>The grantee's Entra object id (optional) — taken from sign-in history, else pinned on their first sign-in.</summary>
+        /// <summary>The grantee's Entra object id (optional); without it the object id is pinned on their first sign-in, never taken from the sign-in history.</summary>
         public string? ObjectId { get; set; }
     }
 

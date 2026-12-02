@@ -169,40 +169,17 @@ public class LiveStreamPrincipalTests
     }
 
     [Fact]
-    public async Task Creating_a_binding_cuts_nothing()
+    public async Task A_binding_is_only_replaced_never_created_here_and_a_missing_one_cuts_nothing()
     {
-        var (fn, signalR, _) = BuildBindingFn();
+        // A binding lives exactly as long as its roles (D-458): a grant creates it, so one made here would be a leftover.
+        var (fn, signalR, bindings) = BuildBindingFn();
         var req = BuildRequest(Operator(), new { homeTenantId = TenantId });
 
         var response = await fn.PutIdentityBinding(req, Upn, req.FunctionContext);
 
-        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
-        Assert.Empty(signalR.DisconnectedUsers);
-    }
-
-    [Fact]
-    public async Task Deleting_a_binding_cuts_the_connections_signed_in_under_it()
-    {
-        var (fn, signalR, bindings) = BuildBindingFn();
-        bindings.BoundTenants[Upn] = TenantId;
-        var req = BuildRequest(Operator());
-
-        var response = await fn.DeleteIdentityBinding(req, Upn, req.FunctionContext);
-
-        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
-        Assert.Equal(new[] { SignalRGroupHelper.UserId(TenantId, Upn) }, signalR.DisconnectedUsers);
-    }
-
-    [Fact]
-    public async Task Deleting_a_missing_binding_is_404_and_cuts_nothing()
-    {
-        var (fn, signalR, _) = BuildBindingFn();
-        var req = BuildRequest(Operator());
-
-        var response = await fn.DeleteIdentityBinding(req, Upn, req.FunctionContext);
-
         Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
         Assert.Empty(signalR.DisconnectedUsers);
+        Assert.Empty(bindings.Bindings);
     }
 
     // ── call-site inventory ──────────────────────────────────────────────────

@@ -137,14 +137,17 @@ public class GlobalAdminService
     /// <param name="addedBy">UPN of the admin who is adding this user</param>
     /// <param name="homeTenantId">The Entra tenant the person signs in from (JWT tid).</param>
     /// <param name="objectId">The person's Entra object id, or null to pin it on their first sign-in.</param>
+    /// <param name="signIn">The newest sign-in under the UPN, a hint that never pins.</param>
     /// <exception cref="IdentityBindingConflictException">The UPN is already bound to a different identity.</exception>
-    public async Task<GlobalAdminRow> AddGlobalAdminAsync(string upn, string addedBy, string homeTenantId, string? objectId)
+    public async Task<GlobalAdminRow> AddGlobalAdminAsync(string upn, string addedBy, string homeTenantId, string? objectId,
+        SignInHint? signIn = null)
     {
         upn = upn.ToLowerInvariant();
         addedBy = addedBy.ToLowerInvariant();
 
-        await _bindings.EnsureBoundAsync(upn, homeTenantId, objectId, addedBy);
+        await _bindings.EnsureBoundAsync(upn, homeTenantId, objectId, addedBy, signIn);
         await _adminRepo.AddGlobalAdminAsync(upn, addedBy);
+        await _bindings.EnsureStillBoundAsync(upn, homeTenantId, objectId, addedBy);
 
         // Invalidate cache
         _cache.Remove(PrincipalCacheKeys.GlobalRole(upn));
@@ -173,6 +176,7 @@ public class GlobalAdminService
         // Invalidate cache
         _cache.Remove(PrincipalCacheKeys.GlobalRole(upn));
         await RevokePushDevicesAsync(upn, "global_admin_removed");
+        await _bindings.ReleaseIfUnusedAsync(upn);
         return true;
     }
 

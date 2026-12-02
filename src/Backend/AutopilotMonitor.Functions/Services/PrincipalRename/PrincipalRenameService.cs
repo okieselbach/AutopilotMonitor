@@ -19,9 +19,12 @@ namespace AutopilotMonitor.Functions.Services.PrincipalRename;
 /// binding or a TenantAdmins row pinned to that object id. When a validated person token's (tid, oid) is anchored under
 /// another UPN, the account's rows move to the token's UPN.
 /// <list type="bullet">
-/// <item>Only rows that already belong to the account move: the cross-tenant rows (binding, GlobalAdmins, McpUsers,
-/// DelegatedAdmins, TenantGroupAssignments) when the previous UPN's binding is anchored, the member row in the token's
-/// tenant when it is pinned. Disabled rows move too, so an explicit deny survives.</item>
+/// <item>Only rows the account itself held move (D-458). Every run records, for the rows under the token's current UPN,
+/// that this account holds them in their current version (<see cref="RenameEvidence"/>), with a token issued at least an
+/// hour after the row's last write; a move records it for the copies it writes. A row moves with evidence for exactly its
+/// version, when it is disabled (a deny only restricts the account its anchor binds), or when it was last written before
+/// evidence existed. Anything else, such as a role granted, changed or enabled again under the old name after the account
+/// left it, stays under the previous UPN untouched, and so does the binding guarding it.</item>
 /// <item>A new UPN that belongs to another identity, or holds cross-tenant rows a new binding would unlock, refuses the
 /// move before anything is written (Critical ops event, no hint to the caller).</item>
 /// <item>Raw copies keep every column. A row whose previous and new key share a partition moves in one conditional
@@ -42,7 +45,10 @@ public sealed class PrincipalRenameService : IPrincipalRenameService
     /// <summary>App setting <c>PrincipalRename__Tenants</c>: home tenants the mode applies to; empty means all.</summary>
     public const string TenantsSetting = "PrincipalRename:Tenants";
 
-    /// <summary>A token issued less than this after the previous UPN's own move never moves it again.</summary>
+    /// <summary>
+    /// A token issued less than this after the previous UPN's own move never moves it again; and a token issued less than
+    /// this after a row's last write records no evidence for it (Entra may still issue the previous holder's UPN).
+    /// </summary>
     internal static readonly TimeSpan BrakeWindow = TimeSpan.FromHours(1);
 
     /// <summary>A second move of the same account within this window reports as a Warning.</summary>
@@ -50,6 +56,15 @@ public sealed class PrincipalRenameService : IPrincipalRenameService
 
     /// <summary>Dry-run reports and refusals: one ops event per account, previous UPN and reason within this window.</summary>
     internal static readonly TimeSpan ReportWindow = TimeSpan.FromHours(1);
+
+    /// <summary>Rows held back for an operator: one report per account and previous UPN within this window.</summary>
+    internal static readonly TimeSpan HeldReportWindow = TimeSpan.FromDays(1);
+
+    /// <summary>
+    /// Rows last written before this instant move without evidence, as D-456 promised: nothing recorded which account
+    /// held a row before the evidence shipped (D-458). Every later write needs evidence.
+    /// </summary>
+    internal static readonly DateTimeOffset EvidenceRequiredSince = new(2026, 12, 2, 0, 0, 0, TimeSpan.Zero);
 
     /// <summary>Attempts per row that changes between read and write.</summary>
     internal const int MaxAttempts = 3;
@@ -70,6 +85,7 @@ public sealed class PrincipalRenameService : IPrincipalRenameService
     private readonly IMemoryCache _cache;
     private readonly ILogger<PrincipalRenameService> _logger;
     private readonly TimeProvider _time;
+    private readonly DateTimeOffset _evidenceRequiredSince;
     private readonly PrincipalRenameMode _mode;
     private readonly HashSet<string> _tenants;
     private readonly object _reportGate = new();
@@ -86,11 +102,11 @@ public sealed class PrincipalRenameService : IPrincipalRenameService
         MemberObjectIdPin pin,
         IMemoryCache cache,
         ILogger<PrincipalRenameService> logger)
-        : this(configuration, store, admins, push, audit, ops, streams, slots, pin, cache, logger, TimeProvider.System)
+        : this(configuration, store, admins, push, audit, ops, streams, slots, pin, cache, logger, TimeProvider.System, EvidenceRequiredSince)
     {
     }
 
-    /// <summary>Test seam: a controllable clock.</summary>
+    /// <summary>Test seam: a controllable clock and evidence cut-off.</summary>
     internal PrincipalRenameService(
         IConfiguration configuration,
         IPrincipalRenameStore store,
@@ -103,7 +119,8 @@ public sealed class PrincipalRenameService : IPrincipalRenameService
         MemberObjectIdPin pin,
         IMemoryCache cache,
         ILogger<PrincipalRenameService> logger,
-        TimeProvider time)
+        TimeProvider time,
+        DateTimeOffset evidenceRequiredSince)
     {
         _store = store;
         _admins = admins;
@@ -116,6 +133,7 @@ public sealed class PrincipalRenameService : IPrincipalRenameService
         _cache = cache;
         _logger = logger;
         _time = time;
+        _evidenceRequiredSince = evidenceRequiredSince;
 
         var configuredMode = configuration[ModeSetting];
         _mode = ParseMode(configuredMode);
@@ -158,39 +176,114 @@ public sealed class PrincipalRenameService : IPrincipalRenameService
     public async Task<RenameOutcome> FollowAsync(AdminIdentity caller, DateTime? issuedAtUtc)
     {
         // Persons only (I4): an application key is never pinned, compared or moved.
-        if (caller.IsApplication)
-            return RenameOutcome.None;
-        var mode = ModeFor(caller.TenantId);
-        if (mode == PrincipalRenameMode.Off)
+        if (caller.IsApplication || _mode == PrincipalRenameMode.Off)
             return RenameOutcome.None;
 
-        var aliases = await FindAliasesAsync(caller);
+        var bindingAnchors = await _store.FindBindingAnchorsAsync(caller.TenantId, caller.ObjectId);
+        var memberAnchors = await _store.FindMemberAnchorsAsync(caller.TenantId, caller.ObjectId);
+
+        // Evidence for a later move is recorded in every tenant and in a dry run too: it moves nothing (D-458).
+        var confirm = issuedAtUtc.HasValue && bindingAnchors.Concat(memberAnchors).Any(row => IsCurrent(row, caller));
+        var mode = ModeFor(caller.TenantId);
+        var aliases = mode == PrincipalRenameMode.Off ? Array.Empty<string>() : Aliases(caller, bindingAnchors, memberAnchors);
+        if (!confirm && aliases.Count == 0)
+            return RenameOutcome.None;
+
+        var evidence = (await _store.FindEvidenceAsync(caller.TenantId, caller.ObjectId))
+            .ToDictionary(row => row.RowKey, StringComparer.Ordinal);
+        if (confirm)
+            await ConfirmCurrentRowsAsync(caller, issuedAtUtc!.Value, bindingAnchors, memberAnchors, evidence);
         if (aliases.Count == 0)
             return RenameOutcome.None;
 
         // Several previous UPNs (a binding under one, a member row under another) move one after the other, in a fixed order.
         var outcomes = new List<AliasOutcome>(aliases.Count);
         foreach (var alias in aliases)
-            outcomes.Add(await FollowAliasAsync(caller, alias, issuedAtUtc, mode == PrincipalRenameMode.DryRun));
+            outcomes.Add(await FollowAliasAsync(caller, alias, issuedAtUtc, evidence, mode == PrincipalRenameMode.DryRun));
         return new RenameOutcome(outcomes);
     }
 
-    /// <summary>The UPNs other than the token's under which the caller's (tid, oid) is anchored (I1).</summary>
-    private async Task<IReadOnlyList<string>> FindAliasesAsync(AdminIdentity caller)
+    public async Task<int> RemoveStaleEvidenceAsync()
     {
-        var bindings = await _store.FindBindingAnchorsAsync(caller.TenantId, caller.ObjectId);
-        var members = await _store.FindMemberAnchorsAsync(caller.TenantId, caller.ObjectId);
-        return bindings.Concat(members)
+        if (_mode == PrincipalRenameMode.Off)
+            return 0;
+        var removed = 0;
+        foreach (var evidence in await _store.GetPartitionAsync(RenameTable.IdentityBindings, RenameEvidence.Partition))
+        {
+            var role = RenameEvidence.RoleOf(evidence);
+            var row = role is { } named ? await _store.GetAsync(named.Table, named.PartitionKey, named.RowKey) : null;
+            if (row != null && RenameEvidence.Matches(evidence, row))
+                continue;
+            // Conditional on the evidence as read: a run that just recorded newer evidence under this key keeps it.
+            if (await _store.DeleteAsync(RenameTable.IdentityBindings, evidence) == RowWriteResult.Done)
+                removed++;
+        }
+        if (removed > 0)
+            _logger.LogInformation("[PrincipalRename] Removed {Count} evidence rows whose role row is gone or was written since", removed);
+        return removed;
+    }
+
+    /// <summary>The UPNs other than the token's under which the caller's (tid, oid) is anchored (I1).</summary>
+    private static IReadOnlyList<string> Aliases(AdminIdentity caller, IReadOnlyList<TableEntity> bindings, IReadOnlyList<TableEntity> members)
+        => bindings.Concat(members)
             .Select(row => row.RowKey.ToLowerInvariant())
             .Where(upn => !Constants.PrincipalKeys.IsApplication(upn) && upn != caller.Upn)
             .Distinct(StringComparer.Ordinal)
             .OrderBy(upn => upn, StringComparer.Ordinal)
             .ToList();
+
+    /// <summary>
+    /// Records the caller as the holder of the rows it is anchored to under its current UPN, in the version they have now:
+    /// the member row pinned to it, and the cross-tenant rows behind a binding anchored to it (D-458). Only a token issued
+    /// at least <see cref="BrakeWindow"/> after a row's last write counts, because an older token may predate a change of
+    /// hands. Disabled rows need no evidence, and a row already proven in this version gets no second record.
+    /// </summary>
+    private async Task ConfirmCurrentRowsAsync(AdminIdentity caller, DateTime issuedAtUtc,
+        IReadOnlyList<TableEntity> bindingAnchors, IReadOnlyList<TableEntity> memberAnchors, IReadOnlyDictionary<string, TableEntity> evidence)
+    {
+        var member = memberAnchors.FirstOrDefault(row => IsCurrent(row, caller));
+        if (member != null)
+            await ConfirmAsync(RenameTable.TenantAdmins, member, caller, issuedAtUtc, evidence);
+
+        if (!bindingAnchors.Any(row => IsCurrent(row, caller)))
+            return;
+        foreach (var (table, row) in (await ReadRowsOfAsync(caller.Upn)).All)
+            await ConfirmAsync(table, row, caller, issuedAtUtc, evidence);
     }
 
-    private async Task<AliasOutcome> FollowAliasAsync(AdminIdentity caller, string previousUpn, DateTime? issuedAtUtc, bool dryRun)
+    private static bool IsCurrent(TableEntity anchor, AdminIdentity caller)
+        => string.Equals(anchor.RowKey, caller.Upn, StringComparison.OrdinalIgnoreCase);
+
+    private async Task ConfirmAsync(RenameTable table, TableEntity row, AdminIdentity caller, DateTime issuedAtUtc,
+        IReadOnlyDictionary<string, TableEntity> evidence)
     {
-        var move = new AliasMove(caller, previousUpn, _time.GetUtcNow());
+        if (RenameRows.IsDisabled(row) || RenameEvidence.Proves(evidence, caller.TenantId, caller.ObjectId, table, row))
+            return;
+        if (row.Timestamp is not { } written || issuedAtUtc < written.UtcDateTime + BrakeWindow)
+            return;
+        await _store.RecordEvidenceAsync(RenameEvidence.For(caller.TenantId, caller.ObjectId, table, row, _time.GetUtcNow()));
+    }
+
+    /// <summary>
+    /// A row the move just wrote for the account (a copy of a row it held) is held by the account in exactly that version,
+    /// so a later UPN change carries it on without waiting for a new token. Without the version the store hands back, the
+    /// copy waits for the account's next token like any other row.
+    /// </summary>
+    private async Task HoldAsync(AliasMove move, RenameTable table, TableEntity written)
+    {
+        if (written.ETag == default)
+        {
+            _logger.LogWarning("[PrincipalRename] The store returned no version for the {Table} copy {PartitionKey}/{RowKey}: no evidence recorded",
+                table, written.PartitionKey, written.RowKey);
+            return;
+        }
+        await _store.RecordEvidenceAsync(RenameEvidence.For(move.Caller.TenantId, move.Caller.ObjectId, table, written, move.Now));
+    }
+
+    private async Task<AliasOutcome> FollowAliasAsync(AdminIdentity caller, string previousUpn, DateTime? issuedAtUtc,
+        IReadOnlyDictionary<string, TableEntity> evidence, bool dryRun)
+    {
+        var move = new AliasMove(caller, previousUpn, _time.GetUtcNow(), evidence);
 
         // Fresh reads: the anchor scan only said where to look.
         var bindingA = await _store.GetAsync(RenameTable.IdentityBindings, AdminIdentityBindingEntity.Partition, previousUpn);
@@ -217,6 +310,22 @@ public sealed class PrincipalRenameService : IPrincipalRenameService
         // The cross-tenant rows before the new UPN's binding: a concurrent run of this account creates that binding
         // before it moves any row, so in this order V2 never mistakes the other run's moved rows for the new UPN's own.
         var cross = crossAnchored ? await ReadCrossRowsAsync(previousUpn, caller.Upn) : null;
+
+        // Only what the account itself held moves (D-458). The rest stays under the previous UPN untouched, and with it
+        // the binding guarding it, so nobody else can use those rows either.
+        var crossMoving = cross == null
+            ? new List<(RenameTable Table, TableEntity Row)>()
+            : cross.A.All.Where(row => Classify(move, row.Table, row.Row)).ToList();
+        var memberMoves = memberAnchored && Classify(move, RenameTable.TenantAdmins, memberA!);
+
+        // A binding with no row behind it is a leftover (D-458): it is deleted, never moved.
+        if (cross != null && !cross.A.Any && !dryRun)
+            await ReleaseBindingAsync(move, bindingA!);
+
+        var bindingMoves = crossMoving.Count > 0;
+        if (!bindingMoves && !memberMoves)
+            return await ReportHeldAsync(move, dryRun);
+
         var bindingN = await _store.GetAsync(RenameTable.IdentityBindings, AdminIdentityBindingEntity.Partition, caller.Upn);
 
         // V1: the new UPN's binding, if any, is homed in the caller's tenant and unpinned or the caller's.
@@ -224,16 +333,16 @@ public sealed class PrincipalRenameService : IPrincipalRenameService
             return await RefuseAsync(move, "TargetBoundToOtherIdentity", BindingFacts(bindingN), throttle: true, dryRun);
 
         // V2: a binding the move creates would unlock whatever cross-tenant rows the new UPN already holds.
-        if (cross != null && bindingN == null && cross.TargetHasAny)
+        if (bindingMoves && bindingN == null && cross!.N.Any)
             return await RefuseAsync(move, "TargetHoldsCrossTenantRows", cross.TargetFacts(), throttle: true, dryRun);
-        var memberN = memberAnchored ? await _store.GetAsync(RenameTable.TenantAdmins, caller.TenantId, caller.Upn) : null;
+        var memberN = memberMoves ? await _store.GetAsync(RenameTable.TenantAdmins, caller.TenantId, caller.Upn) : null;
 
         if (dryRun)
-            return await ReportDryRunAsync(move, crossAnchored, bindingN, cross, memberAnchored ? memberA : null, memberN);
+            return await ReportDryRunAsync(move, bindingMoves, bindingN, cross, crossMoving, memberMoves ? memberA : null, memberN);
 
         try
         {
-            return await MoveAsync(move, crossAnchored, bindingA, bindingN, cross, memberAnchored ? memberA : null, memberN);
+            return await MoveAsync(move, bindingMoves, bindingA, bindingN, cross, crossMoving, memberMoves ? memberA : null, memberN);
         }
         finally
         {
@@ -244,57 +353,118 @@ public sealed class PrincipalRenameService : IPrincipalRenameService
         }
     }
 
-    /// <summary>Steps 1 to 9 of the move; nothing before this point has written anything.</summary>
-    private async Task<AliasOutcome> MoveAsync(AliasMove move, bool crossAnchored, TableEntity? bindingA, TableEntity? bindingN,
-        CrossRows? cross, TableEntity? memberA, TableEntity? memberN)
+    /// <summary>
+    /// Whether a row of the previous UPN moves: it grants nothing (a disabled row only restricts the account its anchor
+    /// binds), the account holds evidence for exactly its current version, or it was last written before evidence existed
+    /// (D-458). A row that does not move is recorded as held back; one moving by the cut-off is recorded too.
+    /// </summary>
+    private bool Classify(AliasMove move, RenameTable table, TableEntity row)
+    {
+        var label = Label(table, row);
+        if (RenameRows.IsDisabled(row) || move.Proves(table, row))
+            return true;
+        if (PredatesEvidence(row))
+        {
+            move.PredatesEvidence.Add(label);
+            return true;
+        }
+        move.HoldBack(label, crossTenant: table != RenameTable.TenantAdmins);
+        return false;
+    }
+
+    /// <summary>Whether a row read again during the move may still move: the same rule as <see cref="Classify"/>.</summary>
+    private bool StillMoves(AliasMove move, RenameTable table, TableEntity row)
+        => RenameRows.IsDisabled(row) || move.Proves(table, row) || PredatesEvidence(row);
+
+    private bool PredatesEvidence(TableEntity row) => row.Timestamp is { } written && written < _evidenceRequiredSince;
+
+    /// <summary>Deletes the previous UPN's binding that guards no row, conditional on the version read.</summary>
+    private async Task ReleaseBindingAsync(AliasMove move, TableEntity bindingA)
+    {
+        if (await _store.DeleteAsync(RenameTable.IdentityBindings, bindingA) != RowWriteResult.Done)
+            return;
+        PrincipalCacheKeys.Forget(_cache, move.Caller.TenantId, move.PreviousUpn);
+        _logger.LogInformation("[PrincipalRename] Released the identity binding of {PreviousUpn} in tenant {TenantId}: it guarded no row",
+            move.PreviousUpn, move.Caller.TenantId);
+    }
+
+    /// <summary>Nothing moves: the rows under the previous UPN were none of the account's, or there were none (D-458).</summary>
+    private async Task<AliasOutcome> ReportHeldAsync(AliasMove move, bool dryRun)
+    {
+        if (move.Held.Count == 0)
+            return move.Outcome(RenameStatus.NothingToMove);
+        await RecordHeldAsync(move, dryRun);
+        return move.Outcome(RenameStatus.HeldBack);
+    }
+
+    /// <summary>
+    /// Rows held back for an operator while nothing moved: a Warning log and ops event once a day per account and previous
+    /// UPN on this instance, however often the account comes back.
+    /// </summary>
+    private async Task RecordHeldAsync(AliasMove move, bool dryRun)
+    {
+        if (move.Held.Count == 0
+            || !FirstInWindow($"principal-rename-held:{move.Caller.TenantId}:{move.Caller.ObjectId}:{move.PreviousUpn}", HeldReportWindow))
+            return;
+        _logger.LogWarning("[PrincipalRename] {PreviousUpn} -> {Upn} in tenant {TenantId}: rows held back for an operator: {Held}",
+            move.PreviousUpn, move.Upn, move.Caller.TenantId, string.Join(",", move.Held));
+        await _ops.RecordPrincipalRenamedAsync(move.Caller.TenantId, move.Caller.ObjectId, move.PreviousUpn, move.Upn,
+            dryRun, warning: true, move.Summary(), heldBackOnly: true);
+    }
+
+    /// <summary>Steps 1 to 9 of the move; nothing before this point has written anything but a leftover binding's release.</summary>
+    private async Task<AliasOutcome> MoveAsync(AliasMove move, bool bindingMoves, TableEntity? bindingA, TableEntity? bindingN,
+        CrossRows? cross, IReadOnlyList<(RenameTable Table, TableEntity Row)> crossMoving, TableEntity? memberA, TableEntity? memberN)
     {
         var caller = move.Caller;
-        var memberAnchored = memberA != null;
 
-        // 1. The new UPN's binding first; the previous one stays until the end.
-        if (crossAnchored && !await ClaimBindingAsync(move, bindingA!, bindingN))
+        // 1. The new UPN's binding first, when cross-tenant rows move; the previous one stays until the end.
+        if (bindingMoves && !await ClaimBindingAsync(move, bindingA!, bindingN))
             return await RefuseAsync(move, "TargetBoundToOtherIdentity",
                 BindingFacts(await _store.GetAsync(RenameTable.IdentityBindings, AdminIdentityBindingEntity.Partition, caller.Upn)),
                 throttle: true);
 
         // 2. Rows whose previous and new key share a partition: one transaction each.
-        if (crossAnchored)
-        {
-            await MoveInPartitionAsync(move, RenameTable.GlobalAdmins, GlobalAdminEntity.Partition, cross!.GlobalAdminA, cross.GlobalAdminN);
-            await MoveInPartitionAsync(move, RenameTable.McpUsers, McpUserEntity.Partition, cross.McpUserA, cross.McpUserN);
-        }
-        if (memberAnchored)
-            await MoveMemberAsync(move, memberA!, memberN);
+        foreach (var (table, row) in crossMoving.Where(moving => moving.Table is RenameTable.GlobalAdmins or RenameTable.McpUsers))
+            await MoveInPartitionAsync(move, table, row, cross!.TargetOf(table, row));
+        if (memberA != null)
+            await MoveMemberAsync(move, memberA, memberN);
 
         // 3. Rows partitioned by the UPN: delete first, then re-create.
-        if (crossAnchored)
-        {
-            foreach (var row in cross!.DelegationsA)
-                await MoveAcrossPartitionsAsync(move, RenameTable.DelegatedAdmins, row, cross.DelegationN(row.RowKey));
-            foreach (var row in cross.GroupsA)
-                await MoveAcrossPartitionsAsync(move, RenameTable.TenantGroupAssignments, row, cross.GroupN(row.RowKey));
-        }
+        foreach (var (table, row) in crossMoving.Where(moving => moving.Table is RenameTable.DelegatedAdmins or RenameTable.TenantGroupAssignments))
+            await MoveAcrossPartitionsAsync(move, table, row, cross!.TargetOf(table, row));
 
         // 4. Push devices name their owner by UPN for the eligibility check.
         move.PushDevices = await RewritePushOwnersAsync(move, dryRun: false);
 
-        // 5. The previous binding last, and only once nothing cross-tenant is left behind it: it is what lets the next
-        // request resume an interrupted move.
+        // 5. The previous binding last, and only once nothing cross-tenant is left behind it (held back or contended):
+        // it is what lets the next request resume an interrupted move, and what keeps held rows from anyone else.
         string? refusal = null;
-        if (crossAnchored && !move.CrossTenantRowsLeft)
+        if (bindingMoves && !move.CrossTenantRowsLeft)
         {
             var deleted = await _store.DeleteAsync(RenameTable.IdentityBindings, bindingA!);
-            if (deleted == RowWriteResult.Done)
+            if (deleted == RowWriteResult.Done && move.CrossTenantRowArrived)
             {
                 (move.BindingCreated ? move.Moved : move.Merged).Add(nameof(RenameTable.IdentityBindings));
                 await AuditAsync(caller.TenantId, AuditEntityTypes.AdminIdentityBinding, move, merged: !move.BindingCreated);
             }
             else if (deleted == RowWriteResult.Changed)
             {
-                // An operator rebound the previous UPN during the move: stop, delete nothing more.
-                refusal = "BindingChangedDuringMove";
+                // Written during the move. Still the account's anchor: a grant to the previous UPN touched it, and its new
+                // row needs it; the next run looks at that row. Anything else is an operator's rebind: stop, delete nothing more.
+                var current = await _store.GetAsync(RenameTable.IdentityBindings, AdminIdentityBindingEntity.Partition, move.PreviousUpn);
+                if (current != null && IsAnchorOf(current, caller))
+                    move.Left.Add(nameof(RenameTable.IdentityBindings));
+                else if (current != null)
+                    refusal = "BindingChangedDuringMove";
             }
         }
+
+        // 6. A binding step 1 created for rows that then all stayed behind (held back on a second look, revoked, contended)
+        // guards nothing: it is taken back, conditional on the version this run wrote, so a grant that stamped it since keeps it.
+        // Without that version it is left to the leftover sweep of the maintenance run.
+        if (move.CreatedBinding is { } created && created.ETag != default && !move.CrossTenantRowArrived)
+            await _store.DeleteAsync(RenameTable.IdentityBindings, created);
 
         await FinishAsync(move);
         if (refusal != null)
@@ -302,9 +472,11 @@ public sealed class PrincipalRenameService : IPrincipalRenameService
             var current = await _store.GetAsync(RenameTable.IdentityBindings, AdminIdentityBindingEntity.Partition, move.PreviousUpn);
             return await RefuseAsync(move, refusal, BindingFacts(current), throttle: false);
         }
-        var status = move.Kept.Count > 0 || move.Left.Count > 0
-            ? RenameStatus.Incomplete
-            : move.Changed ? RenameStatus.Moved : RenameStatus.NothingToMove;
+        var status = move.Held.Count > 0
+            ? RenameStatus.HeldBack
+            : move.Kept.Count > 0 || move.Left.Count > 0
+                ? RenameStatus.Incomplete
+                : move.Changed ? RenameStatus.Moved : RenameStatus.NothingToMove;
         return move.Outcome(status);
     }
 
@@ -318,10 +490,13 @@ public sealed class PrincipalRenameService : IPrincipalRenameService
         {
             if (bindingN == null)
             {
+                // The account is pinned to the new UPN as of now: a grant compares the newest sign-in under the UPN with
+                // this date, and a sign-in under it from before the move was someone else's (D-458).
                 var copy = RenameRows.Copy(bindingA, AdminIdentityBindingEntity.Partition, move.Upn, move.Upn, move.PreviousUpn, move.Now);
+                copy[RenameRows.ObjectIdPinnedDate] = move.Now;
                 if (await _store.InsertAsync(RenameTable.IdentityBindings, copy) == RowWriteResult.Done)
                 {
-                    move.BindingCreated = true;
+                    move.CreatedBinding = copy;
                     return true;
                 }
             }
@@ -338,29 +513,30 @@ public sealed class PrincipalRenameService : IPrincipalRenameService
     }
 
     /// <summary>Step 2 for GlobalAdmins and McpUsers: one partition, so delete-and-insert is one transaction.</summary>
-    private async Task MoveInPartitionAsync(AliasMove move, RenameTable table, string partition, TableEntity? source, TableEntity? target)
+    private async Task MoveInPartitionAsync(AliasMove move, RenameTable table, TableEntity source, TableEntity? target)
     {
-        if (source == null)
-            return;
         var label = table.ToString();
+        var partition = source.PartitionKey;
         for (var attempt = 1; attempt <= MaxAttempts; attempt++)
         {
-            var result = target != null
+            var copy = target == null ? RenameRows.Copy(source, partition, move.Upn, move.Upn, move.PreviousUpn, renamedAt: null) : null;
+            var result = copy == null
                 ? await _store.DeleteAsync(table, source)
-                : await _store.MoveWithinPartitionAsync(table, source,
-                    RenameRows.Copy(source, partition, move.Upn, move.Upn, move.PreviousUpn, renamedAt: null));
+                : await _store.MoveWithinPartitionAsync(table, source, copy);
             if (result == RowWriteResult.Done)
             {
+                move.CrossTenantRowArrived = true;
                 // Platform roles get no tenant audit entry (their management writes none); the ops event names them.
                 move.GlobalAdminRowMoved |= table == RenameTable.GlobalAdmins;
-                if (target != null)
+                if (copy == null)
                 {
                     move.Merged.Add(label);
-                    move.LockFell |= FallsLock(source, target);
+                    move.LockFell |= FallsLock(source, target!);
                 }
                 else
                 {
                     move.Moved.Add(label);
+                    await HoldAsync(move, table, copy);
                 }
                 return;
             }
@@ -370,13 +546,19 @@ public sealed class PrincipalRenameService : IPrincipalRenameService
                 return;
             }
 
-            // Changed: the edited version moves. Exists: the new UPN's row appeared and wins.
-            source = await _store.GetAsync(table, partition, move.PreviousUpn);
-            if (source == null)
+            // Changed: the edited version moves if it still may. Exists: the new UPN's row appeared and wins.
+            var reread = await _store.GetAsync(table, partition, move.PreviousUpn);
+            if (reread == null)
             {
                 move.Vanished.Add(label);
                 return;
             }
+            if (!StillMoves(move, table, reread))
+            {
+                move.HoldBack(label, crossTenant: true);
+                return;
+            }
+            source = reread;
             target = await _store.GetAsync(table, partition, move.Upn);
         }
         move.Left.Add(label);
@@ -396,16 +578,23 @@ public sealed class PrincipalRenameService : IPrincipalRenameService
                 move.Vanished.Add(label);
                 return;
             }
+            // Changed in between, the row is no longer what the account held.
+            if (!StillMoves(move, RenameTable.TenantAdmins, source))
+            {
+                move.HoldBack(label, crossTenant: false);
+                return;
+            }
 
             RowWriteResult result;
             if (target == null)
             {
-                result = await _store.MoveWithinPartitionAsync(RenameTable.TenantAdmins, source,
-                    RenameRows.Copy(source, tenantId, move.Upn, move.Upn, move.PreviousUpn, move.Now));
+                var copy = RenameRows.Copy(source, tenantId, move.Upn, move.Upn, move.PreviousUpn, move.Now);
+                result = await _store.MoveWithinPartitionAsync(RenameTable.TenantAdmins, source, copy);
                 if (result == RowWriteResult.Done)
                 {
                     move.Moved.Add(label);
                     await AuditAsync(tenantId, AuditEntityTypes.TenantAdmin, move, merged: false);
+                    await HoldAsync(move, RenameTable.TenantAdmins, copy);
                     return;
                 }
             }
@@ -463,7 +652,7 @@ public sealed class PrincipalRenameService : IPrincipalRenameService
     /// </summary>
     private async Task MoveAcrossPartitionsAsync(AliasMove move, RenameTable table, TableEntity source, TableEntity? target)
     {
-        var label = $"{table}:{source.RowKey}";
+        var label = Label(table, source);
         for (var attempt = 1; attempt <= MaxAttempts; attempt++)
         {
             var deleted = await _store.DeleteAsync(table, source);
@@ -474,8 +663,9 @@ public sealed class PrincipalRenameService : IPrincipalRenameService
             }
             if (deleted == RowWriteResult.Done)
             {
-                var merged = target != null || await RecreateAsync(move, table, source);
-                if (merged)
+                move.CrossTenantRowArrived = true;
+                var written = target == null ? await RecreateAsync(move, table, source) : null;
+                if (written == null)
                 {
                     move.Merged.Add(label);
                     if (target != null)
@@ -485,7 +675,9 @@ public sealed class PrincipalRenameService : IPrincipalRenameService
                 {
                     move.Moved.Add(label);
                 }
-                await AuditCrossTenantRowAsync(move, table, source, merged);
+                await AuditCrossTenantRowAsync(move, table, source, merged: written == null);
+                if (written != null)
+                    await HoldAsync(move, table, written);
                 return;
             }
 
@@ -493,6 +685,11 @@ public sealed class PrincipalRenameService : IPrincipalRenameService
             if (reread == null)
             {
                 move.Vanished.Add(label);
+                return;
+            }
+            if (!StillMoves(move, table, reread))
+            {
+                move.HoldBack(label, crossTenant: true);
                 return;
             }
             source = reread;
@@ -503,11 +700,11 @@ public sealed class PrincipalRenameService : IPrincipalRenameService
     }
 
     /// <summary>
-    /// Re-creates a row deleted in step 3 under the new UPN; true when the new UPN's row appeared meanwhile and wins.
-    /// Fails closed: if the row cannot be written, it is gone under both UPNs, and the Critical event carries all of it
-    /// for a manual restore.
+    /// Re-creates a row deleted in step 3 under the new UPN and returns the copy as written; null when the new UPN's row
+    /// appeared meanwhile and wins. Fails closed: if the row cannot be written, it is gone under both UPNs, and the
+    /// Critical event carries all of it for a manual restore.
     /// </summary>
-    private async Task<bool> RecreateAsync(AliasMove move, RenameTable table, TableEntity deleted)
+    private async Task<TableEntity?> RecreateAsync(AliasMove move, RenameTable table, TableEntity deleted)
     {
         var copy = RenameRows.Copy(deleted, move.Upn, deleted.RowKey, move.Upn, move.PreviousUpn, renamedAt: null);
         Exception? failure = null;
@@ -515,7 +712,7 @@ public sealed class PrincipalRenameService : IPrincipalRenameService
         {
             try
             {
-                return await _store.InsertAsync(table, copy) == RowWriteResult.Exists;
+                return await _store.InsertAsync(table, copy) == RowWriteResult.Exists ? null : copy;
             }
             catch (Exception ex)
             {
@@ -563,44 +760,42 @@ public sealed class PrincipalRenameService : IPrincipalRenameService
     private async Task FinishAsync(AliasMove move)
     {
         if (!move.Changed)
+        {
+            // Every row was held back on a second look (changed meanwhile): nothing moved, but an operator still has to know.
+            await RecordHeldAsync(move, dryRun: false);
             return;
+        }
 
         // Connections negotiated under the previous UPN would otherwise outlive a later revoke under the new one.
         await _streams.CutAsync(move.Caller.TenantId, move.PreviousUpn);
         await _ops.RecordPrincipalRenamedAsync(move.Caller.TenantId, move.Caller.ObjectId, move.PreviousUpn, move.Upn,
-            dryRun: false, warning: move.GlobalAdminRowMoved || move.LockFell || move.RepeatedMove, move.Summary());
+            dryRun: false, warning: move.NeedsAttention, move.Summary());
         _logger.LogInformation(
-            "[PrincipalRename] Followed {PreviousUpn} -> {Upn} in tenant {TenantId}: moved {Moved}; merged {Merged}; kept {Kept}; left {Left}; push devices {PushDevices}",
+            "[PrincipalRename] Followed {PreviousUpn} -> {Upn} in tenant {TenantId}: moved {Moved}; merged {Merged}; kept {Kept}; left {Left}; held back {Held}; push devices {PushDevices}",
             move.PreviousUpn, move.Upn, move.Caller.TenantId, string.Join(",", move.Moved), string.Join(",", move.Merged),
-            string.Join(",", move.Kept), string.Join(",", move.Left), move.PushDevices);
+            string.Join(",", move.Kept), string.Join(",", move.Left), string.Join(",", move.Held), move.PushDevices);
     }
 
-    private async Task<AliasOutcome> ReportDryRunAsync(AliasMove move, bool crossAnchored, TableEntity? bindingN, CrossRows? cross,
-        TableEntity? memberA, TableEntity? memberN)
+    private async Task<AliasOutcome> ReportDryRunAsync(AliasMove move, bool bindingMoves, TableEntity? bindingN, CrossRows? cross,
+        IReadOnlyList<(RenameTable Table, TableEntity Row)> crossMoving, TableEntity? memberA, TableEntity? memberN)
     {
         var wouldMove = new List<string>();
         var targetWins = new List<string>();
         var kept = new List<string>();
 
-        void Plan(string label, TableEntity? source, TableEntity? target, bool globalAdmin = false)
+        void Plan(string label, TableEntity source, TableEntity? target, bool globalAdmin = false)
         {
-            if (source == null)
-                return;
             (target == null ? wouldMove : targetWins).Add(label);
             if (target != null)
                 move.LockFell |= FallsLock(source, target);
             move.GlobalAdminRowMoved |= globalAdmin;
         }
 
-        if (crossAnchored)
+        if (bindingMoves)
         {
             (bindingN == null ? wouldMove : targetWins).Add(nameof(RenameTable.IdentityBindings));
-            Plan(nameof(RenameTable.GlobalAdmins), cross!.GlobalAdminA, cross.GlobalAdminN, globalAdmin: true);
-            Plan(nameof(RenameTable.McpUsers), cross.McpUserA, cross.McpUserN);
-            foreach (var row in cross.DelegationsA)
-                Plan($"{RenameTable.DelegatedAdmins}:{row.RowKey}", row, cross.DelegationN(row.RowKey));
-            foreach (var row in cross.GroupsA)
-                Plan($"{RenameTable.TenantGroupAssignments}:{row.RowKey}", row, cross.GroupN(row.RowKey));
+            foreach (var (table, row) in crossMoving)
+                Plan(Label(table, row), row, cross!.TargetOf(table, row), globalAdmin: table == RenameTable.GlobalAdmins);
         }
         if (memberA != null)
         {
@@ -611,15 +806,17 @@ public sealed class PrincipalRenameService : IPrincipalRenameService
         }
         var pushDevices = await RewritePushOwnersAsync(move, dryRun: true);
 
-        if (FirstInWindow($"principal-rename-dryrun:{move.Caller.TenantId}:{move.Caller.ObjectId}:{move.PreviousUpn}"))
+        if (FirstInWindow($"principal-rename-dryrun:{move.Caller.TenantId}:{move.Caller.ObjectId}:{move.PreviousUpn}", ReportWindow))
         {
             await _ops.RecordPrincipalRenamedAsync(move.Caller.TenantId, move.Caller.ObjectId, move.PreviousUpn, move.Upn,
-                dryRun: true, warning: move.GlobalAdminRowMoved || move.LockFell || move.RepeatedMove,
+                dryRun: true, warning: move.NeedsAttention,
                 new
                 {
                     wouldMove,
                     targetWins,
                     keptForOtherAccount = kept,
+                    heldBack = move.Held,
+                    predatesEvidence = move.PredatesEvidence,
                     pushDevices,
                     lockWouldFall = move.LockFell,
                     repeatedMove = move.RepeatedMove,
@@ -639,11 +836,11 @@ public sealed class PrincipalRenameService : IPrincipalRenameService
             dryRun ? "Dry run would refuse" : "Not", move.PreviousUpn, move.Upn, move.Caller.TenantId, reason);
         if (dryRun)
         {
-            if (FirstInWindow($"principal-rename-dryrun:{move.Caller.TenantId}:{move.Caller.ObjectId}:{move.PreviousUpn}"))
+            if (FirstInWindow($"principal-rename-dryrun:{move.Caller.TenantId}:{move.Caller.ObjectId}:{move.PreviousUpn}", ReportWindow))
                 await _ops.RecordPrincipalRenamedAsync(move.Caller.TenantId, move.Caller.ObjectId, move.PreviousUpn, move.Upn,
                     dryRun: true, warning: true, new { wouldRefuse = reason, details });
         }
-        else if (!throttle || FirstInWindow($"principal-rename-refused:{move.Caller.TenantId}:{move.Caller.ObjectId}:{move.PreviousUpn}:{reason}"))
+        else if (!throttle || FirstInWindow($"principal-rename-refused:{move.Caller.TenantId}:{move.Caller.ObjectId}:{move.PreviousUpn}:{reason}", ReportWindow))
         {
             await _ops.RecordPrincipalRenameRefusedAsync(move.Caller.TenantId, move.Caller.ObjectId, move.PreviousUpn, move.Upn, reason, details);
         }
@@ -676,31 +873,34 @@ public sealed class PrincipalRenameService : IPrincipalRenameService
             await AuditAsync(tenantId, AuditEntityTypes.DelegatedGroupAccess, move, merged, groupId: row.RowKey);
     }
 
-    private bool FirstInWindow(string key)
+    private bool FirstInWindow(string key, TimeSpan window)
     {
         lock (_reportGate)
         {
             if (_cache.TryGetValue(key, out _))
                 return false;
-            _cache.Set(key, true, ReportWindow);
+            _cache.Set(key, true, window);
             return true;
         }
     }
 
+    /// <summary>The cross-tenant rows of the previous and the new UPN, read together.</summary>
     private async Task<CrossRows> ReadCrossRowsAsync(string previousUpn, string upn)
     {
-        var globalAdminA = _store.GetAsync(RenameTable.GlobalAdmins, GlobalAdminEntity.Partition, previousUpn);
-        var globalAdminN = _store.GetAsync(RenameTable.GlobalAdmins, GlobalAdminEntity.Partition, upn);
-        var mcpUserA = _store.GetAsync(RenameTable.McpUsers, McpUserEntity.Partition, previousUpn);
-        var mcpUserN = _store.GetAsync(RenameTable.McpUsers, McpUserEntity.Partition, upn);
-        var delegationsA = _store.GetPartitionAsync(RenameTable.DelegatedAdmins, previousUpn);
-        var delegationsN = _store.GetPartitionAsync(RenameTable.DelegatedAdmins, upn);
-        var groupsA = _store.GetPartitionAsync(RenameTable.TenantGroupAssignments, previousUpn);
-        var groupsN = _store.GetPartitionAsync(RenameTable.TenantGroupAssignments, upn);
-        await Task.WhenAll(globalAdminA, globalAdminN, mcpUserA, mcpUserN, delegationsA, delegationsN, groupsA, groupsN);
-        return new CrossRows(
-            await globalAdminA, await globalAdminN, await mcpUserA, await mcpUserN,
-            await delegationsA, await delegationsN, await groupsA, await groupsN);
+        var previous = ReadRowsOfAsync(previousUpn);
+        var current = ReadRowsOfAsync(upn);
+        await Task.WhenAll(previous, current);
+        return new CrossRows(await previous, await current);
+    }
+
+    private async Task<UpnRows> ReadRowsOfAsync(string upn)
+    {
+        var globalAdmin = _store.GetAsync(RenameTable.GlobalAdmins, GlobalAdminEntity.Partition, upn);
+        var mcpUser = _store.GetAsync(RenameTable.McpUsers, McpUserEntity.Partition, upn);
+        var delegations = _store.GetPartitionAsync(RenameTable.DelegatedAdmins, upn);
+        var groups = _store.GetPartitionAsync(RenameTable.TenantGroupAssignments, upn);
+        await Task.WhenAll(globalAdmin, mcpUser, delegations, groups);
+        return new UpnRows(await globalAdmin, await mcpUser, await delegations, await groups);
     }
 
     /// <summary>A merge that makes <paramref name="row"/> the account's anchor: pinned if unpinned, stamped for the brake.</summary>
@@ -731,10 +931,14 @@ public sealed class PrincipalRenameService : IPrincipalRenameService
 
     /// <summary>A disabled row of the previous UPN loses against an enabled one of the new UPN: an explicit deny falls.</summary>
     private static bool FallsLock(TableEntity source, TableEntity target)
-        => !RenameRows.Flag(source, RenameRows.IsEnabled) && RenameRows.Flag(target, RenameRows.IsEnabled);
+        => RenameRows.IsDisabled(source) && !RenameRows.IsDisabled(target);
 
     private static DateTime? Latest(DateTime? first, DateTime? second)
         => first.HasValue && (!second.HasValue || first.Value > second.Value) ? first : second;
+
+    /// <summary>How a row is named in reports: the table, and for the rows partitioned by the UPN also its key.</summary>
+    private static string Label(RenameTable table, TableEntity row)
+        => table is RenameTable.DelegatedAdmins or RenameTable.TenantGroupAssignments ? $"{table}:{row.RowKey}" : table.ToString();
 
     private static object BindingFacts(TableEntity? binding) => binding == null
         ? new { exists = false }
@@ -745,39 +949,64 @@ public sealed class PrincipalRenameService : IPrincipalRenameService
             pinned = !string.IsNullOrEmpty(RenameRows.Text(binding, RenameRows.ObjectId)),
         };
 
-    private sealed record CrossRows(
-        TableEntity? GlobalAdminA,
-        TableEntity? GlobalAdminN,
-        TableEntity? McpUserA,
-        TableEntity? McpUserN,
-        IReadOnlyList<TableEntity> DelegationsA,
-        IReadOnlyList<TableEntity> DelegationsN,
-        IReadOnlyList<TableEntity> GroupsA,
-        IReadOnlyList<TableEntity> GroupsN)
+    /// <summary>The cross-tenant rows of one UPN.</summary>
+    private sealed record UpnRows(
+        TableEntity? GlobalAdmin,
+        TableEntity? McpUser,
+        IReadOnlyList<TableEntity> Delegations,
+        IReadOnlyList<TableEntity> Groups)
     {
-        public bool TargetHasAny => GlobalAdminN != null || McpUserN != null || DelegationsN.Count > 0 || GroupsN.Count > 0;
+        public bool Any => GlobalAdmin != null || McpUser != null || Delegations.Count > 0 || Groups.Count > 0;
 
-        public TableEntity? DelegationN(string tenantId) => DelegationsN.FirstOrDefault(row => row.RowKey == tenantId);
+        public IEnumerable<(RenameTable Table, TableEntity Row)> All
+        {
+            get
+            {
+                if (GlobalAdmin != null)
+                    yield return (RenameTable.GlobalAdmins, GlobalAdmin);
+                if (McpUser != null)
+                    yield return (RenameTable.McpUsers, McpUser);
+                foreach (var row in Delegations)
+                    yield return (RenameTable.DelegatedAdmins, row);
+                foreach (var row in Groups)
+                    yield return (RenameTable.TenantGroupAssignments, row);
+            }
+        }
+    }
 
-        public TableEntity? GroupN(string groupId) => GroupsN.FirstOrDefault(row => row.RowKey == groupId);
+    /// <summary>The cross-tenant rows of the previous UPN (<see cref="A"/>) and of the new one (<see cref="N"/>).</summary>
+    private sealed record CrossRows(UpnRows A, UpnRows N)
+    {
+        /// <summary>The new UPN's row in the place a previous row would move to, if it has one.</summary>
+        public TableEntity? TargetOf(RenameTable table, TableEntity source) => table switch
+        {
+            RenameTable.GlobalAdmins => N.GlobalAdmin,
+            RenameTable.McpUsers => N.McpUser,
+            RenameTable.DelegatedAdmins => N.Delegations.FirstOrDefault(row => row.RowKey == source.RowKey),
+            RenameTable.TenantGroupAssignments => N.Groups.FirstOrDefault(row => row.RowKey == source.RowKey),
+            _ => null,
+        };
 
         public object TargetFacts() => new
         {
-            globalAdmin = GlobalAdminN != null,
-            mcpUser = McpUserN != null,
-            delegations = DelegationsN.Count,
-            groupAssignments = GroupsN.Count,
+            globalAdmin = N.GlobalAdmin != null,
+            mcpUser = N.McpUser != null,
+            delegations = N.Delegations.Count,
+            groupAssignments = N.Groups.Count,
         };
     }
 
     /// <summary>The state of one previous UPN's move while it runs.</summary>
     private sealed class AliasMove
     {
-        public AliasMove(AdminIdentity caller, string previousUpn, DateTimeOffset now)
+        private readonly IReadOnlyDictionary<string, TableEntity> _evidence;
+
+        public AliasMove(AdminIdentity caller, string previousUpn, DateTimeOffset now, IReadOnlyDictionary<string, TableEntity> evidence)
         {
             Caller = caller;
             PreviousUpn = previousUpn;
             Now = now;
+            _evidence = evidence;
         }
 
         public AdminIdentity Caller { get; }
@@ -785,19 +1014,49 @@ public sealed class PrincipalRenameService : IPrincipalRenameService
         public string Upn => Caller.Upn;
         public DateTimeOffset Now { get; }
 
+        /// <summary>The account holds evidence for exactly this version of the row (D-458).</summary>
+        public bool Proves(RenameTable table, TableEntity row) => RenameEvidence.Proves(_evidence, Caller.TenantId, Caller.ObjectId, table, row);
+
         public List<string> Moved { get; } = new();
         public List<string> Merged { get; } = new();
         public List<string> Vanished { get; } = new();
         public List<string> Kept { get; } = new();
         public List<string> Left { get; } = new();
+
+        /// <summary>Rows the account never held as they are now: they stay under the previous UPN for an operator (D-458).</summary>
+        public List<string> Held { get; } = new();
+
+        /// <summary>Rows that move only because they were last written before evidence existed (D-458).</summary>
+        public List<string> PredatesEvidence { get; } = new();
+
         public int PushDevices { get; set; }
-        public bool BindingCreated { get; set; }
+        /// <summary>The new UPN's binding as step 1 inserted it; null when the new UPN had one already.</summary>
+        public TableEntity? CreatedBinding { get; set; }
+
+        public bool BindingCreated => CreatedBinding != null;
+
+        /// <summary>At least one cross-tenant row now stands under the new UPN (moved, or merged into its own).</summary>
+        public bool CrossTenantRowArrived { get; set; }
+
         public bool CrossTenantRowsLeft { get; set; }
         public bool GlobalAdminRowMoved { get; set; }
         public bool LockFell { get; set; }
         public bool RepeatedMove { get; set; }
 
         public bool Changed => Moved.Count > 0 || Merged.Count > 0 || PushDevices > 0;
+
+        /// <summary>
+        /// The report is a Warning: a platform role moved, a lock fell, the account moved twice within a day, rows were held
+        /// back, or rows moved only because they predate the evidence.
+        /// </summary>
+        public bool NeedsAttention => GlobalAdminRowMoved || LockFell || RepeatedMove || Held.Count > 0 || PredatesEvidence.Count > 0;
+
+        /// <summary>Records a row that stays; a cross-tenant one keeps the previous binding in place.</summary>
+        public void HoldBack(string label, bool crossTenant)
+        {
+            Held.Add(label);
+            CrossTenantRowsLeft |= crossTenant;
+        }
 
         public object Summary() => new
         {
@@ -806,6 +1065,8 @@ public sealed class PrincipalRenameService : IPrincipalRenameService
             vanished = Vanished,
             keptForOtherAccount = Kept,
             left = Left,
+            heldBack = Held,
+            predatesEvidence = PredatesEvidence,
             pushDevices = PushDevices,
             lockFell = LockFell,
             repeatedMove = RepeatedMove,

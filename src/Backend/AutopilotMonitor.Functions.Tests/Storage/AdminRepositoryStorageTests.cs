@@ -3,6 +3,7 @@ using AutopilotMonitor.Functions.Services;
 using AutopilotMonitor.Shared;
 using Azure;
 using Azure.Data.Tables;
+using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace AutopilotMonitor.Functions.Tests.Storage;
@@ -140,5 +141,257 @@ public class AdminRepositoryStorageTests
         Assert.True(await repo.RemoveMcpUserAsync(Upn));
         Assert.False(await repo.RemoveMcpUserAsync(Upn));
         Assert.False(await repo.SetMcpUserEnabledAsync(Upn, true));
+    }
+
+    // ── D-458: bindings live exactly as long as their roles; edits never overwrite a newer row ──
+
+    private const string Orphan = "gone@contoso.example";
+    private const string Group = "0123456789abcdef0123456789abcdef";
+
+    [Theory, AzuriteStore]
+    public async Task A_binding_goes_only_once_its_upn_holds_no_cross_tenant_row(string store)
+    {
+        _ = store;
+        await using var tables = await AzuriteTables.CreateAsync(AdminTables);
+        var repo = Repository(tables);
+        await repo.TryAddIdentityBindingAsync(Upn, Tid, Oid, "operator@ops.example");
+        await repo.AddGlobalAdminAsync(Upn, "operator@ops.example");
+        await repo.AssignGroupAsync(Upn, Group, Constants.DelegatedRoles.DelegatedReader, isEnabled: false, "operator@ops.example");
+
+        Assert.Equal(new[] { Constants.TableNames.GlobalAdmins, Constants.TableNames.TenantGroupAssignments }, await repo.GetCrossTenantRowTablesAsync(Upn));
+        Assert.False(await repo.RemoveIdentityBindingIfUnusedAsync(Upn, writtenBefore: null));
+
+        await repo.RemoveGlobalAdminAsync(Upn);
+        Assert.False(await repo.RemoveIdentityBindingIfUnusedAsync(Upn, writtenBefore: null)); // a disabled row still counts
+        await repo.UnassignGroupAsync(Upn, Group);
+
+        Assert.Empty(await repo.GetCrossTenantRowTablesAsync(Upn));
+        Assert.False(await repo.RemoveIdentityBindingIfUnusedAsync(Upn, writtenBefore: DateTimeOffset.UtcNow.AddHours(-1))); // too young for the sweep
+        Assert.True(await repo.RemoveIdentityBindingIfUnusedAsync(Upn, writtenBefore: null));
+        Assert.Null(await repo.GetIdentityBindingAsync(Upn));
+    }
+
+    [Theory, AzuriteStore]
+    public async Task Rows_without_a_binding_go_once_they_are_old_enough_and_bound_rows_stay(string store)
+    {
+        _ = store;
+        await using var tables = await AzuriteTables.CreateAsync(AdminTables);
+        var repo = Repository(tables);
+        await repo.TryAddIdentityBindingAsync(Upn, Tid, Oid, "operator@ops.example");
+        await repo.AddGlobalAdminAsync(Upn, "operator@ops.example");
+        await repo.AddMcpUserAsync(Orphan, "operator@ops.example");
+        await repo.UpsertDelegatedAdminAsync(Orphan, OtherTid, Constants.DelegatedRoles.DelegatedReader, Constants.DelegatedStatus.Active,
+            Constants.DelegatedSource.CustomerDelegated, "operator@ops.example");
+        // A row outside the role partition of a single-partition table is not a role row and is never touched.
+        await tables[Constants.TableNames.GlobalAdmins].AddEntityAsync(new TableEntity("Other", Orphan) { ["Note"] = "not a role" });
+
+        Assert.Empty(await repo.RemoveRowsWithoutBindingAsync(DateTimeOffset.UtcNow.AddHours(-1)));
+
+        var removed = await repo.RemoveRowsWithoutBindingAsync(DateTimeOffset.UtcNow.AddMinutes(1));
+
+        Assert.Equal(new[]
+        {
+            $"{Constants.TableNames.McpUsers} {McpUserEntity.Partition}/{Orphan}",
+            $"{Constants.TableNames.DelegatedAdmins} {Orphan}/{OtherTid}",
+        }, removed);
+        Assert.Null(await repo.GetMcpUserAsync(Orphan));
+        Assert.Empty(await repo.GetDelegatedTenantsAsync(Orphan));
+        Assert.Equal(Constants.GlobalRoles.GlobalAdmin, await repo.GetGlobalRoleAsync(Upn));
+        Assert.True((await tables[Constants.TableNames.GlobalAdmins].GetEntityIfExistsAsync<TableEntity>("Other", Orphan)).HasValue);
+    }
+
+    [Theory, AzuriteStore]
+    public async Task An_edit_that_read_the_row_before_the_member_was_added_again_never_restores_the_old_pin(string store)
+    {
+        // Adding the member again hands the entry to whoever signs in next (D-456). An edit that read the row before that
+        // applies its change to the new row and never writes the old one back with its pin.
+        _ = store;
+        await using var tables = await AzuriteTables.CreateAsync(AdminTables);
+        var plain = Repository(tables);
+        await plain.AddTenantMemberAsync(Tid, Upn, "admin@contoso.example", Constants.TenantRoles.Operator);
+        await plain.TryPinTenantMemberObjectIdAsync(Tid, Upn, Oid);
+        var racing = new TableAdminRepository(
+            name => name == Constants.TableNames.TenantAdmins
+                ? new RaceAfterFirstRead(tables[name], () => plain.AddTenantMemberAsync(Tid, Upn, "admin@contoso.example", Constants.TenantRoles.Viewer))
+                : tables[name],
+            NullLogger<TableAdminRepository>.Instance);
+
+        Assert.True(await racing.UpdateMemberPermissionsAsync(Tid, Upn, Constants.TenantRoles.Admin, canManageBootstrapTokens: false));
+
+        var member = (await plain.GetTenantMemberAsync(Tid, Upn))!;
+        Assert.Equal(Constants.TenantRoles.Admin, member.Role);
+        Assert.Null(member.ObjectId);
+    }
+
+    [Theory, AzuriteStore]
+    public async Task Setting_an_mcp_user_back_to_the_inherited_plan_clears_the_override(string store)
+    {
+        // A merge never writes a null column: back to "inherit" kept the old plan before this was a replace.
+        _ = store;
+        await using var tables = await AzuriteTables.CreateAsync(AdminTables);
+        var repo = Repository(tables);
+        await repo.AddMcpUserAsync(Upn, "operator@ops.example");
+        await repo.SetMcpUserUsagePlanAsync(Upn, "pro");
+        Assert.Equal("pro", (await repo.GetMcpUserAsync(Upn))!.UsagePlan);
+
+        Assert.True(await repo.SetMcpUserUsagePlanAsync(Upn, null));
+
+        var user = (await repo.GetMcpUserAsync(Upn))!;
+        Assert.Null(user.UsagePlan);
+        Assert.True(user.IsEnabled);
+        Assert.Equal("operator@ops.example", user.AddedBy);
+    }
+
+    [Theory, AzuriteStore]
+    public async Task A_grant_on_a_name_whose_history_shows_a_previous_holder_leaves_that_account_no_anchor(string store)
+    {
+        // The finding's second test, end to end on storage: the newest sign-in under the name is an account that left it.
+        // The grant binds the home tenant only; the account's rename follower finds no anchor to carry the grant with.
+        _ = store;
+        await using var tables = await AzuriteTables.CreateAsync(AdminTables);
+        var (repo, globalAdmins) = Services(tables);
+
+        await globalAdmins.AddGlobalAdminAsync(Upn, "operator@ops.example", Tid, objectId: null, new SignInHint(Oid, DateTime.UtcNow));
+
+        Assert.False((await repo.GetIdentityBindingAsync(Upn))!.IsObjectIdPinned);
+        Assert.Empty(await RenameStore(tables).FindBindingAnchorsAsync(Tid, Oid));
+    }
+
+    [Theory, AzuriteStore]
+    public async Task Removing_the_last_role_releases_the_pin_so_a_later_grant_binds_the_names_next_holder(string store)
+    {
+        _ = store;
+        await using var tables = await AzuriteTables.CreateAsync(AdminTables);
+        var (repo, globalAdmins) = Services(tables);
+        await globalAdmins.AddGlobalAdminAsync(Upn, "operator@ops.example", Tid, objectId: Oid);
+        Assert.Equal(Oid, (await repo.GetIdentityBindingAsync(Upn))!.ObjectId);
+
+        Assert.True(await globalAdmins.RemoveGlobalAdminAsync(Upn));
+        Assert.Null(await repo.GetIdentityBindingAsync(Upn));
+
+        // The history still names the first holder; the new grant does not inherit its pin.
+        await globalAdmins.AddGlobalAdminAsync(Upn, "operator@ops.example", Tid, objectId: null, new SignInHint(Oid, DateTime.UtcNow));
+        Assert.False((await repo.GetIdentityBindingAsync(Upn))!.IsObjectIdPinned);
+        Assert.Empty(await RenameStore(tables).FindBindingAnchorsAsync(Tid, Oid));
+    }
+
+    [Theory, AzuriteStore]
+    public async Task A_release_that_counted_the_rows_before_a_grant_wrote_its_row_loses_to_the_grants_stamp(string store)
+    {
+        // The release reads the binding and finds no row; the grant writes its row and stamps the binding before the
+        // release deletes. The release's delete is conditional on the version it read, so the binding stays (D-458).
+        _ = store;
+        await using var tables = await AzuriteTables.CreateAsync(AdminTables);
+        var (repo, globalAdmins) = Services(tables);
+        await repo.TryAddIdentityBindingAsync(Upn, Tid, Oid, "operator@ops.example");
+        var racing = new RaceBeforeFirstDelete(tables[Constants.TableNames.AdminIdentityBindings],
+            () => globalAdmins.AddGlobalAdminAsync(Upn, "operator@ops.example", Tid, objectId: null));
+        var releasing = new TableAdminRepository(name => name == Constants.TableNames.AdminIdentityBindings ? racing : tables[name],
+            NullLogger<TableAdminRepository>.Instance);
+
+        Assert.False(await releasing.RemoveIdentityBindingIfUnusedAsync(Upn, writtenBefore: null));
+
+        Assert.Equal(Oid, (await repo.GetIdentityBindingAsync(Upn))!.ObjectId);
+        Assert.Equal(new[] { Constants.TableNames.GlobalAdmins }, await repo.GetCrossTenantRowTablesAsync(Upn));
+    }
+
+    [Theory, AzuriteStore]
+    public async Task The_grants_stamp_lands_on_a_stored_binding_and_never_creates_one(string store)
+    {
+        _ = store;
+        await using var tables = await AzuriteTables.CreateAsync(AdminTables);
+        var repo = Repository(tables);
+
+        Assert.False(await repo.TouchIdentityBindingAsync(Upn));
+        Assert.Null(await repo.GetIdentityBindingAsync(Upn));
+
+        await repo.TryAddIdentityBindingAsync(Upn, Tid, Oid, "operator@ops.example");
+        Assert.True(await repo.TouchIdentityBindingAsync(Upn));
+        var stored = (await tables[Constants.TableNames.AdminIdentityBindings].GetEntityAsync<AdminIdentityBindingEntity>(
+            AdminIdentityBindingEntity.Partition, Upn)).Value;
+        Assert.Equal(Oid, stored.ObjectId);
+        Assert.NotNull(stored.LastGrantedAt);
+    }
+
+    [Theory, AzuriteStore]
+    public async Task A_binding_is_listed_under_its_row_key_whatever_its_upn_column_says(string store)
+    {
+        // Every lookup goes by the row key; the leftover sweep must judge the same UPN the lookups resolve (D-458).
+        _ = store;
+        await using var tables = await AzuriteTables.CreateAsync(AdminTables);
+        var repo = Repository(tables);
+        await tables[Constants.TableNames.AdminIdentityBindings].AddEntityAsync(new TableEntity(AdminIdentityBindingEntity.Partition, Upn)
+        {
+            ["Upn"] = "someone.else@contoso.example", ["TenantId"] = Tid, ["ObjectId"] = Oid, ["BoundBy"] = "operator@ops.example",
+            ["BoundDate"] = DateTime.UtcNow,
+        });
+
+        Assert.Equal(Upn, Assert.Single(await repo.GetAllIdentityBindingsAsync()).Upn);
+    }
+
+    private const string OtherTid = "cccccccc-0000-0000-0000-00000000000b";
+
+    private static (TableAdminRepository Repo, GlobalAdminService GlobalAdmins) Services(AzuriteTables tables)
+    {
+        var repo = Repository(tables);
+        var cache = new MemoryCache(new MemoryCacheOptions());
+        var bindings = new AdminIdentityBindingService(repo, cache, NullLogger<AdminIdentityBindingService>.Instance);
+        return (repo, new GlobalAdminService(repo, bindings, cache, NullLogger<GlobalAdminService>.Instance));
+    }
+
+    private static TablePrincipalRenameStore RenameStore(AzuriteTables tables)
+        => new(table => tables[TablePrincipalRenameStore.TableName(table)]);
+
+    /// <summary>Forwards a read-modify-write to the real table and lets another writer act once, right after the first read.</summary>
+    private sealed class RaceAfterFirstRead : TableClient
+    {
+        private readonly TableClient _inner;
+        private Func<Task>? _afterFirstRead;
+
+        public RaceAfterFirstRead(TableClient inner, Func<Task> afterFirstRead)
+        {
+            _inner = inner;
+            _afterFirstRead = afterFirstRead;
+        }
+
+        public override async Task<Response<T>> GetEntityAsync<T>(string partitionKey, string rowKey, IEnumerable<string>? select = null,
+            CancellationToken cancellationToken = default)
+        {
+            var read = await _inner.GetEntityAsync<T>(partitionKey, rowKey, select, cancellationToken);
+            var race = Interlocked.Exchange(ref _afterFirstRead, null);
+            if (race != null)
+                await race();
+            return read;
+        }
+
+        public override Task<Response> UpdateEntityAsync<T>(T entity, ETag ifMatch, TableUpdateMode mode = TableUpdateMode.Merge,
+            CancellationToken cancellationToken = default)
+            => _inner.UpdateEntityAsync(entity, ifMatch, mode, cancellationToken);
+    }
+
+    /// <summary>Forwards the reads and the delete of a release to the real table, and lets another writer act once, right before the delete.</summary>
+    private sealed class RaceBeforeFirstDelete : TableClient
+    {
+        private readonly TableClient _inner;
+        private Func<Task>? _beforeFirstDelete;
+
+        public RaceBeforeFirstDelete(TableClient inner, Func<Task> beforeFirstDelete)
+        {
+            _inner = inner;
+            _beforeFirstDelete = beforeFirstDelete;
+        }
+
+        public override Task<NullableResponse<T>> GetEntityIfExistsAsync<T>(string partitionKey, string rowKey, IEnumerable<string>? select = null,
+            CancellationToken cancellationToken = default)
+            => _inner.GetEntityIfExistsAsync<T>(partitionKey, rowKey, select, cancellationToken);
+
+        public override async Task<Response> DeleteEntityAsync(string partitionKey, string rowKey, ETag ifMatch = default,
+            CancellationToken cancellationToken = default)
+        {
+            var race = Interlocked.Exchange(ref _beforeFirstDelete, null);
+            if (race != null)
+                await race();
+            return await _inner.DeleteEntityAsync(partitionKey, rowKey, ifMatch, cancellationToken);
+        }
     }
 }

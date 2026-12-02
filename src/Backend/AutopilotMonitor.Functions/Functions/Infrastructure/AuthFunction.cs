@@ -459,7 +459,7 @@ public class AuthFunction
         GlobalAdminRow newAdmin;
         try
         {
-            newAdmin = await _globalAdminService.AddGlobalAdminAsync(body.Upn, currentUpn!, identity.Value.TenantId, identity.Value.ObjectId);
+            newAdmin = await _globalAdminService.AddGlobalAdminAsync(body.Upn, currentUpn!, identity.TenantId, identity.ObjectId, identity.SignIn);
         }
         catch (IdentityBindingConflictException ex)
         {

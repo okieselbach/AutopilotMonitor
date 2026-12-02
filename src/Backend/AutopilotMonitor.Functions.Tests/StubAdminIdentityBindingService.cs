@@ -47,10 +47,15 @@ internal sealed class StubAdminIdentityBindingService : AdminIdentityBindingServ
 
     public override Task<bool> IsBoundAsync(AdminIdentity? identity) => Task.FromResult(_verdict(identity));
 
-    public override Task<AdminIdentityBinding> EnsureBoundAsync(string upn, string tenantId, string? objectId, string boundBy)
+    /// <summary>The sign-in hint of every EnsureBoundAsync call, in call order.</summary>
+    public List<SignInHint?> SignIns { get; } = new();
+
+    public override Task<AdminIdentityBinding> EnsureBoundAsync(string upn, string tenantId, string? objectId, string boundBy,
+        SignInHint? signIn = null)
     {
         OnEnsureBound?.Invoke();
         Bindings.Add((upn.ToLowerInvariant(), tenantId.ToLowerInvariant(), objectId?.ToLowerInvariant()));
+        SignIns.Add(signIn);
         BoundTenants[upn] = tenantId.ToLowerInvariant();
         return Task.FromResult(new AdminIdentityBinding
         {
@@ -61,14 +66,19 @@ internal sealed class StubAdminIdentityBindingService : AdminIdentityBindingServ
         });
     }
 
-    public override Task<AdminIdentityBinding> RebindAsync(string upn, string tenantId, string? objectId, string boundBy)
-        => EnsureBoundAsync(upn, tenantId, objectId, boundBy);
+    /// <summary>Every UPN whose last role a removal path reported, in call order (the stub keeps its binding).</summary>
+    public List<string> Released { get; } = new();
 
-    public override Task RemoveAsync(string upn)
+    public override Task EnsureStillBoundAsync(string upn, string tenantId, string? objectId, string boundBy) => Task.CompletedTask;
+
+    public override Task ReleaseIfUnusedAsync(string upn)
     {
-        BoundTenants.Remove(upn);
+        Released.Add(upn.ToLowerInvariant());
         return Task.CompletedTask;
     }
+
+    public override Task<AdminIdentityBinding> RebindAsync(string upn, string tenantId, string? objectId, string boundBy)
+        => EnsureBoundAsync(upn, tenantId, objectId, boundBy);
 
     public override Task<AdminIdentityBinding?> GetAsync(string upn)
     {

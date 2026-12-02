@@ -111,7 +111,7 @@ public class McpUserFunction
         McpUserEntry user;
         try
         {
-            user = await _mcpUserService.AddMcpUserAsync(principalKey, currentUpn!, identity.Value.TenantId, identity.Value.ObjectId);
+            user = await _mcpUserService.AddMcpUserAsync(principalKey, currentUpn!, identity.TenantId, identity.ObjectId, identity.SignIn);
         }
         catch (IdentityBindingConflictException ex)
         {

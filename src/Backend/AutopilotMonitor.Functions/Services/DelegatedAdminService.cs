@@ -282,14 +282,15 @@ public class DelegatedAdminService
     /// <exception cref="IdentityBindingConflictException">The UPN is already bound to a different identity.</exception>
     public async Task<DelegatedAdminEntry> UpsertAsync(
         string upn, string tenantId, string role, string status, string source, string grantedBy,
-        string homeTenantId, string? objectId)
+        string homeTenantId, string? objectId, SignInHint? signIn = null)
     {
         upn = upn.ToLowerInvariant();
         tenantId = tenantId.ToLowerInvariant();
         grantedBy = grantedBy.ToLowerInvariant();
 
-        await _bindings.EnsureBoundAsync(upn, homeTenantId, objectId, grantedBy);
+        await _bindings.EnsureBoundAsync(upn, homeTenantId, objectId, grantedBy, signIn);
         await _adminRepo.UpsertDelegatedAdminAsync(upn, tenantId, role, status, source, grantedBy);
+        await _bindings.EnsureStillBoundAsync(upn, homeTenantId, objectId, grantedBy);
         Invalidate(upn);
 
         return new DelegatedAdminEntry
@@ -320,6 +321,8 @@ public class DelegatedAdminService
         tenantId = tenantId.ToLowerInvariant();
         var ok = await _adminRepo.RemoveDelegatedAdminAsync(upn, tenantId);
         Invalidate(upn);
+        if (ok)
+            await _bindings.ReleaseIfUnusedAsync(upn);
         return ok;
     }
 
@@ -368,6 +371,8 @@ public class DelegatedAdminService
         var assignees = await _adminRepo.GetGroupAssigneesAsync(groupId);
         var ok = await _adminRepo.DeleteTenantGroupAsync(groupId);
         InvalidateAll(assignees);
+        foreach (var assignee in assignees)
+            await _bindings.ReleaseIfUnusedAsync(assignee.Upn);
         return ok;
     }
 
@@ -412,7 +417,8 @@ public class DelegatedAdminService
     /// </summary>
     /// <exception cref="IdentityBindingConflictException">The UPN is already bound to a different identity.</exception>
     public async Task<bool> AssignGroupAsync(
-        string upn, string groupId, string role, bool isEnabled, string assignedBy, string homeTenantId, string? objectId)
+        string upn, string groupId, string role, bool isEnabled, string assignedBy, string homeTenantId, string? objectId,
+        SignInHint? signIn = null)
     {
         groupId = NormalizeGroupId(groupId);
         if (await _adminRepo.GetTenantGroupAsync(groupId) == null)
@@ -420,8 +426,9 @@ public class DelegatedAdminService
 
         upn = upn.ToLowerInvariant();
         // Binding first (see UpsertAsync): an assignment without a binding is inert; a conflict aborts.
-        await _bindings.EnsureBoundAsync(upn, homeTenantId, objectId, assignedBy);
+        await _bindings.EnsureBoundAsync(upn, homeTenantId, objectId, assignedBy, signIn);
         var ok = await _adminRepo.AssignGroupAsync(upn, groupId, role, isEnabled, assignedBy);
+        await _bindings.EnsureStillBoundAsync(upn, homeTenantId, objectId, assignedBy);
         Invalidate(upn);
         return ok;
     }
@@ -451,6 +458,7 @@ public class DelegatedAdminService
 
         var ok = await _adminRepo.UnassignGroupAsync(upn, groupId);
         Invalidate(upn);
+        await _bindings.ReleaseIfUnusedAsync(upn);
         return ok;
     }
 
