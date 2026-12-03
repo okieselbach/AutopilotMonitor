@@ -14,11 +14,17 @@ import { classifyAuthMeRefusal } from "@/lib/authMeRefusal";
  *
  * @param request auth/me with the given access token
  * @param token the access token: the cached one, or with `forceRefresh` a new one from Entra
+ * @param prefetched the page load's prefetched answer to the cached token, if any. A 200 is the answer, a refusal
+ *   that asks for a new token goes straight to it (one 401 per page load); any other answer is asked again, as a
+ *   failure may be passing.
  */
 export async function fetchAuthMeWithFreshToken(
   request: (accessToken: string) => Promise<Response>,
   token: (forceRefresh: boolean) => Promise<string>,
+  prefetched: Response | null = null,
 ): Promise<Response> {
+  if (prefetched?.ok) return prefetched;
+  if (prefetched && (await asksForFreshToken(prefetched))) return request(await token(true));
   const first = await request(await token(false));
   if (!(await asksForFreshToken(first))) return first;
   return request(await token(true));

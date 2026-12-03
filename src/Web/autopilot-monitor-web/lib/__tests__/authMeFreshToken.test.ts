@@ -94,3 +94,62 @@ describe("fetchAuthMeWithFreshToken", () => {
     expect(h.request).not.toHaveBeenCalled();
   });
 });
+
+/** The page load's prefetch already asked with the cached token: its answer stands for that first request. */
+describe("fetchAuthMeWithFreshToken after the prefetch", () => {
+  it("takes a prefetched 200 as the answer", async () => {
+    const h = harness(me);
+    const prefetched = me();
+
+    const response = await fetchAuthMeWithFreshToken(h.request, h.token, prefetched);
+
+    expect(response).toBe(prefetched);
+    expect(await response.json()).toEqual({ upn: "user@contoso.example", isGlobalReader: true });
+    expect(h.request).not.toHaveBeenCalled();
+    expect(h.token).not.toHaveBeenCalled();
+  });
+
+  it("goes straight to the new token when the prefetch was refused, so a page load shows one 401", async () => {
+    const h = harness(me);
+
+    const response = await fetchAuthMeWithFreshToken(h.request, h.token, freshTokenRequired());
+
+    expect(response.status).toBe(200);
+    expect(h.sent).toEqual(["fresh-1"]);
+    expect(h.token.mock.calls).toEqual([[true]]);
+  });
+
+  it("never loops: a refusal of the new token is the answer", async () => {
+    const h = harness(freshTokenRequired);
+
+    const response = await fetchAuthMeWithFreshToken(h.request, h.token, freshTokenRequired());
+
+    expect(response.status).toBe(401);
+    expect(await response.json()).toMatchObject({ code: "FreshTokenRequired" });
+    expect(h.request).toHaveBeenCalledTimes(1);
+    expect(h.token.mock.calls).toEqual([[true]]);
+  });
+
+  it("lets a failure of the new token through, so the caller redirects", async () => {
+    const h = harness(me);
+    h.token.mockRejectedValue(new Error("interaction_required"));
+
+    await expect(fetchAuthMeWithFreshToken(h.request, h.token, freshTokenRequired())).rejects.toThrow("interaction_required");
+    expect(h.request).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["another 401", () => json(401, { error: "Unauthorized", code: "Unauthorized" })],
+    ["a suspension", () => json(403, { error: "Your tenant has been suspended.", code: "TenantSuspended" })],
+    ["a server error", () => json(503, { error: "Service unavailable" })],
+    ["a body that is no JSON", () => new Response("<html>Unauthorized</html>", { status: 401 })],
+  ])("asks again with the cached token after a prefetched %s, as before", async (_name, answer) => {
+    const h = harness(me);
+
+    const response = await fetchAuthMeWithFreshToken(h.request, h.token, answer());
+
+    expect(response.status).toBe(200);
+    expect(h.sent).toEqual(["cached"]);
+    expect(h.token.mock.calls).toEqual([[false]]);
+  });
+});

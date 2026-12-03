@@ -32,7 +32,7 @@ export const DEDUPEDAUTHFETCH_BASELINE: Record<string, number> = {
 export const JSONPARSE_BASELINE: Record<string, number> = {
   "app/dashboard/hooks/deleteSessionResponse.ts": 1,
   "app/health-check/page.tsx": 1,
-  "contexts/AuthContext.tsx": 2,
+  "contexts/AuthContext.tsx": 1,
 };
 
 /**
