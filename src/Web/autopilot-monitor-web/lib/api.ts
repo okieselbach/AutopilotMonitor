@@ -709,6 +709,8 @@ export const api = {
     submit: () => `${API_BASE_URL}/api/feedback`,
     general: () => `${API_BASE_URL}/api/feedback/general`,
     all: () => `${API_BASE_URL}/api/feedback/all`,
+    /** PATCH: the operator's triage of one entry (Done mark, internal note). */
+    triage: (feedbackId: string) => `${API_BASE_URL}/api/global/feedback/${encodeURIComponent(feedbackId)}`,
   },
 
   // ── Preview ───────────────────────────────────────────────────────────────

@@ -25,6 +25,12 @@ namespace AutopilotMonitor.Shared.DataAccess
     /// Every row carries a <see cref="FeedbackEntry.FeedbackId"/>, minted by the repository when the row is first
     /// written and kept by every later write of that row (the In-App and Offboarding rows are rewritten whole).
     /// </para>
+    /// <para>
+    /// The operator's triage (<see cref="FeedbackEntry.HandledAt"/>, <see cref="FeedbackEntry.HandledBy"/>,
+    /// <see cref="FeedbackEntry.AdminNote"/>) is written only by <see cref="UpdateTriageAsync"/>. A later write of the
+    /// row by its sender keeps the note, and keeps the Done stamp only while the comment is unchanged: new text reopens
+    /// the entry. Triage values a caller puts on the entry it saves are ignored.
+    /// </para>
     /// </summary>
     public interface IFeedbackRepository
     {
@@ -67,6 +73,30 @@ namespace AutopilotMonitor.Shared.DataAccess
 
         /// <summary>Returns ALL feedback entries (every partition). Used by the Global-Admin reports page.</summary>
         Task<List<FeedbackEntry>> GetAllAsync();
+
+        // ── Operator triage ─────────────────────────────────────────────────────
+
+        /// <summary>
+        /// Applies the operator's triage to the entry with this id, whatever its kind: reads the row, lets
+        /// <paramref name="decide"/> compute the complete new triage (null = nothing changes) and writes it only if
+        /// nobody wrote in between; a conflict decides again on what was stored. Returns the entry as stored
+        /// afterwards, or null when no row carries the id. Throws <see cref="InvalidOperationException"/> when the row
+        /// kept changing.
+        /// </summary>
+        Task<FeedbackEntry?> UpdateTriageAsync(string feedbackId, Func<FeedbackEntry, FeedbackTriage?> decide);
+    }
+
+    /// <summary>The operator's complete triage of one entry; a null member removes that column.</summary>
+    public sealed class FeedbackTriage
+    {
+        /// <summary>When the entry was marked Done (UTC); null = open.</summary>
+        public DateTime? HandledAt { get; set; }
+
+        /// <summary>Who marked it Done (sign-in name); null together with <see cref="HandledAt"/>.</summary>
+        public string? HandledBy { get; set; }
+
+        /// <summary>The operator's internal note; null = none.</summary>
+        public string? AdminNote { get; set; }
     }
 
     /// <summary>
@@ -109,6 +139,17 @@ namespace AutopilotMonitor.Shared.DataAccess
 
         /// <summary>Optional reply address the sender entered. Only set for <c>Type="General"</c>.</summary>
         public string? ContactEmail { get; set; }
+
+        // ── Operator triage (every kind; written only by UpdateTriageAsync) ─────
+
+        /// <summary>When an operator marked the entry Done (UTC); null = open.</summary>
+        public DateTime? HandledAt { get; set; }
+
+        /// <summary>Sign-in name of the operator who marked the entry Done.</summary>
+        public string? HandledBy { get; set; }
+
+        /// <summary>The operator's internal note on the entry. Never shown to the sender.</summary>
+        public string? AdminNote { get; set; }
     }
 
     /// <summary>Discriminator values for <see cref="FeedbackEntry.Type"/> + storage PartitionKey.</summary>

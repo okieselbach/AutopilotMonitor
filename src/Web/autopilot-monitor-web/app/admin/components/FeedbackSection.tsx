@@ -1,17 +1,36 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { useSearchParams } from "next/navigation";
 import { api } from "@/lib/api";
-import { apiErrorText, fetchJson } from "@/lib/apiClient";
-import type { FeedbackEntryWire, FeedbackListResponse } from "@/lib/generated/wire-types.generated";
-import { avgRating, locateFeedback, paginate, partitionFeedback, type FeedbackTab } from "@/lib/feedbackPartition";
+import { apiErrorText, fetchJson, jsonBody } from "@/lib/apiClient";
+import type {
+  FeedbackEntryWire,
+  FeedbackListResponse,
+  UpdateFeedbackTriageRequest,
+  UpdateFeedbackTriageResponse,
+} from "@/lib/generated/wire-types.generated";
+import { SHARED_MANIFEST } from "@/lib/generated/shared-manifests.generated";
+import {
+  avgRating,
+  isActionable,
+  isOpen,
+  locateFeedback,
+  paginate,
+  partitionFeedback,
+  type FeedbackTab,
+} from "@/lib/feedbackPartition";
+import { useCanMutatePlatform } from "@/hooks/useCanMutatePlatform";
 import { CopyButton } from "./CopyButton";
+import { AdminNoteField } from "./AdminNoteField";
 
 /** One stored feedback entry — the wire shape (fields absent on dismissals). */
 type FeedbackEntry = FeedbackEntryWire;
 
-type InAppFilter = "all" | "submitted" | "dismissed";
+/** "open" narrows any tab to the entries nobody has marked Done; the other two narrow the Ratings tab. */
+type ListFilter = "all" | "open" | "submitted" | "dismissed";
+
+const NOTE_MAX_CHARS = SHARED_MANIFEST.submissionLimits.feedbackTextMaxChars;
 
 interface FeedbackSectionProps {
   getAccessToken: () => Promise<string | null>;
@@ -19,13 +38,17 @@ interface FeedbackSectionProps {
 }
 
 export function FeedbackSection({ getAccessToken, setError }: FeedbackSectionProps) {
+  const canMutate = useCanMutatePlatform();
   // true from the start: the fetch fires on mount, and a false initial value
   // flashes the empty state for one paint.
   const [loading, setLoading] = useState(true);
   const [entries, setEntries] = useState<FeedbackEntry[]>([]);
   const [activeTab, setActiveTab] = useState<FeedbackTab>("General");
-  const [inAppFilter, setInAppFilter] = useState<InAppFilter>("all");
+  const [filter, setFilter] = useState<ListFilter>("all");
   const [currentPage, setCurrentPage] = useState(0);
+  // Triage requests in flight (their checkbox is locked) and the one entry whose note editor is open.
+  const [pendingIds, setPendingIds] = useState<ReadonlySet<string>>(new Set());
+  const [editingNoteId, setEditingNoteId] = useState<string | null>(null);
   // Reference clock for the "Xm ago" labels — render must stay pure
   // (react-hooks/purity), so it's captured at mount and refreshed per fetch,
   // keeping the labels in step with the data they describe.
@@ -75,7 +98,7 @@ export function FeedbackSection({ getAccessToken, setError }: FeedbackSectionPro
     const target = locateFeedback(entries, feedbackIdParam, entriesPerPage);
     if (target) {
       setActiveTab(target.tab);
-      setInAppFilter("all");
+      setFilter("all");
       setCurrentPage(target.page);
       setHighlightedId(feedbackIdParam);
     } else {
@@ -99,44 +122,94 @@ export function FeedbackSection({ getAccessToken, setError }: FeedbackSectionPro
   const highlightRing = (id: string | null | undefined) =>
     id && id === highlightedId ? " ring-2 ring-purple-400 dark:ring-purple-500" : "";
 
+  // ── Triage (Global Admin): the Done mark and the internal note ────────────────────
+
+  const replaceEntry = (updated: FeedbackEntry) =>
+    setEntries(prev => prev.map(e => (e.feedbackId === updated.feedbackId ? updated : e)));
+
+  const saveTriage = async (feedbackId: string, body: UpdateFeedbackTriageRequest) => {
+    const response = await fetchJson<UpdateFeedbackTriageResponse>(api.feedback.triage(feedbackId), getAccessToken, {
+      method: "PATCH",
+      body: jsonBody<UpdateFeedbackTriageRequest>(body),
+    });
+    replaceEntry(response.feedback);
+  };
+
+  const setPending = (feedbackId: string, pending: boolean) =>
+    setPendingIds(prev => {
+      const next = new Set(prev);
+      if (pending) next.add(feedbackId);
+      else next.delete(feedbackId);
+      return next;
+    });
+
+  // Optimistic: the box flips at once and flips back with the error if the save fails; the stored
+  // entry from the answer replaces the guess.
+  const toggleDone = async (entry: FeedbackEntry) => {
+    const feedbackId = entry.feedbackId;
+    if (!feedbackId || pendingIds.has(feedbackId)) return;
+    const handled = !entry.handledAt;
+    setPending(feedbackId, true);
+    // The stamp is newer than the page clock; formatTimeAgo clamps it to "0m ago".
+    replaceEntry({ ...entry, handledAt: handled ? new Date().toISOString() : undefined, handledBy: undefined });
+    try {
+      await saveTriage(feedbackId, { handled });
+    } catch (err) {
+      replaceEntry(entry);
+      setError(apiErrorText(err, "Failed to update feedback"));
+    } finally {
+      setPending(feedbackId, false);
+    }
+  };
+
+  const saveNote = async (feedbackId: string, adminNote: string) => {
+    await saveTriage(feedbackId, { adminNote });
+    setEditingNoteId(null);
+  };
+
   // Partition by tab. Server returns mixed; client splits + filters per active tab so the
   // lists never share render code (different shapes: General carries a message + reply
   // address, In-App has stars, Offboarding has a domain + history-row reference).
   const { general: generalEntries, inApp: inAppEntries, offboarding: offboardingEntries } = partitionFeedback(entries);
+  const openCount = {
+    General: generalEntries.filter(isOpen).length,
+    InApp: inAppEntries.filter(isOpen).length,
+    Offboarding: offboardingEntries.filter(isOpen).length,
+  } satisfies Record<FeedbackTab, number>;
 
   // Stats — In-App only (the other tabs show a plain count).
   const submittedEntries = inAppEntries.filter(e => e.submitted);
   const dismissedEntries = inAppEntries.filter(e => e.dismissed && !e.submitted);
   const averageRating = avgRating(inAppEntries);
 
-  // In-App tab honours the Submitted/Dismissed filter (click the stat to narrow the list).
-  const filteredInAppEntries = inAppFilter === "submitted"
-    ? submittedEntries
-    : inAppFilter === "dismissed"
-      ? dismissedEntries
-      : inAppEntries;
-
-  // Pagination over the currently-active tab.
-  const activeEntries = activeTab === "General"
+  const tabEntries = activeTab === "General"
     ? generalEntries
-    : activeTab === "InApp" ? filteredInAppEntries : offboardingEntries;
-  const { items: paginatedEntries, totalPages } = paginate(activeEntries, currentPage, entriesPerPage);
+    : activeTab === "InApp" ? inAppEntries : offboardingEntries;
+  // Click a stat to narrow the list: "open" on every tab, Submitted/Dismissed on Ratings.
+  const activeEntries = filter === "open"
+    ? tabEntries.filter(isOpen)
+    : activeTab === "InApp" && filter === "submitted"
+      ? submittedEntries
+      : activeTab === "InApp" && filter === "dismissed" ? dismissedEntries : tabEntries;
+  // The page is clamped: marking the last open entry of a page Done under the "open" filter shrinks the list.
+  const { items: paginatedEntries, totalPages, page } = paginate(activeEntries, currentPage, entriesPerPage);
 
   const switchTab = (tab: FeedbackTab) => {
     setActiveTab(tab);
-    setInAppFilter("all");
+    setFilter("all");
     setCurrentPage(0);
   };
 
   // Click a stat to filter; click the active one again to clear back to "all".
-  const toggleInAppFilter = (filter: Exclude<InAppFilter, "all">) => {
-    setInAppFilter(prev => (prev === filter ? "all" : filter));
+  const toggleFilter = (next: Exclude<ListFilter, "all">) => {
+    setFilter(prev => (prev === next ? "all" : next));
     setCurrentPage(0);
   };
 
   const formatTimeAgo = (dateStr: string | null): string => {
     if (!dateStr) return "unknown";
-    const diff = nowMs - new Date(dateStr).getTime();
+    // Clamped: an optimistic stamp or a server clock ahead of this one never reads "-1m ago".
+    const diff = Math.max(0, nowMs - new Date(dateStr).getTime());
     const minutes = Math.floor(diff / 60000);
     if (minutes < 60) return `${minutes}m ago`;
     const hours = Math.floor(minutes / 60);
@@ -165,6 +238,80 @@ export function FeedbackSection({ getAccessToken, setError }: FeedbackSectionPro
     );
   };
 
+  /** The Done mark and the note under a card someone wrote text on; nothing on dismissals and bare ratings. */
+  const renderTriage = (entry: FeedbackEntry) => {
+    const feedbackId = entry.feedbackId;
+    if (!feedbackId || !isActionable(entry)) return null;
+    const editing = editingNoteId === feedbackId;
+    const done = !!entry.handledAt;
+    return (
+      <div className="mt-2 pt-2 border-t border-gray-100 dark:border-gray-700">
+        {entry.adminNote && !editing && (
+          <p className="mb-2 flex items-start gap-1.5 text-xs text-gray-600 dark:text-gray-300 bg-gray-50 dark:bg-gray-700/50 rounded px-2 py-1.5">
+            <svg className="w-3.5 h-3.5 mt-px flex-shrink-0 text-gray-400" fill="currentColor" viewBox="0 0 24 24" aria-label="Admin note">
+              <path d="M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04a1 1 0 000-1.41l-2.34-2.34a1 1 0 00-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83z" />
+            </svg>
+            <span className="whitespace-pre-wrap break-words min-w-0">{entry.adminNote}</span>
+          </p>
+        )}
+        {editing && (
+          <div className="mb-2">
+            <AdminNoteField
+              note={entry.adminNote ?? ""}
+              canMutate={canMutate}
+              onSave={note => saveNote(feedbackId, note)}
+              onCancel={() => setEditingNoteId(null)}
+              placeholder="Internal note, e.g. replied by mail, backlog item…"
+              rows={2}
+              maxLength={NOTE_MAX_CHARS}
+              autoFocus
+            />
+          </div>
+        )}
+        <div className="flex items-center justify-between gap-2 min-h-8">
+          <label
+            className={`inline-flex items-center gap-2 text-sm select-none ${canMutate ? "cursor-pointer" : "cursor-not-allowed"}`}
+            title={!canMutate ? "Only a Global Admin can change this" : entry.handledBy ? `Marked Done by ${entry.handledBy}` : undefined}
+          >
+            <input
+              type="checkbox"
+              checked={done}
+              disabled={!canMutate || pendingIds.has(feedbackId)}
+              onChange={() => void toggleDone(entry)}
+              className="h-5 w-5 rounded border-gray-300 dark:border-gray-600 text-green-600 focus:ring-green-500 disabled:opacity-60"
+            />
+            <span className={done ? "text-green-700 dark:text-green-400 font-medium" : "text-gray-600 dark:text-gray-300"}>
+              Done
+            </span>
+            {done && (
+              <span className="text-xs text-gray-500 dark:text-gray-400">· {formatTimeAgo(entry.handledAt ?? null)}</span>
+            )}
+          </label>
+          {canMutate && !editing && (
+            <button
+              type="button"
+              onClick={() => setEditingNoteId(feedbackId)}
+              className="text-xs font-medium text-purple-600 hover:text-purple-700 dark:text-purple-400 dark:hover:text-purple-300 px-1 py-1"
+            >
+              {entry.adminNote ? "Edit note" : "Add note"}
+            </button>
+          )}
+        </div>
+      </div>
+    );
+  };
+
+  const openStat = (
+    <StatButton
+      value={openCount[activeTab]}
+      label="open"
+      active={filter === "open"}
+      onClick={() => toggleFilter("open")}
+      activeLabel="Show all"
+      inactiveLabel="Show only entries not marked Done"
+    />
+  );
+
   return (
     <div className="bg-white dark:bg-gray-800 rounded-lg shadow overflow-hidden border border-purple-200 dark:border-purple-800">
       {/* Header */}
@@ -184,36 +331,15 @@ export function FeedbackSection({ getAccessToken, setError }: FeedbackSectionPro
 
       {/* Tabs */}
       <div className="px-6 border-t border-gray-200 dark:border-gray-700 flex flex-wrap gap-2 pt-3">
-        <button
-          onClick={() => switchTab("General")}
-          className={`px-3 py-1.5 text-sm font-medium rounded-md transition-colors ${
-            activeTab === "General"
-              ? "bg-purple-100 text-purple-700 dark:bg-purple-900 dark:text-purple-200"
-              : "text-gray-600 hover:text-gray-900 dark:text-gray-400 dark:hover:text-gray-200"
-          }`}
-        >
+        <TabButton active={activeTab === "General"} openCount={openCount.General} onClick={() => switchTab("General")}>
           Feedback ({generalEntries.length})
-        </button>
-        <button
-          onClick={() => switchTab("InApp")}
-          className={`px-3 py-1.5 text-sm font-medium rounded-md transition-colors ${
-            activeTab === "InApp"
-              ? "bg-purple-100 text-purple-700 dark:bg-purple-900 dark:text-purple-200"
-              : "text-gray-600 hover:text-gray-900 dark:text-gray-400 dark:hover:text-gray-200"
-          }`}
-        >
+        </TabButton>
+        <TabButton active={activeTab === "InApp"} openCount={openCount.InApp} onClick={() => switchTab("InApp")}>
           Ratings ({inAppEntries.length})
-        </button>
-        <button
-          onClick={() => switchTab("Offboarding")}
-          className={`px-3 py-1.5 text-sm font-medium rounded-md transition-colors ${
-            activeTab === "Offboarding"
-              ? "bg-purple-100 text-purple-700 dark:bg-purple-900 dark:text-purple-200"
-              : "text-gray-600 hover:text-gray-900 dark:text-gray-400 dark:hover:text-gray-200"
-          }`}
-        >
+        </TabButton>
+        <TabButton active={activeTab === "Offboarding"} openCount={openCount.Offboarding} onClick={() => switchTab("Offboarding")}>
           Offboarding Feedback ({offboardingEntries.length})
-        </button>
+        </TabButton>
       </div>
 
       {/* Content */}
@@ -222,7 +348,7 @@ export function FeedbackSection({ getAccessToken, setError }: FeedbackSectionPro
           <div className="flex items-center justify-center py-8">
             <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-purple-600" />
           </div>
-        ) : activeEntries.length === 0 ? (
+        ) : tabEntries.length === 0 ? (
           <div className="text-center py-8 text-gray-500 dark:text-gray-400">
             {activeTab === "General"
               ? "No feedback received yet"
@@ -231,55 +357,58 @@ export function FeedbackSection({ getAccessToken, setError }: FeedbackSectionPro
         ) : (
           <>
             {/* Stats — only meaningful for In-App; the other tabs get a simpler summary */}
-            <div className="flex flex-wrap items-center gap-4 py-4 text-sm">
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-2 py-4 text-sm">
               {activeTab === "General" ? (
-                <span className="text-gray-600 dark:text-gray-300">
-                  <span className="font-semibold text-purple-600 dark:text-purple-400">{generalEntries.length}</span> Messages
-                </span>
+                <>
+                  <span className="text-gray-600 dark:text-gray-300">
+                    <span className="font-semibold text-purple-600 dark:text-purple-400">{generalEntries.length}</span> Messages
+                  </span>
+                  <span className="text-gray-400">|</span>
+                  {openStat}
+                </>
               ) : activeTab === "InApp" ? (
                 <>
-                  <button
-                    onClick={() => toggleInAppFilter("submitted")}
-                    aria-pressed={inAppFilter === "submitted"}
-                    title={inAppFilter === "submitted" ? "Show all" : "Show only submitted"}
-                    className={`text-gray-600 dark:text-gray-300 px-2 py-0.5 rounded-md transition-colors ${
-                      inAppFilter === "submitted"
-                        ? "bg-purple-100 dark:bg-purple-900 ring-1 ring-purple-300 dark:ring-purple-700"
-                        : "hover:bg-gray-100 dark:hover:bg-gray-700"
-                    }`}
-                  >
-                    <span className="font-semibold text-purple-600 dark:text-purple-400">{submittedEntries.length}</span> Submitted
-                  </button>
+                  <StatButton
+                    value={submittedEntries.length}
+                    label="Submitted"
+                    active={filter === "submitted"}
+                    onClick={() => toggleFilter("submitted")}
+                    activeLabel="Show all"
+                    inactiveLabel="Show only submitted"
+                  />
                   <span className="text-gray-400">|</span>
-                  <button
-                    onClick={() => toggleInAppFilter("dismissed")}
-                    aria-pressed={inAppFilter === "dismissed"}
-                    title={inAppFilter === "dismissed" ? "Show all" : "Show only dismissed"}
-                    className={`text-gray-600 dark:text-gray-300 px-2 py-0.5 rounded-md transition-colors ${
-                      inAppFilter === "dismissed"
-                        ? "bg-gray-200 dark:bg-gray-700 ring-1 ring-gray-300 dark:ring-gray-600"
-                        : "hover:bg-gray-100 dark:hover:bg-gray-700"
-                    }`}
-                  >
-                    <span className="font-semibold text-gray-500">{dismissedEntries.length}</span> Dismissed
-                  </button>
+                  <StatButton
+                    value={dismissedEntries.length}
+                    label="Dismissed"
+                    active={filter === "dismissed"}
+                    onClick={() => toggleFilter("dismissed")}
+                    activeLabel="Show all"
+                    inactiveLabel="Show only dismissed"
+                    muted
+                  />
                   <span className="text-gray-400">|</span>
                   <span className="text-gray-600 dark:text-gray-300">
                     Avg <span className="font-semibold text-yellow-500">{averageRating}</span>
                   </span>
-                  {inAppFilter !== "all" && (
-                    <button
-                      onClick={() => setInAppFilter("all")}
-                      className="text-xs text-purple-600 hover:text-purple-700 dark:text-purple-400 dark:hover:text-purple-300 underline"
-                    >
-                      Clear filter
-                    </button>
-                  )}
+                  <span className="text-gray-400">|</span>
+                  {openStat}
                 </>
               ) : (
-                <span className="text-gray-600 dark:text-gray-300">
-                  <span className="font-semibold text-purple-600 dark:text-purple-400">{offboardingEntries.length}</span> Departing tenants left a comment
-                </span>
+                <>
+                  <span className="text-gray-600 dark:text-gray-300">
+                    <span className="font-semibold text-purple-600 dark:text-purple-400">{offboardingEntries.length}</span> Departing tenants left a comment
+                  </span>
+                  <span className="text-gray-400">|</span>
+                  {openStat}
+                </>
+              )}
+              {filter !== "all" && (
+                <button
+                  onClick={() => { setFilter("all"); setCurrentPage(0); }}
+                  className="text-xs text-purple-600 hover:text-purple-700 dark:text-purple-400 dark:hover:text-purple-300 underline"
+                >
+                  Clear filter
+                </button>
               )}
               <button
                 onClick={fetchFeedback}
@@ -288,6 +417,12 @@ export function FeedbackSection({ getAccessToken, setError }: FeedbackSectionPro
                 Refresh
               </button>
             </div>
+
+            {activeEntries.length === 0 && (
+              <div className="text-center py-6 text-sm text-gray-500 dark:text-gray-400">
+                {filter === "open" ? "Nothing open — every entry here is marked Done." : "No entries match the filter."}
+              </div>
+            )}
 
             {/* Entries — distinct render path per tab so the General and Offboarding shapes
                 don't get distorted into the In-App star UI. */}
@@ -326,6 +461,7 @@ export function FeedbackSection({ getAccessToken, setError }: FeedbackSectionPro
                         {entry.comment}
                       </p>
                     )}
+                    {renderTriage(entry)}
                   </div>
                 ))}
               </div>
@@ -369,6 +505,7 @@ export function FeedbackSection({ getAccessToken, setError }: FeedbackSectionPro
                         &quot;{entry.comment}&quot;
                       </p>
                     )}
+                    {renderTriage(entry)}
                   </div>
                 ))}
               </div>
@@ -403,6 +540,7 @@ export function FeedbackSection({ getAccessToken, setError }: FeedbackSectionPro
                         &quot;{entry.comment}&quot;
                       </p>
                     )}
+                    {renderTriage(entry)}
                   </div>
                 ))}
               </div>
@@ -412,18 +550,18 @@ export function FeedbackSection({ getAccessToken, setError }: FeedbackSectionPro
             {totalPages > 1 && (
               <div className="flex items-center justify-between pt-4 border-t border-gray-200 dark:border-gray-700 mt-4">
                 <button
-                  onClick={() => setCurrentPage(p => Math.max(0, p - 1))}
-                  disabled={currentPage === 0}
+                  onClick={() => setCurrentPage(Math.max(0, page - 1))}
+                  disabled={page === 0}
                   className="px-4 py-2 text-sm font-medium text-gray-700 dark:text-gray-300 bg-white dark:bg-gray-700 border border-gray-300 dark:border-gray-600 rounded-lg hover:bg-gray-50 dark:hover:bg-gray-650 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
                 >
                   Previous
                 </button>
                 <span className="text-sm text-gray-600 dark:text-gray-400">
-                  Page {currentPage + 1} of {totalPages}
+                  Page {page + 1} of {totalPages}
                 </span>
                 <button
-                  onClick={() => setCurrentPage(p => Math.min(totalPages - 1, p + 1))}
-                  disabled={currentPage >= totalPages - 1}
+                  onClick={() => setCurrentPage(Math.min(totalPages - 1, page + 1))}
+                  disabled={page >= totalPages - 1}
                   className="px-4 py-2 text-sm font-medium text-gray-700 dark:text-gray-300 bg-white dark:bg-gray-700 border border-gray-300 dark:border-gray-600 rounded-lg hover:bg-gray-50 dark:hover:bg-gray-650 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
                 >
                   Next
@@ -434,6 +572,76 @@ export function FeedbackSection({ getAccessToken, setError }: FeedbackSectionPro
         )}
       </div>
     </div>
+  );
+}
+
+/** One tab with its total in the label and, while any entry on it is open, the open count beside it. */
+function TabButton({
+  active,
+  openCount,
+  onClick,
+  children,
+}: {
+  active: boolean;
+  openCount: number;
+  onClick: () => void;
+  children: ReactNode;
+}) {
+  return (
+    <button
+      onClick={onClick}
+      className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-sm font-medium rounded-md transition-colors ${
+        active
+          ? "bg-purple-100 text-purple-700 dark:bg-purple-900 dark:text-purple-200"
+          : "text-gray-600 hover:text-gray-900 dark:text-gray-400 dark:hover:text-gray-200"
+      }`}
+    >
+      {children}
+      {openCount > 0 && (
+        <span
+          className="px-1.5 py-0.5 text-xs font-semibold rounded-full bg-purple-600 text-white dark:bg-purple-500"
+          title={`${openCount} not marked Done`}
+        >
+          {openCount} open
+        </span>
+      )}
+    </button>
+  );
+}
+
+/** A count in the stats row that narrows the list when clicked; clicking it again clears the filter. */
+function StatButton({
+  value,
+  label,
+  active,
+  onClick,
+  activeLabel,
+  inactiveLabel,
+  muted = false,
+}: {
+  value: number;
+  label: string;
+  active: boolean;
+  onClick: () => void;
+  activeLabel: string;
+  inactiveLabel: string;
+  muted?: boolean;
+}) {
+  return (
+    <button
+      onClick={onClick}
+      aria-pressed={active}
+      title={active ? activeLabel : inactiveLabel}
+      className={`text-gray-600 dark:text-gray-300 px-2 py-0.5 rounded-md transition-colors ${
+        active
+          ? muted
+            ? "bg-gray-200 dark:bg-gray-700 ring-1 ring-gray-300 dark:ring-gray-600"
+            : "bg-purple-100 dark:bg-purple-900 ring-1 ring-purple-300 dark:ring-purple-700"
+          : "hover:bg-gray-100 dark:hover:bg-gray-700"
+      }`}
+    >
+      <span className={`font-semibold ${muted ? "text-gray-500" : "text-purple-600 dark:text-purple-400"}`}>{value}</span> {label}
+    </button>
   );
 }
 

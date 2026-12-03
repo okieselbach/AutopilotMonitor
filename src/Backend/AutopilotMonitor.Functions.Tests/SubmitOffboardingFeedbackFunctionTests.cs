@@ -331,5 +331,8 @@ public sealed class SubmitOffboardingFeedbackFunctionTests
 
         public Task<List<FeedbackEntry>> GetAllAsync()
             => throw new NotSupportedException("Test should not enumerate feedback");
+
+        public Task<FeedbackEntry?> UpdateTriageAsync(string feedbackId, Func<FeedbackEntry, FeedbackTriage?> decide)
+            => throw new NotSupportedException("Test should not triage feedback");
     }
 }

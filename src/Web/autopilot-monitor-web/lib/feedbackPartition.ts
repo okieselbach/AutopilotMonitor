@@ -19,6 +19,7 @@ export interface FeedbackEntryLike {
   domainName: string | null;
   feedbackId?: string | null;
   contactEmail?: string | null;
+  handledAt?: string | null;
 }
 
 export type FeedbackTab = "General" | "InApp" | "Offboarding";
@@ -65,19 +66,38 @@ export function locateFeedback<T extends { type?: string | null; feedbackId?: st
 
 /**
  * Computes the slice + total-page metadata for the active tab. Returns 0 totalPages
- * when the page list is empty so the pagination UI hides itself.
+ * when the page list is empty so the pagination UI hides itself. A page past the end
+ * (the list shrank under a filter, e.g. the last open entry on a page was marked Done)
+ * is clamped to the last page; `page` is the page actually shown.
  */
 export function paginate<T>(entries: readonly T[], page: number, perPage: number): {
   items: T[];
   totalPages: number;
+  page: number;
 } {
-  if (perPage <= 0) return { items: [], totalPages: 0 };
+  if (perPage <= 0) return { items: [], totalPages: 0, page: 0 };
   const totalPages = Math.ceil(entries.length / perPage);
-  const start = page * perPage;
+  const shown = Math.max(0, Math.min(page, totalPages - 1));
+  const start = shown * perPage;
   return {
     items: entries.slice(start, start + perPage),
     totalPages,
+    page: shown,
   };
+}
+
+/**
+ * Whether an operator can act on the entry: somebody wrote something (help-menu feedback, a farewell
+ * comment, a rating with a comment) and the entry has an id to address it by. Dismissals and ratings
+ * without text have nothing to answer.
+ */
+export function isActionable(entry: { comment?: string | null; feedbackId?: string | null }): boolean {
+  return !!entry.feedbackId && !!entry.comment?.trim();
+}
+
+/** An actionable entry nobody has marked Done yet. */
+export function isOpen(entry: { comment?: string | null; feedbackId?: string | null; handledAt?: string | null }): boolean {
+  return isActionable(entry) && !entry.handledAt;
 }
 
 /**

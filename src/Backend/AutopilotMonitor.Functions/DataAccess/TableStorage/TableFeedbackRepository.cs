@@ -53,14 +53,7 @@ namespace AutopilotMonitor.Functions.DataAccess.TableStorage
             var rowKey = upn.ToLowerInvariant();
             for (var attempt = 1; ; attempt++)
             {
-                TableEntity? stored = null;
-                try
-                {
-                    stored = (await _tableClient.GetEntityAsync<TableEntity>(FeedbackEntryType.InApp, rowKey)).Value;
-                }
-                catch (RequestFailedException ex) when (ex.Status == 404)
-                {
-                }
+                var stored = await TryGetRowAsync(FeedbackEntryType.InApp, rowKey);
 
                 var next = decide(stored == null ? null : MapInApp(stored));
                 if (next == null)
@@ -69,15 +62,17 @@ namespace AutopilotMonitor.Functions.DataAccess.TableStorage
                 next.Type = FeedbackEntryType.InApp;
                 next.Upn = rowKey;
                 next.FeedbackId = stored?.GetString("FeedbackId") ?? NewFeedbackId();
+                var row = StoreInApp(next);
+                CarryTriage(stored, row);
                 try
                 {
                     // Conditional on what was read: two tabs answering at once must not let a dismissal
                     // replace a rating — the loser decides again on the winner's row.
                     if (stored == null)
-                        await _tableClient.AddEntityAsync(StoreInApp(next));
+                        await _tableClient.AddEntityAsync(row);
                     else
-                        await _tableClient.UpdateEntityAsync(StoreInApp(next), stored.ETag, TableUpdateMode.Replace);
-                    return next;
+                        await _tableClient.UpdateEntityAsync(row, stored.ETag, TableUpdateMode.Replace);
+                    return MapInApp(row);
                 }
                 catch (RequestFailedException ex) when ((ex.Status == 409 || ex.Status == 412) && attempt < 3)
                 {
@@ -118,9 +113,24 @@ namespace AutopilotMonitor.Functions.DataAccess.TableStorage
                     "HistoryRowKey required for offboarding feedback", nameof(entry));
             try
             {
-                // A second comment in the same offboarding replaces the row and keeps its id.
-                entry.FeedbackId = (await GetOffboardingFeedbackAsync(entry.HistoryRowKey))?.FeedbackId ?? NewFeedbackId();
-                await _tableClient.UpsertEntityAsync(StoreOffboarding(entry), TableUpdateMode.Replace);
+                // A second comment in the same offboarding replaces the row and keeps its id. Conditional on
+                // what was read, so an operator's triage written in between is carried, never overwritten.
+                var written = await TableCasRetry.RunAsync(async () =>
+                {
+                    var stored = await TryGetRowAsync(FeedbackEntryType.Offboarding, entry.HistoryRowKey);
+                    entry.FeedbackId = stored?.GetString("FeedbackId") ?? NewFeedbackId();
+                    var row = StoreOffboarding(entry);
+                    CarryTriage(stored, row);
+                    if (stored == null)
+                        await _tableClient.AddEntityAsync(row);
+                    else
+                        await _tableClient.UpdateEntityAsync(row, stored.ETag, TableUpdateMode.Replace);
+                    return true;
+                }, "SaveOffboardingFeedback", Constants.TableNames.Feedback,
+                    $"{FeedbackEntryType.Offboarding}/{entry.HistoryRowKey}", metrics: null, _logger);
+                if (!written)
+                    throw new InvalidOperationException(
+                        $"Offboarding feedback {entry.HistoryRowKey} kept changing concurrently; nothing was saved.");
             }
             catch (Exception ex)
             {
@@ -181,15 +191,7 @@ namespace AutopilotMonitor.Functions.DataAccess.TableStorage
             try
             {
                 await foreach (var entity in _tableClient.QueryAsync<TableEntity>())
-                {
-                    entries.Add(entity.PartitionKey switch
-                    {
-                        FeedbackEntryType.InApp => MapInApp(entity),
-                        FeedbackEntryType.Offboarding => MapOffboarding(entity),
-                        FeedbackEntryType.General => MapGeneral(entity),
-                        _ => MapUnknown(entity),
-                    });
-                }
+                    entries.Add(Map(entity));
                 return entries;
             }
             catch (Exception ex)
@@ -199,7 +201,74 @@ namespace AutopilotMonitor.Functions.DataAccess.TableStorage
             }
         }
 
+        // ── Operator triage ────────────────────────────────────────────────────
+
+        public async Task<FeedbackEntry?> UpdateTriageAsync(string feedbackId, Func<FeedbackEntry, FeedbackTriage?> decide)
+        {
+            // The id is a column of every kind, so one filtered read finds the row in whichever partition it lives;
+            // the match is checked again here, the filter is only the efficient bound.
+            TableEntity? located = null;
+            var filter = $"FeedbackId eq '{feedbackId.Replace("'", "''")}'";
+            await foreach (var entity in _tableClient.QueryAsync<TableEntity>(filter, select: new[] { "FeedbackId" }))
+            {
+                if (string.Equals(entity.GetString("FeedbackId"), feedbackId, StringComparison.Ordinal))
+                {
+                    located = entity;
+                    break;
+                }
+            }
+            if (located == null)
+                return null;
+
+            var (partitionKey, rowKey) = (located.PartitionKey, located.RowKey);
+            FeedbackEntry? result = null;
+            var settled = false;
+            var written = await TableCasRetry.RunAsync(async () =>
+            {
+                var stored = await TryGetRowAsync(partitionKey, rowKey);
+                result = stored == null ? null : Map(stored);
+                var triage = result == null ? null : decide(result);
+                if (triage == null)
+                {
+                    // Gone since the lookup, or nothing to change: settled without a write.
+                    settled = true;
+                    return false;
+                }
+
+                // Replace (never Merge, which cannot remove a column), conditional on what was read; the row's
+                // other columns are written back as read.
+                WriteTriage(stored!, triage);
+                await _tableClient.UpdateEntityAsync(stored!, stored!.ETag, TableUpdateMode.Replace);
+                result = Map(stored!);
+                return true;
+            }, "UpdateFeedbackTriage", Constants.TableNames.Feedback, $"{partitionKey}/{rowKey}", metrics: null, _logger);
+
+            if (!written && !settled)
+                throw new InvalidOperationException($"Feedback {feedbackId} kept changing concurrently; nothing was saved.");
+            return result;
+        }
+
         // ── Store / Map (memory: feedback_table_storage_serialization) ─────────
+
+        private async Task<TableEntity?> TryGetRowAsync(string partitionKey, string rowKey)
+        {
+            try
+            {
+                return (await _tableClient.GetEntityAsync<TableEntity>(partitionKey, rowKey)).Value;
+            }
+            catch (RequestFailedException ex) when (ex.Status == 404)
+            {
+                return null;
+            }
+        }
+
+        private static FeedbackEntry Map(TableEntity e) => e.PartitionKey switch
+        {
+            FeedbackEntryType.InApp => MapInApp(e),
+            FeedbackEntryType.Offboarding => MapOffboarding(e),
+            FeedbackEntryType.General => MapGeneral(e),
+            _ => MapUnknown(e),
+        };
 
         private static TableEntity StoreInApp(FeedbackEntry e) =>
             new(FeedbackEntryType.InApp, e.Upn.ToLowerInvariant())
@@ -219,7 +288,7 @@ namespace AutopilotMonitor.Functions.DataAccess.TableStorage
         {
             var dismissed = e.GetBoolean("Dismissed") ?? false;
             var submitted = e.GetBoolean("Submitted") ?? false;
-            return new FeedbackEntry
+            return ReadTriage(e, new FeedbackEntry
             {
                 Type = FeedbackEntryType.InApp,
                 Upn = e.RowKey,
@@ -233,7 +302,7 @@ namespace AutopilotMonitor.Functions.DataAccess.TableStorage
                 DismissCount = e.GetInt32("DismissCount") ?? (dismissed && !submitted ? 1 : 0),
                 InteractedAt = e.GetDateTime("InteractedAt"),
                 FeedbackId = e.GetString("FeedbackId"),
-            };
+            });
         }
 
         private static TableEntity StoreOffboarding(FeedbackEntry e) =>
@@ -248,7 +317,7 @@ namespace AutopilotMonitor.Functions.DataAccess.TableStorage
                 ["FeedbackId"] = e.FeedbackId,
             };
 
-        private static FeedbackEntry MapOffboarding(TableEntity e) => new()
+        private static FeedbackEntry MapOffboarding(TableEntity e) => ReadTriage(e, new()
         {
             Type = FeedbackEntryType.Offboarding,
             HistoryRowKey = e.RowKey,
@@ -259,7 +328,7 @@ namespace AutopilotMonitor.Functions.DataAccess.TableStorage
             Comment = e.GetString("Comment"),
             InteractedAt = e.GetDateTime("InteractedAt"),
             FeedbackId = e.GetString("FeedbackId"),
-        };
+        });
 
         private static TableEntity StoreGeneral(FeedbackEntry e) =>
             new(FeedbackEntryType.General, $"{RowKeyCodec.InvertedTicks(e.InteractedAt!.Value)}_{e.FeedbackId}")
@@ -274,7 +343,7 @@ namespace AutopilotMonitor.Functions.DataAccess.TableStorage
                 ["FeedbackId"] = e.FeedbackId,
             };
 
-        private static FeedbackEntry MapGeneral(TableEntity e) => new()
+        private static FeedbackEntry MapGeneral(TableEntity e) => ReadTriage(e, new()
         {
             Type = FeedbackEntryType.General,
             FeedbackId = e.GetString("FeedbackId"),
@@ -285,12 +354,12 @@ namespace AutopilotMonitor.Functions.DataAccess.TableStorage
             Comment = e.GetString("Comment"),
             ContactEmail = e.GetString("ContactEmail"),
             InteractedAt = e.GetDateTime("InteractedAt"),
-        };
+        });
 
         // Defensive fall-through. The Feedback table is owned by this repository so any
         // unknown PartitionKey indicates a data-quality issue; we still want to return the
         // row in /feedback/all so it surfaces on the Reports page rather than vanish.
-        private static FeedbackEntry MapUnknown(TableEntity e) => new()
+        private static FeedbackEntry MapUnknown(TableEntity e) => ReadTriage(e, new()
         {
             Type = e.PartitionKey,
             Upn = e.RowKey,
@@ -298,7 +367,53 @@ namespace AutopilotMonitor.Functions.DataAccess.TableStorage
             Comment = e.GetString("Comment"),
             InteractedAt = e.GetDateTime("InteractedAt"),
             FeedbackId = e.GetString("FeedbackId"),
-        };
+        });
+
+        // ── Triage columns: written only by UpdateTriageAsync, carried by the sender's writes ──
+
+        private const string HandledAtColumn = "HandledAt";
+        private const string HandledByColumn = "HandledBy";
+        private const string AdminNoteColumn = "AdminNote";
+
+        private static FeedbackEntry ReadTriage(TableEntity e, FeedbackEntry entry)
+        {
+            entry.HandledAt = e.GetDateTime(HandledAtColumn);
+            entry.HandledBy = e.GetString(HandledByColumn);
+            entry.AdminNote = e.GetString(AdminNoteColumn);
+            return entry;
+        }
+
+        private static void WriteTriage(TableEntity e, FeedbackTriage triage)
+        {
+            SetOrRemove(e, HandledAtColumn, triage.HandledAt);
+            SetOrRemove(e, HandledByColumn, triage.HandledBy);
+            SetOrRemove(e, AdminNoteColumn, triage.AdminNote);
+        }
+
+        /// <summary>
+        /// A sender's rewrite of the row keeps the operator's note, and the Done stamp only while the comment it was
+        /// given for is unchanged: new text reopens the entry.
+        /// </summary>
+        private static void CarryTriage(TableEntity? stored, TableEntity next)
+        {
+            if (stored == null)
+                return;
+            var sameText = string.Equals(stored.GetString("Comment"), next.GetString("Comment"), StringComparison.Ordinal);
+            WriteTriage(next, new FeedbackTriage
+            {
+                HandledAt = sameText ? stored.GetDateTime(HandledAtColumn) : null,
+                HandledBy = sameText ? stored.GetString(HandledByColumn) : null,
+                AdminNote = stored.GetString(AdminNoteColumn),
+            });
+        }
+
+        private static void SetOrRemove(TableEntity e, string column, object? value)
+        {
+            if (value == null)
+                e.Remove(column);
+            else
+                e[column] = value;
+        }
 
         // Same shape as a session report id. Minted once per row; every later write of the row keeps it.
         private static string NewFeedbackId() => Guid.NewGuid().ToString("N")[..12];

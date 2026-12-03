@@ -230,23 +230,7 @@ namespace AutopilotMonitor.Functions.Functions.Feedback
             try
             {
                 var allEntries = await _feedbackRepo.GetAllAsync();
-                var entries = allEntries.Select(e => new FeedbackEntryWire
-                {
-                    Type = e.Type,
-                    Upn = e.Upn,
-                    TenantId = e.TenantId,
-                    DisplayName = e.DisplayName,
-                    Rating = e.Rating,
-                    Comment = e.Comment,
-                    Dismissed = e.Dismissed,
-                    Submitted = e.Submitted,
-                    InteractedAt = e.InteractedAt?.ToString("o"),
-                    HistoryRowKey = e.HistoryRowKey,
-                    DomainName = e.DomainName,
-                    FeedbackId = e.FeedbackId,
-                    ContactEmail = e.ContactEmail,
-                    DismissCount = e.Type == FeedbackEntryType.InApp ? e.DismissCount : null,
-                }).ToList();
+                var entries = allEntries.Select(FeedbackWire.ToWire).ToList();
 
                 return await WriteJson(req, new FeedbackListResponse { Feedback = entries });
             }

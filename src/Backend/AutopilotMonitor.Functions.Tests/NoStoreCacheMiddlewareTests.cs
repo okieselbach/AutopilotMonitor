@@ -41,6 +41,9 @@ public class NoStoreCacheMiddlewareTests
     [InlineData("/api/global/session-reports")]
     [InlineData("/api/global/session-reports/download-url")]   // 15-min SAS URL in response
     [InlineData("/api/global/session-reports/report-id/note")]
+    // The operator's feedback queue: reply addresses, sign-in names, internal notes
+    [InlineData("/api/feedback/all")]
+    [InlineData("/api/global/feedback/0123456789ab")]
     // Case-insensitive
     [InlineData("/API/Auth/Me")]
     [InlineData("/api/Bootstrap/Validate/abc")]
@@ -64,6 +67,7 @@ public class NoStoreCacheMiddlewareTests
     [InlineData("/api/rules/analyze")]
     [InlineData("/api/notifications")]             // tenant bell — no SAS / token
     [InlineData("/api/audit/logs")]                // not in scope: see middleware allowlist commentary
+    [InlineData("/api/feedback/status")]           // the caller's own prompt eligibility
     [InlineData("/")]
     [InlineData("")]
     public void IsSensitive_ReturnsFalse_ForNonCredentialRoutes(string path)

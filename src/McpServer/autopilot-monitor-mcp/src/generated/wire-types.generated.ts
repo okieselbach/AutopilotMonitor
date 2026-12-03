@@ -2060,6 +2060,12 @@ export interface FeedbackEntryWire {
   contactEmail?: string;
   /** How often a rating prompt was dismissed (0 to 2); absent on the other kinds. */
   dismissCount?: number;
+  /** When an operator marked the entry Done (ISO-8601 round-trip string); absent while it is open. */
+  handledAt?: string;
+  /** Sign-in name of the operator who marked the entry Done; absent while it is open. */
+  handledBy?: string;
+  /** The operator's internal note on the entry; absent when there is none. */
+  adminNote?: string;
 }
 
 /** Response of GET feedback/all (Global Admin dashboard): every stored feedback entry. */
@@ -6609,6 +6615,20 @@ export interface UpdateAdminConfigurationResponse {
   success: boolean;
   message: string;
   config: AdminConfiguration;
+}
+
+/** Body of PATCH global/feedback/{feedbackId}: the operator's triage of one entry. At least one field is set. */
+export interface UpdateFeedbackTriageRequest {
+  /** True marks the entry Done (an entry already Done keeps its first stamp), false reopens it; omitted = unchanged. */
+  handled?: boolean | null;
+  /** The new internal note, trimmed, at most 4096 characters; empty removes it; omitted = unchanged. */
+  adminNote?: string | null;
+}
+
+/** Success body of PATCH global/feedback/{feedbackId}: the entry as stored afterwards. */
+export interface UpdateFeedbackTriageResponse {
+  success: boolean;
+  feedback: FeedbackEntryWire;
 }
 
 /** Body of PATCH auth/global-admins/{upn}: the new platform role, GlobalAdmin or GlobalReader. */
