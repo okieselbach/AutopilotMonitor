@@ -337,9 +337,23 @@ public class ApplicationPrincipalTests
 
         Assert.False(result.IsAllowed);
         Assert.Contains("Service principal", result.Reason);
+        Assert.Contains("not a member of its tenant", result.Reason);
     }
 
-    private static (McpUserService Sut, StubTenantMemberRoleResolver Members) McpService()
+    [Fact]
+    public async Task McpAccess_ForAnApplication_OfAnOrganizationWithoutATenant_NamesTheWayIn()
+    {
+        var (sut, _) = McpService(tenantSetUp: false);
+
+        var result = await sut.IsAllowedAsync(TokenIdentity.Of(AppKey, TenantA, AppOid));
+
+        Assert.False(result.IsAllowed);
+        Assert.Equal(
+            "Service principal not enabled for MCP usage (the application's organization is not set up in Autopilot Monitor yet — get started at https://www.autopilotmonitor.com)",
+            result.Reason);
+    }
+
+    private static (McpUserService Sut, StubTenantMemberRoleResolver Members) McpService(bool tenantSetUp = true)
     {
         var adminRepo = new Mock<IAdminRepository>();
         adminRepo.Setup(x => x.GetMcpUserAsync(It.IsAny<string>())).ReturnsAsync((McpUserEntry?)null);
@@ -354,10 +368,13 @@ public class ApplicationPrincipalTests
         adminConfig.Setup(x => x.GetConfigurationAsync())
             .ReturnsAsync(new AdminConfiguration { McpAccessPolicy = McpAccessPolicy.AllMembers.ToString() });
         var members = new StubTenantMemberRoleResolver();
+        var configRepo = new Mock<IConfigRepository>();
+        configRepo.Setup(r => r.GetTenantConfigurationAsync(It.IsAny<string>()))
+            .ReturnsAsync(tenantSetUp ? new TenantConfiguration { TenantId = TenantA } : null);
         var sut = new McpUserService(
             adminRepo.Object, bindings, cache, NullLogger<McpUserService>.Instance,
             globalAdmin.Object, delegatedAdmin.Object, adminConfig.Object, members,
-            new TenantConfigurationService(Mock.Of<IConfigRepository>(), NullLogger<TenantConfigurationService>.Instance, cache));
+            new TenantConfigurationService(configRepo.Object, NullLogger<TenantConfigurationService>.Instance, cache));
         return (sut, members);
     }
 }

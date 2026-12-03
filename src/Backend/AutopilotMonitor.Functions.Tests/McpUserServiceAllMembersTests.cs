@@ -3,6 +3,7 @@ using AutopilotMonitor.Functions.Services;
 using AutopilotMonitor.Shared;
 using AutopilotMonitor.Shared.DataAccess;
 using AutopilotMonitor.Shared.Models;
+using Azure;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
@@ -16,7 +17,8 @@ namespace AutopilotMonitor.Functions.Tests;
 /// an organization that never onboarded is denied. Membership is decided by the shared
 /// <see cref="TenantMemberRoleResolver"/> (table first, Entra app-role claim when the tenant opted in), the
 /// explicit grants (platform role, delegated scope, enabled McpUsers row) keep working, and the McpUsers
-/// table doubles as the per-user override list (usage plan, block).
+/// table doubles as the per-user override list (usage plan, block). A denied account is told what to do:
+/// ask a Tenant Admin when its organization has a tenant, set the organization up when it has none.
 /// </summary>
 public class McpUserServiceAllMembersTests
 {
@@ -26,6 +28,7 @@ public class McpUserServiceAllMembersTests
     private const string Oid = "aaaaaaaa-1111-1111-1111-aaaaaaaaaaaa";
 
     private readonly Mock<IAdminRepository> _adminRepo = new();
+    private readonly Mock<IConfigRepository> _configRepo = new();
     private readonly Mock<GlobalAdminService> _globalAdmin;
     private readonly Mock<DelegatedAdminService> _delegatedAdmin;
     private readonly StubTenantMemberRoleResolver _memberRoles = new();
@@ -47,12 +50,19 @@ public class McpUserServiceAllMembersTests
         adminConfig.Setup(x => x.GetConfigurationAsync())
             .ReturnsAsync(new AdminConfiguration { McpAccessPolicy = McpAccessPolicy.AllMembers.ToString() });
         _adminRepo.Setup(x => x.GetMcpUserAsync(It.IsAny<string>())).ReturnsAsync((McpUserEntry?)null);
+        // The home tenant is an organization that uses Autopilot Monitor unless a test takes its row away.
+        _configRepo.Setup(r => r.GetTenantConfigurationAsync(It.IsAny<string>())).ReturnsAsync((TenantConfiguration?)null);
+        _configRepo.Setup(r => r.GetTenantConfigurationAsync(HomeTenant))
+            .ReturnsAsync(new TenantConfiguration { TenantId = HomeTenant });
 
         _sut = new McpUserService(
             _adminRepo.Object, bindings, cache, NullLogger<McpUserService>.Instance,
             _globalAdmin.Object, _delegatedAdmin.Object, adminConfig.Object, _memberRoles,
-            new TenantConfigurationService(Mock.Of<IConfigRepository>(), NullLogger<TenantConfigurationService>.Instance, cache));
+            new TenantConfigurationService(_configRepo.Object, NullLogger<TenantConfigurationService>.Instance, cache));
     }
+
+    private void HomeTenantHasNoRow() =>
+        _configRepo.Setup(r => r.GetTenantConfigurationAsync(HomeTenant)).ReturnsAsync((TenantConfiguration?)null);
 
     private void MemberOf(string tenantId, string role) =>
         _memberRoles.Verdict = (tid, upn, _) =>
@@ -101,6 +111,32 @@ public class McpUserServiceAllMembersTests
         Assert.False(result.IsAllowed);
         Assert.Contains("no role in its organization's tenant", result.Reason);
         Assert.Equal(new[] { (HomeTenant, Upn) }, _memberRoles.Lookups);
+    }
+
+    [Fact]
+    public async Task AnAccountOfAnOrganizationWithoutATenant_IsToldToSetItUp()
+    {
+        // No tenant row: there is no Tenant Admin who could add the account, so the reason names the way in.
+        HomeTenantHasNoRow();
+
+        var result = await _sut.IsAllowedAsync(TokenIdentity.Of(Upn, HomeTenant, Oid));
+
+        Assert.False(result.IsAllowed);
+        Assert.Equal(
+            "User not enabled for MCP usage (your organization is not set up in Autopilot Monitor yet — get started at https://www.autopilotmonitor.com)",
+            result.Reason);
+    }
+
+    [Fact]
+    public async Task AFailedTenantRead_IsNeverReportedAsAnOrganizationWithoutATenant()
+    {
+        // "Could not read" is not "no tenant": the check fails instead of sending the account to set up an
+        // organization that may well be set up. The MCP server reports a failed check as unavailable.
+        _configRepo.Setup(r => r.GetTenantConfigurationAsync(HomeTenant))
+            .ThrowsAsync(new RequestFailedException(503, "Server busy"));
+
+        await Assert.ThrowsAsync<RequestFailedException>(
+            () => _sut.IsAllowedAsync(TokenIdentity.Of(Upn, HomeTenant, Oid)));
     }
 
     [Fact]
@@ -190,6 +226,7 @@ public class McpUserServiceAllMembersTests
     {
         // An MSP whose own home tenant is not a customer: no home role, but a curated delegated scope. The
         // home role is looked up only to report it — it grants nothing here.
+        HomeTenantHasNoRow();
         _delegatedAdmin.Setup(x => x.GetScopeAsync(It.IsAny<AdminIdentity?>()))
             .ReturnsAsync(new DelegatedScope(new Dictionary<string, string>
             {

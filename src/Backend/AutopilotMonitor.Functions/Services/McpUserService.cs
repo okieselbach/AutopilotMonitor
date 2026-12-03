@@ -193,12 +193,24 @@ public class McpUserService
         // AllMembers: "member" = an effective role (Admin / Operator / Viewer) in the tenant the token was
         // issued for — the same resolver the policy middleware uses on every tenant endpoint. A token from
         // an organization that never onboarded, or from an employee without a role (Progress Portal
-        // end-users), resolves to no role and is denied here instead of failing on every tool call.
+        // end-users), resolves to no role and is denied here instead of failing on every tool call. The two
+        // get different advice: ask a Tenant Admin, or set the organization up first.
         var member = await HomeTenantMemberAsync();
         if (member.Role != null)
             return McpAccessCheckResult.Allowed(upn, "AllMembers", false, null, delegatedTenantIds, delegatedRole, member.Role.Role);
         if (member.BoundToOtherAccount)
             return McpAccessCheckResult.Denied(MemberEntryOfPreviousAccountMessage);
+
+        // No tenant row: the organization has no Tenant Admin who could add the caller, so the reason names
+        // the way in instead. The strict read, not the flag of the switch read above: that one reports a
+        // failed read as "no row", and a failed read must fail the check, never send the caller to set up
+        // an organization that is set up. An existing row is cached by the read above, so only a caller
+        // without a tenant costs this one point read.
+        if (await _tenantConfigService.GetConfigurationIfExistsAsync(homeTenantId) == null)
+            return McpAccessCheckResult.Denied(Constants.PrincipalKeys.IsApplication(upn)
+                ? $"Service principal not enabled for MCP usage (the application's organization is not set up in Autopilot Monitor yet — get started at {Constants.WebsiteBaseUrl})"
+                : $"User not enabled for MCP usage (your organization is not set up in Autopilot Monitor yet — get started at {Constants.WebsiteBaseUrl})");
+
         return McpAccessCheckResult.Denied(Constants.PrincipalKeys.IsApplication(upn)
             ? "Service principal not enabled for MCP usage (the application is not a member of its tenant — ask a Tenant Admin to add it under Members as a service principal)"
             : "User not enabled for MCP usage (account has no role in its organization's tenant — ask a Tenant Admin to add you)");
