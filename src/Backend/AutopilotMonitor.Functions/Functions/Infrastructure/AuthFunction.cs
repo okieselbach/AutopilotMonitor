@@ -525,8 +525,9 @@ public class AuthFunction
         }
 
         // Admin-tier notification groups of other tenants admit only a Global Admin, checked at join time alone.
+        // The home tenant is the only tenant a platform role resolves under.
         if (change.LosesGlobalAdmin)
-            await CutPlatformStreamsAsync(change);
+            await _streams.CutAsync(change.HomeTenantId, change.Upn);
         await _opsEvents.RecordPlatformRoleChangedAsync(change, currentUpn);
         _logger.LogInformation("Platform role changed: {Upn} {Previous} -> {Role} by {By}", change.Upn, change.PreviousRole, role, currentUpn);
 
@@ -561,8 +562,9 @@ public class AuthFunction
 
         // SignalR group authorization is join-time only: a removed Global Admin/Reader with a live
         // connection in 'global-admins' would keep receiving cross-tenant pushes until the socket
-        // drops. A reconnect re-runs the join gates against the now-missing platform role.
-        await CutPlatformStreamsAsync(change);
+        // drops. A reconnect re-runs the join gates against the now-missing platform role. The home
+        // tenant was read before the removal could release the binding with the UPN's last cross-tenant row.
+        await _streams.CutAsync(change.HomeTenantId, change.Upn);
         await _opsEvents.RecordPlatformRoleChangedAsync(change, currentUpn);
         _logger.LogInformation("Platform role removed: {Upn} ({Role}) by {By}", change.Upn, change.PreviousRole, currentUpn);
 
@@ -575,14 +577,6 @@ public class AuthFunction
     /// <summary>The signed-in Global Admin acting on Global Users, as the trail names them.</summary>
     private static string ActingUpn(FunctionContext context)
         => context.GetUser()?.GetUserPrincipalName()?.ToLowerInvariant() ?? string.Empty;
-
-    /// <summary>
-    /// Cuts the connections signed in to the person's home tenant, the only tenant a platform role resolves under.
-    /// The tenant comes from the change, read before a removal could release the binding with the UPN's last
-    /// cross-tenant role; a row without a binding never resolved, so there is nothing to cut.
-    /// </summary>
-    private Task CutPlatformStreamsAsync(PlatformRoleChange change)
-        => change.HomeTenantId == null ? Task.CompletedTask : _streams.CutAsync(change.HomeTenantId, change.Upn);
 
     /// <summary>
     /// If the tenant has no domain name yet, extracts it from the UPN, persists it,

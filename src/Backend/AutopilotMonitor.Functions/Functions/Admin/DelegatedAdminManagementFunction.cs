@@ -152,6 +152,8 @@ public class DelegatedAdminManagementFunction
     /// </summary>
     internal async Task<bool> RevokeCoreAsync(string upn, string tenantId, string? currentUpn)
     {
+        // Read before the removal: removing the UPN's last cross-tenant row releases its binding (D-458).
+        var boundTenant = await _streams.BoundTenantAsync(upn);
         var removed = await _delegatedAdminService.RemoveAsync(upn, tenantId);
         if (!removed)
             return false;
@@ -159,7 +161,7 @@ public class DelegatedAdminManagementFunction
         await _maintenanceRepo.LogAuditEntryAsync(
             tenantId.ToLowerInvariant(), "DELETE", AuditEntityTypes.DelegatedAdmin, upn.ToLowerInvariant(), currentUpn ?? "");
 
-        await _streams.CutBoundIdentityAsync(upn);
+        await _streams.CutAsync(boundTenant, upn);
 
         _logger.LogInformation("Delegated revoke: {Upn} -> {TenantId} by {By}", upn, tenantId, currentUpn);
         return true;
@@ -209,8 +211,9 @@ public class DelegatedAdminManagementFunction
             tenantId.ToLowerInvariant(), "UPDATE", AuditEntityTypes.DelegatedAdmin, upn.ToLowerInvariant(), currentUpn ?? "",
             new Dictionary<string, string> { { "IsEnabled", isEnabled.ToString() } });
 
+        // A disabled row keeps the binding (D-458), so it can still be read after the write.
         if (!isEnabled)
-            await _streams.CutBoundIdentityAsync(upn);
+            await _streams.CutAsync(await _streams.BoundTenantAsync(upn), upn);
 
         _logger.LogInformation("Delegated {Action}: {Upn} -> {TenantId} by {By}",
             isEnabled ? "enable" : "disable", upn, tenantId, currentUpn);

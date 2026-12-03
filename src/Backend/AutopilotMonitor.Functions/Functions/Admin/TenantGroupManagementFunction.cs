@@ -201,10 +201,14 @@ public class TenantGroupManagementFunction
         var group = await _delegatedAdminService.GetGroupAsync(groupId);
         var assignees = await _delegatedAdminService.GetGroupAssigneesAsync(groupId);
         var owner = string.IsNullOrWhiteSpace(group?.OwnerTenantId) ? null : group!.OwnerTenantId;
+        // Read before the delete: it releases the binding of every assignee whose last cross-tenant row this was (D-458).
+        var boundTenants = new List<(string Upn, string? TenantId)>();
+        foreach (var assignee in assignees)
+            boundTenants.Add((assignee.Upn, await _streams.BoundTenantAsync(assignee.Upn)));
         await _delegatedAdminService.DeleteGroupAsync(groupId);
 
-        foreach (var assignee in assignees)
-            await _streams.CutBoundIdentityAsync(assignee.Upn);
+        foreach (var (upn, tenantId) in boundTenants)
+            await _streams.CutAsync(tenantId, upn);
 
         // The portal hides Delete for owned groups, but the route accepts any group id — without the
         // anchor a member that raised its retention under Pro (MSP) would be clamped to the Community
@@ -310,8 +314,9 @@ public class TenantGroupManagementFunction
                 new Dictionary<string, string> { { "GroupId", groupId }, { "Reason", "tenant-removed-from-group" } });
             // Enforcement: cut already-joined live streams for the tenant that just left the group.
             // Coarse by design (connection close, see LiveStreamRevoker) — still-authorized
-            // streams recover automatically via the client's reconnect + re-join.
-            await _streams.CutBoundIdentityAsync(assignee.Upn);
+            // streams recover automatically via the client's reconnect + re-join. The assignee keeps
+            // the group, so the binding stays and can be read after the removal.
+            await _streams.CutAsync(await _streams.BoundTenantAsync(assignee.Upn), assignee.Upn);
         }
 
         _logger.LogInformation("Tenant {TenantId} removed from group {GroupId} by {By}", normalizedTenantId, groupId, currentUpn);
@@ -449,11 +454,13 @@ public class TenantGroupManagementFunction
 
         // Read the group's tenants (unchanged by unassign) so we can audit the UPN's lost access per tenant.
         var group = await _delegatedAdminService.GetGroupAsync(groupId);
+        // Read before the unassign: unassigning the UPN's last cross-tenant row releases its binding (D-458).
+        var boundTenant = await _streams.BoundTenantAsync(normalizedUpn);
         var unassigned = await _delegatedAdminService.UnassignGroupAsync(normalizedUpn, groupId);
         if (!unassigned)
             return false;
 
-        await _streams.CutBoundIdentityAsync(normalizedUpn);
+        await _streams.CutAsync(boundTenant, normalizedUpn);
 
         if (group != null)
         {

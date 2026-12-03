@@ -29,8 +29,6 @@ public class RevokeEnforcementTests
     private const string TenantB = "22222222-2222-2222-2222-222222222222";
     private const string GroupId = "tpl-aaaaaaaa";
 
-    private static readonly StubAdminIdentityBindingService Bindings = new(bound: true);
-
     /// <summary>Resolver stub: never consulted by the revoke/validation seams under test (loose mock ⇒ null).</summary>
     private static AdminIdentityResolver Resolver() =>
         new Mock<AdminIdentityResolver>(
@@ -39,10 +37,10 @@ public class RevokeEnforcementTests
                 new MemoryCache(new MemoryCacheOptions())) { CallBase = false }.Object,
             NullLogger<AdminIdentityResolver>.Instance) { CallBase = false }.Object;
 
-    private static DelegatedAdminService BuildService(Mock<IAdminRepository> repo) =>
+    private static DelegatedAdminService BuildService(Mock<IAdminRepository> repo, AdminIdentityBindingService bindings) =>
         new(
             repo.Object,
-            Bindings,
+            bindings,
             new StubTenantEntitlementService(AutopilotMonitor.Functions.Security.TenantEdition.Pro),
             new MemoryCache(new MemoryCacheOptions()),
             NullLogger<DelegatedAdminService>.Instance);
@@ -70,17 +68,24 @@ public class RevokeEnforcementTests
     /// <summary>The tenant the revoked UPNs are bound to: a platform or delegated grant resolves only under it.</summary>
     private const string HomeTenant = "66666666-6666-6666-6666-666666666666";
 
-    /// <summary>The revoker the functions cut through, over bindings homing every UPN of these tests in <see cref="HomeTenant"/>.</summary>
-    private static LiveStreamRevoker Streams(FakeSignalRNotificationService signalR, bool bound)
+    /// <summary>
+    /// The bindings the service and the revoker share, as in production: every UPN of these tests homed in
+    /// <see cref="HomeTenant"/> when <paramref name="bound"/>, and a release deletes the binding, as it does once the
+    /// revoked row was the UPN's last cross-tenant row (D-458). A cut therefore has to use the tenant read before it.
+    /// </summary>
+    private static StubAdminIdentityBindingService HomedBindings(bool bound)
     {
-        var bindings = new StubAdminIdentityBindingService();
+        var bindings = new StubAdminIdentityBindingService { ReleaseDeletesBinding = true };
         if (bound)
         {
             foreach (var upn in new[] { UpnLower, "one@partner.example", "two@partner.example" })
                 bindings.BoundTenants[upn] = HomeTenant;
         }
-        return new LiveStreamRevoker(signalR, bindings, NullLogger<LiveStreamRevoker>.Instance);
+        return bindings;
     }
+
+    private static LiveStreamRevoker Streams(FakeSignalRNotificationService signalR, AdminIdentityBindingService bindings)
+        => new(signalR, bindings, NullLogger<LiveStreamRevoker>.Instance);
 
     private static (DelegatedAdminManagementFunction Fn, Mock<IAdminRepository> Repo,
         Mock<IMaintenanceRepository> Audit, FakeSignalRNotificationService SignalR) BuildAdminFn(bool bound = true)
@@ -88,8 +93,10 @@ public class RevokeEnforcementTests
         var repo = new Mock<IAdminRepository>();
         var audit = BuildAuditRepo();
         var signalR = new FakeSignalRNotificationService();
+        var bindings = HomedBindings(bound);
         var fn = new DelegatedAdminManagementFunction(
-            NullLogger<DelegatedAdminManagementFunction>.Instance, BuildService(repo), Resolver(), audit.Object, Streams(signalR, bound), BuildSlots(repo));
+            NullLogger<DelegatedAdminManagementFunction>.Instance, BuildService(repo, bindings), Resolver(), audit.Object,
+            Streams(signalR, bindings), BuildSlots(repo));
         return (fn, repo, audit, signalR);
     }
 
@@ -106,8 +113,10 @@ public class RevokeEnforcementTests
             .ReturnsAsync(new List<TenantGroupAssignment>());
         var audit = BuildAuditRepo();
         var signalR = new FakeSignalRNotificationService();
+        var bindings = HomedBindings(bound: true);
         var fn = new TenantGroupManagementFunction(
-            NullLogger<TenantGroupManagementFunction>.Instance, BuildService(repo), Resolver(), audit.Object, Streams(signalR, bound: true), BuildSlots(repo),
+            NullLogger<TenantGroupManagementFunction>.Instance, BuildService(repo, bindings), Resolver(), audit.Object,
+            Streams(signalR, bindings), BuildSlots(repo),
             proConferral ?? TestProConferral.Inert(), assignees ?? new FakeSelfServiceAssignees(signalR));
         return (fn, repo, audit, signalR);
     }

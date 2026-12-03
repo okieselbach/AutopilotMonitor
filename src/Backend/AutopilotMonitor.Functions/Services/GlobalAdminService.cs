@@ -187,11 +187,13 @@ public class GlobalAdminService
     {
         upn = upn.ToLowerInvariant();
 
+        // Read before the write: a failed read then leaves the role untouched instead of written without its side effects.
+        var homeTenantId = await HomeTenantOfAsync(upn);
         var previous = await _adminRepo.SetGlobalRoleAsync(upn, role);
         if (previous == null)
             return null;
 
-        var change = new PlatformRoleChange(upn, previous, role, await HomeTenantOfAsync(upn));
+        var change = new PlatformRoleChange(upn, previous, role, homeTenantId);
         if (change.IsChange)
             _cache.Remove(PrincipalCacheKeys.GlobalRole(upn));
         if (change.LosesGlobalAdmin)

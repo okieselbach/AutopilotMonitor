@@ -362,6 +362,20 @@ public class AuthFunctionSideEffectTests
     }
 
     [Fact]
+    public async Task UpdateGlobalAdminRole_WhenTheBindingReadFails_WritesNoRole()
+    {
+        // The home tenant is read before the write: a written role without its cache drop, push revoke, cut and event
+        // would be a demotion the platform half applied.
+        _bindings.GetThrows = new InvalidOperationException("storage unavailable");
+        var (req, ctx) = BuildAuthenticatedRequest(Operator, body: new { role = Constants.GlobalRoles.GlobalReader });
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => _sut.UpdateGlobalAdminRole(req, RemovedAdminUpn, ctx));
+
+        Mock.Get(_adminRepo).Verify(r => r.SetGlobalRoleAsync(It.IsAny<string>(), It.IsAny<string>()), Times.Never);
+        VerifyNoPlatformRoleEvent();
+    }
+
+    [Fact]
     public async Task UpdateGlobalAdminRole_WithoutARow_Is404()
     {
         var (req, ctx) = BuildAuthenticatedRequest(Operator, body: new { role = Constants.GlobalRoles.GlobalReader });

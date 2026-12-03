@@ -111,35 +111,42 @@ public class LiveStreamPrincipalTests
     }
 
     [Fact]
-    public async Task CutBoundIdentity_addresses_the_tenant_of_the_binding()
+    public async Task BoundTenant_is_the_tenant_of_the_binding_and_names_the_cut()
     {
         var (revoker, signalR, bindings) = BuildRevoker();
         bindings.BoundTenants[Upn] = OtherTenantId;
 
-        await revoker.CutBoundIdentityAsync(Upn);
+        var tenant = await revoker.BoundTenantAsync(Upn);
+        await revoker.CutAsync(tenant, Upn);
 
+        Assert.Equal(OtherTenantId, tenant);
         Assert.Equal(new[] { SignalRGroupHelper.UserId(OtherTenantId, Upn) }, signalR.DisconnectedUsers);
     }
 
     [Fact]
-    public async Task CutBoundIdentity_without_a_binding_cuts_nothing()
+    public async Task BoundTenant_without_a_binding_is_null_and_its_cut_reaches_nothing()
     {
         // No binding ⇒ no platform or delegated grant of the UPN ever resolved ⇒ no connection holds its groups.
         var (revoker, signalR, _) = BuildRevoker();
 
-        await revoker.CutBoundIdentityAsync(Upn);
+        var tenant = await revoker.BoundTenantAsync(Upn);
+        await revoker.CutAsync(tenant, Upn);
 
+        Assert.Null(tenant);
         Assert.Empty(signalR.DisconnectedUsers);
     }
 
     [Fact]
-    public async Task CutBoundIdentity_survives_a_failed_binding_read_without_cutting()
+    public async Task BoundTenant_survives_a_failed_binding_read_as_null()
     {
+        // The revoke goes on without the cut, fail-soft like the cut itself.
         var (revoker, signalR, bindings) = BuildRevoker();
         bindings.GetThrows = new InvalidOperationException("storage unavailable");
 
-        await revoker.CutBoundIdentityAsync(Upn);
+        var tenant = await revoker.BoundTenantAsync(Upn);
+        await revoker.CutAsync(tenant, Upn);
 
+        Assert.Null(tenant);
         Assert.Empty(signalR.DisconnectedUsers);
     }
 
