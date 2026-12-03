@@ -85,11 +85,34 @@ async function leaveWithRedirect(redirect: () => Promise<void>): Promise<void> {
 
 // Prefetch: store the in-flight auth/me Promise (not the resolved value) so
 // fetchUserInfo can await it instead of racing a duplicate fetch when the
-// prefetch hasn't settled yet. Resolves to the JSON body, or null if the
-// fetch failed / token acquisition failed.
+// prefetch hasn't settled yet. Resolves to auth/me's answer to the cached
+// token, or null if token acquisition or the request failed.
 // Runs as a fire-and-forget side-effect — MUST NOT block msalInitPromise,
 // otherwise a cold backend would keep the UI on a white screen.
-let prefetchedAuthMePromise: Promise<AuthMeResponse | null> | null = null;
+let prefetchedAuthMePromise: Promise<Response | null> | null = null;
+
+/**
+ * auth/me, the same request for the prefetch and fetchUserInfo. The 8-second timeout keeps a cold Azure Function
+ * start from blocking the landing page spinner indefinitely (fetchUserInfo then falls back to token claims). It ends
+ * when the answer arrives, so the prefetch's body is still readable when fetchUserInfo reads it later.
+ */
+async function requestAuthMe(accessToken: string): Promise<Response> {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 8000);
+  try {
+    return await fetch(api.auth.me({ signupConsent: hasSignupConsent() }), {
+      headers: {
+        'Authorization': `Bearer ${accessToken}`,
+        ...viewAsHeaders(),
+        // After the terms tick or a settings save, auth/me must not come from an older copy.
+        ...storedConfigHeaders(),
+      },
+      signal: controller.signal,
+    });
+  } finally {
+    clearTimeout(timeout);
+  }
+}
 
 // Post-login re-homing inputs (see lib/authApp.ts shouldRehome): set by the redirect handler
 // below for the page load that completed a redirect sign-in, consumed by the first auth/me.
@@ -225,15 +248,11 @@ const msalInitPromise = msalInstance
       prefetchedAuthMePromise = msalInstance.acquireTokenSilent({
         scopes: apiRequest.scopes,
         account: accounts[0],
-      }).then(async (tokenResponse) => {
+      }).then((tokenResponse) => {
         // The dashboard's first list/stats requests run in parallel with auth/me instead of
         // behind it (consumed once by authenticatedFetch, see lib/dashboardSeed.ts).
         seedDashboardFirstFetch(tokenResponse.accessToken, accounts[0].tenantId);
-        const res = await fetch(api.auth.me({ signupConsent: hasSignupConsent() }), {
-          headers: { 'Authorization': `Bearer ${tokenResponse.accessToken}`, ...viewAsHeaders(), ...storedConfigHeaders() },
-          signal: AbortSignal.timeout(8000),
-        });
-        return res.ok ? (await res.json()) as AuthMeResponse : null;
+        return requestAuthMe(tokenResponse.accessToken);
       }).catch(() => null);
     }
   })
@@ -449,43 +468,16 @@ function AuthProviderInternal({ children }: { children: React.ReactNode }) {
     try {
       // Await the prefetch Promise if one is in flight (or already resolved).
       // Consume exactly once so subsequent fetchUserInfo calls go through the
-      // normal path. If the prefetch returned null (e.g. token failed), fall
-      // through to a fresh fetch below rather than returning null.
-      if (prefetchedAuthMePromise) {
-        const pending = prefetchedAuthMePromise;
-        prefetchedAuthMePromise = null;
-        const data = await pending;
-        if (data) learnHomedAppFromAuthMe(data);
-        if (data) return toUserInfo(data, account);
-      }
-
-      // Call backend API to get user info including global admin status.
-      // 8-second timeout so a cold Azure Function start does not block the
-      // landing page spinner indefinitely — the catch block falls back to
-      // token claims so the user can still log in.
-      const requestAuthMe = async (accessToken: string): Promise<Response> => {
-        const authMeController = new AbortController();
-        const authMeTimeout = setTimeout(() => authMeController.abort(), 8000);
-        try {
-          return await fetch(api.auth.me({ signupConsent: hasSignupConsent() }), {
-            headers: {
-              'Authorization': `Bearer ${accessToken}`,
-              ...viewAsHeaders(),
-              // After the terms tick or a settings save, auth/me must not come from an older copy.
-              ...storedConfigHeaders(),
-            },
-            signal: authMeController.signal,
-          });
-        } finally {
-          clearTimeout(authMeTimeout);
-        }
-      };
+      // normal path.
+      const pending = prefetchedAuthMePromise;
+      prefetchedAuthMePromise = null;
+      const prefetched = pending ? await pending : null;
 
       // A role granted or rebound after the cached token was issued needs a newer token: asked for once,
-      // silently. A refused prefetch lands here too and gets the same retry. When Entra wants an interactive
-      // sign-in for it, the catch below redirects, as for the cached token.
+      // silently, also when the prefetch was the refused request. When Entra wants an interactive sign-in
+      // for it, the catch below redirects, as for the cached token.
       const response = await fetchAuthMeWithFreshToken(requestAuthMe, async (forceRefresh) =>
-        (await instance.acquireTokenSilent({ scopes: apiRequest.scopes, account, forceRefresh })).accessToken);
+        (await instance.acquireTokenSilent({ scopes: apiRequest.scopes, account, forceRefresh })).accessToken, prefetched);
 
       if (!response.ok) {
         // Both refusal body shapes (policy-middleware envelope, AuthFunction's own gates) are
