@@ -88,7 +88,14 @@ export function DistressReportsSection({
   const [sortKey, setSortKey] = useState<SortKey>("ingestedAt");
   const [sortDir, setSortDir] = useState<SortDir>("desc");
   const [searchQuery, setSearchQuery] = useState("");
+  // Error type picked from the summary badges; null = all types.
+  const [typeFilter, setTypeFilter] = useState<string | null>(null);
   const pageSize = 15;
+
+  const toggleTypeFilter = (type: string) => {
+    setTypeFilter(current => (current === type ? null : type));
+    setCurrentPage(0);
+  };
 
   const handleSearch = (query: string) => {
     setSearchQuery(query);
@@ -106,6 +113,7 @@ export function DistressReportsSection({
   };
 
   const filteredReports = reports.filter(r =>
+    (typeFilter === null || r.errorType === typeFilter) &&
     matchesDistressSearch(r, searchQuery, ERROR_TYPE_LABELS[r.errorType]?.label));
 
   const sortedReports = [...filteredReports].sort((a, b) => {
@@ -198,14 +206,37 @@ export function DistressReportsSection({
               <div className="text-xs text-gray-500 dark:text-gray-400">Affected Tenants</div>
             </div>
             <div className="col-span-2 bg-white dark:bg-gray-700 rounded-lg p-3 border border-gray-200 dark:border-gray-600">
-              <div className="text-xs text-gray-500 dark:text-gray-400 mb-1.5">By Error Type</div>
+              <div className="text-xs text-gray-500 dark:text-gray-400 mb-1.5 flex items-center justify-between gap-2">
+                <span>By Error Type <span className="text-gray-400 dark:text-gray-500">(click to filter)</span></span>
+                {typeFilter !== null && (
+                  <button
+                    type="button"
+                    onClick={() => toggleTypeFilter(typeFilter)}
+                    className="text-amber-700 dark:text-amber-300 hover:underline"
+                  >
+                    Show all
+                  </button>
+                )}
+              </div>
               <div className="flex flex-wrap gap-1.5">
                 {Object.entries(errorTypeCounts)
                   .sort(([, a], [, b]) => b - a)
                   .map(([type, count]) => (
-                    <span key={type} className="text-xs">
+                    <button
+                      key={type}
+                      type="button"
+                      onClick={() => toggleTypeFilter(type)}
+                      aria-pressed={typeFilter === type}
+                      className={`text-xs rounded px-1 py-0.5 transition ${
+                        typeFilter === type
+                          ? "ring-2 ring-amber-500 dark:ring-amber-400 bg-amber-50 dark:bg-amber-900/30"
+                          : typeFilter !== null
+                            ? "opacity-50 hover:opacity-100"
+                            : "hover:bg-gray-100 dark:hover:bg-gray-600"
+                      }`}
+                    >
                       <ErrorTypeBadge errorType={type} /> <span className="text-gray-500 dark:text-gray-400 ml-0.5">{count}</span>
-                    </span>
+                    </button>
                   ))}
               </div>
             </div>
@@ -225,7 +256,7 @@ export function DistressReportsSection({
               name="distress-search"
               tone="amber"
             />
-            {searchQuery.trim() && (
+            {(searchQuery.trim() || typeFilter !== null) && (
               <span className="text-xs text-gray-500 dark:text-gray-400">
                 {filteredReports.length} of {reports.length} reports
               </span>
@@ -248,7 +279,9 @@ export function DistressReportsSection({
           </div>
         ) : filteredReports.length === 0 ? (
           <p className="text-center py-8 text-sm text-gray-500 dark:text-gray-400">
-            No distress reports match &quot;{searchQuery.trim()}&quot;.
+            {typeFilter !== null
+              ? `No ${ERROR_TYPE_LABELS[typeFilter]?.label ?? typeFilter} reports match "${searchQuery.trim()}".`
+              : `No distress reports match "${searchQuery.trim()}".`}
           </p>
         ) : (
           <div className="overflow-x-auto">
