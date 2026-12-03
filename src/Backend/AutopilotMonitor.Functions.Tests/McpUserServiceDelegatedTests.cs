@@ -77,7 +77,7 @@ public class McpUserServiceDelegatedTests
         SetDelegated((TenantA, Constants.DelegatedRoles.DelegatedReader),
                      (TenantB, Constants.DelegatedRoles.DelegatedReader));
 
-        var result = await _sut.IsAllowedAsync(DelegatedUpn, TenantA, Oid);
+        var result = await _sut.IsAllowedAsync(TokenIdentity.Of(DelegatedUpn, TenantA, Oid));
 
         Assert.True(result.IsAllowed);
         Assert.False(result.IsGlobalAdmin);
@@ -99,7 +99,7 @@ public class McpUserServiceDelegatedTests
         SetDelegated((TenantA, Constants.DelegatedRoles.DelegatedReader),
                      (TenantB, Constants.DelegatedRoles.DelegatedAdmin));
 
-        var result = await _sut.IsAllowedAsync(DelegatedUpn, TenantA, Oid);
+        var result = await _sut.IsAllowedAsync(TokenIdentity.Of(DelegatedUpn, TenantA, Oid));
 
         Assert.True(result.IsAllowed);
         Assert.Equal(Constants.DelegatedRoles.DelegatedAdmin, result.DelegatedRole);
@@ -111,7 +111,7 @@ public class McpUserServiceDelegatedTests
         SetPolicy(McpAccessPolicy.Disabled);
         SetDelegated((TenantA, Constants.DelegatedRoles.DelegatedReader));
 
-        var result = await _sut.IsAllowedAsync(DelegatedUpn, TenantA, Oid);
+        var result = await _sut.IsAllowedAsync(TokenIdentity.Of(DelegatedUpn, TenantA, Oid));
 
         Assert.False(result.IsAllowed);
     }
@@ -123,7 +123,7 @@ public class McpUserServiceDelegatedTests
             .ReturnsAsync(Constants.GlobalRoles.GlobalAdmin);
         SetDelegated((TenantA, Constants.DelegatedRoles.DelegatedReader));
 
-        var result = await _sut.IsAllowedAsync(DelegatedUpn, TenantA, Oid);
+        var result = await _sut.IsAllowedAsync(TokenIdentity.Of(DelegatedUpn, TenantA, Oid));
 
         Assert.True(result.IsAllowed);
         Assert.True(result.IsGlobalAdmin);
@@ -135,7 +135,7 @@ public class McpUserServiceDelegatedTests
     [Fact]
     public async Task NoScope_NotWhitelisted_UnderWhitelistOnly_IsDenied_WithNoDelegatedInfo()
     {
-        var result = await _sut.IsAllowedAsync(DelegatedUpn, TenantA, Oid);
+        var result = await _sut.IsAllowedAsync(TokenIdentity.Of(DelegatedUpn, TenantA, Oid));
 
         Assert.False(result.IsAllowed);
         Assert.Null(result.DelegatedTenantIds);
@@ -148,7 +148,7 @@ public class McpUserServiceDelegatedTests
         _adminRepo.Setup(x => x.GetMcpUserAsync(It.IsAny<string>()))
             .ReturnsAsync(new McpUserEntry { Upn = DelegatedUpn, IsEnabled = true });
 
-        var result = await _sut.IsAllowedAsync(DelegatedUpn, TenantA, Oid);
+        var result = await _sut.IsAllowedAsync(TokenIdentity.Of(DelegatedUpn, TenantA, Oid));
 
         Assert.True(result.IsAllowed);
         Assert.Equal("McpUser", result.AccessGrant);
@@ -166,7 +166,7 @@ public class McpUserServiceDelegatedTests
         _adminRepo.Setup(x => x.GetMcpUserAsync(It.IsAny<string>()))
             .ReturnsAsync(new McpUserEntry { Upn = DelegatedUpn, IsEnabled = false });
 
-        var result = await _sut.IsAllowedAsync(DelegatedUpn, TenantA, Oid);
+        var result = await _sut.IsAllowedAsync(TokenIdentity.Of(DelegatedUpn, TenantA, Oid));
 
         Assert.False(result.IsAllowed);
     }
@@ -180,7 +180,7 @@ public class McpUserServiceDelegatedTests
         _adminRepo.Setup(x => x.GetMcpUserAsync(It.IsAny<string>()))
             .ReturnsAsync(new McpUserEntry { Upn = DelegatedUpn, IsEnabled = false });
 
-        var result = await _sut.IsAllowedAsync(DelegatedUpn, TenantA, Oid);
+        var result = await _sut.IsAllowedAsync(TokenIdentity.Of(DelegatedUpn, TenantA, Oid));
 
         Assert.False(result.IsAllowed);
     }
@@ -193,7 +193,7 @@ public class McpUserServiceDelegatedTests
         SetPolicy(McpAccessPolicy.AllMembers);
         _memberRoles.Verdict = (_, _, _) => new MemberRoleInfo { Role = Constants.TenantRoles.Operator };
 
-        var result = await _sut.IsAllowedAsync(DelegatedUpn, TenantA, Oid);
+        var result = await _sut.IsAllowedAsync(TokenIdentity.Of(DelegatedUpn, TenantA, Oid));
 
         Assert.True(result.IsAllowed);
         Assert.Equal("AllMembers", result.AccessGrant);
@@ -209,7 +209,7 @@ public class McpUserServiceDelegatedTests
         _adminRepo.Setup(x => x.GetMcpUserAsync(It.IsAny<string>()))
             .ReturnsAsync(new McpUserEntry { Upn = DelegatedUpn, IsEnabled = false });
 
-        var result = await _sut.IsAllowedAsync(DelegatedUpn, TenantA, Oid);
+        var result = await _sut.IsAllowedAsync(TokenIdentity.Of(DelegatedUpn, TenantA, Oid));
 
         Assert.False(result.IsAllowed);
     }

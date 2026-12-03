@@ -1,4 +1,6 @@
+using System.Globalization;
 using System.Net;
+using System.Security.Claims;
 using AutopilotMonitor.Functions.Functions.Infrastructure;
 using AutopilotMonitor.Functions.Helpers;
 using AutopilotMonitor.Functions.Security;
@@ -40,7 +42,6 @@ public class McpUserServiceIdentityBindingTests
 
     public McpUserServiceIdentityBindingTests()
     {
-        var cache = new MemoryCache(new MemoryCacheOptions());
         // Binding verdict = "is this exactly the bound identity?" — the real service's semantics for a row
         // bound to (HomeTenant, Oid).
         _bindings = new StubAdminIdentityBindingService(id =>
@@ -48,22 +49,25 @@ public class McpUserServiceIdentityBindingTests
             && string.Equals(id.Upn, Upn, StringComparison.OrdinalIgnoreCase)
             && string.Equals(id.TenantId, HomeTenant, StringComparison.OrdinalIgnoreCase)
             && string.Equals(id.ObjectId, Oid, StringComparison.OrdinalIgnoreCase));
+        _sut = Sut(_bindings, McpAccessPolicy.WhitelistOnly);
+    }
 
+    /// <summary>The service under <paramref name="policy"/>, with no platform role and no delegated scope for anyone.</summary>
+    private McpUserService Sut(AdminIdentityBindingService bindings, McpAccessPolicy policy)
+    {
+        var cache = new MemoryCache(new MemoryCacheOptions());
         var globalAdmin = new Mock<GlobalAdminService>(
-            _adminRepo.Object, _bindings, cache, NullLogger<GlobalAdminService>.Instance) { CallBase = false };
+            _adminRepo.Object, bindings, cache, NullLogger<GlobalAdminService>.Instance) { CallBase = false };
         globalAdmin.Setup(x => x.GetGlobalRoleAsync(It.IsAny<AdminIdentity?>())).ReturnsAsync((string?)null);
         var delegatedAdmin = new Mock<DelegatedAdminService>(
-            _adminRepo.Object, _bindings,
-            new StubTenantEntitlementService(TenantEdition.Pro),
+            _adminRepo.Object, bindings, new StubTenantEntitlementService(TenantEdition.Pro),
             cache, NullLogger<DelegatedAdminService>.Instance) { CallBase = false };
         delegatedAdmin.Setup(x => x.GetScopeAsync(It.IsAny<AdminIdentity?>())).ReturnsAsync(DelegatedScope.Empty);
         var adminConfig = new Mock<AdminConfigurationService>(
             Mock.Of<IConfigRepository>(), NullLogger<AdminConfigurationService>.Instance, cache) { CallBase = false };
         adminConfig.Setup(x => x.GetConfigurationAsync())
-            .ReturnsAsync(new AdminConfiguration { McpAccessPolicy = McpAccessPolicy.WhitelistOnly.ToString() });
-
-        _sut = new McpUserService(
-            _adminRepo.Object, _bindings, cache, NullLogger<McpUserService>.Instance,
+            .ReturnsAsync(new AdminConfiguration { McpAccessPolicy = policy.ToString() });
+        return new McpUserService(_adminRepo.Object, bindings, cache, NullLogger<McpUserService>.Instance,
             globalAdmin.Object, delegatedAdmin.Object, adminConfig.Object, _memberRoles,
             new TenantConfigurationService(Mock.Of<IConfigRepository>(), NullLogger<TenantConfigurationService>.Instance, cache));
     }
@@ -92,7 +96,7 @@ public class McpUserServiceIdentityBindingTests
     {
         SetRow(enabled: true);
 
-        var result = await _sut.IsAllowedAsync(Upn, HomeTenant, Oid);
+        var result = await _sut.IsAllowedAsync(TokenIdentity.Of(Upn, HomeTenant, Oid));
 
         Assert.True(result.IsAllowed);
         Assert.Equal("McpUser", result.AccessGrant);
@@ -105,7 +109,7 @@ public class McpUserServiceIdentityBindingTests
         // whitelisted string. Genuine token, only tid differs — must not inherit the row.
         SetRow(enabled: true);
 
-        var result = await _sut.IsAllowedAsync(Upn, ForeignTenant, Oid);
+        var result = await _sut.IsAllowedAsync(TokenIdentity.Of(Upn, ForeignTenant, Oid));
 
         Assert.False(result.IsAllowed);
         Assert.Contains("not on the MCP whitelist", result.Reason);
@@ -116,7 +120,7 @@ public class McpUserServiceIdentityBindingTests
     {
         SetRow(enabled: true);
 
-        var result = await _sut.IsAllowedAsync(Upn, HomeTenant, OtherOid);
+        var result = await _sut.IsAllowedAsync(TokenIdentity.Of(Upn, HomeTenant, OtherOid));
 
         Assert.False(result.IsAllowed);
     }
@@ -126,7 +130,7 @@ public class McpUserServiceIdentityBindingTests
     {
         SetRow(enabled: true);
 
-        var result = await _sut.IsAllowedAsync(Upn, null, null);
+        var result = await _sut.IsAllowedAsync(TokenIdentity.Of(Upn, null, null));
 
         Assert.False(result.IsAllowed);
     }
@@ -134,27 +138,13 @@ public class McpUserServiceIdentityBindingTests
     [Fact]
     public async Task NoRow_NeverConsultsBinding()
     {
-        // Ordinary tenant users have no McpUsers row: one cached row read, no binding lookup, no log line.
+        // Ordinary tenant users have no McpUsers row: one cached row read, no binding verdict, no log line. (The
+        // fresh-token check before it reads the cached binding and judges nothing, D-462.)
         var probed = false;
-        var bindings = new StubAdminIdentityBindingService(_ => { probed = true; return true; });
-        var cache = new MemoryCache(new MemoryCacheOptions());
-        var globalAdmin = new Mock<GlobalAdminService>(
-            _adminRepo.Object, bindings, cache, NullLogger<GlobalAdminService>.Instance) { CallBase = false };
-        globalAdmin.Setup(x => x.GetGlobalRoleAsync(It.IsAny<AdminIdentity?>())).ReturnsAsync((string?)null);
-        var delegatedAdmin = new Mock<DelegatedAdminService>(
-            _adminRepo.Object, bindings, new StubTenantEntitlementService(TenantEdition.Pro),
-            cache, NullLogger<DelegatedAdminService>.Instance) { CallBase = false };
-        delegatedAdmin.Setup(x => x.GetScopeAsync(It.IsAny<AdminIdentity?>())).ReturnsAsync(DelegatedScope.Empty);
-        var adminConfig = new Mock<AdminConfigurationService>(
-            Mock.Of<IConfigRepository>(), NullLogger<AdminConfigurationService>.Instance, cache) { CallBase = false };
-        adminConfig.Setup(x => x.GetConfigurationAsync())
-            .ReturnsAsync(new AdminConfiguration { McpAccessPolicy = McpAccessPolicy.WhitelistOnly.ToString() });
-        var sut = new McpUserService(_adminRepo.Object, bindings, cache, NullLogger<McpUserService>.Instance,
-            globalAdmin.Object, delegatedAdmin.Object, adminConfig.Object, _memberRoles,
-            new TenantConfigurationService(Mock.Of<IConfigRepository>(), NullLogger<TenantConfigurationService>.Instance, cache));
+        var sut = Sut(new StubAdminIdentityBindingService(_ => { probed = true; return true; }), McpAccessPolicy.WhitelistOnly);
         _adminRepo.Setup(x => x.GetMcpUserAsync(It.IsAny<string>())).ReturnsAsync((McpUserEntry?)null);
 
-        var result = await sut.IsAllowedAsync(Upn, HomeTenant, Oid);
+        var result = await sut.IsAllowedAsync(TokenIdentity.Of(Upn, HomeTenant, Oid));
 
         Assert.False(result.IsAllowed);
         Assert.False(probed);
@@ -167,7 +157,7 @@ public class McpUserServiceIdentityBindingTests
     {
         SetRow(enabled: false);
 
-        var result = await _sut.IsAllowedAsync(Upn, HomeTenant, Oid);
+        var result = await _sut.IsAllowedAsync(TokenIdentity.Of(Upn, HomeTenant, Oid));
 
         Assert.False(result.IsAllowed);
         Assert.Contains("disabled on the MCP whitelist", result.Reason);
@@ -178,29 +168,94 @@ public class McpUserServiceIdentityBindingTests
     {
         // The kill-switch belongs to the bound identity: an operator's per-account disable must not deny an
         // unrelated same-UPN identity in another tenant (whose access comes from its own tenant's policy).
-        var cache = new MemoryCache(new MemoryCacheOptions());
-        var globalAdmin = new Mock<GlobalAdminService>(
-            _adminRepo.Object, _bindings, cache, NullLogger<GlobalAdminService>.Instance) { CallBase = false };
-        globalAdmin.Setup(x => x.GetGlobalRoleAsync(It.IsAny<AdminIdentity?>())).ReturnsAsync((string?)null);
-        var delegatedAdmin = new Mock<DelegatedAdminService>(
-            _adminRepo.Object, _bindings, new StubTenantEntitlementService(TenantEdition.Pro),
-            cache, NullLogger<DelegatedAdminService>.Instance) { CallBase = false };
-        delegatedAdmin.Setup(x => x.GetScopeAsync(It.IsAny<AdminIdentity?>())).ReturnsAsync(DelegatedScope.Empty);
-        var adminConfig = new Mock<AdminConfigurationService>(
-            Mock.Of<IConfigRepository>(), NullLogger<AdminConfigurationService>.Instance, cache) { CallBase = false };
-        adminConfig.Setup(x => x.GetConfigurationAsync())
-            .ReturnsAsync(new AdminConfiguration { McpAccessPolicy = McpAccessPolicy.AllMembers.ToString() });
-        var sut = new McpUserService(_adminRepo.Object, _bindings, cache, NullLogger<McpUserService>.Instance,
-            globalAdmin.Object, delegatedAdmin.Object, adminConfig.Object, _memberRoles,
-            new TenantConfigurationService(Mock.Of<IConfigRepository>(), NullLogger<TenantConfigurationService>.Instance, cache));
+        var sut = Sut(_bindings, McpAccessPolicy.AllMembers);
         SetRow(enabled: false);
 
-        var bound = await sut.IsAllowedAsync(Upn, HomeTenant, Oid);
-        var foreign = await sut.IsAllowedAsync(Upn, ForeignTenant, Oid);
+        var bound = await sut.IsAllowedAsync(TokenIdentity.Of(Upn, HomeTenant, Oid));
+        var foreign = await sut.IsAllowedAsync(TokenIdentity.Of(Upn, ForeignTenant, Oid));
 
         Assert.False(bound.IsAllowed);
         Assert.True(foreign.IsAllowed);
         Assert.Equal("AllMembers", foreign.AccessGrant);
+    }
+
+    // ── a binding that waits for a newer token (D-462) ──────────────────────────
+
+    [Fact]
+    public async Task ATokenTheBindingPredates_AsksForAFreshToken_BeforeAnyGrantPath()
+    {
+        SetRow(enabled: true);
+        _bindings.AwaitsFreshTokenFor = id => id != null && id.ObjectId == Oid;
+
+        var result = await _sut.IsAllowedAsync(TokenIdentity.Of(Upn, HomeTenant, Oid));
+
+        Assert.False(result.IsAllowed);
+        Assert.True(result.NeedsFreshToken);
+        Assert.Equal(McpAccessCheckResult.FreshTokenReason, result.Reason);
+        _adminRepo.Verify(x => x.GetMcpUserAsync(It.IsAny<string>()), Times.Never);
+        Assert.Empty(_memberRoles.Lookups);
+    }
+
+    [Fact]
+    public async Task ARebindTheCachedBindingMissed_AsksForANewToken_AndGrantsNothing()
+    {
+        // The cached binding says the token is newer than its last write; the stored row was rebound since. The pin judges
+        // the stored row and refuses, and the front door answers with the pin's verdict: a 401 the MCP client renews its
+        // token on, never a 403 it would keep for its token's lifetime.
+        var written = new DateTimeOffset(2026, 12, 3, 9, 0, 0, TimeSpan.Zero);
+        _adminRepo.Setup(x => x.GetIdentityBindingAsync(Upn))
+            .ReturnsAsync(new AdminIdentityBinding { Upn = Upn, TenantId = HomeTenant, ObjectId = "", WrittenAt = written });
+        _adminRepo.Setup(x => x.TryPinOnSignInAsync(Upn, HomeTenant, Oid, It.IsAny<DateTime>()))
+            .ReturnsAsync(new AdminIdentityBinding { Upn = Upn, TenantId = HomeTenant, ObjectId = "", WrittenAt = written.AddHours(1) });
+        var bindings = new AdminIdentityBindingService(_adminRepo.Object, new MemoryCache(new MemoryCacheOptions()),
+            NullLogger<AdminIdentityBindingService>.Instance);
+        var caller = TokenIdentity.Of(Upn, HomeTenant, Oid, issuedAtUtc: written.UtcDateTime.AddMinutes(10));
+        SetRow(enabled: true);
+
+        var result = await Sut(bindings, McpAccessPolicy.WhitelistOnly).IsAllowedAsync(caller);
+
+        Assert.False(result.IsAllowed);
+        Assert.True(result.NeedsFreshToken);
+    }
+
+    [Fact]
+    public async Task ARebindBetweenTheFrontDoorAndTheWhitelistCheck_GrantsNothing_ButTheKillSwitchHolds()
+    {
+        // The front door saw the binding before the rebind, the whitelist check after it: the row's grant does not count
+        // for this token, its kill switch does.
+        var checks = 0;
+        _bindings.AwaitsFreshTokenFor = _ => checks++ > 0;
+        SetRow(enabled: false);
+        var disabled = await Sut(_bindings, McpAccessPolicy.AllMembers).IsAllowedAsync(TokenIdentity.Of(Upn, HomeTenant, Oid));
+        checks = 0;
+        SetRow(enabled: true);
+        var enabled = await Sut(_bindings, McpAccessPolicy.WhitelistOnly).IsAllowedAsync(TokenIdentity.Of(Upn, HomeTenant, Oid));
+
+        Assert.False(disabled.IsAllowed);
+        Assert.False(disabled.NeedsFreshToken);
+        Assert.Contains("disabled on the MCP whitelist", disabled.Reason);
+        Assert.False(enabled.IsAllowed);
+        Assert.Contains("not on the MCP whitelist", enabled.Reason);
+    }
+
+    [Fact]
+    public async Task CheckMcpAccess_WithATokenTheBindingPredates_Answers401_SoTheClientRenewsItsToken()
+    {
+        // The MCP server answers a 401 of auth/mcp with invalid_token and the client fetches a new token; a 403 it would
+        // cache and keep until the token expires.
+        SetRow(enabled: true);
+        _bindings.AwaitsFreshTokenFor = id => id != null && id.ObjectId == Oid;
+        var (req, ctx) = EndpointHarness.Request(HomeTenant);
+        ctx.Items["ClaimsPrincipal"] = new ClaimsPrincipal(new ClaimsIdentity(new[]
+        {
+            new Claim("tid", HomeTenant), new Claim("upn", Upn), new Claim("oid", Oid),
+            new Claim("iat", DateTimeOffset.UtcNow.ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture), ClaimValueTypes.Integer64),
+        }, "TestAuth"));
+
+        var response = await Function().CheckMcpAccess(req, ctx);
+
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+        Assert.Equal(Constants.ApiErrorCodes.FreshTokenRequired, EndpointHarness.ErrorCode(response));
     }
 
     // ── usage-plan override ──────────────────────────────────────────────────────

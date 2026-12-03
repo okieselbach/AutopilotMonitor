@@ -123,7 +123,7 @@ public partial class PolicyEnforcementMiddlewareTests
             configRepo.Object, NullLogger<TenantConfigurationService>.Instance, cache);
 
         var mw = new PolicyEnforcementMiddleware(
-            NullLogger<PolicyEnforcementMiddleware>.Instance, globalAdmin, delegatedAdmin,
+            NullLogger<PolicyEnforcementMiddleware>.Instance, globalAdmin, delegatedAdmin, bindings,
             new TenantMemberRoleResolver(tenantAdmins, tenantConfig), tenantConfig,
             new RecordingDenialReporter());
 

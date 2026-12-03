@@ -766,40 +766,50 @@ namespace AutopilotMonitor.Functions.DataAccess.TableStorage
             };
         }
 
-        public async Task<AdminIdentityBinding?> TryPinIdentityObjectIdAsync(string upn, string tenantId, string objectId)
+        public Task<AdminIdentityBinding?> TryPinIdentityObjectIdAsync(string upn, string tenantId, string objectId)
+            => TryPinAsync(upn, tenantId, objectId, tokenIssuedAtUtc: null);
+
+        public Task<AdminIdentityBinding?> TryPinOnSignInAsync(string upn, string tenantId, string objectId, DateTime tokenIssuedAtUtc)
+            => TryPinAsync(upn, tenantId, objectId, tokenIssuedAtUtc);
+
+        private async Task<AdminIdentityBinding?> TryPinAsync(string upn, string tenantId, string objectId, DateTime? tokenIssuedAtUtc)
         {
             upn = upn.ToLowerInvariant();
+            AdminIdentityBinding? stored = null;
             try
             {
-                var result = await _identityBindingsTableClient.GetEntityAsync<AdminIdentityBindingEntity>(
-                    AdminIdentityBindingEntity.Partition, upn);
-                var entity = result.Value;
-                if (entity == null)
-                    return null;
+                // ETag-conditional, and a write that lands in between (a page's parallel first requests, a grant's stamp, a
+                // rebind) runs the pass again on the row as it now stands: the answer always judges the stored row, and a
+                // competing pin is returned for the caller to compare, never overwritten.
+                await TableCasRetry.RunAsync(async () =>
+                {
+                    var entity = (await _identityBindingsTableClient.GetEntityAsync<AdminIdentityBindingEntity>(
+                        AdminIdentityBindingEntity.Partition, upn)).Value;
+                    stored = MapToBinding(entity);
 
-                // Pin only onto an unpinned binding homed in the caller's tenant; anything else is returned
-                // untouched so the caller's verdict (mismatch) is based on what is actually stored.
-                if (!string.IsNullOrEmpty(entity.ObjectId)
-                    || !string.Equals(entity.TenantId, tenantId, StringComparison.OrdinalIgnoreCase))
-                    return MapToBinding(entity);
+                    // Pin only onto an unpinned binding homed in the caller's tenant; anything else is returned untouched so
+                    // the caller's verdict (mismatch) is based on what is actually stored. A person's token must also follow
+                    // the row as read here (D-462): the write below is conditional on exactly that row.
+                    if (!string.IsNullOrEmpty(entity.ObjectId)
+                        || !string.Equals(entity.TenantId, tenantId, StringComparison.OrdinalIgnoreCase)
+                        || (tokenIssuedAtUtc.HasValue && !TokenFreshness.IssuedAfter(tokenIssuedAtUtc, entity.Timestamp)))
+                        return false;
 
-                entity.ObjectId = objectId.ToLowerInvariant();
-                entity.ObjectIdPinnedDate = DateTime.UtcNow;
-                // ETag-conditional: if another instance pinned concurrently (412), re-read and let the
-                // caller compare against whatever won — never overwrite a competing pin.
-                await _identityBindingsTableClient.UpdateEntityAsync(entity, entity.ETag, TableUpdateMode.Replace);
-                return MapToBinding(entity);
+                    entity.ObjectId = objectId.ToLowerInvariant();
+                    entity.ObjectIdPinnedDate = DateTime.UtcNow;
+                    await _identityBindingsTableClient.UpdateEntityAsync(entity, entity.ETag, TableUpdateMode.Replace);
+                    stored = MapToBinding(entity);
+                    return true;
+                }, "PinIdentityObjectId", Constants.TableNames.AdminIdentityBindings,
+                    $"{AdminIdentityBindingEntity.Partition}/{upn}", metrics: null, _logger);
             }
             catch (RequestFailedException ex) when (ex.Status == 404)
             {
+                // No binding, or it went away between the read and the write (the release of its last row).
                 return null;
             }
-            catch (RequestFailedException ex) when (ex.Status == 412)
-            {
-                // Expected when a page's parallel first requests race to pin; the caller still judges what won.
-                _logger.LogInformation("[IdentityBinding] Concurrent object-id pin for {Upn} — re-reading stored binding", upn);
-                return await GetIdentityBindingAsync(upn);
-            }
+            // When the retries ran out, the row as last read: unpinned, so the caller pins nothing.
+            return stored;
         }
 
         // --- A binding lives exactly as long as its UPN holds a cross-tenant row (D-458) ---
@@ -894,7 +904,8 @@ namespace AutopilotMonitor.Functions.DataAccess.TableStorage
                 ObjectId = entity.ObjectId ?? string.Empty,
                 BoundBy = entity.BoundBy,
                 BoundAt = entity.BoundDate,
-                ObjectIdPinnedAt = entity.ObjectIdPinnedDate
+                ObjectIdPinnedAt = entity.ObjectIdPinnedDate,
+                WrittenAt = entity.Timestamp
             };
         }
 

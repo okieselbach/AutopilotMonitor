@@ -399,6 +399,87 @@ public class AdminRepositoryStorageTests
         Assert.Equal(Upn, Assert.Single(await repo.GetAllIdentityBindingsAsync()).Upn);
     }
 
+    // ── D-462: a person's first sign-in pins only with a token issued after the binding's last write ──
+
+    [Theory, AzuriteStore]
+    public async Task A_sign_in_pins_only_with_a_token_issued_after_the_binding_as_stored(string store)
+    {
+        _ = store;
+        await using var tables = await AzuriteTables.CreateAsync(AdminTables);
+        var repo = Repository(tables);
+        await repo.TryAddIdentityBindingAsync(Upn, Tid, objectId: null, "operator@ops.example");
+        var written = (await repo.GetIdentityBindingAsync(Upn))!.WrittenAt!.Value.UtcDateTime;
+
+        Assert.False((await repo.TryPinOnSignInAsync(Upn, Tid, OtherOid, written.AddMinutes(-30)))!.IsObjectIdPinned);
+        Assert.False((await repo.GetIdentityBindingAsync(Upn))!.IsObjectIdPinned);
+
+        Assert.Equal(Oid, (await repo.TryPinOnSignInAsync(Upn, Tid, Oid, written))!.ObjectId);
+        Assert.Equal(Oid, (await repo.GetIdentityBindingAsync(Upn))!.ObjectId);
+    }
+
+    [Theory, AzuriteStore]
+    public async Task Every_write_of_a_binding_moves_the_time_a_token_must_follow(string store)
+    {
+        // A second grant's stamp and a rebind write the row: a token issued before the latest write may predate a change
+        // of hands, so the binding's write time is the row's last-modified time, not its creation.
+        _ = store;
+        await using var tables = await AzuriteTables.CreateAsync(AdminTables);
+        var repo = Repository(tables);
+        await repo.TryAddIdentityBindingAsync(Upn, Tid, objectId: null, "operator@ops.example");
+        var created = (await repo.GetIdentityBindingAsync(Upn))!.WrittenAt!.Value;
+
+        await Task.Delay(TimeSpan.FromMilliseconds(20));
+        await repo.TouchIdentityBindingAsync(Upn);
+        var stamped = (await repo.GetIdentityBindingAsync(Upn))!.WrittenAt!.Value;
+        await Task.Delay(TimeSpan.FromMilliseconds(20));
+        await repo.UpsertIdentityBindingAsync(Upn, Tid, objectId: null, "operator@ops.example");
+        var rebound = (await repo.GetIdentityBindingAsync(Upn))!.WrittenAt!.Value;
+
+        Assert.True(stamped > created);
+        Assert.True(rebound > stamped);
+    }
+
+    [Theory, AzuriteStore]
+    public async Task A_rebind_between_the_pins_read_and_its_write_is_never_pinned_over(string store)
+    {
+        // The pin judges the row it read and writes conditionally on exactly that version: a rebind that lands in between
+        // makes the write fail, and the pass runs again on the rebound row. Pinned to the account the operator named, that
+        // row is returned for the caller to compare, never overwritten.
+        _ = store;
+        await using var tables = await AzuriteTables.CreateAsync(AdminTables);
+        var plain = Repository(tables);
+        await plain.TryAddIdentityBindingAsync(Upn, Tid, objectId: null, "operator@ops.example");
+        var racing = RacedOnBindings(tables, () => plain.UpsertIdentityBindingAsync(Upn, Tid, Oid, "rebind@ops.example"));
+
+        var seen = (await racing.TryPinOnSignInAsync(Upn, Tid, OtherOid, DateTime.UtcNow))!;
+
+        Assert.Equal(Oid, seen.ObjectId);
+        Assert.Equal("rebind@ops.example", seen.BoundBy);
+        Assert.Equal(Oid, (await plain.GetIdentityBindingAsync(Upn))!.ObjectId);
+    }
+
+    [Theory, AzuriteStore]
+    public async Task A_grants_stamp_between_the_pins_read_and_its_write_still_pins_a_token_that_follows_it(string store)
+    {
+        // The stamp makes the conditional write fail; the pass runs again on the stamped row, which the token follows too,
+        // so the first sign-in still pins instead of being sent off for a token it already has (D-462).
+        _ = store;
+        await using var tables = await AzuriteTables.CreateAsync(AdminTables);
+        var plain = Repository(tables);
+        await plain.TryAddIdentityBindingAsync(Upn, Tid, objectId: null, "operator@ops.example");
+        var racing = RacedOnBindings(tables, () => plain.TouchIdentityBindingAsync(Upn));
+
+        var seen = (await racing.TryPinOnSignInAsync(Upn, Tid, Oid, DateTime.UtcNow))!;
+
+        Assert.Equal(Oid, seen.ObjectId);
+        Assert.Equal(Oid, (await plain.GetIdentityBindingAsync(Upn))!.ObjectId);
+    }
+
+    /// <summary>A repository whose identity-binding table lets <paramref name="otherWriter"/> act once, right after the first read.</summary>
+    private static TableAdminRepository RacedOnBindings(AzuriteTables tables, Func<Task> otherWriter) => new(
+        name => name == Constants.TableNames.AdminIdentityBindings ? new RaceAfterFirstRead(tables[name], otherWriter) : tables[name],
+        NullLogger<TableAdminRepository>.Instance);
+
     private const string OtherTid = "cccccccc-0000-0000-0000-00000000000b";
 
     private static (TableAdminRepository Repo, GlobalAdminService GlobalAdmins) Services(AzuriteTables tables)

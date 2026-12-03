@@ -14,10 +14,12 @@ namespace AutopilotMonitor.Functions.Middleware;
 /// enforcement, so the request that triggers a move already resolves its roles under the new UPN. Person tokens only,
 /// and the identity is always the token's own (tid, oid), never the tenant a view-as request looks at.
 /// <para>
-/// The outcome per (tid, oid, UPN) is cached on this instance for five minutes, so an account that has nothing to move,
-/// is braked or is refused costs no storage reads on its following requests (this step runs before the rate limit).
-/// The cache only decides whether to look; the move itself always reads fresh. A failure never fails the request: it is
-/// logged, the roles resolve as stored, and the next attempt waits a minute.
+/// The outcome per (tid, oid, UPN) and token is cached on this instance for five minutes, so an account that has nothing
+/// to move, is braked or is refused costs no storage reads on its following requests (this step runs before the rate
+/// limit), while its next token looks again at once: a move that waits for a newer token (D-462) or a brake it outlives
+/// goes ahead on the first request that carries one. The cache only decides whether to look; the move itself always
+/// reads fresh. A failure never fails the request: it is logged, the roles resolve as stored, and the next attempt waits
+/// a minute.
 /// </para>
 /// </summary>
 public sealed class PrincipalRenameMiddleware : IFunctionsWorkerMiddleware
@@ -48,12 +50,12 @@ public sealed class PrincipalRenameMiddleware : IFunctionsWorkerMiddleware
         if (caller == null || caller.IsApplication)
             return;
 
-        var key = $"principal-rename:{caller.TenantId}:{caller.ObjectId}:{caller.Upn}";
+        var key = $"principal-rename:{caller.TenantId}:{caller.ObjectId}:{caller.Upn}:{caller.IssuedAtUtc?.Ticks}";
         if (_cache.TryGetValue(key, out _))
             return;
         try
         {
-            var outcome = await _renames.FollowAsync(caller, principal!.GetIssuedAtUtc());
+            var outcome = await _renames.FollowAsync(caller);
             _cache.Set(key, outcome, OutcomeCacheDuration);
         }
         catch (Exception ex)

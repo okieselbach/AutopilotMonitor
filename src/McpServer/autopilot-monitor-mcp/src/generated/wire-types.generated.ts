@@ -205,6 +205,8 @@ export interface AdminIdentityBinding {
   boundAt: string;
   /** When the object id was pinned (grant time, or the first matching sign-in). Null while unpinned. */
   objectIdPinnedAt?: string;
+  /** When the binding was last written (storage timestamp): a grant, a rebind, a pin or a move. An unpinned binding is pinned only by a token issued after this. */
+  writtenAt?: string;
   readonly isObjectIdPinned: boolean;
 }
 

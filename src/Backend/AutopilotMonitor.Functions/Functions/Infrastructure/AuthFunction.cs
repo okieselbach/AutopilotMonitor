@@ -42,6 +42,7 @@ public class AuthFunction
     private readonly Services.Push.PushOwnerSignInService? _pushSignIn;
     private readonly OpsEventService _opsEvents;
     private readonly IEntraTenantRegionLookup _regionLookup;
+    private readonly AdminIdentityBindingService _identityBindings;
 
     /// <summary>
     /// The first login waits at most this long for the tenant's Entra region; the authentication
@@ -67,9 +68,11 @@ public class AuthFunction
         IOffboardingAuditRepository offboardingRepo,
         OpsEventService opsEvents,
         IEntraTenantRegionLookup regionLookup,
+        AdminIdentityBindingService identityBindings,
         Services.Push.PushOwnerSignInService? pushSignIn = null)
     {
         _logger = logger;
+        _identityBindings = identityBindings;
         _pushSignIn = pushSignIn;
         _opsEvents = opsEvents;
         _regionLookup = regionLookup;
@@ -91,7 +94,8 @@ public class AuthFunction
 
     /// <summary>
     /// GET /api/auth/me
-    /// Returns information about the currently authenticated user
+    /// Returns information about the currently authenticated user. 401 <c>FreshTokenRequired</c> while the caller's identity
+    /// binding was written after the token was issued (D-462): the portal fetches a new token and asks again.
     /// </summary>
     [Function("GetCurrentUser")]
     [Authorize]
@@ -124,6 +128,18 @@ public class AuthFunction
         if (requestContext.ViewAs != null)
             return await GetViewAsUserAsync(req, principal, requestContext, upn, displayName, objectId);
 
+        // Cross-tenant roles resolve on the FULL identity (upn + tid + oid) against the UPN's identity
+        // binding — never on the UPN alone. Null (no oid in the token) ⇒ no platform/delegated role.
+        var identity = AdminIdentity.FromPrincipal(principal);
+
+        // The caller's UPN has an identity binding its token predates (a grant or a rebind after the sign-in, D-462):
+        // no cross-tenant role resolves for this token, so every decision below would run on a role picture about to
+        // change — the activation gate, the first-user seat, onboarding the home tenant of a delegated-only account.
+        // 401 before any of them: the portal fetches a new token and asks again.
+        if (await _identityBindings.AwaitsFreshTokenAsync(identity))
+            return await req.ErrorAsync(HttpStatusCode.Unauthorized, Constants.ApiErrorCodes.FreshTokenRequired,
+                McpAccessCheckResult.FreshTokenReason);
+
         // --- Parallel data fetch: all independent queries run concurrently ---
         // Fail-fast: if any fetch throws, AggregateException propagates → Azure Functions returns 500.
         // This is intentional — the auth-decision queries are required; the What's-new marker read
@@ -132,9 +148,6 @@ public class AuthFunction
         // A delegated-only external MSP login must not phantom-onboard its home tenant (see the side-effect
         // gate below). A genuine first-user still gets their config created by HandleNewTenantDomainAsync.
         var tenantConfigTask = _tenantConfigService.TryGetConfigurationAsync(tenantId);
-        // Cross-tenant roles resolve on the FULL identity (upn + tid + oid) against the UPN's identity
-        // binding — never on the UPN alone. Null (no oid in the token) ⇒ no platform/delegated role.
-        var identity = AdminIdentity.FromPrincipal(principal);
         var globalRoleTask = _globalAdminService.GetGlobalRoleAsync(identity);
         var delegatedScopeTask = _delegatedAdminService.GetScopeAsync(identity);
         var isApprovedTask = _previewWhitelistService.IsApprovedAsync(tenantId);
@@ -145,7 +158,7 @@ public class AuthFunction
         var membershipTask = _tenantAdminsService.GetMembershipSnapshotAsync(tenantId, upn, identity);
         // App roles ride along so the AllMembers path sees a claim-derived member the same way the policy
         // middleware does (the table-vs-claim reconciliation happens inside the shared role resolver).
-        var mcpCheckTask = _mcpUserService.IsAllowedAsync(upn, tenantId, objectId, principal.GetAppRoles());
+        var mcpCheckTask = _mcpUserService.IsAllowedAsync(identity, principal.GetAppRoles());
         var whatsNewSeenTask = _metricsRepo.GetUserWhatsNewSeenAsync(tenantId, upn);
 
         await Task.WhenAll(tenantConfigTask, globalRoleTask, delegatedScopeTask, isApprovedTask,
@@ -269,7 +282,8 @@ public class AuthFunction
         var viewedConfigTask = _tenantConfigService.TryGetConfigurationAsync(viewedTenantId);
         var homeConfigTask = _tenantConfigService.TryGetConfigurationAsync(homeTenantId);
         var isApprovedTask = _previewWhitelistService.IsApprovedAsync(viewedTenantId);
-        var mcpCheckTask = _mcpUserService.IsAllowedAsync(upn, homeTenantId, objectId, principal.GetAppRoles());
+        // The Global Admin's own token identity (tid = their home tenant), never the viewed tenant's.
+        var mcpCheckTask = _mcpUserService.IsAllowedAsync(AdminIdentity.FromPrincipal(principal), principal.GetAppRoles());
         var whatsNewSeenTask = _metricsRepo.GetUserWhatsNewSeenAsync(homeTenantId, upn);
         await Task.WhenAll(viewedConfigTask, homeConfigTask, isApprovedTask, mcpCheckTask, whatsNewSeenTask);
 

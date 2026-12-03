@@ -305,6 +305,7 @@ export const API_ERROR_CODES = [
   "CrossTenantAccessDenied",
   "TenantSuspended",
   "ClientAppNotRegistered",
+  "FreshTokenRequired",
   "ViewAsInvalid",
   "ViewAsNotAllowed",
   "ViewAsTenantNotFound",

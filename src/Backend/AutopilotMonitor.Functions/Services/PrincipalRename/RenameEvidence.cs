@@ -28,7 +28,10 @@ internal static class RenameEvidence
     /// <summary>The ETag of the role row the account held.</summary>
     public const string RoleETagColumn = "RoleETag";
 
-    /// <summary>When the evidence was recorded (diagnostics only).</summary>
+    /// <summary>
+    /// When the evidence was recorded, by the clock of the code that wrote it. <see cref="Proves"/> counts evidence for a
+    /// cross-tenant row only when it was recorded since the guarding binding's BoundDate (D-462).
+    /// </summary>
     public const string RecordedAtColumn = "RecordedAt";
 
     /// <summary>Every row key of the account's evidence starts with this.</summary>
@@ -60,10 +63,15 @@ internal static class RenameEvidence
 
     /// <summary>
     /// Whether <paramref name="evidence"/> (the account's evidence by row key) proves that the account holds
-    /// <paramref name="row"/> as it is now.
+    /// <paramref name="row"/> as it is now. With <paramref name="recordedSinceUtc"/> only evidence recorded since then
+    /// counts: the binding guarding a cross-tenant row was created or rebound then, and a rebind voids what any account
+    /// held before it (D-462). Both times come from the clock of the code that wrote them (the evidence's RecordedAt, the
+    /// binding's BoundDate), never from the storage service's.
     /// </summary>
-    public static bool Proves(IReadOnlyDictionary<string, TableEntity> evidence, string tenantId, string objectId, RenameTable table, TableEntity row)
-        => evidence.TryGetValue(RowKey(tenantId, objectId, table, row.PartitionKey, row.RowKey), out var recorded) && Matches(recorded, row);
+    public static bool Proves(IReadOnlyDictionary<string, TableEntity> evidence, string tenantId, string objectId, RenameTable table,
+        TableEntity row, DateTime? recordedSinceUtc)
+        => evidence.TryGetValue(RowKey(tenantId, objectId, table, row.PartitionKey, row.RowKey), out var recorded) && Matches(recorded, row)
+           && (recordedSinceUtc is not { } since || (RenameRows.Utc(recorded, RecordedAtColumn) is { } at && at >= since));
 
     /// <summary>The role row an evidence row names; null when it names none this follower knows.</summary>
     public static (RenameTable Table, string PartitionKey, string RowKey)? RoleOf(TableEntity evidence)

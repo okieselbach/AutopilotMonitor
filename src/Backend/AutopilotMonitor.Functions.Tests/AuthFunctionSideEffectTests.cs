@@ -45,7 +45,8 @@ public class AuthFunctionSideEffectTests
     private readonly Mock<GlobalAdminService> _globalAdminMock;
     /// <summary>The repository behind the platform-role service; set up per test through <c>Mock.Get</c>.</summary>
     private readonly IAdminRepository _adminRepo;
-    private readonly StubAdminIdentityBindingService _bindings;
+    /// <summary>The identity-binding verdicts of every role lookup; no binding waits for a newer token by default.</summary>
+    private readonly StubAdminIdentityBindingService _bindings = new(bound: true);
     /// <summary>Microsoft's answer for the tenant's region; by default none (a timeout).</summary>
     private readonly Mock<IEntraTenantRegionLookup> _regionLookup = new();
     /// <summary>Builds the function; null arguments fall back to the class mocks.</summary>
@@ -66,7 +67,7 @@ public class AuthFunctionSideEffectTests
         { CallBase = false };
 
         _adminRepo = adminRepo;
-        var bindings = _bindings = new StubAdminIdentityBindingService(bound: true);
+        var bindings = _bindings;
         bindings.BoundTenants[RemovedAdminUpn] = RemovedAdminHomeTenant;
         _globalAdminMock = new Mock<GlobalAdminService>(
             adminRepo, bindings, cache, Mock.Of<ILogger<GlobalAdminService>>())
@@ -132,7 +133,8 @@ public class AuthFunctionSideEffectTests
             _offboardingRepo,
             pushSignIn: pushSignIn,
             opsEvents: _opsEventsMock.Object,
-            regionLookup: _regionLookup.Object);
+            regionLookup: _regionLookup.Object,
+            identityBindings: bindings);
         _sut = _buildSut(null, null, null);
         _regionLookup
             .Setup(x => x.LookupAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
@@ -816,6 +818,29 @@ public class AuthFunctionSideEffectTests
         Assert.Null(_store.Row!.EntraTenantNotFoundSince);
     }
 
+    [Fact]
+    public async Task GetCurrentUser_WithATokenItsIdentityBindingPredates_Answers401_BeforeAnyDecision()
+    {
+        // D-462: a grant or a rebind landed after the token was issued, so nothing behind the binding counts for it. auth/me
+        // decides nothing on that picture (no onboarding, no first-user seat, no activation gate) and asks for a new token.
+        var config = DefaultConfig();
+        config.DomainName = null!;
+        ArrangeAuthMe(config, exists: false, approved: false);
+        _bindings.AwaitsFreshTokenFor = id => id != null && id.Upn == Upn && id.TenantId == TenantId && id.ObjectId == ObjectId;
+        var (req, ctx) = BuildRequest(SignedIn(external: false));
+
+        var response = await _sut.GetCurrentUser(req, ctx);
+
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+        Assert.Contains(Constants.ApiErrorCodes.FreshTokenRequired, await ReadBodyAsync(response));
+        Assert.Empty(_store.Writes);
+        _opsEventsMock.Verify(x => x.RecordTenantSignupAsync(It.IsAny<string>(), It.IsAny<string>()), Times.Never);
+        _tenantAdminsMock.Verify(x => x.TryAddTenantAdminAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>()), Times.Never);
+        _metricsRepoMock.Verify(x => x.RecordUserLoginAsync(
+            It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<string?>()), Times.Never);
+        _globalAdminMock.Verify(x => x.GetGlobalRoleAsync(It.IsAny<AdminIdentity?>()), Times.Never);
+    }
+
     private const string CurrentDpa = AutopilotMonitor.Shared.Constants.CurrentDpaVersion;
 
     [Fact]
@@ -1259,8 +1284,7 @@ public class AuthFunctionSideEffectTests
         _tenantAdminsMock.Setup(x => x.GetMembershipSnapshotAsync(TenantId, Upn, It.IsAny<AdminIdentity?>()))
             .ReturnsAsync((TableMemberState.NotPresent, null, false, false));
         _mcpUserMock
-            .Setup(x => x.IsAllowedAsync(It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(),
-                It.IsAny<IReadOnlyList<string>?>(), It.IsAny<bool>()))
+            .Setup(x => x.IsAllowedAsync(It.IsAny<AdminIdentity?>(), It.IsAny<IReadOnlyList<string>?>()))
             .ReturnsAsync(McpAccessCheckResult.Denied("not allowed"));
         _metricsRepoMock.Setup(x => x.GetUserWhatsNewSeenAsync(TenantId, Upn)).ReturnsAsync(new UserWhatsNewSeen());
     }
@@ -1497,8 +1521,7 @@ public class AuthFunctionSideEffectTests
         var viewedStore = _tenantConfigMock.StubWrites(ViewedTenantId, row: viewed);
         _previewMock.Setup(x => x.IsApprovedAsync(ViewedTenantId)).ReturnsAsync(true);
         _mcpUserMock
-            .Setup(x => x.IsAllowedAsync(It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(),
-                It.IsAny<IReadOnlyList<string>?>(), It.IsAny<bool>()))
+            .Setup(x => x.IsAllowedAsync(It.IsAny<AdminIdentity?>(), It.IsAny<IReadOnlyList<string>?>()))
             .ReturnsAsync(McpAccessCheckResult.Denied("not allowed"));
         var seen = new DateTime(2026, 11, 1, 0, 0, 0, DateTimeKind.Utc);
         _metricsRepoMock.Setup(x => x.GetUserWhatsNewSeenAsync(TenantId, Upn)).ReturnsAsync(new UserWhatsNewSeen(platformUtc: seen));
@@ -1543,8 +1566,7 @@ public class AuthFunctionSideEffectTests
         _tenantConfigMock.Setup(x => x.TryGetConfigurationAsync(TenantId)).ReturnsAsync((DefaultConfig(), true));
         _previewMock.Setup(x => x.IsApprovedAsync(ViewedTenantId)).ReturnsAsync(false);
         _mcpUserMock
-            .Setup(x => x.IsAllowedAsync(It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(),
-                It.IsAny<IReadOnlyList<string>?>(), It.IsAny<bool>()))
+            .Setup(x => x.IsAllowedAsync(It.IsAny<AdminIdentity?>(), It.IsAny<IReadOnlyList<string>?>()))
             .ReturnsAsync(McpAccessCheckResult.Denied("not allowed"));
         _metricsRepoMock.Setup(x => x.GetUserWhatsNewSeenAsync(TenantId, Upn)).ReturnsAsync(new UserWhatsNewSeen());
         var (req, ctx) = BuildRequest(SignedIn(external: false), ViewingAs(Constants.TenantRoles.Admin));

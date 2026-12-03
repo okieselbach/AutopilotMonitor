@@ -84,7 +84,7 @@ internal sealed class RenameStoreFixture : IAsyncDisposable
     {
         var row = await _inner.GetAsync(table, partitionKey, rowKey);
         var evidence = (await _inner.FindEvidenceAsync(tenantId, objectId)).ToDictionary(e => e.RowKey, StringComparer.Ordinal);
-        return row != null && RenameEvidence.Proves(evidence, tenantId, objectId, table, row);
+        return row != null && RenameEvidence.Proves(evidence, tenantId, objectId, table, row, recordedSinceUtc: null);
     }
 
     /// <summary>Every evidence row, read past the intercepting store.</summary>

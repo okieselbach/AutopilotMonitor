@@ -37,6 +37,7 @@ public class PolicyEnforcementMiddleware : IFunctionsWorkerMiddleware
     private readonly ILogger<PolicyEnforcementMiddleware> _logger;
     private readonly GlobalAdminService _globalAdminService;
     private readonly DelegatedAdminService _delegatedAdminService;
+    private readonly AdminIdentityBindingService _identityBindings;
     private readonly TenantMemberRoleResolver _memberRoleResolver;
     private readonly TenantConfigurationService _tenantConfigService;
     private readonly IPrivilegedDenialReporter _denialReporter;
@@ -48,6 +49,7 @@ public class PolicyEnforcementMiddleware : IFunctionsWorkerMiddleware
         ILogger<PolicyEnforcementMiddleware> logger,
         GlobalAdminService globalAdminService,
         DelegatedAdminService delegatedAdminService,
+        AdminIdentityBindingService identityBindings,
         TenantMemberRoleResolver memberRoleResolver,
         TenantConfigurationService tenantConfigService,
         IPrivilegedDenialReporter denialReporter)
@@ -55,6 +57,7 @@ public class PolicyEnforcementMiddleware : IFunctionsWorkerMiddleware
         _logger = logger;
         _globalAdminService = globalAdminService;
         _delegatedAdminService = delegatedAdminService;
+        _identityBindings = identityBindings;
         _memberRoleResolver = memberRoleResolver;
         _tenantConfigService = tenantConfigService;
         _denialReporter = denialReporter;
@@ -139,7 +142,7 @@ public class PolicyEnforcementMiddleware : IFunctionsWorkerMiddleware
             LogSanitizer.Clean(principal?.GetObjectId()), LogSanitizer.Clean(principal?.GetTenantId()), clientSource, mcpToolName);
         await ReportPrivilegedDenialAsync(context, result, httpMethod, requestPath, principal, clientSource, mcpToolName, viewAs != null);
         // Envelope: the human message is `error`, the policy code (Forbidden, CrossTenantAccessDenied,
-        // TenantSuspended, McpDisabled, AuthenticationRequired, InsufficientPermissions) is `code`.
+        // TenantSuspended, McpDisabled, AuthenticationRequired, InsufficientPermissions, FreshTokenRequired) is `code`.
         await ApiErrorWriter.WriteAsync(
             httpContext, context.GetCorrelationId(), (HttpStatusCode)result.StatusCode,
             result.ErrorCode ?? Constants.ApiErrorCodes.Forbidden, result.ErrorMessage ?? "Access denied.");
@@ -418,6 +421,7 @@ public class PolicyEnforcementMiddleware : IFunctionsWorkerMiddleware
             UserPrincipalName = upn ?? string.Empty,
             ObjectId = principal?.GetObjectId() ?? string.Empty,
             ClientCapped = principal?.IsClientCapped() ?? false,
+            IssuedAtUtc = principal?.GetIssuedAtUtc(),
             // Throttle identity — NOT the same thing as the UPN. Empty only when the request carried
             // no JWT at all (device/anonymous routes, which bring their own limits). An authenticated
             // caller ALWAYS gets a non-empty value, including app-only tokens that carry no upn:
@@ -496,10 +500,19 @@ public class PolicyEnforcementMiddleware : IFunctionsWorkerMiddleware
             return PolicyResult.Deny((int)HttpStatusCode.BadRequest, Constants.ApiErrorCodes.ViewAsInvalid,
                 "View as: the tenant must be a tenant ID and the role Admin, Operator or Viewer.", user, "N/A", "ViewAsInvalid", entry.Policy);
 
-        var globalRole = isMcpClient ? null : await _globalAdminService.GetGlobalRoleAsync(AdminIdentity.FromPrincipal(principal));
+        var identity = AdminIdentity.FromPrincipal(principal);
+        var globalRole = isMcpClient ? null : await _globalAdminService.GetGlobalRoleAsync(identity);
         if (globalRole != Constants.GlobalRoles.GlobalAdmin)
+        {
+            // A token the caller's identity binding predates (a grant or a rebind after it, D-462) shows no platform role
+            // yet. auth/me carries the view-as headers, so a 403 here would hide auth/me's own 401, drop the view and
+            // report a privileged denial against the Global Admin: ask for the new token instead, the portal fetches it.
+            if (!isMcpClient && await _identityBindings.AwaitsFreshTokenAsync(identity))
+                return PolicyResult.Deny((int)HttpStatusCode.Unauthorized, Constants.ApiErrorCodes.FreshTokenRequired,
+                    McpAccessCheckResult.FreshTokenReason, user, "N/A", "FreshTokenRequired", entry.Policy);
             return PolicyResult.Deny((int)HttpStatusCode.Forbidden, Constants.ApiErrorCodes.ViewAsNotAllowed,
                 "Viewing a tenant as its member is reserved for Global Admins.", user, globalRole ?? "N/A", "ViewAsNotAllowed", entry.Policy);
+        }
 
         var (_, exists) = await _tenantConfigService.TryGetConfigurationAsync(viewAs.TenantId);
         if (!exists)

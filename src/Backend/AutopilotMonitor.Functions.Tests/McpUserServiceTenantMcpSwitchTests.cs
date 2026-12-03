@@ -72,7 +72,7 @@ public class McpUserServiceTenantMcpSwitchTests
         MemberOf(HomeTenant, Constants.TenantRoles.Admin);
         CloseMcp(HomeTenant, "No AI access by customer request");
 
-        var result = await _sut.IsAllowedAsync(Upn, HomeTenant, Oid);
+        var result = await _sut.IsAllowedAsync(TokenIdentity.Of(Upn, HomeTenant, Oid));
 
         Assert.False(result.IsAllowed);
         Assert.Equal("No AI access by customer request", result.Reason);
@@ -84,7 +84,7 @@ public class McpUserServiceTenantMcpSwitchTests
         MemberOf(HomeTenant, Constants.TenantRoles.Admin);
         CloseMcp(HomeTenant);
 
-        var result = await _sut.IsAllowedAsync(Upn, HomeTenant, Oid);
+        var result = await _sut.IsAllowedAsync(TokenIdentity.Of(Upn, HomeTenant, Oid));
 
         Assert.False(result.IsAllowed);
         Assert.Contains("disabled for your organization", result.Reason);
@@ -102,7 +102,7 @@ public class McpUserServiceTenantMcpSwitchTests
             }));
         CloseMcp(HomeTenant, "closed");
 
-        var result = await _sut.IsAllowedAsync(Upn, HomeTenant, Oid);
+        var result = await _sut.IsAllowedAsync(TokenIdentity.Of(Upn, HomeTenant, Oid));
 
         Assert.False(result.IsAllowed);
         Assert.Equal("closed", result.Reason);
@@ -115,7 +115,7 @@ public class McpUserServiceTenantMcpSwitchTests
             .ReturnsAsync(new McpUserEntry { Upn = Upn, IsEnabled = true });
         CloseMcp(HomeTenant);
 
-        var result = await _sut.IsAllowedAsync(Upn, HomeTenant, Oid);
+        var result = await _sut.IsAllowedAsync(TokenIdentity.Of(Upn, HomeTenant, Oid));
 
         Assert.False(result.IsAllowed);
     }
@@ -127,7 +127,7 @@ public class McpUserServiceTenantMcpSwitchTests
             .ReturnsAsync(Constants.GlobalRoles.GlobalAdmin);
         CloseMcp(HomeTenant);
 
-        var result = await _sut.IsAllowedAsync(Upn, HomeTenant, Oid);
+        var result = await _sut.IsAllowedAsync(TokenIdentity.Of(Upn, HomeTenant, Oid));
 
         Assert.True(result.IsAllowed);
         Assert.Equal(Constants.GlobalRoles.GlobalAdmin, result.AccessGrant);
@@ -139,7 +139,7 @@ public class McpUserServiceTenantMcpSwitchTests
         MemberOf(OtherTenant, Constants.TenantRoles.Viewer);
         CloseMcp(HomeTenant);
 
-        var result = await _sut.IsAllowedAsync(Upn, OtherTenant, Oid);
+        var result = await _sut.IsAllowedAsync(TokenIdentity.Of(Upn, OtherTenant, Oid));
 
         Assert.True(result.IsAllowed);
         Assert.Equal("AllMembers", result.AccessGrant);
@@ -150,7 +150,7 @@ public class McpUserServiceTenantMcpSwitchTests
     {
         MemberOf(HomeTenant, Constants.TenantRoles.Operator);
 
-        var result = await _sut.IsAllowedAsync(Upn, HomeTenant, Oid);
+        var result = await _sut.IsAllowedAsync(TokenIdentity.Of(Upn, HomeTenant, Oid));
 
         Assert.True(result.IsAllowed);
         _configRepo.VerifyNoTenantConfigWrite();

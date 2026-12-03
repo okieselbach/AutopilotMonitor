@@ -17,6 +17,8 @@ namespace AutopilotMonitor.Functions.Services;
 /// homed in). <c>ObjectId</c> is either supplied at grant time or <b>pinned on the first sign-in from the bound
 /// tenant</b> and enforced from then on; a later token with the same UPN and tid but a different oid (the UPN
 /// re-assigned to another account) is refused until an operator explicitly rebinds. No binding at all ⇒ no role.
+/// The first sign-in counts only with a token issued after the binding's last write (D-462), so an account that held
+/// the UPN before a grant or a rebind cannot pin it with the token it still has.
 /// </para>
 /// <para>
 /// Lifecycle (D-458): a binding exists exactly as long as its UPN holds a cross-tenant row. A grant creates it, the
@@ -50,45 +52,67 @@ public class AdminIdentityBindingService
         _logger = logger;
     }
 
-    /// <summary>
-    /// True iff the caller's validated identity matches the binding stored for its UPN. Pins the object id on
-    /// the first matching sign-in from the bound tenant (and then verifies against what was actually stored,
-    /// so a concurrent pin by another account can never be mistaken for one's own).
-    /// </summary>
+    /// <summary>True iff the caller's validated identity matches the binding stored for its UPN; see <see cref="CheckAsync"/>.</summary>
     public virtual async Task<bool> IsBoundAsync(AdminIdentity? identity)
+        => await CheckAsync(identity) == IdentityBindingCheck.Bound;
+
+    /// <summary>
+    /// Whether the caller's validated identity matches the binding stored for its UPN. Pins the object id on the first
+    /// matching sign-in from the bound tenant (and then verifies against what was actually stored, so a concurrent pin by
+    /// another account can never be mistaken for one's own).
+    /// <para>
+    /// A person pins only with a token issued after the binding's last write (D-462): an older token may belong to whoever
+    /// held the UPN before a grant or a rebind, so it gets <see cref="IdentityBindingCheck.AwaitsFreshToken"/> and nothing
+    /// else. The cached binding answers an old token without a storage read; the pin itself judges the row it reads. An
+    /// identity without a token behind it (rebuilt from stored data) never pins. An application's client id never
+    /// passes to someone else, so its token pins whenever it was issued.
+    /// </para>
+    /// </summary>
+    public virtual async Task<IdentityBindingCheck> CheckAsync(AdminIdentity? identity)
     {
         if (identity == null)
-            return false;
+            return IdentityBindingCheck.NotBound;
 
         var binding = await GetCachedBindingAsync(identity.Upn);
         if (binding == null)
         {
             _logger.LogWarning("[IdentityBinding] {Upn} holds no identity binding — no cross-tenant role resolved (tid={TenantId})",
                 identity.Upn, identity.TenantId);
-            return false;
+            return IdentityBindingCheck.NotBound;
         }
 
         if (!string.Equals(binding.TenantId, identity.TenantId, StringComparison.OrdinalIgnoreCase))
         {
             _logger.LogWarning("[IdentityBinding] TENANT MISMATCH for {Upn}: token tid={TokenTenantId} bound tid={BoundTenantId} — no cross-tenant role resolved",
                 identity.Upn, identity.TenantId, binding.TenantId);
-            return false;
+            return IdentityBindingCheck.NotBound;
         }
 
         if (!binding.IsObjectIdPinned)
         {
+            if (identity.IssuedAtUtc is not { } issuedAt)
+                return IdentityBindingCheck.NotBound;
+            if (!identity.IsApplication && !TokenFreshness.IssuedAfter(issuedAt, binding.WrittenAt))
+                return AwaitsFreshToken(identity, binding);
+
             // First sign-in from the bound tenant: pin. The repository only pins onto an unpinned row homed
             // in this tenant and returns the stored row afterwards — verify against THAT, not our intent.
-            var stored = await _adminRepo.TryPinIdentityObjectIdAsync(identity.Upn, identity.TenantId, identity.ObjectId);
+            var stored = identity.IsApplication
+                ? await _adminRepo.TryPinIdentityObjectIdAsync(identity.Upn, identity.TenantId, identity.ObjectId)
+                : await _adminRepo.TryPinOnSignInAsync(identity.Upn, identity.TenantId, identity.ObjectId, issuedAt);
             _cache.Remove(CacheKey(identity.Upn));
             if (stored == null)
-                return false;
+                return IdentityBindingCheck.NotBound;
             if (string.Equals(stored.ObjectId, identity.ObjectId, StringComparison.OrdinalIgnoreCase))
             {
                 _logger.LogWarning("[IdentityBinding] Pinned object id for {Upn} on first sign-in from bound tenant {TenantId}",
                     identity.Upn, identity.TenantId);
-                return true;
+                return IdentityBindingCheck.Bound;
             }
+            // Still unpinned in the caller's tenant: the repository judged the stored row and the token does not follow its
+            // last write (a grant, a grant's stamp or a rebind this instance's cache had not seen yet).
+            if (!stored.IsObjectIdPinned && string.Equals(stored.TenantId, identity.TenantId, StringComparison.OrdinalIgnoreCase))
+                return AwaitsFreshToken(identity, stored);
             binding = stored;
         }
 
@@ -96,10 +120,51 @@ public class AdminIdentityBindingService
         {
             _logger.LogWarning("[IdentityBinding] OBJECT-ID MISMATCH for {Upn} in tenant {TenantId}: token oid={TokenObjectId} bound oid={BoundObjectId} — no cross-tenant role resolved (rebind required if the account was legitimately re-created)",
                 identity.Upn, identity.TenantId, identity.ObjectId, binding.ObjectId);
-            return false;
+            return IdentityBindingCheck.NotBound;
         }
 
-        return true;
+        return IdentityBindingCheck.Bound;
+    }
+
+    /// <summary>
+    /// Whether the caller's own binding waits for a newer token (D-462): an unpinned binding of the caller's UPN, homed in
+    /// the caller's tenant, and a person token issued before the binding's last write. A client that fetches a new token
+    /// gets the roles behind it, so <c>auth/me</c>, <c>auth/mcp</c> and the portal's view-as admission answer 401 and
+    /// their clients fetch one.
+    /// <para>
+    /// For everyone else one cached read and nothing more. For an unpinned binding of the caller's tenant the answer is
+    /// <see cref="CheckAsync"/>'s own verdict: it judges the stored row and pins it for a token that follows the row's last
+    /// write, so the 401 and the roles resolved behind it never disagree, also when the cached row is older than the stored
+    /// one or a grant's stamp lands during the pin. The old token is reported with the throttled Warning of
+    /// <see cref="CheckAsync"/>, because that 401 is often the only place it shows (an account with nothing but an MCP row).
+    /// </para>
+    /// </summary>
+    public virtual async Task<bool> AwaitsFreshTokenAsync(AdminIdentity? identity)
+    {
+        if (identity == null || identity.IsApplication || identity.IssuedAtUtc == null)
+            return false;
+        var binding = await GetCachedBindingAsync(identity.Upn);
+        if (binding == null || binding.IsObjectIdPinned
+            || !string.Equals(binding.TenantId, identity.TenantId, StringComparison.OrdinalIgnoreCase))
+            return false;
+        return await CheckAsync(identity) == IdentityBindingCheck.AwaitsFreshToken;
+    }
+
+    /// <summary>One Warning per account and UPN per window on this instance: an old token repeats on every request.</summary>
+    internal static readonly TimeSpan StaleTokenLogWindow = TimeSpan.FromMinutes(15);
+
+    private IdentityBindingCheck AwaitsFreshToken(AdminIdentity identity, AdminIdentityBinding binding)
+    {
+        var key = $"identity-binding-stale-token:{identity.Upn}:{identity.TenantId}:{identity.ObjectId}";
+        if (!_cache.TryGetValue(key, out _))
+        {
+            _cache.Set(key, true, StaleTokenLogWindow);
+            // Every account granted a role sees this once, with the token it held before the grant; the portal and the MCP
+            // client fetch a new one right away. An account the UPN no longer belongs to never gets past it.
+            _logger.LogWarning("[IdentityBinding] STALE TOKEN for {Upn} in tenant {TenantId}: oid={TokenObjectId} issued {IssuedAt:o}, unpinned binding written {WrittenAt:o} — no pin, no cross-tenant role until a newer token",
+                identity.Upn, identity.TenantId, identity.ObjectId, identity.IssuedAtUtc, binding.WrittenAt);
+        }
+        return IdentityBindingCheck.AwaitsFreshToken;
     }
 
     /// <summary>
@@ -187,10 +252,10 @@ public class AdminIdentityBindingService
     public virtual async Task EnsureStillBoundAsync(string upn, string tenantId, string? objectId, string boundBy)
     {
         upn = upn.ToLowerInvariant();
-        if (await _adminRepo.TouchIdentityBindingAsync(upn))
-            return;
-        if (await _adminRepo.TryAddIdentityBindingAsync(upn, tenantId.ToLowerInvariant(), NormalizeId(objectId), boundBy))
+        if (!await _adminRepo.TouchIdentityBindingAsync(upn)
+            && await _adminRepo.TryAddIdentityBindingAsync(upn, tenantId.ToLowerInvariant(), NormalizeId(objectId), boundBy))
             _logger.LogWarning("[IdentityBinding] Created the binding of {Upn} again: it was released while a grant wrote its row", upn);
+        // The stamp is a write too: an unpinned binding now waits for a token issued after it (D-462).
         _cache.Remove(CacheKey(upn));
     }
 
@@ -256,6 +321,22 @@ public class AdminIdentityBindingService
     private static string CacheKey(string upn) => PrincipalCacheKeys.IdentityBinding(upn);
 
     private static string? NormalizeId(string? objectId) => string.IsNullOrWhiteSpace(objectId) ? null : objectId.Trim().ToLowerInvariant();
+}
+
+/// <summary>The verdict of <see cref="AdminIdentityBindingService.CheckAsync"/>.</summary>
+public enum IdentityBindingCheck
+{
+    /// <summary>No binding, another tenant, another pinned account, or no token behind the identity: no cross-tenant role.</summary>
+    NotBound,
+
+    /// <summary>The caller IS the identity the binding names (pinned to it now, or before).</summary>
+    Bound,
+
+    /// <summary>
+    /// The binding is unpinned in the caller's tenant and the caller's token predates its last write (D-462): no role until a
+    /// newer token, but a deny the binding guards (a disabled MCP row) still holds.
+    /// </summary>
+    AwaitsFreshToken,
 }
 
 /// <summary>A grant tried to bind a UPN that is already bound to a different tenant / object id (⇒ HTTP 409).</summary>

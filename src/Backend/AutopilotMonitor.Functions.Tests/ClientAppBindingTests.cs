@@ -327,7 +327,7 @@ public class ClientAppBindingTests
         var tenantAdmins = new TenantAdminsService(repo.Object, cache, NullLogger<TenantAdminsService>.Instance);
         var tenantConfig = new TenantConfigurationService(configRepo.Object, NullLogger<TenantConfigurationService>.Instance, cache);
         var mw = new PolicyEnforcementMiddleware(
-            NullLogger<PolicyEnforcementMiddleware>.Instance, globalAdmin, delegatedAdmin,
+            NullLogger<PolicyEnforcementMiddleware>.Instance, globalAdmin, delegatedAdmin, bindings,
             new TenantMemberRoleResolver(tenantAdmins, tenantConfig), tenantConfig, new RecordingDenialReporter());
         return new Harness { Middleware = mw, Repo = repo };
     }
@@ -489,7 +489,7 @@ public class ClientAppBindingTests
             globalAdmin.Object, delegatedAdmin.Object, adminConfig.Object, members,
             new TenantConfigurationService(Mock.Of<IConfigRepository>(), NullLogger<TenantConfigurationService>.Instance, cache));
 
-        var result = await sut.IsAllowedAsync(UserUpn, TenantA, UserOid, null, clientCapped: true);
+        var result = await sut.IsAllowedAsync(TokenIdentity.Of(UserUpn, TenantA, UserOid, clientCapped: true));
 
         Assert.True(result.IsAllowed);
         Assert.Equal("AllMembers", result.AccessGrant);

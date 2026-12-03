@@ -429,6 +429,11 @@ namespace AutopilotMonitor.Shared
             /// is neither one of the platform's own registrations nor an enabled member of the caller's tenant.
             /// </summary>
             public const string ClientAppNotRegistered = "ClientAppNotRegistered";
+            /// <summary>
+            /// 401 on <c>auth/mcp</c>: the caller's identity binding waits for a token issued after its last write (D-462).
+            /// The MCP server passes it on as <c>invalid_token</c>; the client's next token decides.
+            /// </summary>
+            public const string FreshTokenRequired = "FreshTokenRequired";
 
             // ── view as tenant (a Global Admin reads one tenant's portal as its member sees it, read-only) ──
             /// <summary>400: the view-as headers name no tenant GUID or an unknown tenant role.</summary>

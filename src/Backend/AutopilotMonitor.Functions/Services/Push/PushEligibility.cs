@@ -91,12 +91,14 @@ public class PushEligibility
                 return false;
 
             // A GlobalAdmins row without a binding is inert (D-279 posture); a device whose owner
-            // identity no longer matches the binding is somebody else's device by now.
+            // identity no longer matches the binding is somebody else's device by now. An unpinned binding
+            // names nobody yet: granted or rebound since, its holder has not signed in with a newer token
+            // (D-462), so a device paired by whoever held the UPN before gets nothing from it.
             var binding = await _adminRepo.GetIdentityBindingAsync(upn);
             return binding != null
                 && string.Equals(binding.TenantId, homeTenantId, StringComparison.OrdinalIgnoreCase)
-                && (string.IsNullOrEmpty(binding.ObjectId)
-                    || string.Equals(binding.ObjectId, objectId, StringComparison.OrdinalIgnoreCase));
+                && binding.IsObjectIdPinned
+                && string.Equals(binding.ObjectId, objectId, StringComparison.OrdinalIgnoreCase);
         }
 
         // A row pinned to another account is not this owner's (D-456): the claim path below decides, as for a

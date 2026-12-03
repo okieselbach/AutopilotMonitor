@@ -385,13 +385,15 @@ public class PushEligibilityTests
     }
 
     [Fact]
-    public async Task Global_admin_with_unpinned_binding_is_eligible_for_platform_scope()
+    public async Task Global_admin_with_unpinned_binding_is_not_eligible_for_platform_scope()
     {
+        // D-462: granted or rebound since, the holder has not signed in with a newer token yet; the device may have been
+        // paired by whoever held the UPN before. The holder's next sign-in pins the binding and the device is eligible again.
         var h = new Harness();
         h.GlobalRole(Constants.GlobalRoles.GlobalAdmin);
-        h.Binding(HomeTenantId, objectId: string.Empty);   // object id pinned on first sign-in
+        h.Binding(HomeTenantId, objectId: string.Empty);
 
-        Assert.True(await h.Sut.IsEligibleAsync(NotificationScope.Platform, Upn, ObjectId, HomeTenantId));
+        Assert.False(await h.Sut.IsEligibleAsync(NotificationScope.Platform, Upn, ObjectId, HomeTenantId));
     }
 
     [Fact]

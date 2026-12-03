@@ -112,9 +112,10 @@ namespace AutopilotMonitor.Functions.Functions.Metrics
 
                 var records = await _userUsageRepo.GetUsageByUserAsync(userId, dateFrom, dateTo);
                 // The caller's OWN whitelist row (tid + oid bound) — a same-UPN identity from another
-                // tenant must not see, or be granted, someone else's per-user plan override.
+                // tenant must not see, or be granted, someone else's per-user plan override. The token's
+                // identity, issue time included, so this read pins like any other sign-in (D-462).
                 var tenantId = principal?.GetTenantId();
-                var mcpUser = await _mcpUserService.GetBoundMcpUserAsync(AdminIdentity.Create(upn, tenantId, userId));
+                var mcpUser = await _mcpUserService.GetBoundMcpUserAsync(AdminIdentity.FromPrincipal(principal));
 
                 // Effective quota state: resolved plan (per-user override → tenant edition),
                 // limits (SectionUsagePlans definition → catalog fallback) and current counters.

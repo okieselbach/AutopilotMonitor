@@ -173,7 +173,7 @@ public sealed class PrincipalRenameService : IPrincipalRenameService
             ? PrincipalRenameMode.Off
             : _mode;
 
-    public async Task<RenameOutcome> FollowAsync(AdminIdentity caller, DateTime? issuedAtUtc)
+    public async Task<RenameOutcome> FollowAsync(AdminIdentity caller)
     {
         // Persons only (I4): an application key is never pinned, compared or moved.
         if (caller.IsApplication || _mode == PrincipalRenameMode.Off)
@@ -183,7 +183,7 @@ public sealed class PrincipalRenameService : IPrincipalRenameService
         var memberAnchors = await _store.FindMemberAnchorsAsync(caller.TenantId, caller.ObjectId);
 
         // Evidence for a later move is recorded in every tenant and in a dry run too: it moves nothing (D-458).
-        var confirm = issuedAtUtc.HasValue && bindingAnchors.Concat(memberAnchors).Any(row => IsCurrent(row, caller));
+        var confirm = caller.IssuedAtUtc.HasValue && bindingAnchors.Concat(memberAnchors).Any(row => IsCurrent(row, caller));
         var mode = ModeFor(caller.TenantId);
         var aliases = mode == PrincipalRenameMode.Off ? Array.Empty<string>() : Aliases(caller, bindingAnchors, memberAnchors);
         if (!confirm && aliases.Count == 0)
@@ -192,14 +192,14 @@ public sealed class PrincipalRenameService : IPrincipalRenameService
         var evidence = (await _store.FindEvidenceAsync(caller.TenantId, caller.ObjectId))
             .ToDictionary(row => row.RowKey, StringComparer.Ordinal);
         if (confirm)
-            await ConfirmCurrentRowsAsync(caller, issuedAtUtc!.Value, bindingAnchors, memberAnchors, evidence);
+            await ConfirmCurrentRowsAsync(caller, bindingAnchors, memberAnchors, evidence);
         if (aliases.Count == 0)
             return RenameOutcome.None;
 
         // Several previous UPNs (a binding under one, a member row under another) move one after the other, in a fixed order.
         var outcomes = new List<AliasOutcome>(aliases.Count);
         foreach (var alias in aliases)
-            outcomes.Add(await FollowAliasAsync(caller, alias, issuedAtUtc, evidence, mode == PrincipalRenameMode.DryRun));
+            outcomes.Add(await FollowAliasAsync(caller, alias, evidence, mode == PrincipalRenameMode.DryRun));
         return new RenameOutcome(outcomes);
     }
 
@@ -238,28 +238,36 @@ public sealed class PrincipalRenameService : IPrincipalRenameService
     /// at least <see cref="BrakeWindow"/> after a row's last write counts, because an older token may predate a change of
     /// hands. Disabled rows need no evidence, and a row already proven in this version gets no second record.
     /// </summary>
-    private async Task ConfirmCurrentRowsAsync(AdminIdentity caller, DateTime issuedAtUtc,
+    private async Task ConfirmCurrentRowsAsync(AdminIdentity caller,
         IReadOnlyList<TableEntity> bindingAnchors, IReadOnlyList<TableEntity> memberAnchors, IReadOnlyDictionary<string, TableEntity> evidence)
     {
         var member = memberAnchors.FirstOrDefault(row => IsCurrent(row, caller));
         if (member != null)
-            await ConfirmAsync(RenameTable.TenantAdmins, member, caller, issuedAtUtc, evidence);
+            await ConfirmAsync(RenameTable.TenantAdmins, member, caller, evidence, boundSinceUtc: null);
 
-        if (!bindingAnchors.Any(row => IsCurrent(row, caller)))
+        var binding = bindingAnchors.FirstOrDefault(row => IsCurrent(row, caller));
+        if (binding == null)
             return;
+        var boundSince = BoundSince(binding);
         foreach (var (table, row) in (await ReadRowsOfAsync(caller.Upn)).All)
-            await ConfirmAsync(table, row, caller, issuedAtUtc, evidence);
+            await ConfirmAsync(table, row, caller, evidence, boundSince);
     }
 
     private static bool IsCurrent(TableEntity anchor, AdminIdentity caller)
         => string.Equals(anchor.RowKey, caller.Upn, StringComparison.OrdinalIgnoreCase);
 
-    private async Task ConfirmAsync(RenameTable table, TableEntity row, AdminIdentity caller, DateTime issuedAtUtc,
-        IReadOnlyDictionary<string, TableEntity> evidence)
+    /// <summary>
+    /// <paramref name="boundSinceUtc"/>: for a cross-tenant row, when its binding was created or last rebound. A rebind
+    /// counts like a write of every row behind the binding (D-462): evidence from before it is void, and new evidence needs
+    /// a token issued the brake window after it.
+    /// </summary>
+    private async Task ConfirmAsync(RenameTable table, TableEntity row, AdminIdentity caller,
+        IReadOnlyDictionary<string, TableEntity> evidence, DateTime? boundSinceUtc)
     {
-        if (RenameRows.IsDisabled(row) || RenameEvidence.Proves(evidence, caller.TenantId, caller.ObjectId, table, row))
+        if (RenameRows.IsDisabled(row) || RenameEvidence.Proves(evidence, caller.TenantId, caller.ObjectId, table, row, boundSinceUtc))
             return;
-        if (row.Timestamp is not { } written || issuedAtUtc < written.UtcDateTime + BrakeWindow)
+        if (row.Timestamp is not { } written || caller.IssuedAtUtc is not { } issuedAtUtc
+            || issuedAtUtc < Latest(written.UtcDateTime, boundSinceUtc)!.Value + BrakeWindow)
             return;
         await _store.RecordEvidenceAsync(RenameEvidence.For(caller.TenantId, caller.ObjectId, table, row, _time.GetUtcNow()));
     }
@@ -280,15 +288,14 @@ public sealed class PrincipalRenameService : IPrincipalRenameService
         await _store.RecordEvidenceAsync(RenameEvidence.For(move.Caller.TenantId, move.Caller.ObjectId, table, written, move.Now));
     }
 
-    private async Task<AliasOutcome> FollowAliasAsync(AdminIdentity caller, string previousUpn, DateTime? issuedAtUtc,
+    private async Task<AliasOutcome> FollowAliasAsync(AdminIdentity caller, string previousUpn,
         IReadOnlyDictionary<string, TableEntity> evidence, bool dryRun)
     {
-        var move = new AliasMove(caller, previousUpn, _time.GetUtcNow(), evidence);
-
         // Fresh reads: the anchor scan only said where to look.
         var bindingA = await _store.GetAsync(RenameTable.IdentityBindings, AdminIdentityBindingEntity.Partition, previousUpn);
         var memberA = await _store.GetAsync(RenameTable.TenantAdmins, caller.TenantId, previousUpn);
         var crossAnchored = bindingA != null && IsAnchorOf(bindingA, caller);
+        var move = new AliasMove(caller, previousUpn, _time.GetUtcNow(), evidence, crossAnchored ? BoundSince(bindingA!) : null);
         var memberAnchored = memberA != null && RenameRows.SameId(RenameRows.Text(memberA, RenameRows.ObjectId), caller.ObjectId);
         if (!crossAnchored && !memberAnchored)
             return move.Outcome(RenameStatus.NothingToMove);
@@ -298,11 +305,11 @@ public sealed class PrincipalRenameService : IPrincipalRenameService
         var lastMove = Latest(
             crossAnchored ? RenameRows.Utc(bindingA!, RenameRows.RenamedAt) : null,
             memberAnchored ? RenameRows.Utc(memberA!, RenameRows.RenamedAt) : null);
-        if (lastMove.HasValue && (!issuedAtUtc.HasValue || issuedAtUtc.Value < lastMove.Value + BrakeWindow))
+        if (lastMove.HasValue && (caller.IssuedAtUtc is not { } issuedAtUtc || issuedAtUtc < lastMove.Value + BrakeWindow))
         {
             _logger.LogInformation(
                 "[PrincipalRename] {PreviousUpn} -> {Upn} in tenant {TenantId} braked: token issued {IssuedAt:o}, previous move {LastMove:o}",
-                previousUpn, caller.Upn, caller.TenantId, issuedAtUtc, lastMove);
+                previousUpn, caller.Upn, caller.TenantId, caller.IssuedAtUtc, lastMove);
             return move.Outcome(RenameStatus.Braked);
         }
         move.RepeatedMove = lastMove.HasValue && move.Now.UtcDateTime - lastMove.Value < RepeatWindow;
@@ -331,6 +338,11 @@ public sealed class PrincipalRenameService : IPrincipalRenameService
         // V1: the new UPN's binding, if any, is homed in the caller's tenant and unpinned or the caller's.
         if (bindingN != null && !AdmitsCaller(bindingN, caller))
             return await RefuseAsync(move, "TargetBoundToOtherIdentity", BindingFacts(bindingN), throttle: true, dryRun);
+
+        // An unpinned binding of the new UPN takes the account's pin only from a token issued after its last write, as at
+        // a first sign-in (D-462): an older token may be one its previous holder still has. Nothing moves yet.
+        if (bindingMoves && bindingN != null && !TokenMayClaim(bindingN, caller.IssuedAtUtc))
+            return AwaitFreshToken(move);
 
         // V2: a binding the move creates would unlock whatever cross-tenant rows the new UPN already holds.
         if (bindingMoves && bindingN == null && cross!.N.Any)
@@ -363,7 +375,7 @@ public sealed class PrincipalRenameService : IPrincipalRenameService
         var label = Label(table, row);
         if (RenameRows.IsDisabled(row) || move.Proves(table, row))
             return true;
-        if (PredatesEvidence(row))
+        if (PredatesEvidence(move, table, row))
         {
             move.PredatesEvidence.Add(label);
             return true;
@@ -374,9 +386,15 @@ public sealed class PrincipalRenameService : IPrincipalRenameService
 
     /// <summary>Whether a row read again during the move may still move: the same rule as <see cref="Classify"/>.</summary>
     private bool StillMoves(AliasMove move, RenameTable table, TableEntity row)
-        => RenameRows.IsDisabled(row) || move.Proves(table, row) || PredatesEvidence(row);
+        => RenameRows.IsDisabled(row) || move.Proves(table, row) || PredatesEvidence(move, table, row);
 
-    private bool PredatesEvidence(TableEntity row) => row.Timestamp is { } written && written < _evidenceRequiredSince;
+    /// <summary>
+    /// A row last written before evidence existed (D-458). For a cross-tenant row its binding must also be older than that:
+    /// a rebind since counts like a write of the row (D-462), whoever the rebind was for.
+    /// </summary>
+    private bool PredatesEvidence(AliasMove move, RenameTable table, TableEntity row)
+        => row.Timestamp is { } written && written < _evidenceRequiredSince
+           && (table == RenameTable.TenantAdmins || move.BoundSince is not { } bound || bound < _evidenceRequiredSince.UtcDateTime);
 
     /// <summary>Deletes the previous UPN's binding that guards no row, conditional on the version read.</summary>
     private async Task ReleaseBindingAsync(AliasMove move, TableEntity bindingA)
@@ -419,10 +437,16 @@ public sealed class PrincipalRenameService : IPrincipalRenameService
         var caller = move.Caller;
 
         // 1. The new UPN's binding first, when cross-tenant rows move; the previous one stays until the end.
-        if (bindingMoves && !await ClaimBindingAsync(move, bindingA!, bindingN))
-            return await RefuseAsync(move, "TargetBoundToOtherIdentity",
-                BindingFacts(await _store.GetAsync(RenameTable.IdentityBindings, AdminIdentityBindingEntity.Partition, caller.Upn)),
-                throttle: true);
+        if (bindingMoves)
+        {
+            var claim = await ClaimBindingAsync(move, bindingA!, bindingN);
+            if (claim == BindingClaim.OtherIdentity)
+                return await RefuseAsync(move, "TargetBoundToOtherIdentity",
+                    BindingFacts(await _store.GetAsync(RenameTable.IdentityBindings, AdminIdentityBindingEntity.Partition, caller.Upn)),
+                    throttle: true);
+            if (claim == BindingClaim.AwaitsFreshToken)
+                return AwaitFreshToken(move);
+        }
 
         // 2. Rows whose previous and new key share a partition: one transaction each.
         foreach (var (table, row) in crossMoving.Where(moving => moving.Table is RenameTable.GlobalAdmins or RenameTable.McpUsers))
@@ -489,11 +513,15 @@ public sealed class PrincipalRenameService : IPrincipalRenameService
         return move.Outcome(status);
     }
 
+    private enum BindingClaim { Claimed, OtherIdentity, AwaitsFreshToken }
+
     /// <summary>
     /// Step 1: the new UPN gets the previous binding (a raw copy, stamped for the brake), or its existing binding is
-    /// claimed (pinned if unpinned, stamped). False when, read again after a race, it belongs to another identity.
+    /// claimed (pinned if unpinned, stamped). <see cref="BindingClaim.OtherIdentity"/> when, read again after a race, it
+    /// belongs to another identity; <see cref="BindingClaim.AwaitsFreshToken"/> when it is unpinned and was written after
+    /// the caller's token (D-462). Nothing is written in either case.
     /// </summary>
-    private async Task<bool> ClaimBindingAsync(AliasMove move, TableEntity bindingA, TableEntity? bindingN)
+    private async Task<BindingClaim> ClaimBindingAsync(AliasMove move, TableEntity bindingA, TableEntity? bindingN)
     {
         for (var attempt = 1; attempt <= MaxAttempts; attempt++)
         {
@@ -506,15 +534,17 @@ public sealed class PrincipalRenameService : IPrincipalRenameService
                 if (await _store.InsertAsync(RenameTable.IdentityBindings, copy) == RowWriteResult.Done)
                 {
                     move.CreatedBinding = copy;
-                    return true;
+                    return BindingClaim.Claimed;
                 }
             }
             else
             {
                 if (!AdmitsCaller(bindingN, move.Caller))
-                    return false;
+                    return BindingClaim.OtherIdentity;
+                if (!TokenMayClaim(bindingN, move.IssuedAtUtc))
+                    return BindingClaim.AwaitsFreshToken;
                 if (await _store.MergeAsync(RenameTable.IdentityBindings, Claim(bindingN, move)) == RowWriteResult.Done)
-                    return true;
+                    return BindingClaim.Claimed;
             }
             bindingN = await _store.GetAsync(RenameTable.IdentityBindings, AdminIdentityBindingEntity.Partition, move.Upn);
         }
@@ -930,6 +960,28 @@ public sealed class PrincipalRenameService : IPrincipalRenameService
         => RenameRows.SameId(RenameRows.Text(binding, RenameRows.TenantId), caller.TenantId)
            && RenameRows.SameId(RenameRows.Text(binding, RenameRows.ObjectId), caller.ObjectId);
 
+    /// <summary>
+    /// Whether the token may claim the new UPN's binding: one pinned already (to the caller, V1 checked that) always, an
+    /// unpinned one only when the token was issued after its last write (D-462).
+    /// </summary>
+    private static bool TokenMayClaim(TableEntity binding, DateTime? issuedAtUtc)
+        => !string.IsNullOrEmpty(RenameRows.Text(binding, RenameRows.ObjectId)) || TokenFreshness.IssuedAfter(issuedAtUtc, binding.Timestamp);
+
+    /// <summary>When a binding was created or last rebound (its BoundDate column), UTC; null when it carries none.</summary>
+    private static DateTime? BoundSince(TableEntity binding) => RenameRows.Utc(binding, RenameRows.BoundDate);
+
+    /// <summary>
+    /// The new UPN's binding was granted or rebound after the token was issued: the move waits for the account's next
+    /// token, which moves it. Not a refusal: no ops event, an Information log.
+    /// </summary>
+    private AliasOutcome AwaitFreshToken(AliasMove move)
+    {
+        _logger.LogInformation(
+            "[PrincipalRename] {PreviousUpn} -> {Upn} in tenant {TenantId} waits for a newer token: the new UPN's binding is unpinned and was written after token issue {IssuedAt:o}",
+            move.PreviousUpn, move.Upn, move.Caller.TenantId, move.IssuedAtUtc);
+        return move.Outcome(RenameStatus.AwaitsFreshToken);
+    }
+
     /// <summary>V1: homed in the caller's tenant, and unpinned or pinned to the caller.</summary>
     private static bool AdmitsCaller(TableEntity binding, AdminIdentity caller)
     {
@@ -1010,12 +1062,14 @@ public sealed class PrincipalRenameService : IPrincipalRenameService
     {
         private readonly IReadOnlyDictionary<string, TableEntity> _evidence;
 
-        public AliasMove(AdminIdentity caller, string previousUpn, DateTimeOffset now, IReadOnlyDictionary<string, TableEntity> evidence)
+        public AliasMove(AdminIdentity caller, string previousUpn, DateTimeOffset now, IReadOnlyDictionary<string, TableEntity> evidence,
+            DateTime? boundSince)
         {
             Caller = caller;
             PreviousUpn = previousUpn;
             Now = now;
             _evidence = evidence;
+            BoundSince = boundSince;
         }
 
         public AdminIdentity Caller { get; }
@@ -1023,8 +1077,19 @@ public sealed class PrincipalRenameService : IPrincipalRenameService
         public string Upn => Caller.Upn;
         public DateTimeOffset Now { get; }
 
-        /// <summary>The account holds evidence for exactly this version of the row (D-458).</summary>
-        public bool Proves(RenameTable table, TableEntity row) => RenameEvidence.Proves(_evidence, Caller.TenantId, Caller.ObjectId, table, row);
+        /// <summary>The token's <c>iat</c>, UTC.</summary>
+        public DateTime? IssuedAtUtc => Caller.IssuedAtUtc;
+
+        /// <summary>When the previous UPN's binding was created or last rebound (UTC); null when the account holds no binding there.</summary>
+        public DateTime? BoundSince { get; }
+
+        /// <summary>
+        /// The account holds evidence for exactly this version of the row (D-458); for a cross-tenant row recorded since its
+        /// binding was last rebound (D-462).
+        /// </summary>
+        public bool Proves(RenameTable table, TableEntity row)
+            => RenameEvidence.Proves(_evidence, Caller.TenantId, Caller.ObjectId, table, row,
+                table == RenameTable.TenantAdmins ? null : BoundSince);
 
         public List<string> Moved { get; } = new();
         public List<string> Merged { get; } = new();
