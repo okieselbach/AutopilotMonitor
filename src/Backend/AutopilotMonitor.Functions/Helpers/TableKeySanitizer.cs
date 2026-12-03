@@ -23,10 +23,13 @@ public static class TableKeySanitizer
         {
             if (char.IsControl(c))
                 continue;
-            sb.Append(c is '/' or '\\' or '#' or '?' ? '_' : c);
+            sb.Append(IsRejectedInKeys(c) ? '_' : c);
         }
         return sb.ToString();
     }
+
+    /// <summary>The printable characters Table Storage rejects in a partition or row key.</summary>
+    public static bool IsRejectedInKeys(char c) => c is '/' or '\\' or '#' or '?';
 
     /// <summary>
     /// Removes control characters only — for text that later becomes part of a key or an identity

@@ -558,6 +558,7 @@ public static class EndpointAccessPolicyCatalog
         new("GET",    "auth/global-admins",        EndpointPolicy.GlobalReadOrAdmin),
         new("POST",   "auth/global-admins",        EndpointPolicy.GlobalAdminOnly),
         new("DELETE", "auth/global-admins/{upn}",  EndpointPolicy.GlobalAdminOnly),
+        new("PATCH",  "auth/global-admins/{upn}",  EndpointPolicy.GlobalAdminOnly),
         new("GET",    "preview/whitelist",          EndpointPolicy.GlobalReadOrAdmin),
         new("POST",   "preview/whitelist/{tenantId}", EndpointPolicy.GlobalAdminOnly, TenantScoping.RouteParam),
         new("DELETE", "preview/whitelist/{tenantId}", EndpointPolicy.GlobalAdminOnly, TenantScoping.RouteParam),

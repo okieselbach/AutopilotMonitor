@@ -5,10 +5,10 @@ import { useAuth } from "../../../contexts/AuthContext";
 import { ApiError, apiErrorText, fetchJson, fetchOk, jsonBody } from "@/lib/apiClient";
 import { api } from "@/lib/api";
 import { patchAdminConfigFields } from "@/lib/adminConfigSave";
-import { useTenantList } from "@/hooks/useTenantList";
 import { HOME_TENANT_UNRESOLVED } from "@/lib/identityBinding";
 import { isApplicationKey, looksLikeGuid, principalLabel } from "@/lib/principalKeys";
 import { SectionCardHeader } from "@/components/SectionCardHeader";
+import { HomeTenantSelect } from "@/components/HomeTenantSelect";
 import { DOCS_PATHS } from "@/lib/docsPaths";
 import type {
   AddMcpUserRequest,
@@ -61,7 +61,6 @@ export default function McpUsersSection() {
   // domain, so its home tenant is always picked explicitly; the entry is stored under app:<client-id>.
   const [addingApplication, setAddingApplication] = useState(false);
   const homeTenantRequired = needHomeTenant || addingApplication;
-  const tenants = useTenantList(homeTenantRequired);
   const newEntryValid = addingApplication ? looksLikeGuid(newEmail) : newEmail.trim().length > 0;
   const [adding, setAdding] = useState(false);
   const [removingUpn, setRemovingUpn] = useState<string | null>(null);
@@ -306,19 +305,12 @@ export default function McpUsersSection() {
                 className="flex-1 min-w-0 px-4 py-2 border border-gray-300 rounded-lg text-sm text-gray-900 placeholder-gray-500 focus:outline-none focus:ring-2 focus:ring-purple-500 focus:border-purple-500 transition-colors"
               />
               {homeTenantRequired && (
-                <select
+                <HomeTenantSelect
                   value={homeTenantPick}
-                  onChange={(e) => setHomeTenantPick(e.target.value)}
-                  className="flex-1 min-w-0 px-3 py-2 border border-amber-300 rounded-lg text-sm text-gray-900 bg-white focus:outline-none focus:ring-2 focus:ring-purple-500 transition-colors"
-                  aria-label={addingApplication ? "Tenant the service principal lives in" : "Home tenant of the person"}
-                >
-                  <option value="">{addingApplication ? "Tenant the service principal lives in…" : "Home tenant they sign in from…"}</option>
-                  {tenants.map((t) => (
-                    <option key={t.tenantId} value={t.tenantId}>
-                      {t.domainName || t.tenantId}
-                    </option>
-                  ))}
-                </select>
+                  onChange={setHomeTenantPick}
+                  servicePrincipal={addingApplication}
+                  className="flex-1 min-w-0 px-3 py-2 focus:ring-purple-500"
+                />
               )}
               <button
                 onClick={handleAddUser}

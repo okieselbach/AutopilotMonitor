@@ -7,6 +7,7 @@ import { ApiError, apiErrorText, fetchJson, fetchOk, jsonBody } from "@/lib/apiC
 import { api } from "@/lib/api";
 import { HOME_TENANT_UNRESOLVED } from "@/lib/identityBinding";
 import { SectionCardHeader } from "@/components/SectionCardHeader";
+import { HomeTenantSelect } from "@/components/HomeTenantSelect";
 import type {
   AddGroupTenantRequest,
   AssignGroupRequest,
@@ -527,19 +528,11 @@ export function SectionTenantGroups() {
                         </button>
                       </div>
                       {needHomeTenant[t.groupId] && (
-                        <select
+                        <HomeTenantSelect
                           value={homeTenantPick[t.groupId] || ""}
-                          onChange={(e) => setHomeTenantPick((p) => ({ ...p, [t.groupId]: e.target.value }))}
-                          className="w-full px-2 py-1.5 border border-amber-300 rounded-lg text-sm text-gray-900 bg-white focus:outline-none focus:ring-2 focus:ring-sky-500 transition-colors"
-                          aria-label="Home tenant of the person"
-                        >
-                          <option value="">Home tenant they sign in from…</option>
-                          {tenants.map((tn) => (
-                            <option key={tn.tenantId} value={tn.tenantId}>
-                              {tn.domainName || tn.tenantId}
-                            </option>
-                          ))}
-                        </select>
+                          onChange={(tenantId) => setHomeTenantPick((p) => ({ ...p, [t.groupId]: tenantId }))}
+                          className="w-full px-2 py-1.5 focus:ring-sky-500"
+                        />
                       )}
                     </div>
                   </div>

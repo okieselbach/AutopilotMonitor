@@ -817,6 +817,18 @@ export const api = {
       `${API_BASE_URL}/api/global/tenant-groups/${encodeURIComponent(groupId)}/assignees/${encodeURIComponent(upn)}`,
   },
 
+  // ── Global Users (platform roles GlobalAdmin / GlobalReader, D-461) ───────
+  globalAdmins: {
+    list: () => `${API_BASE_URL}/api/auth/global-admins`,
+    /** POST { upn, role?, homeTenantId?, objectId? } — role omitted ⇒ GlobalReader; 409 when the UPN already holds one. */
+    add: () => `${API_BASE_URL}/api/auth/global-admins`,
+    /** PATCH { role } — never the caller's own entry. */
+    update: (upn: string) =>
+      `${API_BASE_URL}/api/auth/global-admins/${encodeURIComponent(upn)}`,
+    remove: (upn: string) =>
+      `${API_BASE_URL}/api/auth/global-admins/${encodeURIComponent(upn)}`,
+  },
+
   // ── MCP Users ─────────────────────────────────────────────────────────────
   mcpUsers: {
     list: () => `${API_BASE_URL}/api/global/mcp-users`,

@@ -78,6 +78,38 @@ public class TenantAdminManagementFunctionTests
             Times.Never);
     }
 
+    [Theory]
+    [InlineData("user@contoso.com r")]                         // a stray word after the domain (D-461)
+    [InlineData("user@contoso.com​")]                     // an invisible character from a paste
+    [InlineData("app:11111111-1111-1111-1111-111111111111")]   // a service principal key typed as a UPN
+    public async Task Post_malformed_upn_returns_400_and_never_writes(string upn)
+    {
+        // The app: case would otherwise store a service principal as Admin: the Viewer-only rule below keys on
+        // the applicationId field, never on the UPN text.
+        var h = BuildHarness();
+        var (req, ctx) = BuildRequest(new { upn, role = "Admin" });
+
+        var response = await h.Function.AddTenantAdmin(req, TenantId, ctx);
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        h.AdminRepo.Verify(r => r.AddTenantMemberAsync(
+            It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<bool>()),
+            Times.Never);
+    }
+
+    [Fact]
+    public async Task Post_pasted_upn_is_stored_trimmed_and_lower_cased()
+    {
+        var h = BuildHarness();
+        var (req, ctx) = BuildRequest(new { upn = "  User@Contoso.com\t", role = "Viewer" });
+
+        var response = await h.Function.AddTenantAdmin(req, TenantId, ctx);
+
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+        h.AdminRepo.Verify(r => r.AddTenantMemberAsync(
+            TenantId, "user@contoso.com", CallerUpn, Constants.TenantRoles.Viewer, false), Times.Once);
+    }
+
     [Fact]
     public async Task Post_missing_role_defaults_to_Admin()
     {

@@ -43,6 +43,9 @@ public class AuthFunctionSideEffectTests
     private readonly FakeOffboardingAuditRepository _offboardingRepo = new();
     private readonly StoredTenantConfig _store;
     private readonly Mock<GlobalAdminService> _globalAdminMock;
+    /// <summary>The repository behind the platform-role service; set up per test through <c>Mock.Get</c>.</summary>
+    private readonly IAdminRepository _adminRepo;
+    private readonly StubAdminIdentityBindingService _bindings;
     /// <summary>Microsoft's answer for the tenant's region; by default none (a timeout).</summary>
     private readonly Mock<IEntraTenantRegionLookup> _regionLookup = new();
     /// <summary>Builds the function; null arguments fall back to the class mocks.</summary>
@@ -53,7 +56,7 @@ public class AuthFunctionSideEffectTests
     {
         // Shared interface mocks for constructor injection. Every platform-role row exists except the stale one.
         var adminRepo = Mock.Of<IAdminRepository>(r =>
-            r.RemoveGlobalAdminAsync(It.Is<string>(upn => upn != StaleAdminUpn)) == Task.FromResult(true));
+            r.RemoveGlobalAdminAsync(It.Is<string>(upn => upn != StaleAdminUpn)) == Task.FromResult<string?>(Constants.GlobalRoles.GlobalAdmin));
         var configRepo = Mock.Of<IConfigRepository>();
         var notificationRepo = Mock.Of<INotificationRepository>();
         var cache = Mock.Of<IMemoryCache>();
@@ -62,7 +65,8 @@ public class AuthFunctionSideEffectTests
             configRepo, Mock.Of<ILogger<TenantConfigurationService>>(), cache)
         { CallBase = false };
 
-        var bindings = new StubAdminIdentityBindingService(bound: true);
+        _adminRepo = adminRepo;
+        var bindings = _bindings = new StubAdminIdentityBindingService(bound: true);
         bindings.BoundTenants[RemovedAdminUpn] = RemovedAdminHomeTenant;
         _globalAdminMock = new Mock<GlobalAdminService>(
             adminRepo, bindings, cache, Mock.Of<ILogger<GlobalAdminService>>())
@@ -196,14 +200,208 @@ public class AuthFunctionSideEffectTests
         Assert.Empty(_signalR.DisconnectedUsers);
     }
 
-    private static (HttpRequestData Req, FunctionContext Ctx) BuildAuthenticatedRequest(string callerUpn, string? tenantId = null)
+    [Fact]
+    public async Task RemoveGlobalAdmin_CutsTheStreamsEvenWhenTheRemovalReleasedTheBinding()
+    {
+        // The UPN's last cross-tenant role goes with this row, so the release deletes the binding (D-458). The cut
+        // names the home tenant read before that, never a binding that no longer exists.
+        _bindings.ReleaseDeletesBinding = true;
+        var (req, ctx) = BuildAuthenticatedRequest(callerUpn: "operator@contoso.com");
+
+        var response = await _sut.RemoveGlobalAdmin(req, RemovedAdminUpn, ctx);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal(new[] { RemovedAdminUpn }, _bindings.Released);
+        Assert.Equal(new[] { SignalRGroupHelper.UserId(RemovedAdminHomeTenant, RemovedAdminUpn) }, _signalR.DisconnectedUsers);
+    }
+
+    [Fact]
+    public async Task RemoveGlobalAdmin_RecordsTheRemovedRoleAgainstTheHomeTenant()
+    {
+        var (req, ctx) = BuildAuthenticatedRequest(callerUpn: "Operator@Contoso.com");
+
+        await _sut.RemoveGlobalAdmin(req, RemovedAdminUpn, ctx);
+
+        VerifyPlatformRoleEvent(new PlatformRoleChange(RemovedAdminUpn, Constants.GlobalRoles.GlobalAdmin, Role: null, RemovedAdminHomeTenant));
+    }
+
+    // ── Global Users: platform roles granted and changed through the API (D-461) ──
+
+    private const string NewReaderUpn = "reader@contoso.com";
+    private const string NewReaderHomeTenant = "88888888-8888-8888-8888-888888888888";
+    private const string Operator = "operator@contoso.com";
+
+    [Fact]
+    public async Task AddGlobalAdmin_WithoutARole_GrantsGlobalReaderToTheTrimmedUpnAndRecordsIt()
+    {
+        Mock.Get(_adminRepo)
+            .Setup(r => r.AddGlobalAdminAsync(NewReaderUpn, Operator, Constants.GlobalRoles.GlobalReader))
+            .ReturnsAsync(true);
+        var (req, ctx) = BuildAuthenticatedRequest("Operator@Contoso.com",
+            body: new { upn = " Reader@Contoso.com\t", homeTenantId = NewReaderHomeTenant });
+
+        var response = await _sut.AddGlobalAdmin(req, ctx);
+
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+        Assert.Contains((NewReaderUpn, NewReaderHomeTenant, (string?)null), _bindings.Bindings);
+        VerifyPlatformRoleEvent(new PlatformRoleChange(NewReaderUpn, PreviousRole: null, Constants.GlobalRoles.GlobalReader, NewReaderHomeTenant));
+    }
+
+    [Fact]
+    public async Task AddGlobalAdmin_ForAUpnThatAlreadyHoldsARole_Is409AndRecordsNothing()
+    {
+        // The repository refuses the insert (the mock's default answer): the existing row is never merged over, so a
+        // reader granted again can never come out a Global Admin.
+        var (req, ctx) = BuildAuthenticatedRequest(Operator,
+            body: new { upn = NewReaderUpn, role = Constants.GlobalRoles.GlobalAdmin, homeTenantId = NewReaderHomeTenant });
+
+        var response = await _sut.AddGlobalAdmin(req, ctx);
+
+        Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
+        VerifyNoPlatformRoleEvent();
+    }
+
+    [Theory]
+    [InlineData("reader@contoso.com r")]
+    [InlineData("reader@contoso.com​")]
+    [InlineData("app:11111111-1111-1111-1111-111111111111")]
+    [InlineData("reader")]
+    public async Task AddGlobalAdmin_WithAMalformedUpn_Is400AndWritesNothing(string upn)
+    {
+        var (req, ctx) = BuildAuthenticatedRequest(Operator, body: new { upn, homeTenantId = NewReaderHomeTenant });
+
+        var response = await _sut.AddGlobalAdmin(req, ctx);
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Empty(_bindings.Bindings);
+        Mock.Get(_adminRepo).Verify(r => r.AddGlobalAdminAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task AddGlobalAdmin_WithAnUnknownRole_Is400AndWritesNothing()
+    {
+        var (req, ctx) = BuildAuthenticatedRequest(Operator,
+            body: new { upn = NewReaderUpn, role = "Owner", homeTenantId = NewReaderHomeTenant });
+
+        var response = await _sut.AddGlobalAdmin(req, ctx);
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Empty(_bindings.Bindings);
+    }
+
+    [Fact]
+    public async Task UpdateGlobalAdminRole_DemotionCutsTheStreamsAndRecordsTheChange()
+    {
+        Mock.Get(_adminRepo)
+            .Setup(r => r.SetGlobalRoleAsync(RemovedAdminUpn, Constants.GlobalRoles.GlobalReader))
+            .ReturnsAsync(Constants.GlobalRoles.GlobalAdmin);
+        var (req, ctx) = BuildAuthenticatedRequest(Operator, body: new { role = "globalreader" });
+
+        var response = await _sut.UpdateGlobalAdminRole(req, "Removed@Contoso.com", ctx);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        // Admin-tier notification groups of other tenants admit only a Global Admin, and only at join time.
+        Assert.Equal(new[] { SignalRGroupHelper.UserId(RemovedAdminHomeTenant, RemovedAdminUpn) }, _signalR.DisconnectedUsers);
+        VerifyPlatformRoleEvent(new PlatformRoleChange(RemovedAdminUpn, Constants.GlobalRoles.GlobalAdmin, Constants.GlobalRoles.GlobalReader, RemovedAdminHomeTenant));
+    }
+
+    [Fact]
+    public async Task UpdateGlobalAdminRole_PromotionRecordsTheChangeAndCutsNothing()
+    {
+        Mock.Get(_adminRepo)
+            .Setup(r => r.SetGlobalRoleAsync(RemovedAdminUpn, Constants.GlobalRoles.GlobalAdmin))
+            .ReturnsAsync(Constants.GlobalRoles.GlobalReader);
+        var (req, ctx) = BuildAuthenticatedRequest(Operator, body: new { role = Constants.GlobalRoles.GlobalAdmin });
+
+        var response = await _sut.UpdateGlobalAdminRole(req, RemovedAdminUpn, ctx);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Empty(_signalR.DisconnectedUsers);
+        VerifyPlatformRoleEvent(new PlatformRoleChange(RemovedAdminUpn, Constants.GlobalRoles.GlobalReader, Constants.GlobalRoles.GlobalAdmin, RemovedAdminHomeTenant));
+    }
+
+    [Fact]
+    public async Task UpdateGlobalAdminRole_ToTheRoleTheRowHas_Is200WithoutEventOrCut()
+    {
+        Mock.Get(_adminRepo)
+            .Setup(r => r.SetGlobalRoleAsync(RemovedAdminUpn, Constants.GlobalRoles.GlobalReader))
+            .ReturnsAsync(Constants.GlobalRoles.GlobalReader);
+        var (req, ctx) = BuildAuthenticatedRequest(Operator, body: new { role = Constants.GlobalRoles.GlobalReader });
+
+        var response = await _sut.UpdateGlobalAdminRole(req, RemovedAdminUpn, ctx);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Empty(_signalR.DisconnectedUsers);
+        VerifyNoPlatformRoleEvent();
+    }
+
+    [Fact]
+    public async Task UpdateGlobalAdminRole_OfTheCallersOwnRole_Is400AndWritesNothing()
+    {
+        // Like self-removal: the platform keeps at least one Global Admin, because the last one cannot step down.
+        var (req, ctx) = BuildAuthenticatedRequest("Operator@Contoso.com", body: new { role = Constants.GlobalRoles.GlobalReader });
+
+        var response = await _sut.UpdateGlobalAdminRole(req, Operator, ctx);
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Mock.Get(_adminRepo).Verify(r => r.SetGlobalRoleAsync(It.IsAny<string>(), It.IsAny<string>()), Times.Never);
+        VerifyNoPlatformRoleEvent();
+    }
+
+    [Theory]
+    [InlineData("Owner")]
+    [InlineData("")]
+    public async Task UpdateGlobalAdminRole_WithAnUnknownRole_Is400AndWritesNothing(string role)
+    {
+        var (req, ctx) = BuildAuthenticatedRequest(Operator, body: new { role });
+
+        var response = await _sut.UpdateGlobalAdminRole(req, RemovedAdminUpn, ctx);
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Mock.Get(_adminRepo).Verify(r => r.SetGlobalRoleAsync(It.IsAny<string>(), It.IsAny<string>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task UpdateGlobalAdminRole_WhenTheBindingReadFails_WritesNoRole()
+    {
+        // The home tenant is read before the write: a written role without its cache drop, push revoke, cut and event
+        // would be a demotion the platform half applied.
+        _bindings.GetThrows = new InvalidOperationException("storage unavailable");
+        var (req, ctx) = BuildAuthenticatedRequest(Operator, body: new { role = Constants.GlobalRoles.GlobalReader });
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => _sut.UpdateGlobalAdminRole(req, RemovedAdminUpn, ctx));
+
+        Mock.Get(_adminRepo).Verify(r => r.SetGlobalRoleAsync(It.IsAny<string>(), It.IsAny<string>()), Times.Never);
+        VerifyNoPlatformRoleEvent();
+    }
+
+    [Fact]
+    public async Task UpdateGlobalAdminRole_WithoutARow_Is404()
+    {
+        var (req, ctx) = BuildAuthenticatedRequest(Operator, body: new { role = Constants.GlobalRoles.GlobalReader });
+
+        var response = await _sut.UpdateGlobalAdminRole(req, StaleAdminUpn, ctx);
+
+        Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+        VerifyNoPlatformRoleEvent();
+    }
+
+    private void VerifyPlatformRoleEvent(PlatformRoleChange change)
+        => _opsEventsMock.Verify(x => x.RecordPlatformRoleChangedAsync(change, Operator), Times.Once);
+
+    private void VerifyNoPlatformRoleEvent()
+        => _opsEventsMock.Verify(x => x.RecordPlatformRoleChangedAsync(It.IsAny<PlatformRoleChange>(), It.IsAny<string>()), Times.Never);
+
+    private static (HttpRequestData Req, FunctionContext Ctx) BuildAuthenticatedRequest(string callerUpn, string? tenantId = null,
+        object? body = null)
     {
         var claims = new List<Claim> { new("preferred_username", callerUpn) };
         if (tenantId != null) claims.Add(new Claim("tid", tenantId));
-        return BuildRequest(new ClaimsPrincipal(new ClaimsIdentity(claims, "test")));
+        return BuildRequest(new ClaimsPrincipal(new ClaimsIdentity(claims, "test")), body: body);
     }
 
-    private static (HttpRequestData Req, FunctionContext Ctx) BuildRequest(ClaimsPrincipal principal, RequestContext? requestContext = null)
+    private static (HttpRequestData Req, FunctionContext Ctx) BuildRequest(ClaimsPrincipal principal, RequestContext? requestContext = null,
+        object? body = null)
     {
         var services = new ServiceCollection();
         services.AddOptions();
@@ -221,7 +419,9 @@ public class AuthFunctionSideEffectTests
 
         var req = new Mock<HttpRequestData>(context.Object);
         req.SetupGet(r => r.Headers).Returns(new HttpHeadersCollection());
-        req.SetupGet(r => r.Body).Returns(new MemoryStream());
+        req.SetupGet(r => r.Body).Returns(body == null
+            ? new MemoryStream()
+            : new MemoryStream(System.Text.Encoding.UTF8.GetBytes(System.Text.Json.JsonSerializer.Serialize(body))));
         req.Setup(r => r.CreateResponse()).Returns(() => new FakeHttpResponseData(context.Object));
         return (req.Object, context.Object);
     }

@@ -66,14 +66,22 @@ internal sealed class StubAdminIdentityBindingService : AdminIdentityBindingServ
         });
     }
 
-    /// <summary>Every UPN whose last role a removal path reported, in call order (the stub keeps its binding).</summary>
+    /// <summary>
+    /// Every UPN whose last role a removal path reported, in call order. The stub keeps its binding unless
+    /// <see cref="ReleaseDeletesBinding"/> is set.
+    /// </summary>
     public List<string> Released { get; } = new();
+
+    /// <summary>A release deletes the binding, as the real service does once the UPN holds no cross-tenant row.</summary>
+    public bool ReleaseDeletesBinding { get; set; }
 
     public override Task EnsureStillBoundAsync(string upn, string tenantId, string? objectId, string boundBy) => Task.CompletedTask;
 
     public override Task ReleaseIfUnusedAsync(string upn)
     {
         Released.Add(upn.ToLowerInvariant());
+        if (ReleaseDeletesBinding)
+            BoundTenants.Remove(upn);
         return Task.CompletedTask;
     }
 

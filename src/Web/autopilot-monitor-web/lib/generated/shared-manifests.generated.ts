@@ -689,6 +689,7 @@ export const SHARED_MANIFEST = {
     "RuleEvaluationLimitReached",
     "PrincipalRenamed",
     "PrincipalRenameRefused",
+    "PlatformRoleChanged",
     "MemberEntryBoundToOtherAccount",
     "OffboardingFeedbackReceived",
     "FeedbackReceived",

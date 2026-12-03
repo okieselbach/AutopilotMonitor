@@ -128,25 +128,39 @@ public class GlobalAdminService
         return role;
     }
 
+    /// <summary>The 400 text for a platform role outside <see cref="Constants.GlobalRoles"/>.</summary>
+    public const string RoleError = "Role must be GlobalAdmin or GlobalReader.";
+
     /// <summary>
-    /// Adds a user as a Global Admin, binding the UPN to its home tenant (and object id, when known) FIRST —
+    /// The platform role spelled as stored, matched case-insensitively against <see cref="Constants.GlobalRoles"/>;
+    /// null for anything else, so only canonical values are ever written.
+    /// </summary>
+    public static string? CanonicalRole(string? role)
+        => new[] { Constants.GlobalRoles.GlobalAdmin, Constants.GlobalRoles.GlobalReader }
+            .FirstOrDefault(r => string.Equals(r, role?.Trim(), StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>
+    /// Grants a platform role, binding the UPN to its home tenant (and object id, when known) FIRST —
     /// a role row without a binding is inert, and a binding conflict (UPN already homed elsewhere) aborts
-    /// before any row is written.
+    /// before any row is written. Never touches an existing row: changing a role is <see cref="SetRoleAsync"/>.
     /// </summary>
     /// <param name="upn">User Principal Name</param>
     /// <param name="addedBy">UPN of the admin who is adding this user</param>
+    /// <param name="role">A canonical <see cref="Constants.GlobalRoles"/> value.</param>
     /// <param name="homeTenantId">The Entra tenant the person signs in from (JWT tid).</param>
     /// <param name="objectId">The person's Entra object id, or null to pin it on their first sign-in.</param>
     /// <param name="signIn">The newest sign-in under the UPN, a hint that never pins.</param>
+    /// <returns>The new row; null when the UPN already holds a platform role row.</returns>
     /// <exception cref="IdentityBindingConflictException">The UPN is already bound to a different identity.</exception>
-    public async Task<GlobalAdminRow> AddGlobalAdminAsync(string upn, string addedBy, string homeTenantId, string? objectId,
-        SignInHint? signIn = null)
+    public async Task<GlobalAdminRow?> AddGlobalAdminAsync(string upn, string addedBy, string role, string homeTenantId,
+        string? objectId, SignInHint? signIn = null)
     {
         upn = upn.ToLowerInvariant();
         addedBy = addedBy.ToLowerInvariant();
 
         await _bindings.EnsureBoundAsync(upn, homeTenantId, objectId, addedBy, signIn);
-        await _adminRepo.AddGlobalAdminAsync(upn, addedBy);
+        if (!await _adminRepo.AddGlobalAdminAsync(upn, addedBy, role))
+            return null;
         await _bindings.EnsureStillBoundAsync(upn, homeTenantId, objectId, addedBy);
 
         // Invalidate cache
@@ -158,27 +172,58 @@ public class GlobalAdminService
             IsEnabled = true,
             AddedDate = DateTime.UtcNow,
             AddedBy = addedBy,
-            Role = Constants.GlobalRoles.GlobalAdmin
+            Role = role
         };
     }
 
     /// <summary>
-    /// Removes a user from Global Admins
+    /// Changes the platform role on the UPN's existing row; the row keeps its identity binding. A step down from
+    /// GlobalAdmin revokes the platform push devices (platform push is GlobalAdmin only, D-279).
     /// </summary>
-    /// <returns>False when the UPN holds no platform role row (nothing removed).</returns>
-    public async Task<bool> RemoveGlobalAdminAsync(string upn)
+    /// <param name="role">A canonical <see cref="Constants.GlobalRoles"/> value.</param>
+    /// <returns>The change, with an unchanged role when the row already carried <paramref name="role"/>; null when
+    /// the UPN holds no platform role row.</returns>
+    public async Task<PlatformRoleChange?> SetRoleAsync(string upn, string role)
     {
         upn = upn.ToLowerInvariant();
 
-        if (!await _adminRepo.RemoveGlobalAdminAsync(upn))
-            return false;
+        // Read before the write: a failed read then leaves the role untouched instead of written without its side effects.
+        var homeTenantId = await HomeTenantOfAsync(upn);
+        var previous = await _adminRepo.SetGlobalRoleAsync(upn, role);
+        if (previous == null)
+            return null;
+
+        var change = new PlatformRoleChange(upn, previous, role, homeTenantId);
+        if (change.IsChange)
+            _cache.Remove(PrincipalCacheKeys.GlobalRole(upn));
+        if (change.LosesGlobalAdmin)
+            await RevokePushDevicesAsync(upn, "global_admin_demoted");
+        return change;
+    }
+
+    /// <summary>
+    /// Removes a user's platform role row and, when it was the UPN's last cross-tenant role, the identity binding.
+    /// </summary>
+    /// <returns>The change, its home tenant read before the binding can go; null when the UPN holds no platform
+    /// role row (nothing removed).</returns>
+    public async Task<PlatformRoleChange?> RemoveGlobalAdminAsync(string upn)
+    {
+        upn = upn.ToLowerInvariant();
+
+        var homeTenantId = await HomeTenantOfAsync(upn);
+        var removedRole = await _adminRepo.RemoveGlobalAdminAsync(upn);
+        if (removedRole == null)
+            return null;
 
         // Invalidate cache
         _cache.Remove(PrincipalCacheKeys.GlobalRole(upn));
         await RevokePushDevicesAsync(upn, "global_admin_removed");
         await _bindings.ReleaseIfUnusedAsync(upn);
-        return true;
+        return new PlatformRoleChange(upn, removedRole, Role: null, homeTenantId);
     }
+
+    /// <summary>The tenant of the UPN's identity binding: the only tenant a platform role resolves under.</summary>
+    private async Task<string?> HomeTenantOfAsync(string upn) => (await _bindings.GetAsync(upn))?.TenantId;
 
     /// <summary>
     /// Gets all Global Admins
@@ -207,6 +252,19 @@ public class GlobalAdminService
         // In production, consider using a distributed cache with better cache invalidation
         // For now, cache entries will expire after _cacheDuration
     }
+}
+
+/// <summary>
+/// One platform role change, for the trail and the role-loss side effects (D-461). <see cref="PreviousRole"/> null =
+/// granted, <see cref="Role"/> null = removed. <see cref="HomeTenantId"/> = the tenant of the UPN's identity binding,
+/// the only tenant the role resolves under; null when the row stood without one.
+/// </summary>
+public sealed record PlatformRoleChange(string Upn, string? PreviousRole, string? Role, string? HomeTenantId)
+{
+    public bool IsChange => PreviousRole != Role;
+
+    /// <summary>The person held GlobalAdmin before and does not now: platform push and admin-tier streams must go.</summary>
+    public bool LosesGlobalAdmin => PreviousRole == Constants.GlobalRoles.GlobalAdmin && Role != Constants.GlobalRoles.GlobalAdmin;
 }
 
 /// <summary>

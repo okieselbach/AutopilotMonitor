@@ -39,6 +39,8 @@ export interface ActiveUserItem {
 /** Body of POST auth/global-admins. */
 export interface AddGlobalAdminRequest {
   upn: string;
+  /** The platform role: GlobalAdmin or GlobalReader. Omitted ⇒ GlobalReader (least privilege); anything else is refused. */
+  role?: string | null;
   /** The grantee's home Entra tenant id (optional override) — resolved from sign-in history / UPN domain when omitted. */
   homeTenantId?: string | null;
   /** The grantee's Entra object id (optional); without it the object id is pinned on their first sign-in, never taken from the sign-in history. */
@@ -6605,6 +6607,11 @@ export interface UpdateAdminConfigurationResponse {
   success: boolean;
   message: string;
   config: AdminConfiguration;
+}
+
+/** Body of PATCH auth/global-admins/{upn}: the new platform role, GlobalAdmin or GlobalReader. */
+export interface UpdateGlobalAdminRoleRequest {
+  role: string;
 }
 
 /** Body of PATCH tenants/{tenantId}/admins/{adminUpn}/permissions. */

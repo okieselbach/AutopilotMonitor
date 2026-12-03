@@ -296,6 +296,7 @@ export const EXPANDABLE_NAV_GROUPS: ExpandableNavGroup[] = [
         id: "ga-settings", label: "Settings", icon: <GearIcon />, visibility: "globalAdminOnly",
         items: [
           { id: "ga-global", label: "Global Settings", href: route("/admin/settings/global") },
+          { id: "ga-global-users", label: "Global Users", href: route("/admin/settings/global-users") },
           { id: "ga-diag-paths", label: "Diagnostics Log Paths", href: route("/admin/settings/diagnostics-log-paths") },
           { id: "ga-config-reseed", label: "Config Reseed", href: route("/admin/settings/config-reseed") },
           { id: "ga-usage-plans", label: "Usage Plans", href: route("/admin/settings/usage-plans") },

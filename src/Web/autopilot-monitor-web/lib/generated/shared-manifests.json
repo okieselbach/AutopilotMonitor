@@ -685,6 +685,7 @@
     "RuleEvaluationLimitReached",
     "PrincipalRenamed",
     "PrincipalRenameRefused",
+    "PlatformRoleChanged",
     "MemberEntryBoundToOtherAccount",
     "OffboardingFeedbackReceived",
     "FeedbackReceived",
@@ -1559,6 +1560,16 @@
             "kind": "primitive",
             "name": "string"
           }
+        },
+        {
+          "name": "role",
+          "type": {
+            "kind": "primitive",
+            "name": "string",
+            "nullable": true
+          },
+          "optional": true,
+          "doc": "The platform role: GlobalAdmin or GlobalReader. Omitted ⇒ GlobalReader (least privilege); anything else is refused."
         },
         {
           "name": "homeTenantId",
@@ -30086,6 +30097,19 @@
           "type": {
             "kind": "ref",
             "name": "AdminConfiguration"
+          }
+        }
+      ]
+    },
+    "UpdateGlobalAdminRoleRequest": {
+      "kind": "object",
+      "doc": "Body of PATCH auth/global-admins/{upn}: the new platform role, GlobalAdmin or GlobalReader.",
+      "fields": [
+        {
+          "name": "role",
+          "type": {
+            "kind": "primitive",
+            "name": "string"
           }
         }
       ]
