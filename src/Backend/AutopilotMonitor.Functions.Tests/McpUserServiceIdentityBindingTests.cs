@@ -1,4 +1,6 @@
+using System.Globalization;
 using System.Net;
+using System.Security.Claims;
 using AutopilotMonitor.Functions.Functions.Infrastructure;
 using AutopilotMonitor.Functions.Helpers;
 using AutopilotMonitor.Functions.Security;
@@ -195,10 +197,11 @@ public class McpUserServiceIdentityBindingTests
     }
 
     [Fact]
-    public async Task ARebindTheCachedBindingMissed_GrantsNothing_ButTheKillSwitchHolds()
+    public async Task ARebindTheCachedBindingMissed_AsksForANewToken_AndGrantsNothing()
     {
         // The cached binding says the token is newer than its last write; the stored row was rebound since. The pin judges
-        // the stored row and refuses: the row's grant does not count for this token, its kill switch does.
+        // the stored row and refuses, and the front door answers with the pin's verdict: a 401 the MCP client renews its
+        // token on, never a 403 it would keep for its token's lifetime.
         var written = new DateTimeOffset(2026, 12, 3, 9, 0, 0, TimeSpan.Zero);
         _adminRepo.Setup(x => x.GetIdentityBindingAsync(Upn))
             .ReturnsAsync(new AdminIdentityBinding { Upn = Upn, TenantId = HomeTenant, ObjectId = "", WrittenAt = written });
@@ -207,17 +210,52 @@ public class McpUserServiceIdentityBindingTests
         var bindings = new AdminIdentityBindingService(_adminRepo.Object, new MemoryCache(new MemoryCacheOptions()),
             NullLogger<AdminIdentityBindingService>.Instance);
         var caller = TokenIdentity.Of(Upn, HomeTenant, Oid, issuedAtUtc: written.UtcDateTime.AddMinutes(10));
-
-        SetRow(enabled: false);
-        var disabled = await Sut(bindings, McpAccessPolicy.AllMembers).IsAllowedAsync(caller);
         SetRow(enabled: true);
-        var enabled = await Sut(bindings, McpAccessPolicy.WhitelistOnly).IsAllowedAsync(caller);
+
+        var result = await Sut(bindings, McpAccessPolicy.WhitelistOnly).IsAllowedAsync(caller);
+
+        Assert.False(result.IsAllowed);
+        Assert.True(result.NeedsFreshToken);
+    }
+
+    [Fact]
+    public async Task ARebindBetweenTheFrontDoorAndTheWhitelistCheck_GrantsNothing_ButTheKillSwitchHolds()
+    {
+        // The front door saw the binding before the rebind, the whitelist check after it: the row's grant does not count
+        // for this token, its kill switch does.
+        var checks = 0;
+        _bindings.AwaitsFreshTokenFor = _ => checks++ > 0;
+        SetRow(enabled: false);
+        var disabled = await Sut(_bindings, McpAccessPolicy.AllMembers).IsAllowedAsync(TokenIdentity.Of(Upn, HomeTenant, Oid));
+        checks = 0;
+        SetRow(enabled: true);
+        var enabled = await Sut(_bindings, McpAccessPolicy.WhitelistOnly).IsAllowedAsync(TokenIdentity.Of(Upn, HomeTenant, Oid));
 
         Assert.False(disabled.IsAllowed);
         Assert.False(disabled.NeedsFreshToken);
         Assert.Contains("disabled on the MCP whitelist", disabled.Reason);
         Assert.False(enabled.IsAllowed);
         Assert.Contains("not on the MCP whitelist", enabled.Reason);
+    }
+
+    [Fact]
+    public async Task CheckMcpAccess_WithATokenTheBindingPredates_Answers401_SoTheClientRenewsItsToken()
+    {
+        // The MCP server answers a 401 of auth/mcp with invalid_token and the client fetches a new token; a 403 it would
+        // cache and keep until the token expires.
+        SetRow(enabled: true);
+        _bindings.AwaitsFreshTokenFor = id => id != null && id.ObjectId == Oid;
+        var (req, ctx) = EndpointHarness.Request(HomeTenant);
+        ctx.Items["ClaimsPrincipal"] = new ClaimsPrincipal(new ClaimsIdentity(new[]
+        {
+            new Claim("tid", HomeTenant), new Claim("upn", Upn), new Claim("oid", Oid),
+            new Claim("iat", DateTimeOffset.UtcNow.ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture), ClaimValueTypes.Integer64),
+        }, "TestAuth"));
+
+        var response = await Function().CheckMcpAccess(req, ctx);
+
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+        Assert.Equal(Constants.ApiErrorCodes.FreshTokenRequired, EndpointHarness.ErrorCode(response));
     }
 
     // ── usage-plan override ──────────────────────────────────────────────────────

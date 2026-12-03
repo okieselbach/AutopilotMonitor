@@ -7,8 +7,10 @@ import { classifyAuthMeRefusal } from "@/lib/authMeRefusal";
  * `FreshTokenRequired` instead of a user without that role. Entra hands out a new token silently
  * (`forceRefresh`), and the role shows on this page load, as signing out and in again would show it.
  *
- * Exactly one retry: a second refusal, or a refresh that fails, leaves the first answer to the usual refusal
- * handling (claim-only user info). No loop, no redirect.
+ * Exactly one retry: a second refusal goes to the usual refusal handling (claim-only user info), never into a loop.
+ * A new token that cannot be had fails like the cached one would: when Entra wants an interactive sign-in for it
+ * (sign-in frequency, an expired refresh token), the caller redirects, and the token that sign-in brings follows
+ * the grant.
  *
  * @param request auth/me with the given access token
  * @param token the access token: the cached one, or with `forceRefresh` a new one from Entra
@@ -19,13 +21,7 @@ export async function fetchAuthMeWithFreshToken(
 ): Promise<Response> {
   const first = await request(await token(false));
   if (!(await asksForFreshToken(first))) return first;
-  let fresh: string;
-  try {
-    fresh = await token(true);
-  } catch {
-    return first;
-  }
-  return request(fresh);
+  return request(await token(true));
 }
 
 /** Reads a copy of the body, so the caller still reads the response it gets back. */

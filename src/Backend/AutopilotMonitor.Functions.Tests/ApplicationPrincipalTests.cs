@@ -166,7 +166,7 @@ public class ApplicationPrincipalTests
         var tenantAdmins = new TenantAdminsService(repo.Object, cache, NullLogger<TenantAdminsService>.Instance);
         var tenantConfig = new TenantConfigurationService(configRepo.Object, NullLogger<TenantConfigurationService>.Instance, cache);
         var mw = new PolicyEnforcementMiddleware(
-            NullLogger<PolicyEnforcementMiddleware>.Instance, globalAdmin, delegatedAdmin,
+            NullLogger<PolicyEnforcementMiddleware>.Instance, globalAdmin, delegatedAdmin, bindings,
             new TenantMemberRoleResolver(tenantAdmins, tenantConfig), tenantConfig, new RecordingDenialReporter());
         return new Harness { Middleware = mw, Repo = repo };
     }

@@ -28,7 +28,10 @@ internal static class RenameEvidence
     /// <summary>The ETag of the role row the account held.</summary>
     public const string RoleETagColumn = "RoleETag";
 
-    /// <summary>When the evidence was recorded (diagnostics only).</summary>
+    /// <summary>
+    /// When the evidence was recorded, by the clock of the code that wrote it. <see cref="Proves"/> counts evidence for a
+    /// cross-tenant row only when it was recorded since the guarding binding's BoundDate (D-462).
+    /// </summary>
     public const string RecordedAtColumn = "RecordedAt";
 
     /// <summary>Every row key of the account's evidence starts with this.</summary>

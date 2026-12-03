@@ -337,6 +337,33 @@ public class AdminIdentityBindingServiceTests
         VerifyStaleTokenLogged(logger, Times.Once());
     }
 
+    [Fact]
+    public async Task TheFreshTokenAnswer_IsThePinsVerdict_OnAStoredRowNewerThanTheCachedOne()
+    {
+        // A grant's stamp or a rebind on another instance after this one cached the binding: the token follows the cached
+        // write, not the stored one. The answer is the pin's, which judges the stored row, so auth/me and auth/mcp ask for a
+        // newer token instead of answering without the roles the pin refused (and running their side effects on that).
+        var (svc, repo) = Build(Binding(HomeTenant));
+        var rewritten = Binding(HomeTenant);
+        rewritten.WrittenAt = Written.AddHours(1);
+        repo.Setup(r => r.TryPinOnSignInAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<DateTime>()))
+            .ReturnsAsync(rewritten);
+
+        Assert.True(await svc.AwaitsFreshTokenAsync(Caller()));
+        repo.Verify(r => r.TryPinOnSignInAsync(Upn, HomeTenant, Oid, FreshIat), Times.Once);
+    }
+
+    [Fact]
+    public async Task TheFreshTokenAnswer_PinsATokenThatFollowsTheWrite_SoEveryRoleBehindItResolves()
+    {
+        var stored = Binding(HomeTenant);
+        var (svc, _) = Build(stored);
+
+        Assert.False(await svc.AwaitsFreshTokenAsync(Caller()));
+        Assert.Equal(Oid, stored.ObjectId);
+        Assert.Equal(IdentityBindingCheck.Bound, await svc.CheckAsync(Caller()));
+    }
+
     private static void VerifyStaleTokenLogged(Mock<ILogger<AdminIdentityBindingService>> logger, Times times)
         => logger.Verify(l => l.Log(LogLevel.Warning, It.IsAny<EventId>(),
             It.Is<It.IsAnyType>((state, _) => state != null && state.ToString()!.Contains("STALE TOKEN")),
@@ -521,6 +548,20 @@ public class AdminIdentityBindingServiceTests
 
         repo.Verify(r => r.TouchIdentityBindingAsync(Upn), Times.Once);
         repo.Verify(r => r.TryAddIdentityBindingAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<string>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task EnsureStillBound_ForgetsTheCachedBinding_BecauseTheStampIsAWriteToo()
+    {
+        // An unpinned binding waits for a token issued after its last write (D-462), and the stamp is one: this instance
+        // reads the binding again instead of judging tokens against the write before it.
+        var (svc, repo) = Build(Binding(HomeTenant, Oid));
+        Assert.True(await svc.IsBoundAsync(Caller()));
+
+        await svc.EnsureStillBoundAsync(Upn, HomeTenant, null, "ga@vendor.example");
+        Assert.True(await svc.IsBoundAsync(Caller()));
+
+        repo.Verify(r => r.GetIdentityBindingAsync(Upn), Times.Exactly(2));
     }
 
     [Fact]

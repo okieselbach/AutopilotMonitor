@@ -482,7 +482,8 @@ function AuthProviderInternal({ children }: { children: React.ReactNode }) {
       };
 
       // A role granted or rebound after the cached token was issued needs a newer token: asked for once,
-      // silently. A refused prefetch lands here too and gets the same retry.
+      // silently. A refused prefetch lands here too and gets the same retry. When Entra wants an interactive
+      // sign-in for it, the catch below redirects, as for the cached token.
       const response = await fetchAuthMeWithFreshToken(requestAuthMe, async (forceRefresh) =>
         (await instance.acquireTokenSilent({ scopes: apiRequest.scopes, account, forceRefresh })).accessToken);
 

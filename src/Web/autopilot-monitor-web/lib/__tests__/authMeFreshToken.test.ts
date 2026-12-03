@@ -5,7 +5,8 @@ vi.mock("../appInsights", () => ({ trackEvent: vi.fn() }));
 
 /**
  * D-462: a role granted or rebound after the cached token was issued counts only for a newer token, so auth/me answers
- * 401 FreshTokenRequired. The portal gets a new token silently and asks once more: never a loop, never a redirect.
+ * 401 FreshTokenRequired. The portal gets a new token silently and asks once more: never a loop. A new token that
+ * needs an interactive sign-in fails like the cached one, so the caller redirects.
  */
 function json(status: number, body: unknown): Response {
   return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
@@ -59,17 +60,14 @@ describe("fetchAuthMeWithFreshToken", () => {
     expect(h.request).toHaveBeenCalledTimes(2);
   });
 
-  it("keeps the first answer when the new token cannot be had, without throwing", async () => {
+  it("lets a failure of the new token through, so an interactive sign-in redirects instead of a role-less page", async () => {
     const h = harness(freshTokenRequired, me);
     h.token.mockImplementation(async (forceRefresh: boolean) => {
       if (forceRefresh) throw new Error("interaction_required");
       return "cached";
     });
 
-    const response = await fetchAuthMeWithFreshToken(h.request, h.token);
-
-    expect(response.status).toBe(401);
-    expect(await response.json()).toMatchObject({ code: "FreshTokenRequired" });
+    await expect(fetchAuthMeWithFreshToken(h.request, h.token)).rejects.toThrow("interaction_required");
     expect(h.sent).toEqual(["cached"]);
   });
 

@@ -43,7 +43,9 @@ public class AdminIdentityBindingAuthorizationTests
         public required Mock<IAdminRepository> Repo { get; init; }
     }
 
-    private static Harness Build(AdminIdentityBinding? binding, string? globalRole = null, string? delegatedTenant = null)
+    /// <param name="configs">The stored tenant configurations; a tenant without one is not onboarded.</param>
+    private static Harness Build(AdminIdentityBinding? binding, string? globalRole = null, string? delegatedTenant = null,
+        TenantConfiguration[]? configs = null)
     {
         var repo = new Mock<IAdminRepository>();
         repo.Setup(r => r.GetGlobalRoleAsync(It.IsAny<string>())).ReturnsAsync(globalRole);
@@ -78,7 +80,8 @@ public class AdminIdentityBindingAuthorizationTests
             });
 
         var configRepo = new Mock<IConfigRepository>();
-        configRepo.Setup(r => r.GetTenantConfigurationAsync(It.IsAny<string>())).ReturnsAsync((TenantConfiguration?)null);
+        configRepo.Setup(r => r.GetTenantConfigurationAsync(It.IsAny<string>())).ReturnsAsync((string tenantId) =>
+            configs?.FirstOrDefault(c => string.Equals(c.TenantId, tenantId, StringComparison.OrdinalIgnoreCase)));
 
         var cache = new MemoryCache(new MemoryCacheOptions());
         var bindings = new AdminIdentityBindingService(repo.Object, cache, NullLogger<AdminIdentityBindingService>.Instance);
@@ -93,7 +96,7 @@ public class AdminIdentityBindingAuthorizationTests
         return new Harness
         {
             Middleware = new PolicyEnforcementMiddleware(
-                NullLogger<PolicyEnforcementMiddleware>.Instance, globalAdmin, delegatedAdmin,
+                NullLogger<PolicyEnforcementMiddleware>.Instance, globalAdmin, delegatedAdmin, bindings,
                 new TenantMemberRoleResolver(tenantAdmins, tenantConfig), tenantConfig,
                 new RecordingDenialReporter()),
             Repo = repo,
@@ -216,7 +219,11 @@ public class AdminIdentityBindingAuthorizationTests
         var h = Build(Bound(GaUpn, HomeTenant, objectId: ""), globalRole: Constants.GlobalRoles.GlobalAdmin);
         var previousHolder = Token(HomeTenant, GaUpn, OtherOid, issuedAt: Written.AddMinutes(-30));
 
-        Assert.False((await h.Middleware.DecideAsync("GET", "/api/global/raw/tables", null, previousHolder)).Allowed);
+        var raw = await h.Middleware.DecideAsync("GET", "/api/global/raw/tables", null, previousHolder);
+        Assert.False(raw.Allowed);
+        // The GlobalAdminOnly surface keeps its 403 and its privileged-denial report for a token the binding predates: the
+        // portal and the MCP client reach it only after auth/me or auth/mcp asked for the new token.
+        Assert.True(PolicyEnforcementMiddleware.IsPrivilegedDenial(raw));
         Assert.False((await h.Middleware.DecideAsync("POST", "/api/auth/global-admins", null, previousHolder)).Allowed);
         VerifyNoPin(h);
 
@@ -234,6 +241,30 @@ public class AdminIdentityBindingAuthorizationTests
         Assert.False((await h.Middleware.DecideAsync("GET", $"/api/config/{ManagedTenant}", null, previousHolder)).Allowed);
         VerifyNoPin(h);
         Assert.True((await h.Middleware.DecideAsync("GET", $"/api/config/{ManagedTenant}", null, Token(HomeTenant, MspUpn, Oid))).Allowed);
+    }
+
+    // ── View as: a token the binding predates is asked for a new one (D-462) ──
+
+    [Fact]
+    public async Task ViewAs_ByAGlobalAdminWhoseTokenPredatesTheBinding_AsksForANewTokenInsteadOfRefusing()
+    {
+        // auth/me carries the view-as headers: a 403 here would hide the 401 that makes the portal fetch the token the role
+        // needs, drop the view and report a privileged denial against the Global Admin.
+        var h = Build(Bound(GaUpn, HomeTenant, objectId: ""), globalRole: Constants.GlobalRoles.GlobalAdmin,
+            configs: new[] { new TenantConfiguration { TenantId = ManagedTenant } });
+        var viewAs = new ViewAsTarget(ManagedTenant, Constants.TenantRoles.Viewer);
+
+        var old = await h.Middleware.DecideAsync("GET", "/api/auth/me", null,
+            Token(HomeTenant, GaUpn, Oid, issuedAt: Written.AddMinutes(-30)), viewAs: viewAs);
+
+        Assert.Equal(401, old.StatusCode);
+        Assert.Equal(Constants.ApiErrorCodes.FreshTokenRequired, old.ErrorCode);
+        Assert.False(PolicyEnforcementMiddleware.IsPrivilegedDenial(old, viewAsRequested: true));
+        VerifyNoPin(h);
+        // An MCP call never views as a member, whatever its token: a new one would change nothing.
+        Assert.Equal(Constants.ApiErrorCodes.ViewAsNotAllowed, (await h.Middleware.DecideAsync("GET", "/api/auth/me", null,
+            Token(HomeTenant, GaUpn, Oid, issuedAt: Written.AddMinutes(-30)), isMcpClient: true, viewAs: viewAs)).ErrorCode);
+        Assert.True((await h.Middleware.DecideAsync("GET", "/api/auth/me", null, Token(HomeTenant, GaUpn, Oid), viewAs: viewAs)).Allowed);
     }
 
     [Fact]

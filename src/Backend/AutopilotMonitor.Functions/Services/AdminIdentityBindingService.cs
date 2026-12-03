@@ -109,8 +109,8 @@ public class AdminIdentityBindingService
                     identity.Upn, identity.TenantId);
                 return IdentityBindingCheck.Bound;
             }
-            // Still unpinned in the caller's tenant: the stored row was written after the token (a grant or a rebind
-            // this instance's cache had not seen yet).
+            // Still unpinned in the caller's tenant: the repository judged the stored row and the token does not follow its
+            // last write (a grant, a grant's stamp or a rebind this instance's cache had not seen yet).
             if (!stored.IsObjectIdPinned && string.Equals(stored.TenantId, identity.TenantId, StringComparison.OrdinalIgnoreCase))
                 return AwaitsFreshToken(identity, stored);
             binding = stored;
@@ -129,9 +129,15 @@ public class AdminIdentityBindingService
     /// <summary>
     /// Whether the caller's own binding waits for a newer token (D-462): an unpinned binding of the caller's UPN, homed in
     /// the caller's tenant, and a person token issued before the binding's last write. A client that fetches a new token
-    /// gets the roles behind it, so <c>auth/me</c> and <c>auth/mcp</c> answer 401 and their clients fetch one. Reads the
-    /// cached binding and writes nothing; the old token is reported with the same throttled Warning as in
+    /// gets the roles behind it, so <c>auth/me</c>, <c>auth/mcp</c> and the portal's view-as admission answer 401 and
+    /// their clients fetch one.
+    /// <para>
+    /// For everyone else one cached read and nothing more. For an unpinned binding of the caller's tenant the answer is
+    /// <see cref="CheckAsync"/>'s own verdict: it judges the stored row and pins it for a token that follows the row's last
+    /// write, so the 401 and the roles resolved behind it never disagree, also when the cached row is older than the stored
+    /// one or a grant's stamp lands during the pin. The old token is reported with the throttled Warning of
     /// <see cref="CheckAsync"/>, because that 401 is often the only place it shows (an account with nothing but an MCP row).
+    /// </para>
     /// </summary>
     public virtual async Task<bool> AwaitsFreshTokenAsync(AdminIdentity? identity)
     {
@@ -139,11 +145,9 @@ public class AdminIdentityBindingService
             return false;
         var binding = await GetCachedBindingAsync(identity.Upn);
         if (binding == null || binding.IsObjectIdPinned
-            || !string.Equals(binding.TenantId, identity.TenantId, StringComparison.OrdinalIgnoreCase)
-            || TokenFreshness.IssuedAfter(identity.IssuedAtUtc, binding.WrittenAt))
+            || !string.Equals(binding.TenantId, identity.TenantId, StringComparison.OrdinalIgnoreCase))
             return false;
-        AwaitsFreshToken(identity, binding);
-        return true;
+        return await CheckAsync(identity) == IdentityBindingCheck.AwaitsFreshToken;
     }
 
     /// <summary>One Warning per account and UPN per window on this instance: an old token repeats on every request.</summary>
@@ -248,10 +252,10 @@ public class AdminIdentityBindingService
     public virtual async Task EnsureStillBoundAsync(string upn, string tenantId, string? objectId, string boundBy)
     {
         upn = upn.ToLowerInvariant();
-        if (await _adminRepo.TouchIdentityBindingAsync(upn))
-            return;
-        if (await _adminRepo.TryAddIdentityBindingAsync(upn, tenantId.ToLowerInvariant(), NormalizeId(objectId), boundBy))
+        if (!await _adminRepo.TouchIdentityBindingAsync(upn)
+            && await _adminRepo.TryAddIdentityBindingAsync(upn, tenantId.ToLowerInvariant(), NormalizeId(objectId), boundBy))
             _logger.LogWarning("[IdentityBinding] Created the binding of {Upn} again: it was released while a grant wrote its row", upn);
+        // The stamp is a write too: an unpinned binding now waits for a token issued after it (D-462).
         _cache.Remove(CacheKey(upn));
     }
 
