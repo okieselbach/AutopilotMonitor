@@ -418,6 +418,7 @@ public class PolicyEnforcementMiddleware : IFunctionsWorkerMiddleware
             UserPrincipalName = upn ?? string.Empty,
             ObjectId = principal?.GetObjectId() ?? string.Empty,
             ClientCapped = principal?.IsClientCapped() ?? false,
+            IssuedAtUtc = principal?.GetIssuedAtUtc(),
             // Throttle identity — NOT the same thing as the UPN. Empty only when the request carried
             // no JWT at all (device/anonymous routes, which bring their own limits). An authenticated
             // caller ALWAYS gets a non-empty value, including app-only tokens that carry no upn:

@@ -110,8 +110,17 @@ namespace AutopilotMonitor.Shared.DataAccess
         /// Pins <paramref name="objectId"/> onto an existing binding ONLY IF the binding is homed in
         /// <paramref name="tenantId"/> and has no object id yet (optimistic-concurrency guarded). Returns the
         /// binding as stored after the attempt (null when no binding exists) so the caller can re-verify.
+        /// For an object id an operator supplied, and for an application's sign-in; a person's sign-in pins through
+        /// <see cref="TryPinOnSignInAsync"/>.
         /// </summary>
         Task<AdminIdentityBinding?> TryPinIdentityObjectIdAsync(string upn, string tenantId, string objectId);
+        /// <summary>
+        /// A person's first-sign-in pin (D-462): <see cref="TryPinIdentityObjectIdAsync"/>, and only when the token
+        /// (<paramref name="tokenIssuedAtUtc"/>, its <c>iat</c>) was issued after the binding's last write, judged on the row
+        /// this call reads and conditional on it. Returns the binding as stored after the attempt: still unpinned when the
+        /// token was older.
+        /// </summary>
+        Task<AdminIdentityBinding?> TryPinOnSignInAsync(string upn, string tenantId, string objectId, DateTime tokenIssuedAtUtc);
         /// <summary>
         /// Stamps the binding's last grant (a merge of that one column, whatever version is stored): a concurrent
         /// conditional delete read before it then fails. False when the UPN has no binding.
@@ -238,6 +247,11 @@ namespace AutopilotMonitor.Shared.DataAccess
         public DateTime BoundAt { get; set; }
         /// <summary>When the object id was pinned (grant time, or the first matching sign-in). Null while unpinned.</summary>
         public DateTime? ObjectIdPinnedAt { get; set; }
+        /// <summary>
+        /// When the binding was last written (storage timestamp): a grant, a rebind, a pin or a move. An unpinned binding is
+        /// pinned only by a token issued after this.
+        /// </summary>
+        public DateTimeOffset? WrittenAt { get; set; }
         public bool IsObjectIdPinned => !string.IsNullOrEmpty(ObjectId);
     }
 

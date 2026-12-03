@@ -321,7 +321,7 @@ public class ApplicationPrincipalTests
         var (sut, members) = McpService();
         members.Verdict = (tid, key, _) => tid == TenantA && key == AppKey ? new MemberRoleInfo { Role = Constants.TenantRoles.Viewer } : null;
 
-        var result = await sut.IsAllowedAsync(AppKey, TenantA, AppOid, new[] { Constants.ApplicationPermissions.AccessAsApplication });
+        var result = await sut.IsAllowedAsync(TokenIdentity.Of(AppKey, TenantA, AppOid), new[] { Constants.ApplicationPermissions.AccessAsApplication });
 
         Assert.True(result.IsAllowed);
         Assert.Equal("AllMembers", result.AccessGrant);
@@ -333,7 +333,7 @@ public class ApplicationPrincipalTests
     {
         var (sut, _) = McpService();
 
-        var result = await sut.IsAllowedAsync(AppKey, TenantA, AppOid);
+        var result = await sut.IsAllowedAsync(TokenIdentity.Of(AppKey, TenantA, AppOid));
 
         Assert.False(result.IsAllowed);
         Assert.Contains("Service principal", result.Reason);

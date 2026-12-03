@@ -766,7 +766,13 @@ namespace AutopilotMonitor.Functions.DataAccess.TableStorage
             };
         }
 
-        public async Task<AdminIdentityBinding?> TryPinIdentityObjectIdAsync(string upn, string tenantId, string objectId)
+        public Task<AdminIdentityBinding?> TryPinIdentityObjectIdAsync(string upn, string tenantId, string objectId)
+            => TryPinAsync(upn, tenantId, objectId, tokenIssuedAtUtc: null);
+
+        public Task<AdminIdentityBinding?> TryPinOnSignInAsync(string upn, string tenantId, string objectId, DateTime tokenIssuedAtUtc)
+            => TryPinAsync(upn, tenantId, objectId, tokenIssuedAtUtc);
+
+        private async Task<AdminIdentityBinding?> TryPinAsync(string upn, string tenantId, string objectId, DateTime? tokenIssuedAtUtc)
         {
             upn = upn.ToLowerInvariant();
             try
@@ -778,9 +784,11 @@ namespace AutopilotMonitor.Functions.DataAccess.TableStorage
                     return null;
 
                 // Pin only onto an unpinned binding homed in the caller's tenant; anything else is returned
-                // untouched so the caller's verdict (mismatch) is based on what is actually stored.
+                // untouched so the caller's verdict (mismatch) is based on what is actually stored. A person's token
+                // must also postdate the row as read here (D-462): the write below is conditional on exactly that row.
                 if (!string.IsNullOrEmpty(entity.ObjectId)
-                    || !string.Equals(entity.TenantId, tenantId, StringComparison.OrdinalIgnoreCase))
+                    || !string.Equals(entity.TenantId, tenantId, StringComparison.OrdinalIgnoreCase)
+                    || (tokenIssuedAtUtc.HasValue && !TokenFreshness.IssuedAfter(tokenIssuedAtUtc, entity.Timestamp)))
                     return MapToBinding(entity);
 
                 entity.ObjectId = objectId.ToLowerInvariant();
@@ -894,7 +902,8 @@ namespace AutopilotMonitor.Functions.DataAccess.TableStorage
                 ObjectId = entity.ObjectId ?? string.Empty,
                 BoundBy = entity.BoundBy,
                 BoundAt = entity.BoundDate,
-                ObjectIdPinnedAt = entity.ObjectIdPinnedDate
+                ObjectIdPinnedAt = entity.ObjectIdPinnedDate,
+                WrittenAt = entity.Timestamp
             };
         }
 

@@ -76,6 +76,18 @@ describe("classifyAuthMeRefusal", () => {
     },
   );
 
+  it("recognizes a token issued before the caller's role was granted or rebound (D-462)", async () => {
+    expect(
+      await refusal({
+        error: "The token was issued before the account's role was last granted or rebound; a newer token is required",
+        code: "FreshTokenRequired",
+      }),
+    ).toEqual({
+      kind: "freshTokenRequired",
+      message: "The token was issued before the account's role was last granted or rebound; a newer token is required",
+    });
+  });
+
   it("leaves the read-only answer to the page that tried to write", async () => {
     // auth/me is a read: ViewAsReadOnly never ends the mode, it only ever answers a write.
     expect(await refusal({ error: "Read-only view: changes are disabled while you view this tenant.", code: "ViewAsReadOnly" })).toBeNull();

@@ -27,6 +27,12 @@ public enum RenameStatus
     /// <summary>The token was issued less than the brake window after that UPN's own last move; nothing written.</summary>
     Braked,
 
+    /// <summary>
+    /// The new UPN's binding is unpinned and was written after the token was issued (D-462): nothing written, the account's
+    /// next token moves it.
+    /// </summary>
+    AwaitsFreshToken,
+
     /// <summary>The new UPN belongs to another identity, or a binding changed during the move; a Critical ops event says which.</summary>
     Refused,
 
@@ -60,10 +66,11 @@ public sealed record RenameOutcome(IReadOnlyList<AliasOutcome> Aliases)
 public interface IPrincipalRenameService
 {
     /// <summary>
-    /// Moves every row anchored to the caller's (tid, oid) under another UPN to the caller's UPN.
-    /// <paramref name="issuedAtUtc"/> is the token's <c>iat</c>; the rename brake needs it.
+    /// Moves every row anchored to the caller's (tid, oid) under another UPN to the caller's UPN. The caller's
+    /// <see cref="AdminIdentity.IssuedAtUtc"/> (the token's <c>iat</c>) decides the rename brake and whether the token may
+    /// claim an unpinned binding; an identity without one records no evidence and moves nothing past a brake.
     /// </summary>
-    Task<RenameOutcome> FollowAsync(AdminIdentity caller, DateTime? issuedAtUtc);
+    Task<RenameOutcome> FollowAsync(AdminIdentity caller);
 
     /// <summary>
     /// The upkeep of the evidence in the maintenance run, every two hours (D-458): deletes every evidence row whose role

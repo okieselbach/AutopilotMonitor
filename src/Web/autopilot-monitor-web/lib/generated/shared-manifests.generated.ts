@@ -809,6 +809,7 @@ export const SHARED_MANIFEST = {
     "CrossTenantAccessDenied",
     "TenantSuspended",
     "ClientAppNotRegistered",
+    "FreshTokenRequired",
     "ViewAsInvalid",
     "ViewAsNotAllowed",
     "ViewAsTenantNotFound",

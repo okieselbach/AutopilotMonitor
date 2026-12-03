@@ -18,23 +18,24 @@ public class PrincipalRenameMiddlewareTests
 
     private sealed class RecordingRenames : IPrincipalRenameService
     {
-        public List<(AdminIdentity Caller, DateTime? IssuedAt)> Calls { get; } = new();
+        public List<AdminIdentity> Calls { get; } = new();
         public Exception? Throw { get; set; }
 
-        public Task<RenameOutcome> FollowAsync(AdminIdentity caller, DateTime? issuedAtUtc)
+        public Task<RenameOutcome> FollowAsync(AdminIdentity caller)
         {
-            Calls.Add((caller, issuedAtUtc));
+            Calls.Add(caller);
             return Throw != null ? Task.FromException<RenameOutcome>(Throw) : Task.FromResult(RenameOutcome.None);
         }
 
         public Task<int> RemoveStaleEvidenceAsync() => Task.FromResult(0);
     }
 
-    private static ClaimsPrincipal Person(string upn = "Adm.Person@New.Example", string tid = Tid, bool withIat = true)
+    private static ClaimsPrincipal Person(string upn = "Adm.Person@New.Example", string tid = Tid, bool withIat = true,
+        DateTimeOffset? issuedAt = null)
     {
         var claims = new List<Claim> { new("tid", tid), new("oid", Oid), new("upn", upn) };
         if (withIat)
-            claims.Add(new Claim("iat", IssuedAt.ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture), ClaimValueTypes.Integer64));
+            claims.Add(new Claim("iat", (issuedAt ?? IssuedAt).ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture), ClaimValueTypes.Integer64));
         return new ClaimsPrincipal(new ClaimsIdentity(claims, "Bearer"));
     }
 
@@ -53,9 +54,8 @@ public class PrincipalRenameMiddlewareTests
 
         await sut.FollowAsync(Person());
 
-        var (caller, issuedAt) = Assert.Single(renames.Calls);
-        Assert.Equal(new AdminIdentity("adm.person@new.example", Tid, Oid), caller);
-        Assert.Equal(IssuedAt.UtcDateTime, issuedAt);
+        var caller = Assert.Single(renames.Calls);
+        Assert.Equal(new AdminIdentity("adm.person@new.example", Tid, Oid) { IssuedAtUtc = IssuedAt.UtcDateTime }, caller);
     }
 
     [Fact]
@@ -67,7 +67,32 @@ public class PrincipalRenameMiddlewareTests
         await sut.FollowAsync(Person());
         await sut.FollowAsync(Person("adm.person@other.example"));
 
-        Assert.Equal(new[] { "adm.person@new.example", "adm.person@other.example" }, renames.Calls.Select(c => c.Caller.Upn));
+        Assert.Equal(new[] { "adm.person@new.example", "adm.person@other.example" }, renames.Calls.Select(c => c.Upn));
+    }
+
+    [Fact]
+    public async Task A_newer_token_of_the_account_follows_again_at_once()
+    {
+        // D-462: a move that waited for a newer token runs with the first request carrying one, not when the cached
+        // outcome of the older token expires.
+        var (sut, renames, _) = Build();
+        var newer = IssuedAt.AddMinutes(20);
+
+        await sut.FollowAsync(Person());
+        await sut.FollowAsync(Person(issuedAt: newer));
+        await sut.FollowAsync(Person(issuedAt: newer));
+
+        Assert.Equal(new DateTime?[] { IssuedAt.UtcDateTime, newer.UtcDateTime }, renames.Calls.Select(c => c.IssuedAtUtc));
+    }
+
+    [Fact]
+    public async Task A_token_without_an_issue_time_follows_without_one()
+    {
+        var (sut, renames, _) = Build();
+
+        await sut.FollowAsync(Person(withIat: false));
+
+        Assert.Null(Assert.Single(renames.Calls).IssuedAtUtc);
     }
 
     [Fact]
@@ -100,6 +125,6 @@ public class PrincipalRenameMiddlewareTests
         Assert.True(nextCalled);
         Assert.Single(renames.Calls);
         Assert.Equal(TimeSpan.FromMinutes(1), PrincipalRenameMiddleware.FailureCacheDuration);
-        Assert.True(cache.TryGetValue($"principal-rename:{Tid}:{Oid}:adm.person@new.example", out _));
+        Assert.True(cache.TryGetValue($"principal-rename:{Tid}:{Oid}:adm.person@new.example:{IssuedAt.UtcDateTime.Ticks}", out _));
     }
 }

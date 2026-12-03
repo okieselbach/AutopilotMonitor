@@ -45,7 +45,17 @@ internal sealed class StubAdminIdentityBindingService : AdminIdentityBindingServ
     /// <summary>Invoked at the start of every EnsureBoundAsync — observe call order or throw a conflict.</summary>
     public Action? OnEnsureBound { get; set; }
 
-    public override Task<bool> IsBoundAsync(AdminIdentity? identity) => Task.FromResult(_verdict(identity));
+    /// <summary>
+    /// The identities whose binding waits for a newer token (D-462): <see cref="CheckAsync"/> answers
+    /// <see cref="IdentityBindingCheck.AwaitsFreshToken"/> for them and <see cref="AwaitsFreshTokenAsync"/> true. Nobody by default.
+    /// </summary>
+    public Func<AdminIdentity?, bool> AwaitsFreshTokenFor { get; set; } = _ => false;
+
+    public override Task<IdentityBindingCheck> CheckAsync(AdminIdentity? identity)
+        => Task.FromResult(AwaitsFreshTokenFor(identity) ? IdentityBindingCheck.AwaitsFreshToken
+            : _verdict(identity) ? IdentityBindingCheck.Bound : IdentityBindingCheck.NotBound);
+
+    public override Task<bool> AwaitsFreshTokenAsync(AdminIdentity? identity) => Task.FromResult(AwaitsFreshTokenFor(identity));
 
     /// <summary>The sign-in hint of every EnsureBoundAsync call, in call order.</summary>
     public List<SignInHint?> SignIns { get; } = new();

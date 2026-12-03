@@ -35,6 +35,12 @@ public sealed record RequestContext
     public bool ClientCapped { get; init; }
 
     /// <summary>
+    /// When Entra issued the caller's token (JWT <c>iat</c>, UTC); null without a JWT or without the claim.
+    /// <see cref="Security.AdminIdentity.FromRequestContext"/> carries it to the identity-binding check (D-462).
+    /// </summary>
+    public DateTime? IssuedAtUtc { get; init; }
+
+    /// <summary>
     /// Stable identity of the authenticated caller, for THROTTLING keys only — never authorization,
     /// never audit (use <see cref="UserPrincipalName"/> there; this may be a bare object id).
     /// <para>

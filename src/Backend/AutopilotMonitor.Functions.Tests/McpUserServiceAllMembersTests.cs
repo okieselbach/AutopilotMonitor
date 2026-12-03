@@ -70,7 +70,7 @@ public class McpUserServiceAllMembersTests
     {
         MemberOf(HomeTenant, role);
 
-        var result = await _sut.IsAllowedAsync(Upn, HomeTenant, Oid);
+        var result = await _sut.IsAllowedAsync(TokenIdentity.Of(Upn, HomeTenant, Oid));
 
         Assert.True(result.IsAllowed);
         Assert.Equal("AllMembers", result.AccessGrant);
@@ -86,7 +86,7 @@ public class McpUserServiceAllMembersTests
         // reached through an admitted foreign client is never offered the Admin-only dry-run tools.
         MemberOf(HomeTenant, Constants.TenantRoles.Admin);
 
-        var result = await _sut.IsAllowedAsync(Upn, HomeTenant, Oid, appRoles: null, clientCapped: true);
+        var result = await _sut.IsAllowedAsync(TokenIdentity.Of(Upn, HomeTenant, Oid, clientCapped: true));
 
         Assert.True(result.IsAllowed);
         Assert.Equal(Constants.TenantRoles.Viewer, result.TenantRole);
@@ -96,7 +96,7 @@ public class McpUserServiceAllMembersTests
     public async Task AuthenticatedWithoutRole_IsDenied()
     {
         // The Progress Portal end-user: a valid token from an onboarded tenant, no TenantAdmins row, no claim.
-        var result = await _sut.IsAllowedAsync(Upn, HomeTenant, Oid);
+        var result = await _sut.IsAllowedAsync(TokenIdentity.Of(Upn, HomeTenant, Oid));
 
         Assert.False(result.IsAllowed);
         Assert.Contains("no role in its organization's tenant", result.Reason);
@@ -109,7 +109,7 @@ public class McpUserServiceAllMembersTests
         // D-456: a re-created account (or a reassigned UPN) is told to be added again, not that it has no role.
         _memberRoles.BoundToOtherAccount = true;
 
-        var result = await _sut.IsAllowedAsync(Upn, HomeTenant, Oid);
+        var result = await _sut.IsAllowedAsync(TokenIdentity.Of(Upn, HomeTenant, Oid));
 
         Assert.False(result.IsAllowed);
         Assert.Equal(McpUserService.MemberEntryOfPreviousAccountMessage, result.Reason);
@@ -120,7 +120,7 @@ public class McpUserServiceAllMembersTests
     {
         MemberOf(HomeTenant, Constants.TenantRoles.Viewer);
 
-        await _sut.IsAllowedAsync(Upn, HomeTenant, Oid);
+        await _sut.IsAllowedAsync(TokenIdentity.Of(Upn, HomeTenant, Oid));
 
         var caller = Assert.Single(_memberRoles.Callers);
         Assert.Equal((Upn.ToLowerInvariant(), HomeTenant, Oid), (caller!.Upn, caller.TenantId, caller.ObjectId));
@@ -132,7 +132,7 @@ public class McpUserServiceAllMembersTests
         // A role in some OTHER tenant is not a role in the tenant the token was issued for.
         MemberOf(ManagedTenant, Constants.TenantRoles.Admin);
 
-        var result = await _sut.IsAllowedAsync(Upn, HomeTenant, Oid);
+        var result = await _sut.IsAllowedAsync(TokenIdentity.Of(Upn, HomeTenant, Oid));
 
         Assert.False(result.IsAllowed);
     }
@@ -142,7 +142,7 @@ public class McpUserServiceAllMembersTests
     {
         _memberRoles.Verdict = (_, _, _) => new MemberRoleInfo { Role = Constants.TenantRoles.Admin };
 
-        var result = await _sut.IsAllowedAsync(Upn, homeTenantId: null, objectId: Oid);
+        var result = await _sut.IsAllowedAsync(TokenIdentity.Of(Upn, null, Oid));
 
         Assert.False(result.IsAllowed);
         Assert.Empty(_memberRoles.Lookups);
@@ -162,7 +162,7 @@ public class McpUserServiceAllMembersTests
                 : null;
         };
 
-        var result = await _sut.IsAllowedAsync(Upn, HomeTenant, Oid, new[] { Constants.TenantRoles.Operator });
+        var result = await _sut.IsAllowedAsync(TokenIdentity.Of(Upn, HomeTenant, Oid), new[] { Constants.TenantRoles.Operator });
 
         Assert.True(result.IsAllowed);
         Assert.Equal(new[] { Constants.TenantRoles.Operator }, seen);
@@ -176,7 +176,7 @@ public class McpUserServiceAllMembersTests
         _globalAdmin.Setup(x => x.GetGlobalRoleAsync(It.IsAny<AdminIdentity?>()))
             .ReturnsAsync(Constants.GlobalRoles.GlobalAdmin);
 
-        var result = await _sut.IsAllowedAsync(Upn, HomeTenant, Oid);
+        var result = await _sut.IsAllowedAsync(TokenIdentity.Of(Upn, HomeTenant, Oid));
 
         Assert.True(result.IsAllowed);
         Assert.Equal(Constants.GlobalRoles.GlobalAdmin, result.AccessGrant);
@@ -196,7 +196,7 @@ public class McpUserServiceAllMembersTests
                 [ManagedTenant] = Constants.DelegatedRoles.DelegatedReader,
             }));
 
-        var result = await _sut.IsAllowedAsync(Upn, HomeTenant, Oid);
+        var result = await _sut.IsAllowedAsync(TokenIdentity.Of(Upn, HomeTenant, Oid));
 
         Assert.True(result.IsAllowed);
         Assert.Equal("DelegatedAdmin", result.AccessGrant);
@@ -211,7 +211,7 @@ public class McpUserServiceAllMembersTests
         _adminRepo.Setup(x => x.GetMcpUserAsync(Upn))
             .ReturnsAsync(new McpUserEntry { Upn = Upn, IsEnabled = true, UsagePlan = "pro" });
 
-        var result = await _sut.IsAllowedAsync(Upn, HomeTenant, Oid);
+        var result = await _sut.IsAllowedAsync(TokenIdentity.Of(Upn, HomeTenant, Oid));
 
         Assert.True(result.IsAllowed);
         Assert.Equal("McpUser", result.AccessGrant);
@@ -225,7 +225,7 @@ public class McpUserServiceAllMembersTests
         _adminRepo.Setup(x => x.GetMcpUserAsync(Upn))
             .ReturnsAsync(new McpUserEntry { Upn = Upn, IsEnabled = true });
 
-        var result = await _sut.IsAllowedAsync(Upn, HomeTenant, Oid);
+        var result = await _sut.IsAllowedAsync(TokenIdentity.Of(Upn, HomeTenant, Oid));
 
         Assert.True(result.IsAllowed);
         Assert.Equal("McpUser", result.AccessGrant);
@@ -240,7 +240,7 @@ public class McpUserServiceAllMembersTests
         _adminRepo.Setup(x => x.GetMcpUserAsync(Upn))
             .ReturnsAsync(new McpUserEntry { Upn = Upn, IsEnabled = false });
 
-        var result = await _sut.IsAllowedAsync(Upn, HomeTenant, Oid);
+        var result = await _sut.IsAllowedAsync(TokenIdentity.Of(Upn, HomeTenant, Oid));
 
         Assert.False(result.IsAllowed);
         Assert.Contains("disabled on the MCP whitelist", result.Reason);

@@ -489,7 +489,7 @@ public class ClientAppBindingTests
             globalAdmin.Object, delegatedAdmin.Object, adminConfig.Object, members,
             new TenantConfigurationService(Mock.Of<IConfigRepository>(), NullLogger<TenantConfigurationService>.Instance, cache));
 
-        var result = await sut.IsAllowedAsync(UserUpn, TenantA, UserOid, null, clientCapped: true);
+        var result = await sut.IsAllowedAsync(TokenIdentity.Of(UserUpn, TenantA, UserOid, clientCapped: true));
 
         Assert.True(result.IsAllowed);
         Assert.Equal("AllMembers", result.AccessGrant);

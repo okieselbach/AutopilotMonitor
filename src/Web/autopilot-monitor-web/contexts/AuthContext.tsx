@@ -21,6 +21,7 @@ import {
 } from '@/lib/authApp';
 import { api } from '@/lib/api';
 import { apiErrorFromResponse } from '@/lib/apiClient';
+import { fetchAuthMeWithFreshToken } from '@/lib/authMeFreshToken';
 import { classifyAuthMeRefusal } from '@/lib/authMeRefusal';
 import { clearCachedAuthFetch } from '@/lib/cachedAuthFetch';
 import { trackEvent } from '@/lib/appInsights';
@@ -458,32 +459,32 @@ function AuthProviderInternal({ children }: { children: React.ReactNode }) {
         if (data) return toUserInfo(data, account);
       }
 
-      // Get access token for API
-      const tokenResponse = await instance.acquireTokenSilent({
-        scopes: apiRequest.scopes,
-        account: account,
-      });
-
       // Call backend API to get user info including global admin status.
       // 8-second timeout so a cold Azure Function start does not block the
       // landing page spinner indefinitely — the catch block falls back to
       // token claims so the user can still log in.
-      const authMeController = new AbortController();
-      const authMeTimeout = setTimeout(() => authMeController.abort(), 8000);
-      let response: Response;
-      try {
-        response = await fetch(api.auth.me({ signupConsent: hasSignupConsent() }), {
-          headers: {
-            'Authorization': `Bearer ${tokenResponse.accessToken}`,
-            ...viewAsHeaders(),
-            // After the terms tick or a settings save, auth/me must not come from an older copy.
-            ...storedConfigHeaders(),
-          },
-          signal: authMeController.signal,
-        });
-      } finally {
-        clearTimeout(authMeTimeout);
-      }
+      const requestAuthMe = async (accessToken: string): Promise<Response> => {
+        const authMeController = new AbortController();
+        const authMeTimeout = setTimeout(() => authMeController.abort(), 8000);
+        try {
+          return await fetch(api.auth.me({ signupConsent: hasSignupConsent() }), {
+            headers: {
+              'Authorization': `Bearer ${accessToken}`,
+              ...viewAsHeaders(),
+              // After the terms tick or a settings save, auth/me must not come from an older copy.
+              ...storedConfigHeaders(),
+            },
+            signal: authMeController.signal,
+          });
+        } finally {
+          clearTimeout(authMeTimeout);
+        }
+      };
+
+      // A role granted or rebound after the cached token was issued needs a newer token: asked for once,
+      // silently. A refused prefetch lands here too and gets the same retry.
+      const response = await fetchAuthMeWithFreshToken(requestAuthMe, async (forceRefresh) =>
+        (await instance.acquireTokenSilent({ scopes: apiRequest.scopes, account, forceRefresh })).accessToken);
 
       if (!response.ok) {
         // Both refusal body shapes (policy-middleware envelope, AuthFunction's own gates) are

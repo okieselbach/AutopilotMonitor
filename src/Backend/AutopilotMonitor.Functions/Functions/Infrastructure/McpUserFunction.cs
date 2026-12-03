@@ -250,6 +250,7 @@ public class McpUserFunction
     /// Lightweight access check for the remote MCP server.
     /// Called by MCP server auth middleware to validate if a user can access MCP.
     /// AuthenticatedUser policy — the endpoint itself checks MCP access via service.
+    /// 200 allowed, 403 denied, 401 <c>FreshTokenRequired</c> while the caller's identity binding waits for a newer token (D-462).
     /// </summary>
     [Function("CheckMcpAccess")]
     [Authorize]
@@ -258,14 +259,16 @@ public class McpUserFunction
         FunctionContext context)
     {
         var principal = context.GetUser();
-        var upn = principal?.GetUserPrincipalName();
 
         // JWT tid + oid complete the caller's identity: platform-role and delegated (MSP) grants resolve on
         // the identity binding (never the UPN alone); the delegated seat additionally requires a Pro home tenant.
         // The token's app roles feed the AllMembers member check (claim-derived Admin/Operator when the tenant opted in).
-        var result = await _mcpUserService.IsAllowedAsync(
-            upn, principal?.GetTenantId(), principal?.GetObjectId(), principal?.GetAppRoles(),
-            principal?.IsClientCapped() ?? false);
+        var result = await _mcpUserService.IsAllowedAsync(AdminIdentity.FromPrincipal(principal), principal?.GetAppRoles());
+
+        // The caller's identity binding waits for a token issued after its last write (D-462). 401, not 403: the MCP
+        // server answers the client with invalid_token, the client fetches a new token, and that one decides.
+        if (result.NeedsFreshToken)
+            return await req.ErrorAsync(HttpStatusCode.Unauthorized, Constants.ApiErrorCodes.FreshTokenRequired, result.Reason!);
 
         if (result.IsAllowed && principal != null && principal.IsApplicationPrincipal())
             ObserveApplicationSession(principal, result);

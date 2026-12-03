@@ -15,6 +15,9 @@ internal static class RenameRows
     public const string RenamedFrom = "RenamedFrom";
     public const string RenamedAt = "RenamedAt";
 
+    /// <summary>When the binding was created or last rebound; a pin and a move keep it (D-462).</summary>
+    public const string BoundDate = "BoundDate";
+
     // Where a TableEntity keeps its ETag, next to the columns.
     private const string ETagKey = "odata.etag";
 

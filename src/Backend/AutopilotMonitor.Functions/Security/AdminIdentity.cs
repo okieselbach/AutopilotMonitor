@@ -35,18 +35,31 @@ public sealed record AdminIdentity(string Upn, string TenantId, string ObjectId,
     /// <summary>The application caps apply: an application principal, or a person reached through a foreign client.</summary>
     public bool IsCapped => IsApplication || ClientCapped;
 
+    /// <summary>
+    /// When Entra issued the caller's token (the JWT <c>iat</c>, UTC). Null for an identity rebuilt from stored data
+    /// instead of a token, and for a token without the claim: an unpinned identity binding admits only a token issued
+    /// after its last write (D-462), so such an identity never pins one and gets no role from it.
+    /// </summary>
+    public DateTime? IssuedAtUtc { get; init; }
+
     /// <summary>Builds the identity from a validated principal, or null when upn, tid or oid is missing.</summary>
     public static AdminIdentity? FromPrincipal(ClaimsPrincipal? principal)
         => principal == null
             ? null
-            : Create(principal.GetUserPrincipalName(), principal.GetTenantId(), principal.GetObjectId(),
-                principal.IsClientCapped());
+            : IssuedAt(Create(principal.GetUserPrincipalName(), principal.GetTenantId(), principal.GetObjectId(),
+                principal.IsClientCapped()), principal.GetIssuedAtUtc());
 
     /// <summary>Builds the identity from the middleware-resolved request context, or null when incomplete.</summary>
     public static AdminIdentity? FromRequestContext(RequestContext context)
-        => Create(context.UserPrincipalName, context.TenantId, context.ObjectId, context.ClientCapped);
+        => IssuedAt(Create(context.UserPrincipalName, context.TenantId, context.ObjectId, context.ClientCapped), context.IssuedAtUtc);
 
-    /// <summary>Normalizing factory: all three parts required (whitespace counts as missing), all lowercased.</summary>
+    private static AdminIdentity? IssuedAt(AdminIdentity? identity, DateTime? issuedAtUtc)
+        => identity == null ? null : identity with { IssuedAtUtc = issuedAtUtc };
+
+    /// <summary>
+    /// Normalizing factory: all three parts required (whitespace counts as missing), all lowercased. Without a token
+    /// behind it the identity carries no <see cref="IssuedAtUtc"/>: it never pins an identity binding.
+    /// </summary>
     public static AdminIdentity? Create(string? upn, string? tenantId, string? objectId, bool clientCapped = false)
     {
         if (string.IsNullOrWhiteSpace(upn) || string.IsNullOrWhiteSpace(tenantId) || string.IsNullOrWhiteSpace(objectId))

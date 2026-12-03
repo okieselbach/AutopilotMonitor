@@ -60,10 +60,15 @@ internal static class RenameEvidence
 
     /// <summary>
     /// Whether <paramref name="evidence"/> (the account's evidence by row key) proves that the account holds
-    /// <paramref name="row"/> as it is now.
+    /// <paramref name="row"/> as it is now. With <paramref name="recordedSinceUtc"/> only evidence recorded since then
+    /// counts: the binding guarding a cross-tenant row was created or rebound then, and a rebind voids what any account
+    /// held before it (D-462). Both times come from the clock of the code that wrote them (the evidence's RecordedAt, the
+    /// binding's BoundDate), never from the storage service's.
     /// </summary>
-    public static bool Proves(IReadOnlyDictionary<string, TableEntity> evidence, string tenantId, string objectId, RenameTable table, TableEntity row)
-        => evidence.TryGetValue(RowKey(tenantId, objectId, table, row.PartitionKey, row.RowKey), out var recorded) && Matches(recorded, row);
+    public static bool Proves(IReadOnlyDictionary<string, TableEntity> evidence, string tenantId, string objectId, RenameTable table,
+        TableEntity row, DateTime? recordedSinceUtc)
+        => evidence.TryGetValue(RowKey(tenantId, objectId, table, row.PartitionKey, row.RowKey), out var recorded) && Matches(recorded, row)
+           && (recordedSinceUtc is not { } since || (RenameRows.Utc(recorded, RecordedAtColumn) is { } at && at >= since));
 
     /// <summary>The role row an evidence row names; null when it names none this follower knows.</summary>
     public static (RenameTable Table, string PartitionKey, string RowKey)? RoleOf(TableEntity evidence)

@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Security.Claims;
 using AutopilotMonitor.Functions.Middleware;
 using AutopilotMonitor.Functions.Security;
@@ -29,6 +30,12 @@ public class AdminIdentityBindingAuthorizationTests
     private const string MspUpn = "msp@partner.example";
     private const string Oid = "aaaaaaaa-1111-1111-1111-aaaaaaaaaaaa";
     private const string OtherOid = "bbbbbbbb-2222-2222-2222-bbbbbbbbbbbb";
+
+    /// <summary>When the binding was last written (its Table Timestamp).</summary>
+    private static readonly DateTimeOffset Written = new(2026, 12, 3, 9, 0, 0, TimeSpan.Zero);
+
+    /// <summary>A token fetched after <see cref="Written"/>.</summary>
+    private static readonly DateTimeOffset FreshIat = Written.AddMinutes(10);
 
     private sealed class Harness
     {
@@ -62,6 +69,13 @@ public class AdminIdentityBindingAuthorizationTests
                     binding.ObjectId = oid;
                 return binding;
             });
+        repo.Setup(r => r.TryPinOnSignInAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<DateTime>()))
+            .ReturnsAsync((string _, string tid, string oid, DateTime issuedAt) =>
+            {
+                if (binding != null && !binding.IsObjectIdPinned && binding.TenantId == tid && TokenFreshness.IssuedAfter(issuedAt, binding.WrittenAt))
+                    binding.ObjectId = oid;
+                return binding;
+            });
 
         var configRepo = new Mock<IConfigRepository>();
         configRepo.Setup(r => r.GetTenantConfigurationAsync(It.IsAny<string>())).ReturnsAsync((TenantConfiguration?)null);
@@ -86,15 +100,26 @@ public class AdminIdentityBindingAuthorizationTests
         };
     }
 
-    private static ClaimsPrincipal Token(string tenantId, string upn, string? oid = Oid)
+    /// <summary>A validated token; issued after the binding's last write unless <paramref name="issuedAt"/> says otherwise.</summary>
+    private static ClaimsPrincipal Token(string tenantId, string upn, string? oid = Oid, DateTimeOffset? issuedAt = null)
     {
-        var claims = new List<Claim> { new("tid", tenantId), new("upn", upn) };
+        var claims = new List<Claim>
+        {
+            new("tid", tenantId), new("upn", upn),
+            new("iat", (issuedAt ?? FreshIat).ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture), ClaimValueTypes.Integer64),
+        };
         if (oid != null) claims.Add(new Claim("oid", oid));
         return new ClaimsPrincipal(new ClaimsIdentity(claims, "TestAuth"));
     }
 
     private static AdminIdentityBinding Bound(string upn, string tenantId, string objectId = Oid)
-        => new() { Upn = upn, TenantId = tenantId, ObjectId = objectId };
+        => new() { Upn = upn, TenantId = tenantId, ObjectId = objectId, WrittenAt = Written };
+
+    private static void VerifyNoPin(Harness h)
+    {
+        h.Repo.Verify(r => r.TryPinIdentityObjectIdAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>()), Times.Never);
+        h.Repo.Verify(r => r.TryPinOnSignInAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<DateTime>()), Times.Never);
+    }
 
     // ── Global Admin tier ─────────────────────────────────────────────────────────
 
@@ -163,7 +188,7 @@ public class AdminIdentityBindingAuthorizationTests
 
         // First sign-in from the bound tenant pins the oid and is admitted.
         Assert.True((await h.Middleware.DecideAsync("GET", "/api/global/raw/tables", null, Token(HomeTenant, GaUpn, Oid))).Allowed);
-        h.Repo.Verify(r => r.TryPinIdentityObjectIdAsync(GaUpn, HomeTenant, Oid), Times.Once);
+        h.Repo.Verify(r => r.TryPinOnSignInAsync(GaUpn, HomeTenant, Oid, FreshIat.UtcDateTime), Times.Once);
 
         // From then on: same account ok, another account in the home tenant denied, foreign tenant denied.
         Assert.True((await h.Middleware.DecideAsync("GET", "/api/global/raw/tables", null, Token(HomeTenant, GaUpn, Oid))).Allowed);
@@ -177,10 +202,50 @@ public class AdminIdentityBindingAuthorizationTests
         var h = Build(Bound(GaUpn, HomeTenant, objectId: ""), globalRole: Constants.GlobalRoles.GlobalAdmin);
 
         Assert.False((await h.Middleware.DecideAsync("GET", "/api/global/raw/tables", null, Token(AttackerTenant, GaUpn, OtherOid))).Allowed);
-        h.Repo.Verify(r => r.TryPinIdentityObjectIdAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>()), Times.Never);
+        VerifyNoPin(h);
 
         // The real admin still gets the pin afterwards.
         Assert.True((await h.Middleware.DecideAsync("GET", "/api/global/raw/tables", null, Token(HomeTenant, GaUpn, Oid))).Allowed);
+    }
+
+    [Fact]
+    public async Task UnpinnedBinding_APreviousHoldersTokenFromBeforeTheGrant_ResolvesNoPlatformRole()
+    {
+        // D-462, the finding as reported: the UPN changed hands inside the home tenant, the operator granted the new holder
+        // without an object id, and the previous holder still has a token for the name from before the grant.
+        var h = Build(Bound(GaUpn, HomeTenant, objectId: ""), globalRole: Constants.GlobalRoles.GlobalAdmin);
+        var previousHolder = Token(HomeTenant, GaUpn, OtherOid, issuedAt: Written.AddMinutes(-30));
+
+        Assert.False((await h.Middleware.DecideAsync("GET", "/api/global/raw/tables", null, previousHolder)).Allowed);
+        Assert.False((await h.Middleware.DecideAsync("POST", "/api/auth/global-admins", null, previousHolder)).Allowed);
+        VerifyNoPin(h);
+
+        // The new holder's first token after the grant pins the binding; the old token stays without a role.
+        Assert.True((await h.Middleware.DecideAsync("GET", "/api/global/raw/tables", null, Token(HomeTenant, GaUpn, Oid))).Allowed);
+        Assert.False((await h.Middleware.DecideAsync("GET", "/api/global/raw/tables", null, previousHolder)).Allowed);
+    }
+
+    [Fact]
+    public async Task UnpinnedBinding_APreviousHoldersTokenFromBeforeTheGrant_ResolvesNoDelegatedScope()
+    {
+        var h = Build(Bound(MspUpn, HomeTenant, objectId: ""), delegatedTenant: ManagedTenant);
+        var previousHolder = Token(HomeTenant, MspUpn, OtherOid, issuedAt: Written.AddMinutes(-30));
+
+        Assert.False((await h.Middleware.DecideAsync("GET", $"/api/config/{ManagedTenant}", null, previousHolder)).Allowed);
+        VerifyNoPin(h);
+        Assert.True((await h.Middleware.DecideAsync("GET", $"/api/config/{ManagedTenant}", null, Token(HomeTenant, MspUpn, Oid))).Allowed);
+    }
+
+    [Fact]
+    public async Task TheRequestContext_CarriesTheTokenIssueTime_IntoTheIdentityBuiltFromIt()
+    {
+        // SignalR group joins and the health check build the caller from the request context: without the token's issue
+        // time there, an unpinned binding could never admit them (D-462).
+        var h = Build(Bound(GaUpn, HomeTenant), globalRole: Constants.GlobalRoles.GlobalAdmin);
+
+        var context = (await h.Middleware.DecideAsync("GET", "/api/global/raw/tables", null, Token(HomeTenant, GaUpn))).Context!;
+
+        Assert.Equal(FreshIat.UtcDateTime, AdminIdentity.FromRequestContext(context)!.IssuedAtUtc);
     }
 
     // ── Delegated (MSP) tier ──────────────────────────────────────────────────────

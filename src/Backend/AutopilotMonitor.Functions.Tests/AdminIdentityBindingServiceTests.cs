@@ -2,6 +2,7 @@ using AutopilotMonitor.Functions.Security;
 using AutopilotMonitor.Functions.Services;
 using AutopilotMonitor.Shared.DataAccess;
 using Microsoft.Extensions.Caching.Memory;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 using Xunit;
@@ -24,8 +25,14 @@ public class AdminIdentityBindingServiceTests
     private const string Oid = "aaaaaaaa-1111-1111-1111-aaaaaaaaaaaa";
     private const string OtherOid = "bbbbbbbb-2222-2222-2222-bbbbbbbbbbbb";
 
+    /// <summary>When the stored binding was last written (its Table Timestamp): every write of the stand-in stamps it.</summary>
+    private static readonly DateTimeOffset Written = new(2026, 12, 3, 9, 0, 0, TimeSpan.Zero);
+
+    /// <summary>The <c>iat</c> of a token fetched after <see cref="Written"/>.</summary>
+    private static readonly DateTime FreshIat = Written.UtcDateTime.AddMinutes(10);
+
     private static (AdminIdentityBindingService Svc, Mock<IAdminRepository> Repo) Build(AdminIdentityBinding? stored,
-        IReadOnlyList<string>? crossTenantRowTables = null)
+        IReadOnlyList<string>? crossTenantRowTables = null, ILogger<AdminIdentityBindingService>? logger = null)
     {
         var repo = new Mock<IAdminRepository>();
         // The tables holding a cross-tenant row of the UPN: none unless a test says so.
@@ -40,10 +47,18 @@ public class AdminIdentityBindingServiceTests
                     stored.ObjectId = oid;
                 return stored;
             });
+        // A person's first sign-in pins only with a token issued after the row's last write (D-462).
+        repo.Setup(r => r.TryPinOnSignInAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<DateTime>()))
+            .ReturnsAsync((string _, string tid, string oid, DateTime issuedAt) =>
+            {
+                if (stored != null && !stored.IsObjectIdPinned && stored.TenantId == tid && TokenFreshness.IssuedAfter(issuedAt, stored.WrittenAt))
+                    stored.ObjectId = oid;
+                return stored;
+            });
         repo.Setup(r => r.UpsertIdentityBindingAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<string>()))
             .ReturnsAsync((string upn, string tid, string? oid, string by) =>
             {
-                stored = new AdminIdentityBinding { Upn = upn, TenantId = tid, ObjectId = oid ?? string.Empty, BoundBy = by };
+                stored = new AdminIdentityBinding { Upn = upn, TenantId = tid, ObjectId = oid ?? string.Empty, BoundBy = by, WrittenAt = Written };
                 return true;
             });
         // The grant's stamp after its row (D-458): lands on whatever binding is stored, never creates one.
@@ -54,20 +69,27 @@ public class AdminIdentityBindingServiceTests
             {
                 if (stored != null)
                     return false;
-                stored = new AdminIdentityBinding { Upn = upn, TenantId = tid, ObjectId = oid ?? string.Empty, BoundBy = by };
+                stored = new AdminIdentityBinding { Upn = upn, TenantId = tid, ObjectId = oid ?? string.Empty, BoundBy = by, WrittenAt = Written };
                 return true;
             });
         var svc = new AdminIdentityBindingService(
-            repo.Object, new MemoryCache(new MemoryCacheOptions()), NullLogger<AdminIdentityBindingService>.Instance);
+            repo.Object, new MemoryCache(new MemoryCacheOptions()), logger ?? NullLogger<AdminIdentityBindingService>.Instance);
         return (svc, repo);
     }
 
     private static readonly DateTime PinnedAt = new(2026, 11, 20, 9, 0, 0, DateTimeKind.Utc);
 
     private static AdminIdentityBinding Binding(string tenantId, string objectId = "") =>
-        new() { Upn = Upn, TenantId = tenantId, ObjectId = objectId, ObjectIdPinnedAt = objectId.Length > 0 ? PinnedAt : null };
+        new() { Upn = Upn, TenantId = tenantId, ObjectId = objectId, ObjectIdPinnedAt = objectId.Length > 0 ? PinnedAt : null, WrittenAt = Written };
 
-    private static AdminIdentity Caller(string tenantId = HomeTenant, string oid = Oid) => new(Upn, tenantId, oid);
+    /// <summary>A caller with a token fetched after the binding was written.</summary>
+    private static AdminIdentity Caller(string tenantId = HomeTenant, string oid = Oid) => new(Upn, tenantId, oid) { IssuedAtUtc = FreshIat };
+
+    private static void VerifyNoPin(Mock<IAdminRepository> repo)
+    {
+        repo.Verify(r => r.TryPinIdentityObjectIdAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>()), Times.Never);
+        repo.Verify(r => r.TryPinOnSignInAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<DateTime>()), Times.Never);
+    }
 
     // ── Verdict matrix ────────────────────────────────────────────────────────────
 
@@ -95,7 +117,7 @@ public class AdminIdentityBindingServiceTests
         var (svc, repo) = Build(Binding(HomeTenant, Oid));
         Assert.False(await svc.IsBoundAsync(Caller(tenantId: ForeignTenant)));
         // And it must not pin anything onto the real admin's binding.
-        repo.Verify(r => r.TryPinIdentityObjectIdAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>()), Times.Never);
+        VerifyNoPin(repo);
     }
 
     [Fact]
@@ -105,7 +127,7 @@ public class AdminIdentityBindingServiceTests
         // attacker cannot "claim" the object-id slot of an admin who has not signed in yet.
         var (svc, repo) = Build(Binding(HomeTenant));
         Assert.False(await svc.IsBoundAsync(Caller(tenantId: ForeignTenant)));
-        repo.Verify(r => r.TryPinIdentityObjectIdAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>()), Times.Never);
+        VerifyNoPin(repo);
     }
 
     [Fact]
@@ -130,13 +152,15 @@ public class AdminIdentityBindingServiceTests
         var (svc, repo) = Build(Binding(HomeTenant));
 
         Assert.True(await svc.IsBoundAsync(Caller()));
-        repo.Verify(r => r.TryPinIdentityObjectIdAsync(Upn, HomeTenant, Oid), Times.Once);
+        repo.Verify(r => r.TryPinOnSignInAsync(Upn, HomeTenant, Oid, FreshIat), Times.Once);
 
         // Pinned now: the same account stays bound, any other account in the same tenant is refused.
         Assert.True(await svc.IsBoundAsync(Caller()));
         Assert.False(await svc.IsBoundAsync(Caller(oid: OtherOid)));
-        // The pin happened exactly once — later calls verify against the stored (cached) binding.
-        repo.Verify(r => r.TryPinIdentityObjectIdAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>()), Times.Once);
+        // The pin happened exactly once — later calls verify against the stored (cached) binding. A person never takes the
+        // application's pin, which ignores the token's age.
+        repo.Verify(r => r.TryPinOnSignInAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<DateTime>()), Times.Once);
+        repo.Verify(r => r.TryPinIdentityObjectIdAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>()), Times.Never);
     }
 
     [Fact]
@@ -145,7 +169,7 @@ public class AdminIdentityBindingServiceTests
         // Two accounts in the home tenant race the first sign-in; the repository's conditional update lets
         // exactly one win. The loser must be judged against what was STORED, never against its own intent.
         var (svc, repo) = Build(Binding(HomeTenant));
-        repo.Setup(r => r.TryPinIdentityObjectIdAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>()))
+        repo.Setup(r => r.TryPinOnSignInAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<DateTime>()))
             .ReturnsAsync(Binding(HomeTenant, OtherOid)); // someone else won
 
         Assert.False(await svc.IsBoundAsync(Caller()));
@@ -156,7 +180,7 @@ public class AdminIdentityBindingServiceTests
     {
         // Binding removed between the cached read and the pin (operator DELETE racing the sign-in).
         var (svc, repo) = Build(Binding(HomeTenant));
-        repo.Setup(r => r.TryPinIdentityObjectIdAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>()))
+        repo.Setup(r => r.TryPinOnSignInAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<DateTime>()))
             .ReturnsAsync((AdminIdentityBinding?)null);
 
         Assert.False(await svc.IsBoundAsync(Caller()));
@@ -182,6 +206,141 @@ public class AdminIdentityBindingServiceTests
         Assert.False(await svc.IsBoundAsync(Caller()));
         Assert.True(await svc.IsBoundAsync(Caller(tenantId: ForeignTenant, oid: OtherOid)));
     }
+
+    // ── A fresh token for an unpinned binding (D-462) ─────────────────────────────
+
+    [Fact]
+    public async Task UnpinnedBinding_ATokenFromBeforeTheGrant_NeitherPinsNorBinds_TheNewHoldersTokenDoes()
+    {
+        // The finding: the UPN changed hands, the operator granted the new holder without an object id, and the previous
+        // holder still has a valid token for the name. It is older than the grant's write, so it gets nothing.
+        var stored = Binding(HomeTenant);
+        var (svc, repo) = Build(stored);
+        var previousHolder = Caller(oid: OtherOid) with { IssuedAtUtc = Written.UtcDateTime.AddMinutes(-30) };
+
+        Assert.Equal(IdentityBindingCheck.AwaitsFreshToken, await svc.CheckAsync(previousHolder));
+        Assert.False(await svc.IsBoundAsync(previousHolder));
+        Assert.True(await svc.AwaitsFreshTokenAsync(previousHolder));
+        Assert.False(stored.IsObjectIdPinned);
+        VerifyNoPin(repo);
+
+        // The new holder's first token after the grant pins; from then on the previous holder is another account.
+        Assert.Equal(IdentityBindingCheck.Bound, await svc.CheckAsync(Caller()));
+        Assert.Equal(Oid, stored.ObjectId);
+        Assert.Equal(IdentityBindingCheck.NotBound, await svc.CheckAsync(previousHolder));
+        Assert.False(await svc.AwaitsFreshTokenAsync(previousHolder));
+    }
+
+    [Theory]
+    [InlineData(-300, IdentityBindingCheck.Bound)]            // fetched right at the write: Entra dates iat five minutes back
+    [InlineData(-360, IdentityBindingCheck.Bound)]            // one more minute between the clocks of Entra and storage
+    [InlineData(-361, IdentityBindingCheck.AwaitsFreshToken)]
+    [InlineData(-86400, IdentityBindingCheck.AwaitsFreshToken)]
+    public async Task UnpinnedBinding_TheTokenMustBeIssuedAfterTheWrite_AllowingForEntrasBackdating(int iatSecondsAfterWrite,
+        IdentityBindingCheck expected)
+    {
+        var (svc, _) = Build(Binding(HomeTenant));
+
+        Assert.Equal(expected, await svc.CheckAsync(Caller() with { IssuedAtUtc = Written.UtcDateTime.AddSeconds(iatSecondsAfterWrite) }));
+    }
+
+    [Fact]
+    public async Task ACachedBindingOlderThanTheStoredRow_ThePinJudgesTheStoredRow()
+    {
+        // Another instance rebound the UPN after this one cached the binding: the token is newer than the cached write but
+        // older than the stored one. The repository judges the row it reads, so nothing pins and the caller awaits a newer
+        // token instead of taking roles the rebind meant for someone else.
+        var (svc, repo) = Build(Binding(HomeTenant));
+        var rewritten = Binding(HomeTenant);
+        rewritten.WrittenAt = Written.AddHours(1);
+        repo.Setup(r => r.TryPinOnSignInAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<DateTime>()))
+            .ReturnsAsync(rewritten);
+
+        Assert.Equal(IdentityBindingCheck.AwaitsFreshToken, await svc.CheckAsync(Caller()));
+        repo.Verify(r => r.TryPinOnSignInAsync(Upn, HomeTenant, Oid, FreshIat), Times.Once);
+    }
+
+    [Fact]
+    public async Task AnIdentityWithoutAToken_NeverPins_ButIsJudgedAgainstAPinnedBinding()
+    {
+        // Rebuilt from stored data (an overview, a quota owner): without an iat nothing shows it is the current holder.
+        var stored = Binding(HomeTenant);
+        var (svc, repo) = Build(stored);
+        var fromStorage = AdminIdentity.Create(Upn, HomeTenant, Oid)!;
+
+        Assert.Equal(IdentityBindingCheck.NotBound, await svc.CheckAsync(fromStorage));
+        Assert.False(await svc.AwaitsFreshTokenAsync(fromStorage));
+        Assert.False(stored.IsObjectIdPinned);
+        VerifyNoPin(repo);
+
+        Assert.True(await Build(Binding(HomeTenant, Oid)).Svc.IsBoundAsync(fromStorage));
+    }
+
+    [Fact]
+    public async Task AnApplicationToken_PinsWhateverItsIssueTime()
+    {
+        // A client id never changes hands, so an application's token from before the grant is still the application's.
+        const string appKey = "app:44444444-0000-0000-0000-000000000001";
+        var stored = new AdminIdentityBinding { Upn = appKey, TenantId = HomeTenant, ObjectId = "", WrittenAt = Written };
+        var (svc, repo) = Build(stored);
+        var app = new AdminIdentity(appKey, HomeTenant, Oid) { IssuedAtUtc = Written.UtcDateTime.AddDays(-1) };
+
+        Assert.False(await svc.AwaitsFreshTokenAsync(app));
+        Assert.Equal(IdentityBindingCheck.Bound, await svc.CheckAsync(app));
+        repo.Verify(r => r.TryPinIdentityObjectIdAsync(appKey, HomeTenant, Oid), Times.Once);
+        repo.Verify(r => r.TryPinOnSignInAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<DateTime>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task AwaitsFreshToken_OnlyForAnOlderPersonTokenAgainstTheCallersOwnUnpinnedBinding()
+    {
+        var old = Written.UtcDateTime.AddMinutes(-30);
+
+        Assert.True(await Build(Binding(HomeTenant)).Svc.AwaitsFreshTokenAsync(Caller() with { IssuedAtUtc = old }));
+
+        Assert.False(await Build(Binding(HomeTenant)).Svc.AwaitsFreshTokenAsync(Caller()));
+        Assert.False(await Build(Binding(HomeTenant, Oid)).Svc.AwaitsFreshTokenAsync(Caller() with { IssuedAtUtc = old }));
+        Assert.False(await Build(Binding(ForeignTenant)).Svc.AwaitsFreshTokenAsync(Caller() with { IssuedAtUtc = old }));
+        Assert.False(await Build(stored: null).Svc.AwaitsFreshTokenAsync(Caller() with { IssuedAtUtc = old }));
+        Assert.False(await Build(Binding(HomeTenant)).Svc.AwaitsFreshTokenAsync(Caller() with { IssuedAtUtc = null }));
+        Assert.False(await Build(Binding(HomeTenant)).Svc.AwaitsFreshTokenAsync(null));
+    }
+
+    [Fact]
+    public async Task AnOlderToken_IsLoggedOncePerWindow_NotOnEveryRequest()
+    {
+        var logger = new Mock<ILogger<AdminIdentityBindingService>>();
+        var (svc, _) = Build(Binding(HomeTenant), logger: logger.Object);
+        var caller = Caller() with { IssuedAtUtc = Written.UtcDateTime.AddMinutes(-30) };
+
+        for (var i = 0; i < 3; i++)
+            Assert.Equal(IdentityBindingCheck.AwaitsFreshToken, await svc.CheckAsync(caller));
+
+        VerifyStaleTokenLogged(logger, Times.Once());
+        Assert.Equal(TimeSpan.FromMinutes(15), AdminIdentityBindingService.StaleTokenLogWindow);
+    }
+
+    [Fact]
+    public async Task TheFreshTokenAnswerOfAuthMeAndAuthMcp_ReportsTheOldTokenInTheSameWindow()
+    {
+        // The 401 comes before any role check, and an account with nothing but an MCP row meets no other check that
+        // would report its old token.
+        var logger = new Mock<ILogger<AdminIdentityBindingService>>();
+        var (svc, _) = Build(Binding(HomeTenant), logger: logger.Object);
+        var caller = Caller() with { IssuedAtUtc = Written.UtcDateTime.AddMinutes(-30) };
+
+        Assert.True(await svc.AwaitsFreshTokenAsync(caller));
+        Assert.True(await svc.AwaitsFreshTokenAsync(caller));
+        VerifyStaleTokenLogged(logger, Times.Once());
+
+        Assert.Equal(IdentityBindingCheck.AwaitsFreshToken, await svc.CheckAsync(caller));
+        VerifyStaleTokenLogged(logger, Times.Once());
+    }
+
+    private static void VerifyStaleTokenLogged(Mock<ILogger<AdminIdentityBindingService>> logger, Times times)
+        => logger.Verify(l => l.Log(LogLevel.Warning, It.IsAny<EventId>(),
+            It.Is<It.IsAnyType>((state, _) => state != null && state.ToString()!.Contains("STALE TOKEN")),
+            It.IsAny<Exception?>(), It.IsAny<Func<It.IsAnyType, Exception?, string>>()), times);
 
     // ── Grant-time binding (EnsureBoundAsync) ─────────────────────────────────────
 

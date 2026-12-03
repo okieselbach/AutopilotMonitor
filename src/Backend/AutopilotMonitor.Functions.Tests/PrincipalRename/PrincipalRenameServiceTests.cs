@@ -37,7 +37,11 @@ public class PrincipalRenameServiceTests
     private static readonly DateTimeOffset Earlier = new(2026, 6, 1, 8, 0, 0, TimeSpan.Zero);
     private static readonly DateTime FreshToken = Start.UtcDateTime.AddMinutes(-5);
 
-    private static AdminIdentity Caller(string upn = N) => new(upn, Tid, Oid);
+    /// <summary>The account under <paramref name="upn"/>, its token issued five minutes before the service's clock reads <see cref="Start"/>.</summary>
+    private static AdminIdentity Caller(string upn = N) => CallerIssued(FreshToken, upn);
+
+    /// <summary>The account under <paramref name="upn"/> with a token issued at <paramref name="issuedAtUtc"/> (none: null).</summary>
+    private static AdminIdentity CallerIssued(DateTime? issuedAtUtc, string upn = N) => new(upn, Tid, Oid) { IssuedAtUtc = issuedAtUtc };
 
     // ── Rows ─────────────────────────────────────────────────────────────────
 
@@ -126,7 +130,7 @@ public class PrincipalRenameServiceTests
         await using var h = await Harness.CreateAsync(store);
         await SeedAccountAsync(h);
 
-        var outcome = await h.Service().FollowAsync(Caller(), FreshToken);
+        var outcome = await h.Service().FollowAsync(Caller());
 
         Assert.Equal(RenameStatus.Moved, Assert.Single(outcome.Aliases).Status);
         foreach (var (table, pk, rk) in AccountRows(A))
@@ -174,7 +178,7 @@ public class PrincipalRenameServiceTests
         await SeedAccountAsync(h);
         h.GroupTenants[Group] = new List<string> { GroupTid1, GroupTid2 };
 
-        await h.Service().FollowAsync(Caller(), FreshToken);
+        await h.Service().FollowAsync(Caller());
 
         Assert.Equal(new[]
             {
@@ -211,7 +215,7 @@ public class PrincipalRenameServiceTests
             h.Cache.Set(key, "stale");
         h.Fixture.Store.BeforeWrite = w => w.Table == RenameTable.McpUsers ? throw new IOException("storage down") : Task.CompletedTask;
 
-        await Assert.ThrowsAsync<IOException>(() => h.Service().FollowAsync(Caller(), FreshToken));
+        await Assert.ThrowsAsync<IOException>(() => h.Service().FollowAsync(Caller()));
 
         Assert.All(keys, key => Assert.False(h.Cache.TryGetValue(key, out _), key));
     }
@@ -225,7 +229,7 @@ public class PrincipalRenameServiceTests
         await h.Fixture.SeedAsync(RenameTable.GlobalAdmins, GlobalAdmin(A));
         await SeedHeldAsync(h, RenameTable.TenantAdmins, Member(Tid, A, Oid));
 
-        var outcome = await h.Service().FollowAsync(Caller(), FreshToken);
+        var outcome = await h.Service().FollowAsync(Caller());
 
         Assert.Equal(RenameStatus.Moved, Assert.Single(outcome.Aliases).Status);
         Assert.NotNull(await h.Fixture.GetAsync(RenameTable.TenantAdmins, Tid, N));
@@ -245,8 +249,8 @@ public class PrincipalRenameServiceTests
         await h.Fixture.SeedAsync(RenameTable.IdentityBindings, Binding(Older, OtherTid, Oid)); // the same oid in another tenant is another identity
         await h.Fixture.SeedAsync(RenameTable.TenantAdmins, Member(Tid, "app:client-1", Oid));
 
-        Assert.Empty((await h.Service().FollowAsync(Caller(), FreshToken)).Aliases);
-        Assert.Empty((await h.Service().FollowAsync(new AdminIdentity("app:client-2", Tid, Oid), FreshToken)).Aliases);
+        Assert.Empty((await h.Service().FollowAsync(Caller())).Aliases);
+        Assert.Empty((await h.Service().FollowAsync(new AdminIdentity("app:client-2", Tid, Oid) { IssuedAtUtc = FreshToken })).Aliases);
         Assert.Empty(h.Fixture.Store.Writes);
     }
 
@@ -258,7 +262,7 @@ public class PrincipalRenameServiceTests
         await SeedHeldAsync(h, RenameTable.GlobalAdmins, GlobalAdmin(A));
         await SeedHeldAsync(h, RenameTable.TenantAdmins, Member(Tid, Older, Oid));
 
-        var outcome = await h.Service().FollowAsync(Caller(), FreshToken);
+        var outcome = await h.Service().FollowAsync(Caller());
 
         Assert.Equal(new[] { (A, RenameStatus.Moved), (Older, RenameStatus.Moved) }, outcome.Aliases.Select(a => (a.PreviousUpn, a.Status)));
         Assert.NotNull(await h.Fixture.GetAsync(RenameTable.GlobalAdmins, GlobalAdminEntity.Partition, N));
@@ -278,7 +282,7 @@ public class PrincipalRenameServiceTests
         await h.Fixture.SeedAsync(RenameTable.TenantAdmins, Member(Tid, N, objectId: null, Constants.TenantRoles.Admin));
         h.GroupTenants[Group] = new List<string> { GroupTid1 };
 
-        var outcome = await h.Service().FollowAsync(Caller(), FreshToken);
+        var outcome = await h.Service().FollowAsync(Caller());
 
         Assert.Equal(RenameStatus.Moved, Assert.Single(outcome.Aliases).Status);
         foreach (var (table, pk, rk) in AccountRows(A))
@@ -306,7 +310,7 @@ public class PrincipalRenameServiceTests
         await h.Fixture.SeedAsync(RenameTable.TenantAdmins, Member(Tid, A, Oid, enabled: false));
         await h.Fixture.SeedAsync(RenameTable.TenantAdmins, Member(Tid, N, objectId: null));
 
-        await h.Service().FollowAsync(Caller(), FreshToken);
+        await h.Service().FollowAsync(Caller());
 
         Assert.True((await h.Fixture.GetAsync(RenameTable.TenantAdmins, Tid, N))!.GetBoolean("IsEnabled"));
         var renamed = Assert.Single(h.Events, e => e.EventType == OpsEventTypes.PrincipalRenamed);
@@ -322,7 +326,7 @@ public class PrincipalRenameServiceTests
         await SeedHeldAsync(h, RenameTable.TenantAdmins, Member(Tid, A, Oid));
         await h.Fixture.SeedAsync(RenameTable.TenantAdmins, Member(Tid, N, OtherOid, Constants.TenantRoles.Operator));
 
-        var outcome = await h.Service().FollowAsync(Caller(), FreshToken);
+        var outcome = await h.Service().FollowAsync(Caller());
 
         Assert.Equal(RenameStatus.Incomplete, Assert.Single(outcome.Aliases).Status);
         Assert.Equal(Oid, (await h.Fixture.GetAsync(RenameTable.TenantAdmins, Tid, A))!.GetString("ObjectId"));
@@ -343,7 +347,7 @@ public class PrincipalRenameServiceTests
             await SeedAccountAsync(h);
             await h.Fixture.SeedAsync(RenameTable.IdentityBindings, foreign);
 
-            var outcome = await h.Service().FollowAsync(Caller(), FreshToken);
+            var outcome = await h.Service().FollowAsync(Caller());
 
             var alias = Assert.Single(outcome.Aliases);
             Assert.Equal((RenameStatus.Refused, "TargetBoundToOtherIdentity"), (alias.Status, alias.Reason));
@@ -365,7 +369,7 @@ public class PrincipalRenameServiceTests
         await SeedHeldAsync(h, RenameTable.McpUsers, McpUser(A, "pro"));
         await h.Fixture.SeedAsync(RenameTable.GlobalAdmins, GlobalAdmin(N));
 
-        var outcome = await h.Service().FollowAsync(Caller(), FreshToken);
+        var outcome = await h.Service().FollowAsync(Caller());
 
         Assert.Equal((RenameStatus.Refused, "TargetHoldsCrossTenantRows"), (outcome.Aliases[0].Status, outcome.Aliases[0].Reason));
         Assert.Empty(h.Fixture.Store.Writes);
@@ -382,8 +386,8 @@ public class PrincipalRenameServiceTests
         await h.Fixture.SeedAsync(RenameTable.IdentityBindings, Binding(N, OtherTid, OtherOid));
         var service = h.Service();
 
-        await service.FollowAsync(Caller(), FreshToken);
-        await service.FollowAsync(Caller(), FreshToken);
+        await service.FollowAsync(Caller());
+        await service.FollowAsync(Caller());
 
         Assert.Single(h.Events, e => e.EventType == OpsEventTypes.PrincipalRenameRefused);
     }
@@ -404,7 +408,7 @@ public class PrincipalRenameServiceTests
                     await h.Fixture.RemoveAsync(target, pk, rk);
             };
 
-            await h.Service().FollowAsync(Caller(), FreshToken);
+            await h.Service().FollowAsync(Caller());
 
             var (_, npk, nrk) = AccountRows(N).Single(r => r.Table == target);
             Assert.Null(await h.Fixture.GetAsync(target, pk, rk));
@@ -432,7 +436,7 @@ public class PrincipalRenameServiceTests
                 }
             };
 
-            await h.Service().FollowAsync(Caller(), FreshToken);
+            await h.Service().FollowAsync(Caller());
 
             var (_, npk, nrk) = AccountRows(N).Single(r => r.Table == target);
             Assert.False((await h.Fixture.GetAsync(target, npk, nrk))!.GetBoolean("IsEnabled"));
@@ -455,7 +459,7 @@ public class PrincipalRenameServiceTests
             }
         };
 
-        await h.Service().FollowAsync(Caller(), FreshToken);
+        await h.Service().FollowAsync(Caller());
 
         Assert.Null((await h.Fixture.GetAsync(RenameTable.TenantAdmins, Tid, A))!.GetString("ObjectId"));
         Assert.Null(await h.Fixture.GetAsync(RenameTable.TenantAdmins, Tid, N));
@@ -470,8 +474,8 @@ public class PrincipalRenameServiceTests
         h.Fixture.Store.BeforeWrite = async _ => await Task.Yield(); // let the two runs interleave at every write
 
         await Task.WhenAll(
-            Task.Run(() => h.Service().FollowAsync(Caller(), FreshToken)),
-            Task.Run(() => h.Service().FollowAsync(Caller(), FreshToken)));
+            Task.Run(() => h.Service().FollowAsync(Caller())),
+            Task.Run(() => h.Service().FollowAsync(Caller())));
 
         foreach (var (table, pk, rk) in AccountRows(A))
             Assert.Null(await h.Fixture.GetAsync(table, pk, rk));
@@ -508,9 +512,9 @@ public class PrincipalRenameServiceTests
                 await secondGoes.Task;
         };
 
-        var firstRun = Task.Run(() => h.Service(first).FollowAsync(Caller(), FreshToken));
+        var firstRun = Task.Run(() => h.Service(first).FollowAsync(Caller()));
         await firstPaused.Task;
-        var secondRun = Task.Run(() => h.Service(second).FollowAsync(Caller(), FreshToken));
+        var secondRun = Task.Run(() => h.Service(second).FollowAsync(Caller()));
         await secondPaused.Task;
         firstGoes.SetResult();
         await firstRun;
@@ -538,7 +542,7 @@ public class PrincipalRenameServiceTests
             var counting = new InterceptingRenameStore(clean.Fixture.Store);
             var count = 0;
             counting.BeforeRead = () => { Interlocked.Increment(ref count); return Task.CompletedTask; };
-            await clean.Service(counting).FollowAsync(Caller(), FreshToken);
+            await clean.Service(counting).FollowAsync(Caller());
             reads = count;
         }
 
@@ -561,9 +565,9 @@ public class PrincipalRenameServiceTests
                 }
             };
 
-            var secondRun = Task.Run(() => h.Service(second).FollowAsync(Caller(), FreshToken));
+            var secondRun = Task.Run(() => h.Service(second).FollowAsync(Caller()));
             await Task.WhenAny(paused.Task, secondRun);
-            await h.Service().FollowAsync(Caller(), FreshToken);
+            await h.Service().FollowAsync(Caller());
             resume.TrySetResult();
             await secondRun;
 
@@ -586,7 +590,7 @@ public class PrincipalRenameServiceTests
             ? throw new IOException("storage down")
             : Task.CompletedTask;
 
-        await Assert.ThrowsAsync<InvalidOperationException>(() => h.Service().FollowAsync(Caller(), FreshToken));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => h.Service().FollowAsync(Caller()));
 
         // Fail closed: the delegation is gone under both UPNs, and the event carries it for a restore.
         Assert.Null(await h.Fixture.GetAsync(RenameTable.DelegatedAdmins, A, ManagedTid));
@@ -614,7 +618,7 @@ public class PrincipalRenameServiceTests
                 await h.Fixture.ChangeAsync(RenameTable.IdentityBindings, AdminIdentityBindingEntity.Partition, A, "ObjectId", OtherOid);
         };
 
-        var outcome = await h.Service().FollowAsync(Caller(), FreshToken);
+        var outcome = await h.Service().FollowAsync(Caller());
 
         Assert.Equal((RenameStatus.Refused, "BindingChangedDuringMove"), (outcome.Aliases[0].Status, outcome.Aliases[0].Reason));
         Assert.NotNull(await h.Fixture.GetAsync(RenameTable.IdentityBindings, AdminIdentityBindingEntity.Partition, A));
@@ -640,14 +644,14 @@ public class PrincipalRenameServiceTests
             }
         };
 
-        var outcome = await h.Service().FollowAsync(Caller(), FreshToken);
+        var outcome = await h.Service().FollowAsync(Caller());
 
         Assert.Equal(RenameStatus.Incomplete, Assert.Single(outcome.Aliases).Status);
         Assert.NotNull(await h.Fixture.GetAsync(RenameTable.GlobalAdmins, GlobalAdminEntity.Partition, N));
         Assert.NotNull(await h.Fixture.GetAsync(RenameTable.IdentityBindings, AdminIdentityBindingEntity.Partition, A));
         Assert.DoesNotContain(h.Events, e => e.EventType == OpsEventTypes.PrincipalRenameRefused);
 
-        var next = await h.Service().FollowAsync(Caller(), FreshToken);
+        var next = await h.Service().FollowAsync(Caller());
 
         Assert.Equal(RenameStatus.HeldBack, Assert.Single(next.Aliases).Status);
         Assert.NotNull(await h.Fixture.GetAsync(RenameTable.McpUsers, McpUserEntity.Partition, A));
@@ -662,7 +666,7 @@ public class PrincipalRenameServiceTests
         await using (var clean = await Harness.CreateAsync(store))
         {
             await SeedAccountAsync(clean);
-            await clean.Service().FollowAsync(Caller(), FreshToken);
+            await clean.Service().FollowAsync(Caller());
             writes = clean.Fixture.Store.Writes.Count;
         }
         Assert.True(writes >= 9, $"expected a write per row, saw {writes}");
@@ -676,10 +680,10 @@ public class PrincipalRenameServiceTests
             h.Fixture.Store.BeforeWrite = _ => Interlocked.Increment(ref seen) >= dieAtWrite
                 ? throw new IOException("the instance died")
                 : Task.CompletedTask;
-            await Assert.ThrowsAnyAsync<Exception>(() => h.Service().FollowAsync(Caller(), FreshToken));
+            await Assert.ThrowsAnyAsync<Exception>(() => h.Service().FollowAsync(Caller()));
 
             h.Fixture.Store.BeforeWrite = null;
-            await h.Service().FollowAsync(Caller(), FreshToken);
+            await h.Service().FollowAsync(Caller());
 
             // Every row ends under the new UPN, except one the dead run had deleted and could not re-create: that one is
             // in the Critical event (fail closed, restorable). Nothing stays under the previous UPN.
@@ -709,7 +713,7 @@ public class PrincipalRenameServiceTests
         await SeedHeldAsync(h, RenameTable.McpUsers, McpUser(A, "pro"));
         await h.Fixture.SeedAsync(RenameTable.GlobalAdmins, GlobalAdmin(A));
 
-        var outcome = await h.Service().FollowAsync(Caller(), FreshToken);
+        var outcome = await h.Service().FollowAsync(Caller());
 
         Assert.Equal(RenameStatus.HeldBack, Assert.Single(outcome.Aliases).Status);
         Assert.Null(await h.Fixture.GetAsync(RenameTable.GlobalAdmins, GlobalAdminEntity.Partition, N));
@@ -732,10 +736,10 @@ public class PrincipalRenameServiceTests
         await h.Fixture.SeedAsync(RenameTable.GlobalAdmins, GlobalAdmin(A));
         var granted = (await h.Fixture.GetAsync(RenameTable.GlobalAdmins, GlobalAdminEntity.Partition, A))!.Timestamp!.Value.UtcDateTime;
 
-        await h.Service().FollowAsync(Caller(A), granted.AddMinutes(-10));
+        await h.Service().FollowAsync(CallerIssued(granted.AddMinutes(-10), A));
         Assert.Empty(h.Fixture.Store.Writes);
 
-        var outcome = await h.Service().FollowAsync(Caller(), granted.AddHours(3));
+        var outcome = await h.Service().FollowAsync(CallerIssued(granted.AddHours(3)));
 
         Assert.Equal(RenameStatus.HeldBack, Assert.Single(outcome.Aliases).Status);
         Assert.Null(await h.Fixture.GetAsync(RenameTable.GlobalAdmins, GlobalAdminEntity.Partition, N));
@@ -752,8 +756,8 @@ public class PrincipalRenameServiceTests
         await h.Fixture.SeedAsync(RenameTable.TenantGroupAssignments, Assignment(A, Constants.TenantGroupIds.ForHomeTenant(Tid)));
         var service = h.Service();
 
-        var outcome = await service.FollowAsync(Caller(), FreshToken);
-        await service.FollowAsync(Caller(), FreshToken);
+        var outcome = await service.FollowAsync(Caller());
+        await service.FollowAsync(Caller());
 
         Assert.Equal(RenameStatus.HeldBack, Assert.Single(outcome.Aliases).Status);
         Assert.Empty(h.Fixture.Store.Writes);
@@ -783,7 +787,7 @@ public class PrincipalRenameServiceTests
             foreach (var (column, value) in edits)
                 await h.Fixture.ChangeAsync(RenameTable.TenantAdmins, Tid, A, column, value);
 
-            var outcome = await h.Service().FollowAsync(Caller(), FreshToken);
+            var outcome = await h.Service().FollowAsync(Caller());
 
             Assert.Equal(RenameStatus.HeldBack, Assert.Single(outcome.Aliases).Status);
             Assert.Null(await h.Fixture.GetAsync(RenameTable.TenantAdmins, Tid, N));
@@ -802,7 +806,7 @@ public class PrincipalRenameServiceTests
         await SeedHeldAsync(h, RenameTable.GlobalAdmins, GlobalAdmin(A, Constants.GlobalRoles.GlobalReader));
         await h.Fixture.ChangeAsync(RenameTable.GlobalAdmins, GlobalAdminEntity.Partition, A, "Role", Constants.GlobalRoles.GlobalAdmin);
 
-        var outcome = await h.Service().FollowAsync(Caller(), FreshToken);
+        var outcome = await h.Service().FollowAsync(Caller());
 
         Assert.Equal(RenameStatus.HeldBack, Assert.Single(outcome.Aliases).Status);
         Assert.Null(await h.Fixture.GetAsync(RenameTable.GlobalAdmins, GlobalAdminEntity.Partition, N));
@@ -816,7 +820,7 @@ public class PrincipalRenameServiceTests
         await h.Fixture.SeedAsync(RenameTable.McpUsers, McpUser(A, "pro", enabled: false));
         await h.Fixture.SeedAsync(RenameTable.TenantAdmins, Member(Tid, A, Oid, enabled: false));
 
-        var outcome = await h.Service().FollowAsync(Caller(), FreshToken);
+        var outcome = await h.Service().FollowAsync(Caller());
 
         Assert.Equal(RenameStatus.Moved, Assert.Single(outcome.Aliases).Status);
         Assert.False((await h.Fixture.GetAsync(RenameTable.McpUsers, McpUserEntity.Partition, N))!.GetBoolean("IsEnabled"));
@@ -831,7 +835,7 @@ public class PrincipalRenameServiceTests
         await h.Fixture.SeedAsync(RenameTable.GlobalAdmins, GlobalAdmin(A));
         await h.Fixture.SeedAsync(RenameTable.TenantAdmins, Member(Tid, A, Oid));
 
-        var outcome = await h.Service().FollowAsync(Caller(), FreshToken);
+        var outcome = await h.Service().FollowAsync(Caller());
 
         Assert.Equal(RenameStatus.Moved, Assert.Single(outcome.Aliases).Status);
         Assert.NotNull(await h.Fixture.GetAsync(RenameTable.GlobalAdmins, GlobalAdminEntity.Partition, N));
@@ -863,7 +867,7 @@ public class PrincipalRenameServiceTests
                 }
             };
 
-            var outcome = await h.Service().FollowAsync(Caller(), FreshToken);
+            var outcome = await h.Service().FollowAsync(Caller());
 
             Assert.Equal(RenameStatus.HeldBack, Assert.Single(outcome.Aliases).Status);
             var (_, npk, nrk) = AccountRows(N).Single(r => r.Table == target);
@@ -882,7 +886,7 @@ public class PrincipalRenameServiceTests
         await h.Fixture.SeedAsync(RenameTable.GlobalAdmins, GlobalAdmin(A));
         await h.Fixture.SeedAsync(RenameTable.GlobalAdmins, GlobalAdmin(N, Constants.GlobalRoles.GlobalReader));
 
-        await h.Service().FollowAsync(Caller(), FreshToken);
+        await h.Service().FollowAsync(Caller());
 
         Assert.Equal(Constants.GlobalRoles.GlobalAdmin, (await h.Fixture.GetAsync(RenameTable.GlobalAdmins, GlobalAdminEntity.Partition, A))!.GetString("Role"));
         Assert.Equal(Constants.GlobalRoles.GlobalReader, (await h.Fixture.GetAsync(RenameTable.GlobalAdmins, GlobalAdminEntity.Partition, N))!.GetString("Role"));
@@ -895,7 +899,7 @@ public class PrincipalRenameServiceTests
         await using var h = await Harness.CreateAsync(store);
         await h.Fixture.SeedAsync(RenameTable.IdentityBindings, Binding(A, Tid, Oid));
 
-        var outcome = await h.Service().FollowAsync(Caller(), FreshToken);
+        var outcome = await h.Service().FollowAsync(Caller());
 
         Assert.Equal(RenameStatus.NothingToMove, Assert.Single(outcome.Aliases).Status);
         Assert.Null(await h.Fixture.GetAsync(RenameTable.IdentityBindings, AdminIdentityBindingEntity.Partition, A));
@@ -912,7 +916,7 @@ public class PrincipalRenameServiceTests
         await SeedAccountAsync(h);
         h.Fixture.Store.AfterWrite = RenameRows.ForgetVersion;
 
-        var outcome = await h.Service().FollowAsync(Caller(), FreshToken);
+        var outcome = await h.Service().FollowAsync(Caller());
 
         Assert.Equal(RenameStatus.Moved, Assert.Single(outcome.Aliases).Status);
         foreach (var (table, pk, rk) in AccountRows(N))
@@ -939,7 +943,7 @@ public class PrincipalRenameServiceTests
             }
         };
 
-        var outcome = await h.Service().FollowAsync(Caller(), FreshToken);
+        var outcome = await h.Service().FollowAsync(Caller());
 
         Assert.Equal(RenameStatus.HeldBack, Assert.Single(outcome.Aliases).Status);
         Assert.Null(await h.Fixture.GetAsync(RenameTable.IdentityBindings, AdminIdentityBindingEntity.Partition, N));
@@ -955,7 +959,7 @@ public class PrincipalRenameServiceTests
         await using var h = await Harness.CreateAsync(store, evidenceRequiredSince: DateTimeOffset.UtcNow.AddDays(1));
         await h.Fixture.SeedAsync(RenameTable.TenantAdmins, Member(Tid, A, Oid, Constants.TenantRoles.Viewer));
 
-        var outcome = await h.Service().FollowAsync(Caller(), FreshToken);
+        var outcome = await h.Service().FollowAsync(Caller());
 
         Assert.Equal(RenameStatus.Moved, Assert.Single(outcome.Aliases).Status);
         Assert.Equal(OpsEventSeverity.Warning, Assert.Single(h.Events, e => e.EventType == OpsEventTypes.PrincipalRenamed).Severity);
@@ -983,12 +987,14 @@ public class PrincipalRenameServiceTests
         await repo.UpsertDelegatedAdminAsync(A, ManagedTid, Constants.DelegatedRoles.DelegatedAdmin, Constants.DelegatedStatus.Active,
             "manual", "operator@ops.example");
         await repo.AddMcpUserAsync(A, "operator@ops.example");
-        await service.FollowAsync(Caller(A), DateTime.UtcNow.AddHours(2));
+        // The production writers stamp the binding with the real clock; the service records the evidence after it.
+        h.Clock.SetUtcNow(DateTimeOffset.UtcNow);
+        await service.FollowAsync(CallerIssued(DateTime.UtcNow.AddHours(2), A));
         Assert.Equal(2, (await renames.FindEvidenceAsync(Tid, Oid)).Count);
 
         Assert.True(await repo.SetDelegatedAdminEnabledAsync(A, ManagedTid, false));
         Assert.True(await repo.SetDelegatedAdminEnabledAsync(A, ManagedTid, true));
-        var outcome = await service.FollowAsync(Caller(), DateTime.UtcNow.AddHours(3));
+        var outcome = await service.FollowAsync(CallerIssued(DateTime.UtcNow.AddHours(3)));
 
         Assert.Equal(RenameStatus.HeldBack, Assert.Single(outcome.Aliases).Status);
         Assert.True((await renames.GetAsync(RenameTable.DelegatedAdmins, A, ManagedTid))!.GetBoolean("IsEnabled"));
@@ -997,6 +1003,138 @@ public class PrincipalRenameServiceTests
         Assert.Equal(Oid, (await repo.GetIdentityBindingAsync(A))!.ObjectId);
         Assert.Equal(new[] { $"DelegatedAdmins:{ManagedTid}" },
             Strings(Json(Assert.Single(h.Events, e => e.EventType == OpsEventTypes.PrincipalRenamed)).GetProperty("summary").GetProperty("heldBack")));
+    }
+
+    // ── A rebind or a grant after the token (D-462) ──────────────────────────
+
+    [Theory, MemoryStore, AzuriteStore]
+    public async Task A_token_older_than_the_new_names_unpinned_binding_moves_nothing_until_a_newer_one_comes(string store)
+    {
+        // The operator granted the new name without an object id after the token was issued. Claiming that binding is a
+        // first sign-in, so the move waits for the account's next token: nothing written, nothing reported.
+        await using var h = await Harness.CreateAsync(store);
+        await SeedAccountAsync(h);
+        await h.Fixture.SeedAsync(RenameTable.IdentityBindings, Binding(N, Tid, ""));
+        var granted = (await h.Fixture.GetAsync(RenameTable.IdentityBindings, AdminIdentityBindingEntity.Partition, N))!.Timestamp!.Value.UtcDateTime;
+
+        var waiting = await h.Service().FollowAsync(CallerIssued(granted.AddMinutes(-7)));
+
+        Assert.Equal(RenameStatus.AwaitsFreshToken, Assert.Single(waiting.Aliases).Status);
+        Assert.Empty(h.Fixture.Store.Writes);
+        Assert.Empty(h.Events);
+        Assert.Equal("", (await h.Fixture.GetAsync(RenameTable.IdentityBindings, AdminIdentityBindingEntity.Partition, N))!.GetString("ObjectId"));
+
+        // Fetched right after the grant: Entra dates iat five minutes back.
+        var moved = await h.Service().FollowAsync(CallerIssued(granted.AddMinutes(-5)));
+
+        Assert.Equal(RenameStatus.Moved, Assert.Single(moved.Aliases).Status);
+        Assert.Equal(Oid, (await h.Fixture.GetAsync(RenameTable.IdentityBindings, AdminIdentityBindingEntity.Partition, N))!.GetString("ObjectId"));
+        Assert.NotNull(await h.Fixture.GetAsync(RenameTable.GlobalAdmins, GlobalAdminEntity.Partition, N));
+    }
+
+    [Fact]
+    public async Task A_dry_run_with_a_token_older_than_the_new_names_unpinned_binding_reports_no_move()
+    {
+        // The move would wait for the account's next token, so a dry run reports no move that On would not make.
+        await using var h = await Harness.CreateAsync(Azurite.Memory, mode: "DryRun");
+        await SeedAccountAsync(h);
+        await h.Fixture.SeedAsync(RenameTable.IdentityBindings, Binding(N, Tid, ""));
+        var granted = (await h.Fixture.GetAsync(RenameTable.IdentityBindings, AdminIdentityBindingEntity.Partition, N))!.Timestamp!.Value.UtcDateTime;
+
+        var outcome = await h.Service().FollowAsync(CallerIssued(granted.AddMinutes(-7)));
+
+        Assert.Equal(RenameStatus.AwaitsFreshToken, Assert.Single(outcome.Aliases).Status);
+        Assert.Empty(h.Events);
+        Assert.Empty(h.Fixture.Store.Writes);
+    }
+
+    [Theory, MemoryStore, AzuriteStore]
+    public async Task A_grant_of_the_new_name_during_the_move_waits_for_a_token_issued_after_it(string store)
+    {
+        // The new name had no binding when the move looked; an operator grants it without an object id just before the
+        // move creates one. The claim reads the grant's binding and judges the token against it: nothing moves.
+        await using var h = await Harness.CreateAsync(store);
+        await SeedAccountAsync(h);
+        h.Fixture.Store.BeforeWrite = async w =>
+        {
+            if (w.Table == RenameTable.IdentityBindings && w.RowKey == N)
+            {
+                h.Fixture.Store.BeforeWrite = null;
+                await h.Fixture.SeedAsync(RenameTable.IdentityBindings, Binding(N, Tid, ""));
+            }
+        };
+
+        var outcome = await h.Service().FollowAsync(CallerIssued(DateTime.UtcNow.AddMinutes(-10)));
+
+        Assert.Equal(RenameStatus.AwaitsFreshToken, Assert.Single(outcome.Aliases).Status);
+        Assert.Equal("", (await h.Fixture.GetAsync(RenameTable.IdentityBindings, AdminIdentityBindingEntity.Partition, N))!.GetString("ObjectId"));
+        Assert.NotNull(await h.Fixture.GetAsync(RenameTable.IdentityBindings, AdminIdentityBindingEntity.Partition, A));
+        Assert.NotNull(await h.Fixture.GetAsync(RenameTable.GlobalAdmins, GlobalAdminEntity.Partition, A));
+        Assert.Null(await h.Fixture.GetAsync(RenameTable.GlobalAdmins, GlobalAdminEntity.Partition, N));
+        Assert.Empty(h.Events);
+    }
+
+    [Theory, MemoryStore, AzuriteStore]
+    public async Task After_a_rebind_what_the_account_held_before_it_proves_nothing(string store)
+    {
+        // The name changed hands, the operator rebound it, and the account that left it pinned it again with a token Entra
+        // still issued under the old name. The rebind counts like a write of every row behind the binding: the account's
+        // evidence from before it carries none of them. Its own member row is no row behind the binding and moves.
+        await using var h = await Harness.CreateAsync(store);
+        await SeedAccountAsync(h);
+        await h.Fixture.ChangeAsync(RenameTable.IdentityBindings, AdminIdentityBindingEntity.Partition, A, "BoundDate",
+            DateTimeOffset.UtcNow.AddMinutes(1));
+
+        var outcome = await h.Service().FollowAsync(Caller());
+
+        Assert.Equal(RenameStatus.HeldBack, Assert.Single(outcome.Aliases).Status);
+        Assert.NotNull(await h.Fixture.GetAsync(RenameTable.GlobalAdmins, GlobalAdminEntity.Partition, A));
+        Assert.Null(await h.Fixture.GetAsync(RenameTable.GlobalAdmins, GlobalAdminEntity.Partition, N));
+        Assert.NotNull(await h.Fixture.GetAsync(RenameTable.DelegatedAdmins, A, ManagedTid));
+        Assert.Null(await h.Fixture.GetAsync(RenameTable.DelegatedAdmins, N, ManagedTid));
+        Assert.NotNull(await h.Fixture.GetAsync(RenameTable.TenantAdmins, Tid, N));
+        var renamed = Assert.Single(h.Events, e => e.EventType == OpsEventTypes.PrincipalRenamed);
+        Assert.Equal(new[] { "GlobalAdmins", $"DelegatedAdmins:{ManagedTid}" },
+            Strings(Json(renamed).GetProperty("summary").GetProperty("heldBack")));
+    }
+
+    [Theory, MemoryStore, AzuriteStore]
+    public async Task After_a_rebind_rows_from_before_the_evidence_rule_no_longer_move_without_evidence(string store)
+    {
+        // The same rows move without evidence while their binding predates the rule too
+        // (Rows_last_written_before_the_rule_move_without_evidence_and_are_named).
+        var cutoff = DateTimeOffset.UtcNow.AddMinutes(1);
+        await using var h = await Harness.CreateAsync(store, evidenceRequiredSince: cutoff);
+        await h.Fixture.SeedAsync(RenameTable.IdentityBindings, Binding(A, Tid, Oid));
+        await h.Fixture.SeedAsync(RenameTable.GlobalAdmins, GlobalAdmin(A));
+        await h.Fixture.ChangeAsync(RenameTable.IdentityBindings, AdminIdentityBindingEntity.Partition, A, "BoundDate", cutoff.AddMinutes(1));
+
+        var outcome = await h.Service().FollowAsync(Caller());
+
+        Assert.Equal(RenameStatus.HeldBack, Assert.Single(outcome.Aliases).Status);
+        Assert.NotNull(await h.Fixture.GetAsync(RenameTable.GlobalAdmins, GlobalAdminEntity.Partition, A));
+        Assert.Null(await h.Fixture.GetAsync(RenameTable.GlobalAdmins, GlobalAdminEntity.Partition, N));
+    }
+
+    [Theory, MemoryStore, AzuriteStore]
+    public async Task After_a_rebind_only_a_token_issued_an_hour_after_it_records_evidence(string store)
+    {
+        await using var h = await Harness.CreateAsync(store);
+        await h.Fixture.SeedAsync(RenameTable.IdentityBindings, Binding(N, Tid, Oid));
+        await h.Fixture.SeedAsync(RenameTable.GlobalAdmins, GlobalAdmin(N));
+        var written = (await h.Fixture.GetAsync(RenameTable.GlobalAdmins, GlobalAdminEntity.Partition, N))!.Timestamp!.Value.UtcDateTime;
+        var rebound = written.AddHours(1);
+        await h.Fixture.ChangeAsync(RenameTable.IdentityBindings, AdminIdentityBindingEntity.Partition, N, "BoundDate",
+            new DateTimeOffset(rebound, TimeSpan.Zero));
+
+        // An hour after the row's write is not enough when the binding was rebound after it.
+        await h.Service().FollowAsync(CallerIssued(written.AddMinutes(61)));
+        await h.Service().FollowAsync(CallerIssued(rebound.AddMinutes(59)));
+        Assert.Empty(h.Fixture.Store.Writes);
+
+        await h.Service().FollowAsync(CallerIssued(rebound.AddMinutes(61)));
+
+        Assert.Single(h.Fixture.Store.Writes, w => w.Operation == "RecordEvidence");
     }
 
     // ── Recording the evidence ────────────────────────────────────────────────
@@ -1015,19 +1153,19 @@ public class PrincipalRenameServiceTests
         }.Max().UtcDateTime;
 
         // A token from before the last write, or less than an hour after it, or without iat, proves nothing.
-        await h.Service().FollowAsync(Caller(), written.AddMinutes(-5));
-        await h.Service().FollowAsync(Caller(), written.AddMinutes(59));
-        await h.Service().FollowAsync(Caller(), null);
+        await h.Service().FollowAsync(CallerIssued(written.AddMinutes(-5)));
+        await h.Service().FollowAsync(CallerIssued(written.AddMinutes(59)));
+        await h.Service().FollowAsync(CallerIssued(null));
         Assert.Empty(h.Fixture.Store.Writes);
 
-        await h.Service().FollowAsync(Caller(), written.AddMinutes(61));
+        await h.Service().FollowAsync(CallerIssued(written.AddMinutes(61)));
 
         Assert.True(await h.Fixture.IsHeldAsync(RenameTable.GlobalAdmins, GlobalAdminEntity.Partition, N, Tid, Oid));
         Assert.True(await h.Fixture.IsHeldAsync(RenameTable.TenantAdmins, Tid, N, Tid, Oid));
         Assert.Equal(2, h.Fixture.Store.Writes.Count);
 
         // Recorded once: a second run finds the evidence and writes nothing.
-        await h.Service().FollowAsync(Caller(), written.AddMinutes(90));
+        await h.Service().FollowAsync(CallerIssued(written.AddMinutes(90)));
         Assert.Equal(2, h.Fixture.Store.Writes.Count);
     }
 
@@ -1040,7 +1178,7 @@ public class PrincipalRenameServiceTests
         await h.Fixture.SeedAsync(RenameTable.GlobalAdmins, GlobalAdmin(N));
         await h.Fixture.SeedAsync(RenameTable.TenantAdmins, Member(Tid, N, OtherOid));
 
-        await h.Service().FollowAsync(Caller(), DateTime.UtcNow.AddHours(2));
+        await h.Service().FollowAsync(CallerIssued(DateTime.UtcNow.AddHours(2)));
 
         Assert.Empty(h.Fixture.Store.Writes);
     }
@@ -1054,7 +1192,7 @@ public class PrincipalRenameServiceTests
         await using var h = await Harness.CreateAsync(Azurite.Memory, mode, tenants);
         await h.Fixture.SeedAsync(RenameTable.TenantAdmins, Member(Tid, N, Oid));
 
-        await h.Service().FollowAsync(Caller(), DateTime.UtcNow.AddHours(2));
+        await h.Service().FollowAsync(CallerIssued(DateTime.UtcNow.AddHours(2)));
 
         Assert.Equal(recorded, await h.Fixture.IsHeldAsync(RenameTable.TenantAdmins, Tid, N, Tid, Oid));
     }
@@ -1097,16 +1235,16 @@ public class PrincipalRenameServiceTests
     {
         await using var h = await Harness.CreateAsync(store);
         await SeedAccountAsync(h);
-        await h.Service().FollowAsync(Caller(), FreshToken);
+        await h.Service().FollowAsync(Caller());
 
         // The old tab still sends a token from before the rename; one without iat is no better.
-        Assert.Equal(RenameStatus.Braked, (await h.Service().FollowAsync(Caller(A), Start.UtcDateTime.AddHours(-2))).Aliases.Single().Status);
-        Assert.Equal(RenameStatus.Braked, (await h.Service().FollowAsync(Caller(A), null)).Aliases.Single().Status);
+        Assert.Equal(RenameStatus.Braked, (await h.Service().FollowAsync(CallerIssued(Start.UtcDateTime.AddHours(-2), A))).Aliases.Single().Status);
+        Assert.Equal(RenameStatus.Braked, (await h.Service().FollowAsync(CallerIssued(null, A))).Aliases.Single().Status);
         Assert.NotNull(await h.Fixture.GetAsync(RenameTable.GlobalAdmins, GlobalAdminEntity.Partition, N));
 
         // A token issued an hour after the move under the previous name is a rename back.
         h.Clock.SetUtcNow(Start.AddHours(2));
-        var back = await h.Service().FollowAsync(Caller(A), Start.UtcDateTime.AddHours(1).AddMinutes(1));
+        var back = await h.Service().FollowAsync(CallerIssued(Start.UtcDateTime.AddHours(1).AddMinutes(1), A));
 
         Assert.Equal(RenameStatus.Moved, back.Aliases.Single().Status);
         Assert.NotNull(await h.Fixture.GetAsync(RenameTable.GlobalAdmins, GlobalAdminEntity.Partition, A));
@@ -1123,9 +1261,9 @@ public class PrincipalRenameServiceTests
         await h.Fixture.SeedAsync(RenameTable.IdentityBindings, Binding(N, Tid, Oid));
         await SeedHeldAsync(h, RenameTable.TenantAdmins, Member(Tid, A, Oid));
         await h.Fixture.SeedAsync(RenameTable.TenantAdmins, Member(Tid, N, Oid));
-        await h.Service().FollowAsync(Caller(), FreshToken);
+        await h.Service().FollowAsync(Caller());
 
-        var back = await h.Service().FollowAsync(Caller(A), Start.UtcDateTime.AddMinutes(-30));
+        var back = await h.Service().FollowAsync(CallerIssued(Start.UtcDateTime.AddMinutes(-30), A));
 
         Assert.Equal(RenameStatus.Braked, back.Aliases.Single().Status);
         Assert.NotNull(await h.Fixture.GetAsync(RenameTable.TenantAdmins, Tid, N));
@@ -1147,7 +1285,7 @@ public class PrincipalRenameServiceTests
             new PushDevice { Scope = Constants.Push.PlatformScope, DeviceId = "other-tenant", OwnerUpn = A, OwnerObjectId = Oid, OwnerHomeTenantId = OtherTid },
         });
 
-        await h.Service().FollowAsync(Caller(), FreshToken);
+        await h.Service().FollowAsync(Caller());
 
         Assert.Equal(new[] { N, N, A, A }, h.Devices.Select(d => d.OwnerUpn));
     }
@@ -1163,7 +1301,7 @@ public class PrincipalRenameServiceTests
         await using var h = await Harness.CreateAsync(Azurite.Memory, mode, tenants);
         await SeedAccountAsync(h);
 
-        Assert.Empty((await h.Service().FollowAsync(Caller(), FreshToken)).Aliases);
+        Assert.Empty((await h.Service().FollowAsync(Caller())).Aliases);
         Assert.Empty(h.Fixture.Store.Writes);
         Assert.NotNull(await h.Fixture.GetAsync(RenameTable.GlobalAdmins, GlobalAdminEntity.Partition, A));
     }
@@ -1174,7 +1312,7 @@ public class PrincipalRenameServiceTests
         await using var h = await Harness.CreateAsync(Azurite.Memory, mode: null, tenants: $"{OtherTid}, {Tid.ToUpperInvariant()}");
         await SeedAccountAsync(h);
 
-        Assert.Equal(RenameStatus.Moved, (await h.Service().FollowAsync(Caller(), FreshToken)).Aliases.Single().Status);
+        Assert.Equal(RenameStatus.Moved, (await h.Service().FollowAsync(Caller())).Aliases.Single().Status);
     }
 
     [Fact]
@@ -1186,7 +1324,8 @@ public class PrincipalRenameServiceTests
         h.Devices.Add(new PushDevice { Scope = Tid, DeviceId = "d1", OwnerUpn = A, OwnerObjectId = Oid, OwnerHomeTenantId = Tid });
         await h.Fixture.SeedAsync(RenameTable.IdentityBindings, Binding(N, Tid, ""));
 
-        var outcome = await h.Service().FollowAsync(Caller(), FreshToken);
+        // A token issued after the new UPN's unpinned binding was written may claim it (D-462).
+        var outcome = await h.Service().FollowAsync(CallerIssued(DateTime.UtcNow));
 
         Assert.Equal(RenameStatus.DryRun, outcome.Aliases.Single().Status);
         Assert.Empty(h.Fixture.Store.Writes);
@@ -1211,7 +1350,7 @@ public class PrincipalRenameServiceTests
         await SeedHeldAsync(h, RenameTable.GlobalAdmins, GlobalAdmin(A));
         await h.Fixture.SeedAsync(RenameTable.IdentityBindings, Binding(N, OtherTid, OtherOid));
 
-        var outcome = await h.Service().FollowAsync(Caller(), FreshToken);
+        var outcome = await h.Service().FollowAsync(Caller());
 
         Assert.Equal((RenameStatus.Refused, "TargetBoundToOtherIdentity"), (outcome.Aliases[0].Status, outcome.Aliases[0].Reason));
         Assert.DoesNotContain(h.Events, e => e.EventType == OpsEventTypes.PrincipalRenameRefused);

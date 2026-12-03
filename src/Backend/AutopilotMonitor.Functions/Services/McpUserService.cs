@@ -76,27 +76,31 @@ public class McpUserService
     }
 
     /// <summary>
-    /// Checks if a user is allowed to access the MCP server based on current policy.
-    /// <paramref name="homeTenantId"/> and <paramref name="objectId"/> are the caller's JWT tid and oid:
-    /// together with the UPN they form the <see cref="AdminIdentity"/> the platform-role and delegated
-    /// (MSP) grant paths AND the McpUsers whitelist resolve on — all three are keyed on the identity binding,
-    /// never on the UPN alone, and the delegated path additionally requires a Pro home tenant. Null tid/oid
-    /// fails closed to no platform role, an empty delegated scope and no whitelist row. The AllMembers path
-    /// resolves the caller's effective role in <paramref name="homeTenantId"/> (the tenant the token was
-    /// issued for) from the TenantAdmins table and, when that tenant opted in, the token's
-    /// <paramref name="appRoles"/> claim — a null tenant id is no member of anything.
+    /// Checks if a user is allowed to access the MCP server based on current policy. <paramref name="identity"/> is the
+    /// caller's token identity (<see cref="AdminIdentity.FromPrincipal"/>: principal key, JWT tid and oid, client cap and
+    /// issue time): the platform-role and delegated (MSP) grant paths AND the McpUsers whitelist resolve on it against the
+    /// identity binding, never on the UPN alone, and the delegated path additionally requires a Pro home tenant. A token
+    /// without upn/app id, tid or oid (null) is denied. The AllMembers path resolves the caller's effective role in the
+    /// tenant the token was issued for from the TenantAdmins table and, when that tenant opted in, the token's
+    /// <paramref name="appRoles"/> claim. A binding that waits for a newer token (D-462) answers
+    /// <see cref="McpAccessCheckResult.NeedsFreshToken"/> before any grant path.
     /// </summary>
-    public virtual async Task<McpAccessCheckResult> IsAllowedAsync(
-        string? upn, string? homeTenantId, string? objectId, IReadOnlyList<string>? appRoles = null,
-        bool clientCapped = false)
+    public virtual async Task<McpAccessCheckResult> IsAllowedAsync(AdminIdentity? identity, IReadOnlyList<string>? appRoles = null)
     {
-        // The principal key: a person's UPN, or app:<client-id> for an application principal. A token
-        // that yields neither carries no identity we could grant anything to.
-        if (string.IsNullOrWhiteSpace(upn))
-            return McpAccessCheckResult.Denied("Missing principal identity (no upn / preferred_username, and not an app-only token)");
+        // The principal key (a person's UPN, or app:<client-id> for an application principal) with the token's tid
+        // and oid. A token that yields no complete identity carries none we could grant anything to.
+        if (identity == null)
+            return McpAccessCheckResult.Denied("Missing principal identity (no upn / preferred_username or app id, tenant id or object id in the token)");
 
-        upn = upn.ToLowerInvariant();
-        var identity = AdminIdentity.Create(upn, homeTenantId, objectId, clientCapped);
+        var upn = identity.Upn;
+        var homeTenantId = identity.TenantId;
+        var clientCapped = identity.ClientCapped;
+
+        // The caller's UPN has an identity binding its token predates (a grant or a rebind after the token was issued,
+        // D-462): nothing behind it counts yet. The caller fetches a new token (auth/mcp answers 401) and the next check
+        // sees every grant, a kill switch included.
+        if (await _bindings.AwaitsFreshTokenAsync(identity))
+            return McpAccessCheckResult.FreshTokenRequired();
 
         // Always resolve the platform role — needed by the MCP server for cross-tenant routing
         // decisions (global scope → /api/global/* with tenantId-as-filter; non-global → /api/* JWT-bound).
@@ -143,9 +147,8 @@ public class McpUserService
         // the MCP server registers tools whose backend route needs a role (the rule dry-runs are
         // TenantAdminOrGlobalReader) only for callers who hold it. Platform roles skip it — their global
         // scope already covers those routes.
-        async Task<MemberResolution> HomeTenantMemberAsync() => string.IsNullOrWhiteSpace(homeTenantId)
-            ? default
-            : await _memberRoleResolver.ResolveAsync(homeTenantId, upn, appRoles, clientCapped, identity);
+        Task<MemberResolution> HomeTenantMemberAsync()
+            => _memberRoleResolver.ResolveAsync(homeTenantId, upn, appRoles, clientCapped, identity);
         async Task<string?> HomeTenantRoleAsync() => (await HomeTenantMemberAsync()).Role?.Role;
 
         // Any platform role (GlobalAdmin or read-only GlobalReader) always has MCP access
@@ -159,12 +162,9 @@ public class McpUserService
         // same reach a suspension takes away. Side-effect-free cached read; a tenant without a config row
         // (never onboarded) is simply not disabled. Checked here, at the front door, so the caller gets one
         // clear message on connect instead of a 403 per tool call from the per-request gate.
-        if (!string.IsNullOrWhiteSpace(homeTenantId))
-        {
-            var (homeConfig, _) = await _tenantConfigService.TryGetConfigurationAsync(homeTenantId);
-            if (homeConfig.McpDisabled)
-                return McpAccessCheckResult.Denied(McpDisabledMessage(homeConfig));
-        }
+        var (homeConfig, _) = await _tenantConfigService.TryGetConfigurationAsync(homeTenantId);
+        if (homeConfig.McpDisabled)
+            return McpAccessCheckResult.Denied(McpDisabledMessage(homeConfig));
 
         // A delegated (MSP) admin with an active scope is granted MCP access automatically — "delegated =
         // scoped global", and they are already curated via the Delegated Admins UI, so a separate enabled
@@ -344,19 +344,24 @@ public class McpUserService
     /// Order mirrors <see cref="GlobalAdminService.GetGlobalRoleAsync"/>: the ROW is read by UPN (cached
     /// briefly under the key the mutation methods invalidate, so an enable/disable self-heals within the TTL);
     /// the identity binding is consulted only when a row exists, so ordinary callers cost one cached read
-    /// and never produce a binding log line. An incomplete identity (no tid/oid) or an unbound/foreign
-    /// caller sees NotPresent: the grant AND the kill-switch belong to the bound identity alone.
+    /// and never produce a binding log line. An unbound/foreign caller sees NotPresent: the grant AND the
+    /// kill-switch belong to the bound identity alone. A caller whose token predates the binding's last write
+    /// (D-462) gets no grant from the row but still meets a disabled one.
     /// </summary>
-    private async Task<McpWhitelistState> ResolveWhitelistStateAsync(AdminIdentity? identity)
+    private async Task<McpWhitelistState> ResolveWhitelistStateAsync(AdminIdentity identity)
     {
-        if (identity == null)
-            return McpWhitelistState.NotPresent;
-
         var rowState = await ResolveRowStateAsync(identity.Upn);
         if (rowState == McpWhitelistState.NotPresent)
             return McpWhitelistState.NotPresent;
 
-        return await _bindings.IsBoundAsync(identity) ? rowState : McpWhitelistState.NotPresent;
+        return await _bindings.CheckAsync(identity) switch
+        {
+            IdentityBindingCheck.Bound => rowState,
+            // A binding written after the caller's token (D-462) grants nothing to that token, but its kill switch holds:
+            // whoever presents the UPN cannot get past a disabled row by holding an old token.
+            IdentityBindingCheck.AwaitsFreshToken when rowState == McpWhitelistState.Disabled => McpWhitelistState.Disabled,
+            _ => McpWhitelistState.NotPresent,
+        };
     }
 
     /// <summary>The state the McpUsers ROW carries for a UPN, ignoring identity binding. Cached briefly.</summary>
@@ -433,6 +438,23 @@ public class McpAccessCheckResult
     {
         IsAllowed = false,
         Reason = reason
+    };
+
+    /// <summary>
+    /// The caller's identity binding waits for a token issued after its last write (D-462): nothing was decided. auth/mcp
+    /// answers 401, so the MCP client fetches a new token and the next check sees every grant behind the binding.
+    /// </summary>
+    public bool NeedsFreshToken { get; init; }
+
+    /// <summary>The 401 text of <see cref="NeedsFreshToken"/>; the MCP server logs it.</summary>
+    public const string FreshTokenReason =
+        "The token was issued before the account's role was last granted or rebound; a newer token is required";
+
+    public static McpAccessCheckResult FreshTokenRequired() => new()
+    {
+        IsAllowed = false,
+        NeedsFreshToken = true,
+        Reason = FreshTokenReason
     };
 }
 
