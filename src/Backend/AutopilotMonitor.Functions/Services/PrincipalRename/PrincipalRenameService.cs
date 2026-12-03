@@ -325,7 +325,8 @@ public sealed class PrincipalRenameService : IPrincipalRenameService
             : cross.A.All.Where(row => Classify(move, row.Table, row.Row)).ToList();
         var memberMoves = memberAnchored && Classify(move, RenameTable.TenantAdmins, memberA!);
 
-        // A binding with no row behind it is a leftover (D-458): it is deleted, never moved.
+        // A binding with no row behind it is a leftover (D-458): it is deleted, never moved. When a move of this account took
+        // the rows (a concurrent run before its last step, or one that died there), the delete completes that move.
         if (cross != null && !cross.A.Any && !dryRun)
             await ReleaseBindingAsync(move, bindingA!);
 
@@ -396,12 +397,31 @@ public sealed class PrincipalRenameService : IPrincipalRenameService
         => row.Timestamp is { } written && written < _evidenceRequiredSince
            && (table == RenameTable.TenantAdmins || move.BoundSince is not { } bound || bound < _evidenceRequiredSince.UtcDateTime);
 
-    /// <summary>Deletes the previous UPN's binding that guards no row, conditional on the version read.</summary>
+    /// <summary>
+    /// Deletes the previous UPN's binding that guards no row, conditional on the version read. When the new UPN's binding
+    /// is this account's anchor renamed from the previous UPN, a move of the account took the rows and this delete is its
+    /// last step: the run whose delete of the previous binding succeeds audits the binding, here as in step 5, so the
+    /// binding is audited once whichever run gets there first.
+    /// </summary>
     private async Task ReleaseBindingAsync(AliasMove move, TableEntity bindingA)
     {
+        // Read after the cross-tenant rows: a run that moved them created or claimed this binding first.
+        var bindingN = await _store.GetAsync(RenameTable.IdentityBindings, AdminIdentityBindingEntity.Partition, move.Upn);
         if (await _store.DeleteAsync(RenameTable.IdentityBindings, bindingA) != RowWriteResult.Done)
             return;
         PrincipalCacheKeys.Forget(_cache, move.Caller.TenantId, move.PreviousUpn);
+
+        if (bindingN != null && IsAnchorOf(bindingN, move.Caller)
+            && string.Equals(RenameRows.Text(bindingN, RenameRows.RenamedFrom), move.PreviousUpn, StringComparison.OrdinalIgnoreCase))
+        {
+            // A copy carries the previous binding's BoundDate (a claim keeps the new UPN's own), so the result does not
+            // depend on which run created the binding.
+            var merged = RenameRows.Utc(bindingN, RenameRows.BoundDate) != RenameRows.Utc(bindingA, RenameRows.BoundDate);
+            await AuditAsync(move.Caller.TenantId, AuditEntityTypes.AdminIdentityBinding, move, merged);
+            _logger.LogInformation("[PrincipalRename] Completed the move {PreviousUpn} -> {Upn} in tenant {TenantId}: deleted the previous identity binding, its rows were already moved",
+                move.PreviousUpn, move.Upn, move.Caller.TenantId);
+            return;
+        }
         _logger.LogInformation("[PrincipalRename] Released the identity binding of {PreviousUpn} in tenant {TenantId}: it guarded no row",
             move.PreviousUpn, move.Caller.TenantId);
     }

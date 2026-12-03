@@ -530,6 +530,43 @@ public class PrincipalRenameServiceTests
     }
 
     [Theory, MemoryStore, AzuriteStore]
+    public async Task A_run_that_finds_the_rows_moved_completes_the_move_and_audits_the_binding_once(string store)
+    {
+        // The other interleaving of the two runs above, pinned (CI 2026-12-03): the first run moves every row and pauses
+        // right before deleting the previous binding; the second runs completely meanwhile. It finds the previous binding
+        // without rows and deletes it, and since the new UPN's binding names it as moved from there, that delete completes
+        // the move: the second run audits the binding, the first one's delete then fails and audits nothing.
+        await using var h = await Harness.CreateAsync(store);
+        await SeedAccountAsync(h);
+        h.GroupTenants[Group] = new List<string> { GroupTid1 };
+        var first = new InterceptingRenameStore(h.Fixture.Store);
+        var firstPaused = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var firstGoes = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        first.BeforeWrite = async w =>
+        {
+            if (w.Operation == "Delete" && w.Table == RenameTable.IdentityBindings && w.RowKey == A && firstPaused.TrySetResult())
+                await firstGoes.Task;
+        };
+
+        var firstRun = Task.Run(() => h.Service(first).FollowAsync(Caller()));
+        await firstPaused.Task;
+        var second = await h.Service().FollowAsync(Caller());
+        Assert.Null(await h.Fixture.GetAsync(RenameTable.IdentityBindings, AdminIdentityBindingEntity.Partition, A));
+        Assert.Single(h.Audits, a => a.EntityType == "AdminIdentityBinding"); // by the second run, the first one still waits
+        firstGoes.SetResult();
+        await firstRun;
+
+        Assert.Equal(RenameStatus.NothingToMove, Assert.Single(second.Aliases).Status);
+        foreach (var (table, pk, rk) in AccountRows(A))
+            Assert.Null(await h.Fixture.GetAsync(table, pk, rk));
+        foreach (var (table, pk, rk) in AccountRows(N))
+            Assert.NotNull(await h.Fixture.GetAsync(table, pk, rk));
+        Assert.Equal(new[] { "AdminIdentityBinding", "DelegatedAdmin", "DelegatedGroupAccess", "TenantAdmin" },
+            h.Audits.Select(a => a.EntityType).OrderBy(t => t, StringComparer.Ordinal));
+        Assert.Equal("Moved", h.Audits.Single(a => a.EntityType == "AdminIdentityBinding").Details!["Result"]);
+    }
+
+    [Theory, MemoryStore, AzuriteStore]
     public async Task A_run_overtaken_at_any_read_by_a_complete_second_run_never_refuses_or_doubles(string store)
     {
         // The second run pauses at its k-th read while the first one moves everything. Whatever it read before the pause
@@ -905,6 +942,51 @@ public class PrincipalRenameServiceTests
         Assert.Null(await h.Fixture.GetAsync(RenameTable.IdentityBindings, AdminIdentityBindingEntity.Partition, A));
         Assert.Null(await h.Fixture.GetAsync(RenameTable.IdentityBindings, AdminIdentityBindingEntity.Partition, N));
         Assert.Empty(h.Events);
+        Assert.Empty(h.Audits);
+    }
+
+    [Theory, MemoryStore, AzuriteStore]
+    public async Task The_previous_binding_left_by_a_move_that_died_is_deleted_and_audited_as_moved(string store)
+    {
+        // The move died between its rows and its last step and had created the new binding as a copy of the previous one.
+        var binding = await CompleteMoveLeftWithAsync(store, RenameRows.Copy(
+            Binding(A, Tid, Oid), AdminIdentityBindingEntity.Partition, N, N, renamedFrom: A, renamedAt: Earlier));
+
+        Assert.Equal("Moved", binding.Details!["Result"]);
+    }
+
+    [Theory, MemoryStore, AzuriteStore]
+    public async Task The_previous_binding_left_by_a_move_into_an_own_binding_is_audited_as_merged(string store)
+    {
+        // The same, but the move had claimed a binding the new UPN already had: it keeps its own BoundDate.
+        var own = Binding(N, Tid, Oid);
+        own[RenameRows.BoundDate] = Earlier.AddDays(-30);
+        own[RenameRows.RenamedFrom] = A;
+        own[RenameRows.RenamedAt] = Earlier;
+
+        var binding = await CompleteMoveLeftWithAsync(store, own);
+
+        Assert.Equal("MergedIntoExisting", binding.Details!["Result"]);
+    }
+
+    /// <summary>
+    /// Seeds what a move that died before its last step leaves (the previous binding without rows, the new UPN's binding
+    /// renamed from it) and runs the account once more: the run completes the move and audits the binding once.
+    /// </summary>
+    private static async Task<AuditCall> CompleteMoveLeftWithAsync(string store, TableEntity bindingN)
+    {
+        await using var h = await Harness.CreateAsync(store);
+        await h.Fixture.SeedAsync(RenameTable.IdentityBindings, Binding(A, Tid, Oid));
+        await h.Fixture.SeedAsync(RenameTable.IdentityBindings, bindingN);
+
+        var outcome = await h.Service().FollowAsync(Caller());
+
+        Assert.Equal(RenameStatus.NothingToMove, Assert.Single(outcome.Aliases).Status);
+        Assert.Null(await h.Fixture.GetAsync(RenameTable.IdentityBindings, AdminIdentityBindingEntity.Partition, A));
+        Assert.NotNull(await h.Fixture.GetAsync(RenameTable.IdentityBindings, AdminIdentityBindingEntity.Partition, N));
+        var audit = Assert.Single(h.Audits);
+        Assert.Equal(("UPDATE", "AdminIdentityBinding", N), (audit.Action, audit.EntityType, audit.EntityId));
+        return audit;
     }
 
     [Theory, MemoryStore, AzuriteStore]
