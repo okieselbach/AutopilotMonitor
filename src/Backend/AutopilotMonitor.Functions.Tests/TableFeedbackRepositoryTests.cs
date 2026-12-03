@@ -830,6 +830,22 @@ public class TableFeedbackRepositoryTests
             _store[(entity.PartitionKey, entity.RowKey)] = entity;
         }
 
+        /// <summary>
+        /// What Table Storage returns for a projection: only the named columns, PartitionKey and RowKey included
+        /// (Storage/FeedbackRepositoryStorageTests pins this on the emulator).
+        /// </summary>
+        private static TableEntity Project(TableEntity row, IEnumerable<string> select)
+        {
+            var names = select.ToHashSet(StringComparer.Ordinal);
+            var projected = new TableEntity { ETag = row.ETag };
+            foreach (var (name, value) in row)
+            {
+                if (names.Contains(name))
+                    projected[name] = value;
+            }
+            return projected;
+        }
+
         private void RunBeforeWrite()
         {
             var hook = BeforeNextWrite;
@@ -890,19 +906,21 @@ public class TableFeedbackRepositoryTests
                     return Task.FromResult(Response.FromValue(entity, new Mock<Response>().Object));
                 });
 
-            // QueryAsync — ignores the filter (recorded for assertions), returns all stored entities.
+            // QueryAsync — ignores the filter (recorded for assertions), returns all stored entities, projected as the
+            // service projects them.
             mockTableClient
                 .Setup(c => c.QueryAsync<TableEntity>(
                     It.IsAny<string>(),
                     It.IsAny<int?>(),
                     It.IsAny<IEnumerable<string>>(),
                     It.IsAny<CancellationToken>()))
-                .Returns<string, int?, IEnumerable<string>, CancellationToken>((filter, _, _, _) =>
+                .Returns<string, int?, IEnumerable<string>, CancellationToken>((filter, _, select, _) =>
                 {
                     LastFilter = filter;
+                    var rows = _store.Values.Select(row => select == null ? row : Project(row, select)).ToList();
                     return AsyncPageable<TableEntity>.FromPages(new[]
                     {
-                        Page<TableEntity>.FromValues(_store.Values.ToList(), null, new Mock<Response>().Object),
+                        Page<TableEntity>.FromValues(rows, null, new Mock<Response>().Object),
                     });
                 });
 

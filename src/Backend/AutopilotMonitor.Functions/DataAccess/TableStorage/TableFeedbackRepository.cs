@@ -170,7 +170,7 @@ namespace AutopilotMonitor.Functions.DataAccess.TableStorage
                          $"and Upn eq '{normalizedUpn.Replace("'", "''")}'";
             var count = 0;
             await foreach (var entity in _tableClient.QueryAsync<TableEntity>(
-                filter, select: new[] { "Upn", "InteractedAt" }))
+                filter, select: new[] { "PartitionKey", "Upn", "InteractedAt" }))
             {
                 // The service filter is the efficient bound; the same conditions are re-checked here.
                 if (entity.PartitionKey == FeedbackEntryType.General
@@ -206,10 +206,12 @@ namespace AutopilotMonitor.Functions.DataAccess.TableStorage
         public async Task<FeedbackEntry?> UpdateTriageAsync(string feedbackId, Func<FeedbackEntry, FeedbackTriage?> decide)
         {
             // The id is a column of every kind, so one filtered read finds the row in whichever partition it lives;
-            // the match is checked again here, the filter is only the efficient bound.
+            // the match is checked again here, the filter is only the efficient bound. A projection returns only the
+            // columns it names, the keys included.
             TableEntity? located = null;
             var filter = $"FeedbackId eq '{feedbackId.Replace("'", "''")}'";
-            await foreach (var entity in _tableClient.QueryAsync<TableEntity>(filter, select: new[] { "FeedbackId" }))
+            await foreach (var entity in _tableClient.QueryAsync<TableEntity>(
+                filter, select: new[] { "PartitionKey", "RowKey", "FeedbackId" }))
             {
                 if (string.Equals(entity.GetString("FeedbackId"), feedbackId, StringComparison.Ordinal))
                 {
