@@ -18,8 +18,23 @@ namespace AutopilotMonitor.Shared.DataAccess
         /// </summary>
         Task<string?> GetGlobalRoleAsync(string upn);
         Task<List<GlobalAdminEntry>> GetAllGlobalAdminsAsync();
-        Task<bool> AddGlobalAdminAsync(string upn, string addedBy);
-        Task<bool> RemoveGlobalAdminAsync(string upn);
+        /// <summary>
+        /// Inserts the UPN's platform role row with <paramref name="role"/> written out. Never upserts: a grant
+        /// merged onto an existing row would rewrite its Role, and an empty Role reads as GlobalAdmin (D-461).
+        /// False when the UPN already holds a row.
+        /// </summary>
+        Task<bool> AddGlobalAdminAsync(string upn, string addedBy, string role);
+        /// <summary>
+        /// Sets the Role on the UPN's platform role row, conditional on the ETag it was read with (D-458). Returns
+        /// the role the row carried before (empty ⇒ GlobalAdmin), or null when the UPN holds no row. An unchanged
+        /// role is not written, so the row keeps its ETag.
+        /// </summary>
+        Task<string?> SetGlobalRoleAsync(string upn, string role);
+        /// <summary>
+        /// Deletes the UPN's platform role row as read. Returns the role it carried (empty ⇒ GlobalAdmin), or null
+        /// when the UPN holds no row.
+        /// </summary>
+        Task<string?> RemoveGlobalAdminAsync(string upn);
 
         // --- MCP Users ---
         Task<McpUserEntry?> GetMcpUserAsync(string upn);

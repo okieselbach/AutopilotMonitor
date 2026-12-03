@@ -124,7 +124,7 @@ public class RevokeEnforcementTests
     [Fact]
     public void ValidateGrant_NullBody_Rejected()
         => Assert.Equal("upn and tenantId are required",
-            DelegatedAdminManagementFunction.ValidateGrantRequest(null, out _));
+            DelegatedAdminManagementFunction.ValidateGrantRequest(null, out _, out _));
 
     [Theory]
     [InlineData("", TenantA)]
@@ -133,7 +133,7 @@ public class RevokeEnforcementTests
     public void ValidateGrant_MissingFields_Rejected(string upn, string tenantId)
         => Assert.Equal("upn and tenantId are required",
             DelegatedAdminManagementFunction.ValidateGrantRequest(
-                new GrantDelegatedAdminRequest { Upn = upn, TenantId = tenantId }, out _));
+                new GrantDelegatedAdminRequest { Upn = upn, TenantId = tenantId }, out _, out _));
 
     [Theory]
     [InlineData("contoso.com")]
@@ -142,7 +142,7 @@ public class RevokeEnforcementTests
     public void ValidateGrant_NonGuidTenantId_Rejected(string tenantId)
         => Assert.Equal("a valid tenantId (GUID) is required",
             DelegatedAdminManagementFunction.ValidateGrantRequest(
-                new GrantDelegatedAdminRequest { Upn = Upn, TenantId = tenantId }, out _));
+                new GrantDelegatedAdminRequest { Upn = Upn, TenantId = tenantId }, out _, out _));
 
     [Theory]
     [InlineData("partner.example")]
@@ -152,7 +152,7 @@ public class RevokeEnforcementTests
         // The home tenant is OPTIONAL at the API (resolved from sign-in history / UPN domain when absent),
         // but a supplied value must be a GUID — a typo must not become a binding.
         var error = DelegatedAdminManagementFunction.ValidateGrantRequest(
-            new GrantDelegatedAdminRequest { Upn = Upn, TenantId = TenantA, HomeTenantId = homeTenantId }, out _);
+            new GrantDelegatedAdminRequest { Upn = Upn, TenantId = TenantA, HomeTenantId = homeTenantId }, out _, out _);
         Assert.NotNull(error);
         Assert.Contains("homeTenantId", error);
     }
@@ -162,13 +162,13 @@ public class RevokeEnforcementTests
     [InlineData("")]
     public void ValidateGrant_AbsentHomeTenant_IsValid_ResolvedLater(string? homeTenantId)
         => Assert.Null(DelegatedAdminManagementFunction.ValidateGrantRequest(
-            new GrantDelegatedAdminRequest { Upn = Upn, TenantId = TenantA, HomeTenantId = homeTenantId }, out _));
+            new GrantDelegatedAdminRequest { Upn = Upn, TenantId = TenantA, HomeTenantId = homeTenantId }, out _, out _));
 
     [Fact]
     public void ValidateGrant_NonGuidObjectId_Rejected()
     {
         var error = DelegatedAdminManagementFunction.ValidateGrantRequest(
-            new GrantDelegatedAdminRequest { Upn = Upn, TenantId = TenantA, HomeTenantId = TenantB, ObjectId = "not-a-guid" }, out _);
+            new GrantDelegatedAdminRequest { Upn = Upn, TenantId = TenantA, HomeTenantId = TenantB, ObjectId = "not-a-guid" }, out _, out _);
         Assert.NotNull(error);
         Assert.Contains("objectId", error);
     }
@@ -177,7 +177,7 @@ public class RevokeEnforcementTests
     public void ValidateGrant_UnknownRole_Rejected()
     {
         var error = DelegatedAdminManagementFunction.ValidateGrantRequest(
-            new GrantDelegatedAdminRequest { Upn = Upn, TenantId = TenantA, HomeTenantId = TenantB, Role = "GlobalAdmin" }, out _);
+            new GrantDelegatedAdminRequest { Upn = Upn, TenantId = TenantA, HomeTenantId = TenantB, Role = "GlobalAdmin" }, out _, out _);
         Assert.NotNull(error);
         Assert.Contains(Constants.DelegatedRoles.DelegatedReader, error);
     }
@@ -186,7 +186,7 @@ public class RevokeEnforcementTests
     public void ValidateGrant_EmptyRole_DefaultsToLeastPrivilegedReader()
     {
         Assert.Null(DelegatedAdminManagementFunction.ValidateGrantRequest(
-            new GrantDelegatedAdminRequest { Upn = Upn, TenantId = TenantA, HomeTenantId = TenantB }, out var role));
+            new GrantDelegatedAdminRequest { Upn = Upn, TenantId = TenantA, HomeTenantId = TenantB }, out var role, out _));
         Assert.Equal(Constants.DelegatedRoles.DelegatedReader, role);
     }
 
@@ -199,8 +199,69 @@ public class RevokeEnforcementTests
                 Upn = Upn, TenantId = TenantA, HomeTenantId = TenantB,
                 ObjectId = "aaaaaaaa-1111-1111-1111-aaaaaaaaaaaa", Role = Constants.DelegatedRoles.DelegatedAdmin,
             },
-            out var role));
+            out var role, out _));
         Assert.Equal(Constants.DelegatedRoles.DelegatedAdmin, role);
+    }
+
+    [Fact]
+    public void ValidateGrant_UpnWithAStrayWordAfterTheDomain_Rejected()
+    {
+        // A grant stored under such a key is bound and audited, but nobody ever signs in with it (D-461).
+        var error = DelegatedAdminManagementFunction.ValidateGrantRequest(
+            new GrantDelegatedAdminRequest { Upn = "msp-admin@partner.example r", TenantId = TenantA }, out _, out _);
+        Assert.NotNull(error);
+        Assert.Contains("space", error);
+    }
+
+    [Fact]
+    public void ValidateGrant_PastedUpn_ComesBackTrimmedAndLowerCased()
+    {
+        Assert.Null(DelegatedAdminManagementFunction.ValidateGrantRequest(
+            new GrantDelegatedAdminRequest { Upn = $"  {Upn}\t", TenantId = TenantA }, out _, out var upn));
+        Assert.Equal(UpnLower, upn);
+    }
+
+    // --- Group assignment validation (operator and self-service groups alike) ---
+
+    [Fact]
+    public void ValidateAssign_UpnWithAStrayWordAfterTheDomain_Rejected()
+    {
+        var error = TenantGroupManagementFunction.ValidateAssignRequest(
+            new AssignGroupRequest { Upn = "msp-admin@partner.example r" }, out _, out _);
+        Assert.NotNull(error);
+        Assert.Contains("space", error);
+    }
+
+    [Fact]
+    public void ValidateAssign_MissingUpn_Rejected()
+        => Assert.Equal(UpnInput.Required,
+            TenantGroupManagementFunction.ValidateAssignRequest(new AssignGroupRequest { Upn = "  " }, out _, out _));
+
+    [Fact]
+    public void ValidateAssign_UnknownRole_Rejected()
+    {
+        var error = TenantGroupManagementFunction.ValidateAssignRequest(
+            new AssignGroupRequest { Upn = Upn, Role = "GlobalAdmin" }, out _, out _);
+        Assert.NotNull(error);
+        Assert.Contains(Constants.DelegatedRoles.DelegatedReader, error);
+    }
+
+    [Fact]
+    public void ValidateAssign_NonGuidHomeTenant_Rejected()
+    {
+        var error = TenantGroupManagementFunction.ValidateAssignRequest(
+            new AssignGroupRequest { Upn = Upn, HomeTenantId = "partner.example" }, out _, out _);
+        Assert.NotNull(error);
+        Assert.Contains("homeTenantId", error);
+    }
+
+    [Fact]
+    public void ValidateAssign_Valid_ReturnsTheStoredUpnAndTheLeastPrivilegedRole()
+    {
+        Assert.Null(TenantGroupManagementFunction.ValidateAssignRequest(
+            new AssignGroupRequest { Upn = $" {Upn} " }, out var upn, out var role));
+        Assert.Equal(UpnLower, upn);
+        Assert.Equal(Constants.DelegatedRoles.DelegatedReader, role);
     }
 
     // --- Revoke: 404-on-missing-row vs. audit + disconnect ---

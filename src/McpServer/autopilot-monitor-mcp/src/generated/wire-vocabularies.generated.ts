@@ -122,6 +122,7 @@ export const OPS_EVENT_TYPES = [
   "RuleEvaluationLimitReached",
   "PrincipalRenamed",
   "PrincipalRenameRefused",
+  "PlatformRoleChanged",
   "MemberEntryBoundToOtherAccount",
   "OffboardingFeedbackReceived",
   "FeedbackReceived",

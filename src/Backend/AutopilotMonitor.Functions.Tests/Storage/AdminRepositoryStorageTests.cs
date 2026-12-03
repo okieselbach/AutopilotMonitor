@@ -133,14 +133,84 @@ public class AdminRepositoryStorageTests
         _ = store;
         await using var tables = await AzuriteTables.CreateAsync(AdminTables);
         var repo = Repository(tables);
-        await repo.AddGlobalAdminAsync(Upn, "operator@ops.example");
+        await repo.AddGlobalAdminAsync(Upn, "operator@ops.example", Constants.GlobalRoles.GlobalAdmin);
         await repo.AddMcpUserAsync(Upn, "operator@ops.example");
 
-        Assert.True(await repo.RemoveGlobalAdminAsync(Upn));
-        Assert.False(await repo.RemoveGlobalAdminAsync(Upn));
+        Assert.Equal(Constants.GlobalRoles.GlobalAdmin, await repo.RemoveGlobalAdminAsync(Upn));
+        Assert.Null(await repo.RemoveGlobalAdminAsync(Upn));
         Assert.True(await repo.RemoveMcpUserAsync(Upn));
         Assert.False(await repo.RemoveMcpUserAsync(Upn));
         Assert.False(await repo.SetMcpUserEnabledAsync(Upn, true));
+    }
+
+    // ── D-461: platform roles are granted once and changed only by the role setter ──
+
+    [Theory, AzuriteStore]
+    public async Task A_platform_grant_writes_its_role_and_a_second_grant_never_touches_the_row(string store)
+    {
+        // A merge onto the existing row rewrote it without a Role, and an empty Role reads as GlobalAdmin: granting
+        // a reader again made a Global Admin.
+        _ = store;
+        await using var tables = await AzuriteTables.CreateAsync(AdminTables);
+        var repo = Repository(tables);
+
+        Assert.True(await repo.AddGlobalAdminAsync(Upn, "operator@ops.example", Constants.GlobalRoles.GlobalReader));
+        Assert.False(await repo.AddGlobalAdminAsync(Upn, "other@ops.example", Constants.GlobalRoles.GlobalAdmin));
+
+        var row = (await tables[Constants.TableNames.GlobalAdmins].GetEntityAsync<TableEntity>(GlobalAdminEntity.Partition, Upn)).Value;
+        Assert.Equal((Constants.GlobalRoles.GlobalReader, "operator@ops.example"), (row.GetString("Role"), row.GetString("AddedBy")));
+        Assert.Equal(Constants.GlobalRoles.GlobalReader, await repo.GetGlobalRoleAsync(Upn));
+    }
+
+    [Theory, AzuriteStore]
+    public async Task The_role_setter_reports_the_previous_role_and_leaves_an_unchanged_row_unwritten(string store)
+    {
+        // An unchanged role keeps the row's ETag, so the rename evidence that names it stays valid (D-458). A row
+        // written without a Role predates the reader tier and counts as GlobalAdmin.
+        _ = store;
+        await using var tables = await AzuriteTables.CreateAsync(AdminTables);
+        var repo = Repository(tables);
+        var table = tables[Constants.TableNames.GlobalAdmins];
+        await table.AddEntityAsync(new TableEntity(GlobalAdminEntity.Partition, Upn) { ["Upn"] = Upn, ["IsEnabled"] = true });
+        var stored = (await table.GetEntityAsync<TableEntity>(GlobalAdminEntity.Partition, Upn)).Value.ETag;
+
+        Assert.Equal(Constants.GlobalRoles.GlobalAdmin, await repo.SetGlobalRoleAsync(Upn, Constants.GlobalRoles.GlobalAdmin));
+        Assert.Equal(stored, (await table.GetEntityAsync<TableEntity>(GlobalAdminEntity.Partition, Upn)).Value.ETag);
+
+        Assert.Equal(Constants.GlobalRoles.GlobalAdmin, await repo.SetGlobalRoleAsync(Upn, Constants.GlobalRoles.GlobalReader));
+        Assert.Equal(Constants.GlobalRoles.GlobalReader, await repo.GetGlobalRoleAsync(Upn));
+        Assert.Equal(Constants.GlobalRoles.GlobalReader, await repo.SetGlobalRoleAsync(Upn, Constants.GlobalRoles.GlobalAdmin));
+        Assert.Equal(Constants.GlobalRoles.GlobalAdmin, await repo.GetGlobalRoleAsync(Upn));
+
+        Assert.Null(await repo.SetGlobalRoleAsync(Orphan, Constants.GlobalRoles.GlobalAdmin));
+        Assert.False((await table.GetEntityIfExistsAsync<TableEntity>(GlobalAdminEntity.Partition, Orphan)).HasValue);
+    }
+
+    [Theory, AzuriteStore]
+    public async Task A_role_change_or_removal_that_lost_a_race_reports_the_role_it_really_replaced(string store)
+    {
+        // Another Global Admin changes the role between this writer's read and its write: the ETag-conditional write
+        // runs again on the fresh row, so the trail names the role that was there when this change landed.
+        _ = store;
+        await using var tables = await AzuriteTables.CreateAsync(AdminTables);
+        var plain = Repository(tables);
+        TableAdminRepository RacedBy(Func<Task> otherWriter) => new(
+            name => name == Constants.TableNames.GlobalAdmins ? new RaceAfterFirstRead(tables[name], otherWriter) : tables[name],
+            NullLogger<TableAdminRepository>.Instance);
+        await plain.AddGlobalAdminAsync(Upn, "operator@ops.example", Constants.GlobalRoles.GlobalAdmin);
+
+        // Both demote: the second to land replaced a reader, so it reports no change and raises no second event.
+        var previous = await RacedBy(() => plain.SetGlobalRoleAsync(Upn, Constants.GlobalRoles.GlobalReader))
+            .SetGlobalRoleAsync(Upn, Constants.GlobalRoles.GlobalReader);
+
+        Assert.Equal(Constants.GlobalRoles.GlobalReader, previous);
+        Assert.Equal(Constants.GlobalRoles.GlobalReader, await plain.GetGlobalRoleAsync(Upn));
+
+        var removed = await RacedBy(() => plain.SetGlobalRoleAsync(Upn, Constants.GlobalRoles.GlobalAdmin))
+            .RemoveGlobalAdminAsync(Upn);
+
+        Assert.Equal(Constants.GlobalRoles.GlobalAdmin, removed);
+        Assert.Null(await plain.GetGlobalRoleAsync(Upn));
     }
 
     // ── D-458: bindings live exactly as long as their roles; edits never overwrite a newer row ──
@@ -155,7 +225,7 @@ public class AdminRepositoryStorageTests
         await using var tables = await AzuriteTables.CreateAsync(AdminTables);
         var repo = Repository(tables);
         await repo.TryAddIdentityBindingAsync(Upn, Tid, Oid, "operator@ops.example");
-        await repo.AddGlobalAdminAsync(Upn, "operator@ops.example");
+        await repo.AddGlobalAdminAsync(Upn, "operator@ops.example", Constants.GlobalRoles.GlobalAdmin);
         await repo.AssignGroupAsync(Upn, Group, Constants.DelegatedRoles.DelegatedReader, isEnabled: false, "operator@ops.example");
 
         Assert.Equal(new[] { Constants.TableNames.GlobalAdmins, Constants.TableNames.TenantGroupAssignments }, await repo.GetCrossTenantRowTablesAsync(Upn));
@@ -178,7 +248,7 @@ public class AdminRepositoryStorageTests
         await using var tables = await AzuriteTables.CreateAsync(AdminTables);
         var repo = Repository(tables);
         await repo.TryAddIdentityBindingAsync(Upn, Tid, Oid, "operator@ops.example");
-        await repo.AddGlobalAdminAsync(Upn, "operator@ops.example");
+        await repo.AddGlobalAdminAsync(Upn, "operator@ops.example", Constants.GlobalRoles.GlobalAdmin);
         await repo.AddMcpUserAsync(Orphan, "operator@ops.example");
         await repo.UpsertDelegatedAdminAsync(Orphan, OtherTid, Constants.DelegatedRoles.DelegatedReader, Constants.DelegatedStatus.Active,
             Constants.DelegatedSource.CustomerDelegated, "operator@ops.example");
@@ -251,7 +321,7 @@ public class AdminRepositoryStorageTests
         await using var tables = await AzuriteTables.CreateAsync(AdminTables);
         var (repo, globalAdmins) = Services(tables);
 
-        await globalAdmins.AddGlobalAdminAsync(Upn, "operator@ops.example", Tid, objectId: null, new SignInHint(Oid, DateTime.UtcNow));
+        await globalAdmins.AddGlobalAdminAsync(Upn, "operator@ops.example", Constants.GlobalRoles.GlobalAdmin, Tid, objectId: null, new SignInHint(Oid, DateTime.UtcNow));
 
         Assert.False((await repo.GetIdentityBindingAsync(Upn))!.IsObjectIdPinned);
         Assert.Empty(await RenameStore(tables).FindBindingAnchorsAsync(Tid, Oid));
@@ -263,14 +333,14 @@ public class AdminRepositoryStorageTests
         _ = store;
         await using var tables = await AzuriteTables.CreateAsync(AdminTables);
         var (repo, globalAdmins) = Services(tables);
-        await globalAdmins.AddGlobalAdminAsync(Upn, "operator@ops.example", Tid, objectId: Oid);
+        await globalAdmins.AddGlobalAdminAsync(Upn, "operator@ops.example", Constants.GlobalRoles.GlobalAdmin, Tid, objectId: Oid);
         Assert.Equal(Oid, (await repo.GetIdentityBindingAsync(Upn))!.ObjectId);
 
-        Assert.True(await globalAdmins.RemoveGlobalAdminAsync(Upn));
+        Assert.NotNull(await globalAdmins.RemoveGlobalAdminAsync(Upn));
         Assert.Null(await repo.GetIdentityBindingAsync(Upn));
 
         // The history still names the first holder; the new grant does not inherit its pin.
-        await globalAdmins.AddGlobalAdminAsync(Upn, "operator@ops.example", Tid, objectId: null, new SignInHint(Oid, DateTime.UtcNow));
+        await globalAdmins.AddGlobalAdminAsync(Upn, "operator@ops.example", Constants.GlobalRoles.GlobalAdmin, Tid, objectId: null, new SignInHint(Oid, DateTime.UtcNow));
         Assert.False((await repo.GetIdentityBindingAsync(Upn))!.IsObjectIdPinned);
         Assert.Empty(await RenameStore(tables).FindBindingAnchorsAsync(Tid, Oid));
     }
@@ -285,7 +355,7 @@ public class AdminRepositoryStorageTests
         var (repo, globalAdmins) = Services(tables);
         await repo.TryAddIdentityBindingAsync(Upn, Tid, Oid, "operator@ops.example");
         var racing = new RaceBeforeFirstDelete(tables[Constants.TableNames.AdminIdentityBindings],
-            () => globalAdmins.AddGlobalAdminAsync(Upn, "operator@ops.example", Tid, objectId: null));
+            () => globalAdmins.AddGlobalAdminAsync(Upn, "operator@ops.example", Constants.GlobalRoles.GlobalAdmin, Tid, objectId: null));
         var releasing = new TableAdminRepository(name => name == Constants.TableNames.AdminIdentityBindings ? racing : tables[name],
             NullLogger<TableAdminRepository>.Instance);
 
@@ -367,6 +437,10 @@ public class AdminRepositoryStorageTests
         public override Task<Response> UpdateEntityAsync<T>(T entity, ETag ifMatch, TableUpdateMode mode = TableUpdateMode.Merge,
             CancellationToken cancellationToken = default)
             => _inner.UpdateEntityAsync(entity, ifMatch, mode, cancellationToken);
+
+        public override Task<Response> DeleteEntityAsync(string partitionKey, string rowKey, ETag ifMatch = default,
+            CancellationToken cancellationToken = default)
+            => _inner.DeleteEntityAsync(partitionKey, rowKey, ifMatch, cancellationToken);
     }
 
     /// <summary>Forwards the reads and the delete of a release to the real table, and lets another writer act once, right before the delete.</summary>

@@ -685,6 +685,22 @@ namespace AutopilotMonitor.Functions.Services
                 new { tid = tenantId, oid = objectId, previousUpn, upn, reason, details });
 
         /// <summary>
+        /// A Global Admin granted, changed or removed a platform role on Global Users (D-461). Warning, every time: the
+        /// only trail of platform role changes, which never reach a customer's audit log. Recorded against the person's
+        /// home tenant (the tenant of the identity binding), the acting Global Admin as user.
+        /// </summary>
+        public virtual Task RecordPlatformRoleChangedAsync(PlatformRoleChange change, string by)
+            => WriteAsync(OpsEventCategory.Security, OpsEventTypes.PlatformRoleChanged, OpsEventSeverity.Warning,
+                change switch
+                {
+                    { PreviousRole: null } => $"Platform role granted: {change.Upn} is now {change.Role} (by {by})",
+                    { Role: null } => $"Platform role removed: {change.Upn} was {change.PreviousRole} (by {by})",
+                    _ => $"Platform role changed: {change.Upn} {change.PreviousRole} -> {change.Role} (by {by})",
+                },
+                change.HomeTenantId, by,
+                new { upn = change.Upn, previousRole = change.PreviousRole, role = change.Role, by, homeTenantId = change.HomeTenantId });
+
+        /// <summary>
         /// A member entry is pinned to another account than the one signing in under its UPN (D-456).
         /// <paramref name="enforced"/> false = shadow mode: the entry still counted.
         /// </summary>

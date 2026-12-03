@@ -103,13 +103,13 @@ namespace AutopilotMonitor.Functions.DataAccess.TableStorage
                     IsEnabled = entity.IsEnabled,
                     AddedAt = entity.AddedDate,
                     AddedBy = entity.AddedBy,
-                    Role = string.IsNullOrWhiteSpace(entity.Role) ? Constants.GlobalRoles.GlobalAdmin : entity.Role
+                    Role = EffectiveGlobalRole(entity.Role)
                 });
             }
             return admins;
         }
 
-        public async Task<bool> AddGlobalAdminAsync(string upn, string addedBy)
+        public async Task<bool> AddGlobalAdminAsync(string upn, string addedBy, string role)
         {
             upn = upn.ToLowerInvariant();
             addedBy = addedBy.ToLowerInvariant();
@@ -121,21 +121,79 @@ namespace AutopilotMonitor.Functions.DataAccess.TableStorage
                 Upn = upn,
                 IsEnabled = true,
                 AddedDate = DateTime.UtcNow,
-                AddedBy = addedBy
+                AddedBy = addedBy,
+                Role = role
             };
 
-            await _globalAdminsTableClient.UpsertEntityAsync(entity);
-            return true;
+            try
+            {
+                // Conditional INSERT, never upsert: a merge onto an existing row would rewrite its Role (D-461).
+                await _globalAdminsTableClient.AddEntityAsync(entity);
+                return true;
+            }
+            catch (RequestFailedException ex) when (ex.Status == 409)
+            {
+                return false;
+            }
         }
 
-        public async Task<bool> RemoveGlobalAdminAsync(string upn)
+        public Task<string?> SetGlobalRoleAsync(string upn, string role)
+            => OnGlobalAdminRowAsync(upn, async row =>
+            {
+                // Unchanged: no write, so the row keeps its ETag and the rename evidence naming it stays valid (D-458).
+                if (EffectiveGlobalRole(row.Role) == role)
+                    return true;
+                // Only the Role column: a typed merge writes every property back, and a row written by hand without
+                // AddedDate carries a DateTime the SDK refuses to send.
+                await _globalAdminsTableClient.UpdateEntityAsync(
+                    new TableEntity(row.PartitionKey, row.RowKey) { [nameof(GlobalAdminEntity.Role)] = role },
+                    row.ETag, TableUpdateMode.Merge);
+                return true;
+            }, "SetGlobalRole");
+
+        // Deleted as read: the role reported is the one deleted, never one a concurrent role change wrote in between.
+        // A missing row is null, so removing a stale entry 404s instead of claiming a removal (after a UPN change the
+        // role lives on under the new UPN, D-456).
+        public Task<string?> RemoveGlobalAdminAsync(string upn)
+            => OnGlobalAdminRowAsync(upn, async row =>
+                (await _globalAdminsTableClient.DeleteEntityAsync(row.PartitionKey, row.RowKey, row.ETag)).Status != 404,
+                "RemoveGlobalAdmin");
+
+        /// <summary>
+        /// Reads the UPN's platform role row and hands it to <paramref name="write"/>, which writes with the read ETag
+        /// and answers false when the row went away meanwhile. A concurrent change runs the pass again on the fresh
+        /// row (D-458). Returns the role the row carried as read (empty ⇒ GlobalAdmin), or null when there is no row;
+        /// a row that keeps changing fails loudly.
+        /// </summary>
+        private async Task<string?> OnGlobalAdminRowAsync(string upn, Func<GlobalAdminEntity, Task<bool>> write, string operation)
         {
             upn = upn.ToLowerInvariant();
-            // A missing row answers 404 without throwing: report it, so removing a stale entry 404s instead of
-            // claiming a removal (after a UPN change the role lives on under the new UPN, D-456).
-            var response = await _globalAdminsTableClient.DeleteEntityAsync(GlobalAdminEntity.Partition, upn);
-            return response.Status != 404;
+            string? roleAsRead = null;
+            var found = true;
+            var written = await TableCasRetry.RunAsync(async () =>
+            {
+                try
+                {
+                    var row = (await _globalAdminsTableClient.GetEntityAsync<GlobalAdminEntity>(GlobalAdminEntity.Partition, upn)).Value;
+                    roleAsRead = EffectiveGlobalRole(row.Role);
+                    if (await write(row))
+                        return true;
+                }
+                catch (RequestFailedException ex) when (ex.Status == 404)
+                {
+                    // No row, or it went away between the read and the write.
+                }
+                found = false;
+                return false;
+            }, operation, Constants.TableNames.GlobalAdmins, $"{GlobalAdminEntity.Partition}/{upn}", metrics: null, _logger);
+            if (!written && found)
+                throw new InvalidOperationException($"{operation} on {Constants.TableNames.GlobalAdmins} {upn} kept losing to concurrent writes; try again.");
+            return written ? roleAsRead : null;
         }
+
+        /// <summary>A stored empty Role predates the GlobalReader tier and means GlobalAdmin.</summary>
+        private static string EffectiveGlobalRole(string? role)
+            => string.IsNullOrWhiteSpace(role) ? Constants.GlobalRoles.GlobalAdmin : role;
 
         // --- MCP Users ---
 

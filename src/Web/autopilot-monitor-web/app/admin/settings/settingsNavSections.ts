@@ -1,5 +1,6 @@
 export const SETTINGS_NAV_SECTIONS = [
   { id: "global", label: "Global Settings", description: "Global platform configuration" },
+  { id: "global-users", label: "Global Users", description: "Grant, change and remove the Global Admin and Global Reader roles" },
   { id: "diagnostics-log-paths", label: "Diagnostics Log Paths", description: "Global diagnostics log path configuration" },
   { id: "config-reseed", label: "Config Reseed", description: "Fetch and reseed rules from GitHub" },
   { id: "usage-plans", label: "Usage Plans", description: "Define MCP usage plan tiers and limits" },

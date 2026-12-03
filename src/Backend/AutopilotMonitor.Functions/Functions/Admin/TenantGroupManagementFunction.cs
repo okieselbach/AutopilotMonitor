@@ -338,25 +338,15 @@ public class TenantGroupManagementFunction
 
         var read = await req.ReadAsync<AssignGroupRequest>();
         if (read.Error != null) return read.Error;
+        var validationError = ValidateAssignRequest(read.Value!, out var upn, out var role);
+        if (validationError != null)
+            return await Bad(req, validationError);
         var body = read.Value!;
-        if (string.IsNullOrWhiteSpace(body.Upn))
-            return await Bad(req, "upn is required");
-
-        // Fail-closed role handling — mirror the delegated grant: default to least privilege, reject unknowns.
-        var role = string.IsNullOrWhiteSpace(body.Role) ? Constants.DelegatedRoles.DelegatedReader : body.Role;
-        if (role != Constants.DelegatedRoles.DelegatedReader && role != Constants.DelegatedRoles.DelegatedAdmin)
-            return await Bad(req, $"role must be '{Constants.DelegatedRoles.DelegatedReader}' or '{Constants.DelegatedRoles.DelegatedAdmin}'");
-
-        var bindingError = IdentityBindingRules.ValidateOptional(body.HomeTenantId, body.ObjectId);
-        if (bindingError != null)
-            return await Bad(req, bindingError);
 
         // Guard against assigning to a non-existent group (would create an orphan assignment row).
         var group = await _delegatedAdminService.GetGroupAsync(groupId);
         if (group == null)
             return await NotFound(req);
-
-        var upn = body.Upn.ToLowerInvariant();
 
         var owner = Constants.TenantGroupIds.OwnerOf(group.GroupId);
         if (owner != null)
@@ -489,6 +479,28 @@ public class TenantGroupManagementFunction
             await _maintenanceRepo.LogAuditEntryAsync(
                 tenantId.ToLowerInvariant(), action, AuditEntity, entityId, performedBy ?? "", details);
         }
+    }
+
+    /// <summary>
+    /// Pure assign-request validation (testable seam), run before the operator and the self-service branch part.
+    /// Returns the 400 error message, or null when valid — then <paramref name="upn"/> carries the UPN as stored
+    /// (<see cref="UpnInput"/>, D-461) and <paramref name="role"/> the effective role. Fail-closed role handling,
+    /// mirroring the delegated grant: default to least privilege, reject unknowns.
+    /// </summary>
+    internal static string? ValidateAssignRequest(AssignGroupRequest body, out string upn, out string role)
+    {
+        role = Constants.DelegatedRoles.DelegatedReader;
+
+        var upnError = UpnInput.Normalize(body.Upn, out upn);
+        if (upnError != null)
+            return upnError;
+
+        if (!string.IsNullOrWhiteSpace(body.Role))
+            role = body.Role;
+        if (role != Constants.DelegatedRoles.DelegatedReader && role != Constants.DelegatedRoles.DelegatedAdmin)
+            return $"role must be '{Constants.DelegatedRoles.DelegatedReader}' or '{Constants.DelegatedRoles.DelegatedAdmin}'";
+
+        return IdentityBindingRules.ValidateOptional(body.HomeTenantId, body.ObjectId);
     }
 
     private static async Task<HttpResponseData> Bad(HttpRequestData req, string error)

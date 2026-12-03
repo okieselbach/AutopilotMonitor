@@ -171,6 +171,9 @@ const OPS_EVENT_TYPES: Record<string, string[]> = {
     // A member entry is pinned to another account than the one signing in (re-created account,
     // reassigned UPN). Warning, one per tenant, UPN and day; in shadow mode the entry still counted.
     "MemberEntryBoundToOtherAccount",
+    // A Global Admin granted, changed or removed a platform role on Global Users (D-461). Warning, every time:
+    // the only trail of platform role changes, which never reach a customer's audit log.
+    "PlatformRoleChanged",
     "VersionBlocked",
     // Delivery confirmation: a Kill signal was actually SERVED to an agent (config or
     // telemetry channel) — as opposed to DeviceBlocked/VersionBlocked which fire on rule

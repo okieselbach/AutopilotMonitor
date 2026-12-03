@@ -423,7 +423,8 @@ public class AuthFunction
 
     /// <summary>
     /// POST /api/auth/global-admins
-    /// Adds a new Global Admin (only accessible by existing Global Admins)
+    /// Grants a platform role (only accessible by Global Admins). Role omitted ⇒ GlobalReader, the least privilege.
+    /// A UPN that already holds a platform role gets 409: changing a role is PATCH (D-461).
     /// </summary>
     [Function("AddGlobalAdmin")]
     [Authorize]
@@ -432,16 +433,23 @@ public class AuthFunction
         FunctionContext context)
     {
         // Authentication + GlobalAdminOnly authorization enforced by PolicyEnforcementMiddleware
-        var principal = context.GetUser();
-        var currentUpn = principal?.GetUserPrincipalName();
+        var currentUpn = ActingUpn(context);
 
         // Parse request body
         var read = await req.ReadAsync<AddGlobalAdminRequest>();
         if (read.Error != null) return read.Error;
         var body = read.Value!;
-        if (string.IsNullOrWhiteSpace(body.Upn))
+        var upnError = UpnInput.Normalize(body.Upn, out var upn);
+        if (upnError != null)
         {
-            return await req.BadRequestAsync("UPN is required");
+            return await req.BadRequestAsync(upnError);
+        }
+        var role = string.IsNullOrWhiteSpace(body.Role)
+            ? Constants.GlobalRoles.GlobalReader
+            : GlobalAdminService.CanonicalRole(body.Role);
+        if (role == null)
+        {
+            return await req.BadRequestAsync(GlobalAdminService.RoleError);
         }
         // The row is inert until the UPN is bound to the identity that may use it. The home tenant is resolved
         // automatically (sign-in history, then UPN domain → onboarded tenant); the body may override it.
@@ -450,23 +458,29 @@ public class AuthFunction
         {
             return await req.BadRequestAsync(bindingError);
         }
-        var identity = await IdentityBindingRules.ResolveForGrantAsync(_identityResolver, body.Upn, body.HomeTenantId, body.ObjectId);
+        var identity = await IdentityBindingRules.ResolveForGrantAsync(_identityResolver, upn, body.HomeTenantId, body.ObjectId);
         if (identity == null)
         {
             return await req.ErrorAsync(HttpStatusCode.UnprocessableEntity, IdentityBindingRules.HomeTenantUnresolvedCode, IdentityBindingRules.HomeTenantUnresolvedMessage);
         }
 
-        GlobalAdminRow newAdmin;
+        GlobalAdminRow? newAdmin;
         try
         {
-            newAdmin = await _globalAdminService.AddGlobalAdminAsync(body.Upn, currentUpn!, identity.TenantId, identity.ObjectId, identity.SignIn);
+            newAdmin = await _globalAdminService.AddGlobalAdminAsync(upn, currentUpn, role, identity.TenantId, identity.ObjectId, identity.SignIn);
         }
         catch (IdentityBindingConflictException ex)
         {
             return await req.ConflictAsync(ex.Message);
         }
+        if (newAdmin == null)
+        {
+            return await req.ConflictAsync($"{upn} already has a platform role; change it in the list");
+        }
 
-        _logger.LogInformation($"Global Admin added: {body.Upn} by {currentUpn}");
+        await _opsEvents.RecordPlatformRoleChangedAsync(
+            new PlatformRoleChange(upn, PreviousRole: null, role, identity.TenantId), currentUpn);
+        _logger.LogInformation("Platform role granted: {Upn} as {Role} by {By}", upn, role, currentUpn);
 
         var response = req.CreateResponse(HttpStatusCode.Created);
         await response.WriteAsJsonAsync(new AddGlobalAdminResponse { Admin = newAdmin });
@@ -474,8 +488,54 @@ public class AuthFunction
     }
 
     /// <summary>
+    /// PATCH /api/auth/global-admins/{upn}
+    /// Changes a platform role (only accessible by Global Admins). The caller's own role is refused like its removal,
+    /// so the platform never loses its last Global Admin (D-461).
+    /// </summary>
+    [Function("UpdateGlobalAdminRole")]
+    [Authorize]
+    public async Task<HttpResponseData> UpdateGlobalAdminRole(
+        [HttpTrigger(AuthorizationLevel.Anonymous, "patch", Route = "auth/global-admins/{upn}")] HttpRequestData req,
+        string upn,
+        FunctionContext context)
+    {
+        // Authentication + GlobalAdminOnly authorization enforced by PolicyEnforcementMiddleware
+        var currentUpn = ActingUpn(context);
+        if (upn.Equals(currentUpn, StringComparison.OrdinalIgnoreCase))
+        {
+            return await req.BadRequestAsync("You cannot change your own platform role");
+        }
+
+        var read = await req.ReadAsync<UpdateGlobalAdminRoleRequest>();
+        if (read.Error != null) return read.Error;
+        var role = GlobalAdminService.CanonicalRole(read.Value!.Role);
+        if (role == null)
+        {
+            return await req.BadRequestAsync(GlobalAdminService.RoleError);
+        }
+
+        var change = await _globalAdminService.SetRoleAsync(upn, role);
+        if (change == null)
+        {
+            return await req.NotFoundAsync(NoPlatformRole(upn));
+        }
+        if (!change.IsChange)
+        {
+            return await req.OkAsync(new MessageResponse { Message = $"{change.Upn} already is {role}" });
+        }
+
+        // Admin-tier notification groups of other tenants admit only a Global Admin, checked at join time alone.
+        if (change.LosesGlobalAdmin)
+            await CutPlatformStreamsAsync(change);
+        await _opsEvents.RecordPlatformRoleChangedAsync(change, currentUpn);
+        _logger.LogInformation("Platform role changed: {Upn} {Previous} -> {Role} by {By}", change.Upn, change.PreviousRole, role, currentUpn);
+
+        return await req.OkAsync(new MessageResponse { Message = $"{change.Upn} is now {role}" });
+    }
+
+    /// <summary>
     /// DELETE /api/auth/global-admins/{upn}
-    /// Removes a Global Admin (only accessible by existing Global Admins)
+    /// Removes a platform role (only accessible by Global Admins)
     /// </summary>
     [Function("RemoveGlobalAdmin")]
     [Authorize]
@@ -485,30 +545,44 @@ public class AuthFunction
         FunctionContext context)
     {
         // Authentication + GlobalAdminOnly authorization enforced by PolicyEnforcementMiddleware
-        var principal = context.GetUser();
-        var currentUpn = principal?.GetUserPrincipalName();
+        var currentUpn = ActingUpn(context);
 
         // Prevent self-removal
         if (upn.Equals(currentUpn, StringComparison.OrdinalIgnoreCase))
         {
-            return await req.BadRequestAsync("You cannot remove yourself as a Global Admin");
+            return await req.BadRequestAsync("You cannot remove your own platform role");
         }
 
-        if (!await _globalAdminService.RemoveGlobalAdminAsync(upn))
+        var change = await _globalAdminService.RemoveGlobalAdminAsync(upn);
+        if (change == null)
         {
-            return await req.NotFoundAsync("Global Admin not found");
+            return await req.NotFoundAsync(NoPlatformRole(upn));
         }
 
         // SignalR group authorization is join-time only: a removed Global Admin/Reader with a live
         // connection in 'global-admins' would keep receiving cross-tenant pushes until the socket
-        // drops. Cut the connections signed in to the UPN's bound tenant, the only one a platform role
-        // resolves under; a reconnect re-runs the join gates against the now-missing platform role.
-        await _streams.CutBoundIdentityAsync(upn);
+        // drops. A reconnect re-runs the join gates against the now-missing platform role.
+        await CutPlatformStreamsAsync(change);
+        await _opsEvents.RecordPlatformRoleChangedAsync(change, currentUpn);
+        _logger.LogInformation("Platform role removed: {Upn} ({Role}) by {By}", change.Upn, change.PreviousRole, currentUpn);
 
-        _logger.LogInformation($"Global Admin removed: {upn} by {currentUpn}");
-
-        return await req.OkAsync(new MessageResponse { Message = "Global Admin removed successfully" });
+        return await req.OkAsync(new MessageResponse { Message = $"{change.Upn} no longer has a platform role" });
     }
+
+    /// <summary>The 404 of a role change or removal: the row went away, or the UPN never held a platform role.</summary>
+    private static string NoPlatformRole(string upn) => $"{upn} has no platform role";
+
+    /// <summary>The signed-in Global Admin acting on Global Users, as the trail names them.</summary>
+    private static string ActingUpn(FunctionContext context)
+        => context.GetUser()?.GetUserPrincipalName()?.ToLowerInvariant() ?? string.Empty;
+
+    /// <summary>
+    /// Cuts the connections signed in to the person's home tenant, the only tenant a platform role resolves under.
+    /// The tenant comes from the change, read before a removal could release the binding with the UPN's last
+    /// cross-tenant role; a row without a binding never resolved, so there is nothing to cut.
+    /// </summary>
+    private Task CutPlatformStreamsAsync(PlatformRoleChange change)
+        => change.HomeTenantId == null ? Task.CompletedTask : _streams.CutAsync(change.HomeTenantId, change.Upn);
 
     /// <summary>
     /// If the tenant has no domain name yet, extracts it from the UPN, persists it,

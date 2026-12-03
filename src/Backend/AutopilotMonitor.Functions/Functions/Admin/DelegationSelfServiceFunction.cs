@@ -174,13 +174,13 @@ public class DelegationSelfServiceFunction
         var ctx = req.GetRequestContext();
         var read = await req.ReadAsync<DelegationAssignRequest>();
         if (read.Error != null) return read.Error;
-        var body = read.Value!;
-        if (string.IsNullOrWhiteSpace(body.Upn))
-            return await BadAsync(req, "upn is required");
-
         // The member key as listed under Access Management — a UPN or a service principal's app:<client-id>
         // key; the service verifies it is a member of the caller's tenant, which is the only grant path.
-        var result = await _svc.AssignAsync(ctx.TenantId, body.Upn, ctx.UserPrincipalName);
+        var keyError = UpnInput.NormalizePrincipalKey(read.Value!.Upn, out var memberKey);
+        if (keyError != null)
+            return await BadAsync(req, keyError);
+
+        var result = await _svc.AssignAsync(ctx.TenantId, memberKey, ctx.UserPrincipalName);
         if (!result.Ok)
             return await FailAsync(req, result.Failure!);
         var response = req.CreateResponse(HttpStatusCode.Created);

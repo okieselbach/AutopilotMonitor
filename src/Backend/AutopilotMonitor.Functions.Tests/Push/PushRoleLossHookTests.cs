@@ -197,11 +197,49 @@ public class PushRoleLossHookTests
     public async Task Removing_a_global_admin_without_a_row_reports_it_and_revokes_nothing()
     {
         var h = new GlobalHarness();
-        h.AdminRepo.Setup(r => r.RemoveGlobalAdminAsync(Upn)).ReturnsAsync(false);
+        h.AdminRepo.Setup(r => r.RemoveGlobalAdminAsync(Upn)).ReturnsAsync((string?)null);
 
-        Assert.False(await h.Sut.RemoveGlobalAdminAsync(Upn));
+        Assert.Null(await h.Sut.RemoveGlobalAdminAsync(Upn));
 
         h.Revoker.Verify(r => r.RevokeOwnerAsync(It.IsAny<NotificationScope>(), It.IsAny<string>(), It.IsAny<string>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task Demoting_a_global_admin_to_reader_revokes_their_platform_devices_once_as_global_admin_demoted()
+    {
+        // Platform push is GlobalAdmin only (D-279): a reader keeps no platform device.
+        var h = new GlobalHarness();
+        h.AdminRepo.Setup(r => r.SetGlobalRoleAsync(Upn, Constants.GlobalRoles.GlobalReader)).ReturnsAsync(Constants.GlobalRoles.GlobalAdmin);
+
+        var change = await h.Sut.SetRoleAsync(Upn, Constants.GlobalRoles.GlobalReader);
+
+        Assert.True(change!.LosesGlobalAdmin);
+        AssertRevokedOnce(h.Revoker, NotificationScope.Platform, Upn, "global_admin_demoted");
+    }
+
+    [Theory]
+    [InlineData(Constants.GlobalRoles.GlobalReader, Constants.GlobalRoles.GlobalAdmin)] // promotion
+    [InlineData(Constants.GlobalRoles.GlobalAdmin, Constants.GlobalRoles.GlobalAdmin)]  // unchanged
+    [InlineData(Constants.GlobalRoles.GlobalReader, Constants.GlobalRoles.GlobalReader)] // unchanged
+    public async Task A_role_change_that_keeps_or_gains_global_admin_revokes_nothing(string previous, string role)
+    {
+        var h = new GlobalHarness();
+        h.AdminRepo.Setup(r => r.SetGlobalRoleAsync(Upn, role)).ReturnsAsync(previous);
+
+        var change = await h.Sut.SetRoleAsync(Upn, role);
+
+        Assert.Equal(previous, change!.PreviousRole);
+        AssertNeverRevoked(h.Revoker);
+    }
+
+    [Fact]
+    public async Task Changing_the_role_of_a_upn_without_a_row_reports_it_and_revokes_nothing()
+    {
+        var h = new GlobalHarness();
+
+        Assert.Null(await h.Sut.SetRoleAsync(Upn, Constants.GlobalRoles.GlobalReader));
+
+        AssertNeverRevoked(h.Revoker);
     }
 
     [Fact]
@@ -261,7 +299,7 @@ public class PushRoleLossHookTests
 
         public GlobalHarness(bool withRevoker = true)
         {
-            AdminRepo.Setup(r => r.RemoveGlobalAdminAsync(It.IsAny<string>())).ReturnsAsync(true);
+            AdminRepo.Setup(r => r.RemoveGlobalAdminAsync(It.IsAny<string>())).ReturnsAsync(Constants.GlobalRoles.GlobalAdmin);
             Revoker.Setup(r => r.RevokeOwnerAsync(It.IsAny<NotificationScope>(), It.IsAny<string>(), It.IsAny<string>())).Returns(Task.CompletedTask);
 
             var cache = new MemoryCache(new MemoryCacheOptions());

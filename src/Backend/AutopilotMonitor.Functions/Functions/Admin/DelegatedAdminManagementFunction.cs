@@ -73,7 +73,7 @@ public class DelegatedAdminManagementFunction
         var read = await req.ReadAsync<GrantDelegatedAdminRequest>();
         if (read.Error != null) return read.Error;
         var body = read.Value!;
-        var validationError = ValidateGrantRequest(body, out var role);
+        var validationError = ValidateGrantRequest(body, out var role, out var upn);
         if (validationError != null)
             return await Bad(req, validationError);
 
@@ -83,7 +83,7 @@ public class DelegatedAdminManagementFunction
         // may manage Community customers; the Pro requirement applies to the HOME tenant and is enforced at
         // resolve time (DelegatedAdminService.GetScopeAsync gates on the JWT tid), so grants to non-Pro-homed
         // admins are simply inert. A binding conflict (UPN already homed elsewhere) is a 409, never a silent rebind.
-        var identity = await IdentityBindingRules.ResolveForGrantAsync(_identityResolver, body!.Upn, body.HomeTenantId, body.ObjectId);
+        var identity = await IdentityBindingRules.ResolveForGrantAsync(_identityResolver, upn, body.HomeTenantId, body.ObjectId);
         if (identity == null)
             return await Unresolved(req);
 
@@ -97,7 +97,7 @@ public class DelegatedAdminManagementFunction
         try
         {
             entry = await _delegatedAdminService.UpsertAsync(
-                body.Upn, body.TenantId, role,
+                upn, body.TenantId, role,
                 Constants.DelegatedStatus.Active, Constants.DelegatedSource.OperatorGranted, currentUpn ?? "",
                 identity.TenantId, identity.ObjectId, identity.SignIn);
         }
@@ -219,17 +219,23 @@ public class DelegatedAdminManagementFunction
 
     /// <summary>
     /// Pure grant-request validation (testable seam). Returns the 400 error message, or null when valid —
-    /// then <paramref name="role"/> carries the effective role. A mistyped tenantId must not create a
+    /// then <paramref name="role"/> carries the effective role and <paramref name="upn"/> the UPN as stored
+    /// (<see cref="UpnInput"/>, D-461). A mistyped tenantId must not create a
     /// garbage scope entry that pollutes the allow-list and seeds a per-tenant audit trail keyed on the
     /// typo; the role defaults to least-privileged and unknown roles are rejected (fail-closed) so a typo
     /// can never silently widen access.
     /// </summary>
-    internal static string? ValidateGrantRequest(GrantDelegatedAdminRequest? body, out string role)
+    internal static string? ValidateGrantRequest(GrantDelegatedAdminRequest? body, out string role, out string upn)
     {
         role = Constants.DelegatedRoles.DelegatedReader;
+        upn = string.Empty;
 
         if (body == null || string.IsNullOrWhiteSpace(body.Upn) || string.IsNullOrWhiteSpace(body.TenantId))
             return "upn and tenantId are required";
+
+        var upnError = UpnInput.Normalize(body.Upn, out upn);
+        if (upnError != null)
+            return upnError;
 
         if (!Guid.TryParse(body.TenantId, out _))
             return "a valid tenantId (GUID) is required";

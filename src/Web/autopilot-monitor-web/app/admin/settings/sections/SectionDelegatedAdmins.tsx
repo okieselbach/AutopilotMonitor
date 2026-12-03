@@ -9,6 +9,7 @@ import { HOME_TENANT_UNRESOLVED } from "@/lib/identityBinding";
 import { parseSlotLimitError, type SlotLimitError } from "@/lib/delegatedSlots";
 import { DelegatedSlotPrompt, raiseDelegatedSlotLimit } from "@/components/DelegatedSlotPrompt";
 import { SectionCardHeader } from "@/components/SectionCardHeader";
+import { HomeTenantSelect } from "@/components/HomeTenantSelect";
 import type { DelegatedAdminListResponse, GrantDelegatedAdminRequest } from "@/lib/generated/wire-types.generated";
 
 /** One delegated-admin assignment as returned by /api/global/delegated-admins (camelCase JSON). */
@@ -270,19 +271,11 @@ export function SectionDelegatedAdmins() {
               <option value="DelegatedAdmin">{ROLE_LABELS.DelegatedAdmin}</option>
             </select>
             {needHomeTenant && (
-              <select
+              <HomeTenantSelect
                 value={homeTenantPick}
-                onChange={(e) => setHomeTenantPick(e.target.value)}
-                className="flex-1 min-w-0 px-3 py-2 border border-amber-300 rounded-lg text-sm text-gray-900 bg-white focus:outline-none focus:ring-2 focus:ring-sky-500 transition-colors"
-                aria-label="Home tenant of the person"
-              >
-                <option value="">Home tenant they sign in from…</option>
-                {tenants.map((t) => (
-                  <option key={t.tenantId} value={t.tenantId}>
-                    {t.domainName || t.tenantId}
-                  </option>
-                ))}
-              </select>
+                onChange={setHomeTenantPick}
+                className="flex-1 min-w-0 px-3 py-2 focus:ring-sky-500"
+              />
             )}
             <button
               onClick={handleGrant}

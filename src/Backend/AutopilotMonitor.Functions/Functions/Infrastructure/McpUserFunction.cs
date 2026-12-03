@@ -91,6 +91,11 @@ public class McpUserFunction
         {
             return await req.BadRequestAsync("applicationId must be the application's (client) id GUID");
         }
+        var upnError = UpnInput.Normalize(body.Upn, out var upn);
+        if (!isApplication && upnError != null)
+        {
+            return await req.BadRequestAsync(upnError);
+        }
         // An application has no sign-in history and no UPN domain to resolve a home tenant from: the tenant
         // its service principal lives in must be named. The object id (that tenant's SP object id) is pinned
         // on the first call, exactly like a person's.
@@ -101,7 +106,7 @@ public class McpUserFunction
         {
             return await req.BadRequestAsync(bindingError);
         }
-        var principalKey = isApplication ? Constants.PrincipalKeys.ForApplication(body.ApplicationId!) : body.Upn!;
+        var principalKey = isApplication ? Constants.PrincipalKeys.ForApplication(body.ApplicationId!) : upn;
         var identity = await IdentityBindingRules.ResolveForGrantAsync(_identityResolver, principalKey, body.HomeTenantId, body.ObjectId);
         if (identity == null)
         {

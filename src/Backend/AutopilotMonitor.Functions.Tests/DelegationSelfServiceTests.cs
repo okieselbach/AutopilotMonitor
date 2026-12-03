@@ -1,3 +1,5 @@
+using System.Net;
+using AutopilotMonitor.Functions.Functions.Admin;
 using AutopilotMonitor.Functions.Helpers;
 using AutopilotMonitor.Functions.Security;
 using AutopilotMonitor.Functions.Services;
@@ -45,6 +47,7 @@ public class DelegationSelfServiceTests
         public required List<DelegationInvitation> Rows { get; init; }
         public required List<string> GroupTenants { get; init; }
         public required Mock<ProConferralService> ProConferral { get; init; }
+        public required DelegatedSlotService Slots { get; init; }
 
         /// <summary>The newest sign-in per (UPN, tenant) the identity resolver answers with.</summary>
         public required Dictionary<(string Upn, string TenantId), SignInHint> SignIns { get; init; }
@@ -145,7 +148,7 @@ public class DelegationSelfServiceTests
         return new Harness
         {
             Svc = svc, Repo = repo, Invitations = invitations, Audit = audit, SignalR = signalR, Bindings = bindings, Rows = rows,
-            GroupTenants = groupTenants, ProConferral = proConferral, SignIns = signIns,
+            GroupTenants = groupTenants, ProConferral = proConferral, SignIns = signIns, Slots = slots,
         };
     }
 
@@ -501,6 +504,33 @@ public class DelegationSelfServiceTests
         Assert.Equal(MspUser, ok.Value!.Upn);
         h.Repo.Verify(x => x.AssignGroupAsync(MspUser, GroupId, Constants.DelegatedRoles.DelegatedReader, true, MspAdmin), Times.Once);
         h.Repo.Verify(x => x.EnsureOwnedTenantGroupAsync(GroupId, It.IsAny<string>(), Home), Times.Once);
+    }
+
+    [Theory]
+    [InlineData("analyst@partner.example r")]
+    [InlineData("app:not-a-client-id")]
+    public async Task Assign_Endpoint_RefusesAMalformedMemberKey_400_NothingWritten(string upn)
+    {
+        // Membership would refuse a stray key too, unless a member row was stored under it before the check (D-461).
+        var h = Build();
+        var (req, _) = EndpointHarness.Request(Home, MspAdmin, TestWire.Serialize(new { upn }));
+
+        var response = await new DelegationSelfServiceFunction(h.Svc, h.Slots).Assign(req);
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        h.Repo.Verify(x => x.AssignGroupAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<bool>(), It.IsAny<string>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task Assign_Endpoint_TrimsAPastedUpn()
+    {
+        var h = Build();
+        var (req, _) = EndpointHarness.Request(Home, MspAdmin, TestWire.Serialize(new { upn = " Analyst@Partner.Example " }));
+
+        var response = await new DelegationSelfServiceFunction(h.Svc, h.Slots).Assign(req);
+
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+        h.Repo.Verify(x => x.AssignGroupAsync(MspUser, GroupId, Constants.DelegatedRoles.DelegatedReader, true, MspAdmin), Times.Once);
     }
 
     [Fact]

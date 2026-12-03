@@ -767,10 +767,18 @@ namespace AutopilotMonitor.Shared.Models
     public class AddGlobalAdminRequest : IApiRequest
     {
         public string Upn { get; set; } = string.Empty;
+        /// <summary>The platform role: <c>GlobalAdmin</c> or <c>GlobalReader</c>. Omitted ⇒ <c>GlobalReader</c> (least privilege); anything else is refused.</summary>
+        public string? Role { get; set; }
         /// <summary>The grantee's home Entra tenant id (optional override) — resolved from sign-in history / UPN domain when omitted.</summary>
         public string? HomeTenantId { get; set; }
         /// <summary>The grantee's Entra object id (optional); without it the object id is pinned on their first sign-in, never taken from the sign-in history.</summary>
         public string? ObjectId { get; set; }
+    }
+
+    /// <summary>Body of PATCH auth/global-admins/{upn}: the new platform role, <c>GlobalAdmin</c> or <c>GlobalReader</c>.</summary>
+    public class UpdateGlobalAdminRoleRequest : IApiRequest
+    {
+        public string Role { get; set; } = string.Empty;
     }
 
     /// <summary>Body of POST devices/block (Global Admin).</summary>

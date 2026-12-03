@@ -1,8 +1,13 @@
+using System.Net;
+using AutopilotMonitor.Functions.Functions.Infrastructure;
+using AutopilotMonitor.Functions.Helpers;
 using AutopilotMonitor.Functions.Security;
 using AutopilotMonitor.Functions.Services;
 using AutopilotMonitor.Shared;
 using AutopilotMonitor.Shared.DataAccess;
 using AutopilotMonitor.Shared.Models;
+using Microsoft.Azure.Functions.Worker;
+using Microsoft.Azure.Functions.Worker.Http;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
@@ -237,5 +242,47 @@ public class McpUserServiceIdentityBindingTests
             () => _sut.AddMcpUserAsync(Upn, "ga@vendor.example", ForeignTenant, null));
 
         _adminRepo.Verify(x => x.AddMcpUserAsync(It.IsAny<string>(), It.IsAny<string>()), Times.Never);
+    }
+    // ── POST global/mcp-users: the typed UPN is checked before anything is bound or written (D-461) ──
+
+    private McpUserFunction Function() => new(
+        NullLogger<McpUserFunction>.Instance, _sut,
+        new Mock<AdminIdentityResolver>(Mock.Of<IMetricsRepository>(),
+            new TenantConfigurationService(Mock.Of<IConfigRepository>(), NullLogger<TenantConfigurationService>.Instance,
+                new MemoryCache(new MemoryCacheOptions())),
+            NullLogger<AdminIdentityResolver>.Instance) { CallBase = false }.Object,
+        Mock.Of<IMetricsRepository>(), new Mock<OpsEventService>(null!, null!, null!) { CallBase = false }.Object,
+        new MemoryCache(new MemoryCacheOptions()));
+
+    /// <summary>A request of the signed-in Global Admin; the function names them as the one who added the row.</summary>
+    private static (HttpRequestData Req, FunctionContext Ctx) OperatorRequest(object body)
+        => EndpointHarness.Request(ForeignTenant, jsonBody: TestWire.Serialize(body), requestContext: new RequestContext
+        {
+            TenantId = ForeignTenant, TargetTenantId = ForeignTenant, UserPrincipalName = "ga@vendor.example",
+        });
+
+    [Theory]
+    [InlineData("user@customer.example r")]
+    [InlineData("app:11111111-1111-1111-1111-111111111111")]
+    public async Task Adding_a_malformed_upn_is_400_and_binds_and_writes_nothing(string upn)
+    {
+        var (req, ctx) = OperatorRequest(new { upn, homeTenantId = HomeTenant });
+
+        var response = await Function().AddMcpUser(req, ctx);
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Empty(_bindings.Bindings);
+        _adminRepo.Verify(x => x.AddMcpUserAsync(It.IsAny<string>(), It.IsAny<string>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task Adding_a_pasted_upn_stores_it_trimmed_and_lower_cased()
+    {
+        var (req, ctx) = OperatorRequest(new { upn = " User@Customer.Example\t", homeTenantId = HomeTenant });
+
+        var response = await Function().AddMcpUser(req, ctx);
+
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+        _adminRepo.Verify(x => x.AddMcpUserAsync(Upn, It.IsAny<string>()), Times.Once);
     }
 }

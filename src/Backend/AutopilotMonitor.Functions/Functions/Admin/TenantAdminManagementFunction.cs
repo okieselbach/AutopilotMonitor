@@ -122,9 +122,16 @@ public class TenantAdminManagementFunction
         {
             return await req.BadRequestAsync("applicationId must be the application's (client) id GUID");
         }
+        // The UPN check of every grant path (D-461); it also refuses an app: key typed as a UPN, which would skip
+        // the Viewer-only rule below.
+        var upnError = UpnInput.Normalize(body.Upn, out var memberUpn);
+        if (!isApplication && upnError != null)
+        {
+            return await req.BadRequestAsync(upnError);
+        }
         var memberKey = isApplication
             ? AutopilotMonitor.Shared.Constants.PrincipalKeys.ForApplication(body.ApplicationId!)
-            : body.Upn!;
+            : memberUpn;
 
         // Determine role (default to Admin for backward compat, Viewer for an application), then validate
         // against the allow-list so arbitrary strings never reach storage. An application is read-only:

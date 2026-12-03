@@ -3,6 +3,7 @@
 import { notFound } from "next/navigation";
 import { type SettingsSectionId } from "../settingsNavSections";
 import { SectionGlobalSettings } from "../sections/SectionGlobalSettings";
+import { SectionGlobalUsers } from "../sections/SectionGlobalUsers";
 import { SectionDiagnosticsLogPaths } from "../sections/SectionDiagnosticsLogPaths";
 import { SectionMcpUsers } from "../sections/SectionMcpUsers";
 import { SectionDelegatedAdmins } from "../sections/SectionDelegatedAdmins";
@@ -14,6 +15,7 @@ import { SectionEmailTemplates } from "../sections/SectionEmailTemplates";
 
 const SECTION_COMPONENTS: Record<SettingsSectionId, React.ComponentType> = {
   "global": SectionGlobalSettings,
+  "global-users": SectionGlobalUsers,
   "diagnostics-log-paths": SectionDiagnosticsLogPaths,
   "mcp-users": SectionMcpUsers,
   "delegated-admins": SectionDelegatedAdmins,

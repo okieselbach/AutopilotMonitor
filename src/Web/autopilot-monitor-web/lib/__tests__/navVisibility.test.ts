@@ -202,6 +202,11 @@ describe("item and sub-item filtering", () => {
     }
   });
 
+  it("Global Users shows for the real GA only: a reader does not even see who holds a platform role (D-461)", () => {
+    expect(subIds(flagsOf("GlobalAdmin+adminModeOn"))).toContain("ga-global-users");
+    expect(subIds(flagsOf("GlobalReader+adminModeOn"))).not.toContain("ga-global-users");
+  });
+
   it("cfg-reporting requires per-user MCP access", () => {
     expect(itemIds(flagsOf("TenantAdmin"))).not.toContain("cfg-reporting");
     const withMcp = deriveNavFlags({
