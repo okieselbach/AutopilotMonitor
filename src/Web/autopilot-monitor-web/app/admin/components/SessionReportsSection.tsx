@@ -16,6 +16,7 @@ import type { SessionReportDownloadUrlResponse, SessionReportListResponse, Sessi
 import { ModalPortal } from "@/components/ModalPortal";
 import { CursorPagerFooter } from "./CursorPagerFooter";
 import { CopyButton } from "./CopyButton";
+import { AdminNoteField } from "./AdminNoteField";
 
 const PAGE_SIZE = 20;
 
@@ -51,43 +52,16 @@ function AdminNoteEditor({
   getAccessToken: () => Promise<string | null>;
   onSaved: (updated: SessionReport) => void;
 }) {
-  const [adminNoteValue, setAdminNoteValue] = useState(report.adminNote ?? "");
-  const [savingNote, setSavingNote] = useState(false);
-  const [noteSaveResult, setNoteSaveResult] = useState<"saved" | string | null>(null);
-
-  // The parent swaps in a fresh report object after a successful save; mirror the
-  // previous reset-on-selection semantics for that same-report identity change
-  // (cross-report switches remount this editor via key={reportId}). Adjust-during-
-  // render pattern, see react.dev "storing information from previous renders".
-  const [prevReport, setPrevReport] = useState(report);
-  if (prevReport !== report) {
-    setPrevReport(report);
-    setAdminNoteValue(report.adminNote ?? "");
-    setNoteSaveResult(null);
-  }
-
-  const handleSaveAdminNote = async () => {
-    try {
-      setSavingNote(true);
-      setNoteSaveResult(null);
-
-      await fetchOk(
-        api.reports.note(report.reportId),
-        getAccessToken,
-        {
-          method: "PATCH",
-          body: jsonBody<UpdateSessionReportNoteRequest>({ adminNote: adminNoteValue }),
-        }
-      );
-
-      // Update parent state
-      onSaved({ ...report, adminNote: adminNoteValue });
-      setNoteSaveResult("saved");
-    } catch (err) {
-      setNoteSaveResult(apiErrorText(err, "Failed to save note"));
-    } finally {
-      setSavingNote(false);
-    }
+  const saveAdminNote = async (adminNote: string) => {
+    await fetchOk(
+      api.reports.note(report.reportId),
+      getAccessToken,
+      {
+        method: "PATCH",
+        body: jsonBody<UpdateSessionReportNoteRequest>({ adminNote }),
+      }
+    );
+    onSaved({ ...report, adminNote });
   };
 
   return (
@@ -99,44 +73,12 @@ function AdminNoteEditor({
         Admin Note
       </dt>
       <dd className="mt-1.5">
-        <textarea
-          value={adminNoteValue}
-          onChange={e => { setAdminNoteValue(e.target.value); setNoteSaveResult(null); }}
-          readOnly={!canMutate}
-          rows={3}
-          placeholder={canMutate ? "Add an internal note about this report..." : "No note"}
-          className="w-full text-sm rounded-md border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 text-gray-900 dark:text-gray-100 px-3 py-2 focus:outline-none focus:ring-2 focus:ring-green-500 resize-none placeholder:text-gray-400 read-only:opacity-60 read-only:cursor-not-allowed"
+        <AdminNoteField
+          note={report.adminNote ?? ""}
+          canMutate={canMutate}
+          onSave={saveAdminNote}
+          placeholder="Add an internal note about this report..."
         />
-        <div className="flex items-center justify-between mt-1.5">
-          <div className="text-xs">
-            {noteSaveResult === "saved" && (
-              <span className="text-green-600 dark:text-green-400 flex items-center gap-1">
-                <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
-                </svg>
-                Saved
-              </span>
-            )}
-            {noteSaveResult && noteSaveResult !== "saved" && (
-              <span className="text-red-600 dark:text-red-400">{noteSaveResult}</span>
-            )}
-          </div>
-          <button
-            onClick={handleSaveAdminNote}
-            disabled={!canMutate || savingNote}
-            className="flex items-center gap-1.5 px-3 py-1.5 bg-green-600 hover:bg-green-700 disabled:bg-indigo-400 text-white rounded-md transition-colors text-xs font-medium disabled:cursor-not-allowed"
-          >
-            {savingNote ? (
-              <>
-                <svg className="animate-spin h-3 w-3" fill="none" viewBox="0 0 24 24">
-                  <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
-                  <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
-                </svg>
-                Saving...
-              </>
-            ) : "Save Note"}
-          </button>
-        </div>
       </dd>
     </div>
   );

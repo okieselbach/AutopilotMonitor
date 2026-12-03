@@ -288,5 +288,6 @@ public sealed class SubmitGeneralFeedbackFunctionTests
         public Task<FeedbackEntry?> GetOffboardingFeedbackAsync(string historyRowKey) => throw new NotSupportedException();
         public Task SaveOffboardingFeedbackAsync(FeedbackEntry entry) => throw new NotSupportedException();
         public Task<List<FeedbackEntry>> GetAllAsync() => throw new NotSupportedException();
+        public Task<FeedbackEntry?> UpdateTriageAsync(string feedbackId, Func<FeedbackEntry, FeedbackTriage?> decide) => throw new NotSupportedException();
     }
 }

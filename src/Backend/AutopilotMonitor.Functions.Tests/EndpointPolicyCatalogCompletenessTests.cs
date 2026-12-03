@@ -139,6 +139,7 @@ public class EndpointPolicyCatalogCompletenessTests
     [InlineData("PATCH", "/api/tenants/tid-1/admins/user@contoso.com/permissions", "tenants/{tenantId}/admins/{adminUpn}/permissions")]
     [InlineData("DELETE", "/api/versions/block/v1.0.*", "versions/block/{encodedPattern}")]
     [InlineData("PATCH", "/api/global/session-reports/report-1/note", "global/session-reports/{reportId}/note")]
+    [InlineData("PATCH", "/api/global/feedback/0123456789ab", "global/feedback/{feedbackId}")]
     [InlineData("POST", "/api/rules/analyze/ANALYZE-ID-001/create-from-template", "rules/analyze/{ruleId}/create-from-template")]
     public void ParameterizedRoutes_MatchCorrectly(string httpMethod, string requestPath, string expectedTemplate)
     {
@@ -220,6 +221,16 @@ public class EndpointPolicyCatalogCompletenessTests
         Assert.Equal(EndpointPolicy.MemberRead, EndpointAccessPolicyCatalog.FindPolicy("POST", "/api/feedback")?.Policy);
         Assert.Equal(EndpointPolicy.MemberRead, EndpointAccessPolicyCatalog.FindPolicy("POST", "/api/feedback/general")?.Policy);
         Assert.Equal(EndpointPolicy.AuthenticatedUser, EndpointAccessPolicyCatalog.FindPolicy("GET", "/api/feedback/status")?.Policy);
+    }
+
+    /// <summary>
+    /// The operator's feedback queue: a Global Reader reads it (notes included), only a Global Admin triages an entry.
+    /// </summary>
+    [Fact]
+    public void FeedbackTriage_IsGlobalAdminOnly_TheListStaysReadable()
+    {
+        Assert.Equal(EndpointPolicy.GlobalReadOrAdmin, EndpointAccessPolicyCatalog.FindPolicy("GET", "/api/feedback/all")?.Policy);
+        Assert.Equal(EndpointPolicy.GlobalAdminOnly, EndpointAccessPolicyCatalog.FindPolicy("PATCH", "/api/global/feedback/0123456789ab")?.Policy);
     }
 
     /// <summary>

@@ -4,6 +4,8 @@ import {
   paginate,
   avgRating,
   locateFeedback,
+  isActionable,
+  isOpen,
   type FeedbackEntryLike,
 } from "../feedbackPartition";
 
@@ -119,17 +121,47 @@ describe("partitionFeedback", () => {
 describe("paginate", () => {
   it("returns the right slice + total page count", () => {
     const items = [1, 2, 3, 4, 5, 6, 7];
-    expect(paginate(items, 0, 3)).toEqual({ items: [1, 2, 3], totalPages: 3 });
-    expect(paginate(items, 1, 3)).toEqual({ items: [4, 5, 6], totalPages: 3 });
-    expect(paginate(items, 2, 3)).toEqual({ items: [7], totalPages: 3 });
+    expect(paginate(items, 0, 3)).toEqual({ items: [1, 2, 3], totalPages: 3, page: 0 });
+    expect(paginate(items, 1, 3)).toEqual({ items: [4, 5, 6], totalPages: 3, page: 1 });
+    expect(paginate(items, 2, 3)).toEqual({ items: [7], totalPages: 3, page: 2 });
   });
 
   it("zero perPage gives empty result (defense against UI divide-by-zero)", () => {
-    expect(paginate([1, 2, 3], 0, 0)).toEqual({ items: [], totalPages: 0 });
+    expect(paginate([1, 2, 3], 0, 0)).toEqual({ items: [], totalPages: 0, page: 0 });
   });
 
   it("empty list collapses to zero pages so pagination UI hides", () => {
-    expect(paginate([], 0, 5)).toEqual({ items: [], totalPages: 0 });
+    expect(paginate([], 0, 5)).toEqual({ items: [], totalPages: 0, page: 0 });
+  });
+
+  it("a page past the end shows the last page (the filtered list shrank)", () => {
+    expect(paginate([1, 2, 3, 4], 3, 3)).toEqual({ items: [4], totalPages: 2, page: 1 });
+    expect(paginate([], 2, 3)).toEqual({ items: [], totalPages: 0, page: 0 });
+  });
+});
+
+describe("isActionable / isOpen", () => {
+  const general = (overrides: Partial<FeedbackEntryLike> = {}): FeedbackEntryLike =>
+    mkInApp({ type: "General", rating: null, submitted: false, comment: "Please add group tags.", feedbackId: "0123456789ab", ...overrides });
+
+  it("entries with text are actionable and open until marked Done", () => {
+    expect(isActionable(general())).toBe(true);
+    expect(isOpen(general())).toBe(true);
+    expect(isOpen(general({ handledAt: "2026-12-03T09:00:00.0000000Z" }))).toBe(false);
+    expect(isActionable(general({ handledAt: "2026-12-03T09:00:00.0000000Z" }))).toBe(true);
+  });
+
+  it("a rating with a comment counts, a rating without one and a dismissal do not", () => {
+    expect(isOpen(mkInApp({ comment: "Slow.", feedbackId: "a1b2c3d4e5f6" }))).toBe(true);
+    expect(isActionable(mkInApp({ comment: null, feedbackId: "a1b2c3d4e5f6" }))).toBe(false);
+    expect(isActionable(mkInApp({ comment: "   ", feedbackId: "a1b2c3d4e5f6" }))).toBe(false);
+    expect(isActionable(mkInApp({ dismissed: true, submitted: false, rating: null, comment: null, feedbackId: "a1b2c3d4e5f6" }))).toBe(false);
+  });
+
+  it("an entry without an id cannot be addressed, so it is never open", () => {
+    expect(isActionable(general({ feedbackId: null }))).toBe(false);
+    expect(isOpen(mkOffb())).toBe(false);
+    expect(isOpen(mkOffb({ feedbackId: "7dab48f2b2a9" }))).toBe(true);
   });
 });
 

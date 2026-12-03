@@ -518,7 +518,7 @@ namespace AutopilotMonitor.Shared
         /// </summary>
         public static class SubmissionLimits
         {
-            /// <summary>Longest feedback text (general feedback, rating comment, offboarding comment), in characters.</summary>
+            /// <summary>Longest feedback text (general feedback, rating comment, offboarding comment) and the operator's note on an entry, in characters.</summary>
             public const int FeedbackTextMaxChars = 4096;
 
             /// <summary>Longest comment on a session report or a Submit Logs report, in characters.</summary>

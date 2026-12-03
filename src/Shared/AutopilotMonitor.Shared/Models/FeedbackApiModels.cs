@@ -39,6 +39,12 @@ namespace AutopilotMonitor.Shared.Models
         public string? ContactEmail { get; set; }
         /// <summary>How often a rating prompt was dismissed (0 to 2); absent on the other kinds.</summary>
         public int? DismissCount { get; set; }
+        /// <summary>When an operator marked the entry Done (ISO-8601 round-trip string); absent while it is open.</summary>
+        public string? HandledAt { get; set; }
+        /// <summary>Sign-in name of the operator who marked the entry Done; absent while it is open.</summary>
+        public string? HandledBy { get; set; }
+        /// <summary>The operator's internal note on the entry; absent when there is none.</summary>
+        public string? AdminNote { get; set; }
     }
 
     /// <summary>Body of POST feedback.</summary>
@@ -57,5 +63,22 @@ namespace AutopilotMonitor.Shared.Models
         public string Message { get; set; } = default!;
         /// <summary>Optional reply address, for senders whose sign-in name is not a mailbox.</summary>
         public string? ContactEmail { get; set; }
+    }
+
+    /// <summary>Body of PATCH global/feedback/{feedbackId}: the operator's triage of one entry. At least one field is set.</summary>
+    public class UpdateFeedbackTriageRequest : IApiRequest
+    {
+        /// <summary>True marks the entry Done (an entry already Done keeps its first stamp), false reopens it; omitted = unchanged.</summary>
+        public bool? Handled { get; set; }
+        /// <summary>The new internal note, trimmed, at most 4096 characters; empty removes it; omitted = unchanged.</summary>
+        public string? AdminNote { get; set; }
+    }
+
+    /// <summary>Success body of PATCH global/feedback/{feedbackId}: the entry as stored afterwards.</summary>
+    // Declaration order == wire order.
+    public class UpdateFeedbackTriageResponse : IApiResponse
+    {
+        public bool Success { get; set; }
+        public FeedbackEntryWire Feedback { get; set; } = default!;
     }
 }

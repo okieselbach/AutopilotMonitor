@@ -767,6 +767,9 @@ public static class EndpointAccessPolicyCatalog
         new("GET",    "global/config/plan-tiers",                           EndpointPolicy.GlobalReadOrAdmin),
         new("PUT",    "global/config/plan-tiers",                           EndpointPolicy.GlobalAdminOnly),
         new("GET",    "feedback/all",                                     EndpointPolicy.GlobalReadOrAdmin),
+        // The operator's triage of one entry (Done mark, internal note): Global Readers see it in feedback/all, only a
+        // Global Admin writes it. No tenant scoping: the entry is named by its feedback id.
+        new("PATCH",  "global/feedback/{feedbackId}",                     EndpointPolicy.GlobalAdminOnly),
         new("GET",    "global/notifications",                            EndpointPolicy.GlobalReadOrAdmin),
         new("POST",   "global/notifications/dismiss-all",                EndpointPolicy.GlobalAdminOnly),
         new("POST",   "global/notifications/{notificationId}/dismiss",   EndpointPolicy.GlobalAdminOnly),

@@ -572,6 +572,9 @@ public class TypedContractCompletionWireParityTests
                         feedbackId = (string?)"a1b2c3d4e5f6", // every kind carries its id
                         contactEmail = (string?)null,
                         dismissCount = (int?)1,
+                        handledAt = (string?)null, // open entry → triage keys vanish
+                        handledBy = (string?)null,
+                        adminNote = (string?)null,
                     },
                     new
                     {
@@ -589,6 +592,9 @@ public class TypedContractCompletionWireParityTests
                         feedbackId = (string?)"0123456789ab",
                         contactEmail = (string?)"bob.support@fabrikam.invalid",
                         dismissCount = (int?)null, // general entry → no count
+                        handledAt = (string?)"2026-10-06T08:00:00.0000000Z", // the operator's triage
+                        handledBy = (string?)"operator@contoso.invalid",
+                        adminNote = (string?)"Replied by mail.",
                     },
                 },
             },
@@ -626,7 +632,53 @@ public class TypedContractCompletionWireParityTests
                         DomainName = "fabrikam.invalid",
                         FeedbackId = "0123456789ab",
                         ContactEmail = "bob.support@fabrikam.invalid",
+                        HandledAt = "2026-10-06T08:00:00.0000000Z",
+                        HandledBy = "operator@contoso.invalid",
+                        AdminNote = "Replied by mail.",
                     },
+                },
+            });
+
+        AssertWireIdentical(
+            new
+            {
+                success = true,
+                feedback = new
+                {
+                    type = "General",
+                    upn = "bob@fabrikam.invalid",
+                    tenantId = "22222222-2222-2222-2222-222222222222",
+                    displayName = "Bob",
+                    rating = (int?)null,
+                    comment = (string?)"The timeline filter could remember my choice.",
+                    dismissed = false,
+                    submitted = false,
+                    interactedAt = (string?)"2026-10-05T09:30:00.0000000Z",
+                    historyRowKey = (string?)null,
+                    domainName = (string?)"fabrikam.invalid",
+                    feedbackId = (string?)"0123456789ab",
+                    contactEmail = (string?)null,
+                    dismissCount = (int?)null,
+                    handledAt = (string?)"2026-10-06T08:00:00.0000000Z",
+                    handledBy = (string?)"operator@contoso.invalid",
+                    adminNote = (string?)null, // note removed → key vanishes
+                },
+            },
+            new UpdateFeedbackTriageResponse
+            {
+                Success = true,
+                Feedback = new FeedbackEntryWire
+                {
+                    Type = "General",
+                    Upn = "bob@fabrikam.invalid",
+                    TenantId = "22222222-2222-2222-2222-222222222222",
+                    DisplayName = "Bob",
+                    Comment = "The timeline filter could remember my choice.",
+                    InteractedAt = "2026-10-05T09:30:00.0000000Z",
+                    DomainName = "fabrikam.invalid",
+                    FeedbackId = "0123456789ab",
+                    HandledAt = "2026-10-06T08:00:00.0000000Z",
+                    HandledBy = "operator@contoso.invalid",
                 },
             });
     }

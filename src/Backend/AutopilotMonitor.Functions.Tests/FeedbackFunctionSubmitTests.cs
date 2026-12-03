@@ -274,5 +274,6 @@ public sealed class FeedbackFunctionSubmitTests
         public Task SaveGeneralFeedbackAsync(FeedbackEntry entry) => throw new NotSupportedException();
         public Task<int> CountGeneralFeedbackSinceAsync(string upn, DateTime sinceUtc) => throw new NotSupportedException();
         public Task<List<FeedbackEntry>> GetAllAsync() => throw new NotSupportedException();
+        public Task<FeedbackEntry?> UpdateTriageAsync(string feedbackId, Func<FeedbackEntry, FeedbackTriage?> decide) => throw new NotSupportedException();
     }
 }

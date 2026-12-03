@@ -529,6 +529,283 @@ public class TableFeedbackRepositoryTests
         Assert.Contains("Upn eq 'o''brien@contoso.invalid'", harness.LastFilter);
     }
 
+    // ── Operator triage: written only by UpdateTriageAsync, carried by the sender's writes ──
+
+    private static readonly DateTime HandledAt = new(2026, 12, 3, 9, 0, 0, DateTimeKind.Utc);
+
+    private static FeedbackTriage Done(string? note = null)
+        => new() { HandledAt = HandledAt, HandledBy = "operator@contoso.invalid", AdminNote = note };
+
+    private static FeedbackEntry OffboardingComment(string text) => new()
+    {
+        HistoryRowKey = HistoryRowKey, TenantId = TenantId, Upn = Upn, DisplayName = "Alice", Comment = text,
+        InteractedAt = DateTime.UtcNow,
+    };
+
+    private static async Task<FeedbackEntry> SaveGeneral(Harness harness, string text)
+    {
+        var entry = new FeedbackEntry { Upn = Upn, TenantId = TenantId, DisplayName = "Alice", Comment = text };
+        await harness.Sut.SaveGeneralFeedbackAsync(entry);
+        return entry;
+    }
+
+    [Fact]
+    public async Task Triage_RoundTrips_OnEveryKind()
+    {
+        var harness = new Harness();
+        var rating = await harness.Sut.UpdateInAppFeedbackAsync(Upn, _ => new FeedbackEntry
+        {
+            Upn = Upn, TenantId = TenantId, DisplayName = "Alice", Rating = 2, Comment = "Slow.", Submitted = true,
+            InteractedAt = DateTime.UtcNow,
+        });
+        var farewell = OffboardingComment("Too expensive.");
+        await harness.Sut.SaveOffboardingFeedbackAsync(farewell);
+        var general = await SaveGeneral(harness, "Please add group tags.");
+
+        foreach (var id in new[] { rating!.FeedbackId!, farewell.FeedbackId!, general.FeedbackId! })
+        {
+            var updated = await harness.Sut.UpdateTriageAsync(id, _ => Done($"note {id}"));
+            Assert.Equal(id, updated!.FeedbackId);
+            Assert.Equal(HandledAt, updated.HandledAt);
+        }
+
+        var all = await harness.Sut.GetAllAsync();
+        Assert.Equal(3, all.Count);
+        Assert.All(all, e =>
+        {
+            Assert.Equal(HandledAt, e.HandledAt);
+            Assert.Equal("operator@contoso.invalid", e.HandledBy);
+            Assert.Equal($"note {e.FeedbackId}", e.AdminNote);
+        });
+        Assert.Equal("Slow.", all.Single(e => e.Type == FeedbackEntryType.InApp).Comment);
+        Assert.Equal("Too expensive.", all.Single(e => e.Type == FeedbackEntryType.Offboarding).Comment);
+        Assert.Equal("Please add group tags.", all.Single(e => e.Type == FeedbackEntryType.General).Comment);
+    }
+
+    [Fact]
+    public async Task Triage_FindsTheRowByItsIdColumn()
+    {
+        var harness = new Harness();
+        var general = await SaveGeneral(harness, "Hello.");
+
+        await harness.Sut.UpdateTriageAsync(general.FeedbackId!, _ => Done());
+
+        Assert.Equal($"FeedbackId eq '{general.FeedbackId}'", harness.LastFilter);
+    }
+
+    [Fact]
+    public async Task Triage_UnknownId_ReturnsNull_AndDecidesNothing()
+    {
+        var harness = new Harness();
+        await SaveGeneral(harness, "Hello.");
+        var decisions = 0;
+
+        var result = await harness.Sut.UpdateTriageAsync("ffffffffffff", _ => { decisions++; return Done(); });
+
+        Assert.Null(result);
+        Assert.Equal(0, decisions);
+    }
+
+    [Fact]
+    public async Task Triage_DecisionNull_WritesNothing_AndReturnsTheStoredEntry()
+    {
+        var harness = new Harness();
+        var general = await SaveGeneral(harness, "Hello.");
+        var etag = harness.SingleRow("General").ETag;
+
+        var result = await harness.Sut.UpdateTriageAsync(general.FeedbackId!, _ => null);
+
+        Assert.Equal("Hello.", result!.Comment);
+        Assert.Null(result.HandledAt);
+        Assert.Equal(etag, harness.SingleRow("General").ETag);
+    }
+
+    [Fact]
+    public async Task Triage_Clearing_RemovesTheColumns()
+    {
+        var harness = new Harness();
+        var general = await SaveGeneral(harness, "Hello.");
+        await harness.Sut.UpdateTriageAsync(general.FeedbackId!, _ => Done("Replied."));
+
+        var cleared = await harness.Sut.UpdateTriageAsync(general.FeedbackId!, _ => new FeedbackTriage());
+
+        Assert.Null(cleared!.HandledAt);
+        Assert.Null(cleared.AdminNote);
+        var row = harness.SingleRow("General");
+        Assert.False(row.ContainsKey("HandledAt"));
+        Assert.False(row.ContainsKey("HandledBy"));
+        Assert.False(row.ContainsKey("AdminNote"));
+    }
+
+    [Fact]
+    public async Task Triage_KeepsColumnsItDoesNotKnow()
+    {
+        var harness = new Harness();
+        var general = await SaveGeneral(harness, "Hello.");
+        harness.SingleRow("General")["WrittenByANewerBackend"] = "kept";
+
+        await harness.Sut.UpdateTriageAsync(general.FeedbackId!, _ => Done());
+
+        Assert.Equal("kept", harness.SingleRow("General").GetString("WrittenByANewerBackend"));
+    }
+
+    [Fact]
+    public async Task Triage_ConcurrentSenderWrite_DecidesAgainOnTheStoredRow()
+    {
+        // The sender replaces the farewell comment between the operator's read and write: the conditional write
+        // fails, the operator's decision runs again on the new row, and the new text survives.
+        var harness = new Harness();
+        var farewell = OffboardingComment("Too expensive.");
+        await harness.Sut.SaveOffboardingFeedbackAsync(farewell);
+        harness.BeforeNextWrite = () =>
+        {
+            var newer = harness.SingleRow("Offboarding");
+            harness.Seed(new TableEntity(newer.PartitionKey, newer.RowKey)
+            {
+                ["TenantId"] = TenantId, ["Upn"] = Upn, ["DisplayName"] = "Alice", ["Comment"] = "Too expensive for us.",
+                ["InteractedAt"] = DateTime.UtcNow, ["FeedbackId"] = farewell.FeedbackId,
+            });
+        };
+        var seen = new List<string?>();
+
+        var result = await harness.Sut.UpdateTriageAsync(farewell.FeedbackId!, current =>
+        {
+            seen.Add(current.Comment);
+            return Done("Asked for details.");
+        });
+
+        Assert.Equal(new[] { "Too expensive.", "Too expensive for us." }, seen);
+        Assert.Equal("Too expensive for us.", result!.Comment);
+        Assert.Equal("Asked for details.", result.AdminNote);
+        Assert.Equal("Too expensive for us.", harness.SingleRow("Offboarding").GetString("Comment"));
+    }
+
+    [Fact]
+    public async Task Triage_RowThatKeepsChanging_Throws()
+    {
+        var harness = new Harness();
+        var general = await SaveGeneral(harness, "Hello.");
+        var decisions = 0;
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => harness.Sut.UpdateTriageAsync(general.FeedbackId!, _ =>
+        {
+            decisions++;
+            // Another writer lands before every write.
+            harness.BeforeNextWrite = () => harness.Seed(harness.SingleRow("General"));
+            return Done();
+        }));
+        Assert.True(decisions > 1);
+    }
+
+    [Fact]
+    public async Task Offboarding_SecondComment_KeepsTheNote_AndReopensTheEntry()
+    {
+        var harness = new Harness();
+        var first = OffboardingComment("Too expensive.");
+        await harness.Sut.SaveOffboardingFeedbackAsync(first);
+        await harness.Sut.UpdateTriageAsync(first.FeedbackId!, _ => Done("Offered a discount."));
+
+        await harness.Sut.SaveOffboardingFeedbackAsync(OffboardingComment("Too expensive for our size."));
+
+        var stored = await harness.Sut.GetOffboardingFeedbackAsync(HistoryRowKey);
+        Assert.Equal("Too expensive for our size.", stored!.Comment);
+        Assert.Equal("Offered a discount.", stored.AdminNote);
+        Assert.Null(stored.HandledAt);
+        Assert.Null(stored.HandledBy);
+    }
+
+    [Fact]
+    public async Task Offboarding_SameCommentAgain_StaysDone()
+    {
+        var harness = new Harness();
+        var first = OffboardingComment("Too expensive.");
+        await harness.Sut.SaveOffboardingFeedbackAsync(first);
+        await harness.Sut.UpdateTriageAsync(first.FeedbackId!, _ => Done());
+
+        await harness.Sut.SaveOffboardingFeedbackAsync(OffboardingComment("Too expensive."));
+
+        var stored = await harness.Sut.GetOffboardingFeedbackAsync(HistoryRowKey);
+        Assert.Equal(HandledAt, stored!.HandledAt);
+        Assert.Equal("operator@contoso.invalid", stored.HandledBy);
+    }
+
+    [Fact]
+    public async Task Offboarding_TriageBetweenReadAndWrite_IsCarried()
+    {
+        // The operator's triage lands between the sender's read and write: the sender's conditional write fails,
+        // reads again and carries the note.
+        var harness = new Harness();
+        var first = OffboardingComment("Too expensive.");
+        await harness.Sut.SaveOffboardingFeedbackAsync(first);
+        harness.BeforeNextWrite = () =>
+        {
+            var row = harness.SingleRow("Offboarding");
+            row["AdminNote"] = "Call them.";
+            harness.Seed(row);
+        };
+
+        await harness.Sut.SaveOffboardingFeedbackAsync(OffboardingComment("Too expensive for our size."));
+
+        var stored = await harness.Sut.GetOffboardingFeedbackAsync(HistoryRowKey);
+        Assert.Equal("Too expensive for our size.", stored!.Comment);
+        Assert.Equal("Call them.", stored.AdminNote);
+        Assert.Equal(first.FeedbackId, stored.FeedbackId);
+    }
+
+    [Fact]
+    public async Task InApp_Rewrite_KeepsTheNote_AndReopensOnNewText()
+    {
+        var harness = new Harness();
+        var dismissal = await harness.Sut.UpdateInAppFeedbackAsync(Upn, _ => new FeedbackEntry
+        {
+            Upn = Upn, TenantId = TenantId, DisplayName = "Alice", Dismissed = true, DismissCount = 1,
+            InteractedAt = DateTime.UtcNow.AddDays(-61),
+        });
+        await harness.Sut.UpdateTriageAsync(dismissal!.FeedbackId!, _ => Done("Test tenant."));
+
+        var again = await harness.Sut.UpdateInAppFeedbackAsync(Upn, _ => new FeedbackEntry
+        {
+            Upn = Upn, TenantId = TenantId, DisplayName = "Alice", Dismissed = true, DismissCount = 2,
+            InteractedAt = DateTime.UtcNow,
+        });
+        Assert.Equal(HandledAt, again!.HandledAt); // no comment before or after: still the same text
+        Assert.Equal("Test tenant.", again.AdminNote);
+
+        var rated = await harness.Sut.UpdateInAppFeedbackAsync(Upn, _ => new FeedbackEntry
+        {
+            Upn = Upn, TenantId = TenantId, DisplayName = "Alice", Rating = 3, Comment = "Okay.", Submitted = true,
+            DismissCount = 2, InteractedAt = DateTime.UtcNow,
+        });
+        Assert.Null(rated!.HandledAt);
+        Assert.Equal("Test tenant.", rated.AdminNote);
+        Assert.Equal("Test tenant.", harness.SingleRow("InApp").GetString("AdminNote"));
+    }
+
+    [Fact]
+    public async Task SenderWrites_CannotSetTriage()
+    {
+        // Only UpdateTriageAsync writes the triage columns; values on an entry a sender path saves are ignored.
+        var harness = new Harness();
+        var triageOnEntry = new FeedbackEntry
+        {
+            Upn = Upn, TenantId = TenantId, DisplayName = "Alice", Rating = 5, Comment = "Great", Submitted = true,
+            InteractedAt = DateTime.UtcNow, HandledAt = HandledAt, HandledBy = "someone", AdminNote = "forged",
+        };
+        await harness.Sut.UpdateInAppFeedbackAsync(Upn, _ => triageOnEntry);
+        var farewell = OffboardingComment("Bye.");
+        farewell.AdminNote = "forged";
+        await harness.Sut.SaveOffboardingFeedbackAsync(farewell);
+        var general = new FeedbackEntry { Upn = Upn, TenantId = TenantId, Comment = "Hi.", AdminNote = "forged", HandledAt = HandledAt };
+        await harness.Sut.SaveGeneralFeedbackAsync(general);
+
+        Assert.All(await harness.Sut.GetAllAsync(), e =>
+        {
+            Assert.Null(e.HandledAt);
+            Assert.Null(e.HandledBy);
+            Assert.Null(e.AdminNote);
+        });
+    }
+
     // ── Harness — minimal TableClient mock with a (PK,RK) → TableEntity store ──
 
     private sealed class Harness
