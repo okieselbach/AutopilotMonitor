@@ -1,7 +1,7 @@
 import { AskBar } from "./AskBar";
 
 /** Clients documented in the customer docs (integrations/ai-integration-mcp.md, "Supported AI clients"). */
-const CLIENTS = ["Claude", "ChatGPT", "VS Code & GitHub Copilot", "Claude Code", "Codex", "Gemini CLI", "Self-hosted clients"];
+const CLIENTS = ["Claude", "ChatGPT", "Microsoft 365 Copilot", "VS Code & GitHub Copilot", "Cursor / Grok Build", "Claude Code", "Codex", "Gemini CLI", "Self-hosted clients"];
 
 export function AiHero() {
   return (

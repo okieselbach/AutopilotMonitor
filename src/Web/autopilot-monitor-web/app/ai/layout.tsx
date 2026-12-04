@@ -4,7 +4,7 @@ import { OPEN_GRAPH_BASE, TWITTER_BASE } from "@/lib/siteMetadata";
 
 const SHARE_TITLE = "AI Analysis for Windows Autopilot – Bring Your Own AI";
 const SHARE_DESCRIPTION =
-  "Ask your Autopilot enrollments anything in Claude, ChatGPT, VS Code, a terminal agent or a self-hosted client. Read-only, Microsoft sign-in, included in every plan.";
+  "Ask your Autopilot enrollments anything in Claude, ChatGPT, Microsoft 365 Copilot, VS Code, Cursor / Grok Build or a terminal agent. Read-only, Microsoft sign-in, included in every plan.";
 
 export const metadata: Metadata = {
   title: "AI Analysis – Ask Your Autopilot Enrollments",
