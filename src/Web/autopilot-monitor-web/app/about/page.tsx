@@ -65,7 +65,7 @@ const FEATURES = [
       "Connect the AI assistant you already use through the built-in MCP server and ask about one enrollment or the whole fleet. When no rule explains a failure, it investigates the session and drafts an analyze rule that a Tenant Admin can dry-run and switch on.",
     color: "indigo",
     bullets: [
-      "Claude, ChatGPT, VS Code with GitHub Copilot, Claude Code, Codex, Gemini CLI",
+      "Claude, ChatGPT, Microsoft 365 Copilot, VS Code with GitHub Copilot, Cursor / Grok Build, Claude Code, Codex, Gemini CLI",
       "Read-only, Microsoft sign-in, access follows your portal role",
       "Built-in prompts such as debug-session and author-rule",
     ],
