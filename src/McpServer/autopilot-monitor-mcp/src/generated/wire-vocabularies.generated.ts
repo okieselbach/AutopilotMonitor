@@ -170,6 +170,7 @@ export const OPS_EVENT_TYPES = [
   "AzureMonitorAlert",
   "PushDeliveryFailed",
   "PushEndpointRefused",
+  "AiClientSignInRefused",
 ] as const;
 export type OpsEventTypeName = (typeof OPS_EVENT_TYPES)[number];
 
@@ -194,6 +195,7 @@ export const MAINTENANCE_TASK_NAMES = [
   "agentBlobStorage",
   "embeddedCertExpiry",
   "poisonQueues",
+  "aiClientRefusals",
   "platformStats",
   "pushRetention",
   "channelHealth",

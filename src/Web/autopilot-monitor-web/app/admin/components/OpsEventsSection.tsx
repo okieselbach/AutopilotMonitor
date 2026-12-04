@@ -135,10 +135,11 @@ function OpsEventsSectionInner({
   // from a point read — no dependency on the row being in the current window or page.
   const searchParams = useSearchParams();
   const eventIdParam = searchParams?.get("eventId") ?? null;
-  const deepLinkConsumed = useRef(false);
+  // Once per id, not once per visit: a bell entry can name another event while this page is open.
+  const consumedEventId = useRef<string | null>(null);
   useEffect(() => {
-    if (deepLinkConsumed.current || !eventIdParam) return;
-    deepLinkConsumed.current = true;
+    if (!eventIdParam || consumedEventId.current === eventIdParam) return;
+    consumedEventId.current = eventIdParam;
     const run = async () => {
       try {
         const data = await fetchJson<OpsEventListResponse>(api.opsEvents.get(eventIdParam), getAccessToken);

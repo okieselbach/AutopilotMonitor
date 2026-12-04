@@ -131,8 +131,11 @@ namespace AutopilotMonitor.Shared
         /// Opens one ops event's detail in the Ops page (Global Admin only). Carries the opaque
         /// event id only: the details stay behind the portal sign-in.
         /// </summary>
-        public static string PortalOpsEventUrl(string opsEventId) =>
-            $"{PortalBaseUrl}/admin/ops/?eventId={System.Uri.EscapeDataString(opsEventId ?? string.Empty)}";
+        public static string PortalOpsEventUrl(string opsEventId) => PortalBaseUrl + PortalOpsEventPath(opsEventId);
+
+        /// <summary>The same target as a path inside the portal, for a bell notification's link.</summary>
+        public static string PortalOpsEventPath(string opsEventId) =>
+            $"/admin/ops/?eventId={System.Uri.EscapeDataString(opsEventId ?? string.Empty)}";
 
         /// <summary>The tenant's hardware whitelist settings, which also list the rejected models.</summary>
         public const string PortalHardwareWhitelistPath = "/settings/tenant/hardware-whitelist";

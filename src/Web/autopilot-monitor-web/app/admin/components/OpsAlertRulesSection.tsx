@@ -336,6 +336,10 @@ const OPS_EVENT_TYPES: Record<string, string[]> = {
     // endpoint). Dual-register per memory feedback_ops_event_types_dual_register.
     "PushDeliveryFailed",
     "PushEndpointRefused",
+    // The MCP sign-in turned away a callback host that is on no redirect list: an AI client nobody
+    // has allowed yet (maintenance task aiClientRefusals). Warning, one event per host in 30 days,
+    // or one summary when a run finds many at once. A rule on it needs minimum severity Warning.
+    "AiClientSignInRefused",
   ],
 };
 

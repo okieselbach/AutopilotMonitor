@@ -26,6 +26,7 @@ namespace AutopilotMonitor.Shared.Models
         public const string AgentBlobStorage = "agentBlobStorage";
         public const string EmbeddedCertExpiry = "embeddedCertExpiry";
         public const string PoisonQueues = "poisonQueues";
+        public const string AiClientRefusals = "aiClientRefusals";
         public const string PlatformStats = "platformStats";
         public const string PushRetention = "pushRetention";
         public const string ChannelHealth = "channelHealth";
@@ -41,8 +42,8 @@ namespace AutopilotMonitor.Shared.Models
             EnsureTables, StalledSessions, ExcessiveEvents, AggregateMetrics, RuleRegressionRadar, AppVersionRadar,
             TimeAttribution, DeviceJourneys, VerdictCalibration, VerdictCalibrationRadar, UsageData, DistressReports,
             OpsEvents, UnboundedTables, IdentityLeftovers, RenameEvidence, AgentBlobStorage, EmbeddedCertExpiry,
-            PoisonQueues, PlatformStats, PushRetention, ChannelHealth, GraphAccessRecheck, TenantRegion, OrphanSweep,
-            SignalRQuota, SessionIndexBackfill,
+            PoisonQueues, AiClientRefusals, PlatformStats, PushRetention, ChannelHealth, GraphAccessRecheck, TenantRegion,
+            OrphanSweep, SignalRQuota, SessionIndexBackfill,
         };
     }
 

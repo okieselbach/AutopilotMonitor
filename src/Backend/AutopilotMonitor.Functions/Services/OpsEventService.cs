@@ -1568,6 +1568,31 @@ namespace AutopilotMonitor.Functions.Services
                 null, "System.Push",
                 new { host, scope = scopeKind });
 
+        /// <summary>
+        /// The MCP server's sign-in turned away a callback host that is on no redirect list. Warning. The
+        /// message names the host only: the names in <paramref name="clientNamesAsSent"/> are text the
+        /// clients chose themselves and stay in the details. Returns the event id, null when the write
+        /// failed, so the caller can tell and can link to the event.
+        /// </summary>
+        public virtual Task<string?> RecordAiClientSignInRefusedAsync(
+            string host, IReadOnlyList<string> paths, IReadOnlyList<string> stages, long attempts,
+            DateTime firstSeenUtc, DateTime lastSeenUtc, IReadOnlyList<string> clientNamesAsSent)
+            => WriteAsync(OpsEventCategory.Platform, OpsEventTypes.AiClientSignInRefused, OpsEventSeverity.Warning,
+                $"AI client sign-in refused: {host}",
+                null, "System.Maintenance",
+                new { host, paths, stages, attempts, firstSeenUtc, lastSeenUtc, clientNamesAsSent });
+
+        /// <summary>
+        /// One run found more new refused callback hosts than it reports one by one: a single summary
+        /// event, without a <c>host</c> of its own. <paramref name="more"/> says the log held more hosts
+        /// than the run read. Returns the event id, null when the write failed.
+        /// </summary>
+        public virtual Task<string?> RecordAiClientSignInsRefusedAsync(int hostCount, bool more, IReadOnlyList<string> hosts)
+            => WriteAsync(OpsEventCategory.Platform, OpsEventTypes.AiClientSignInRefused, OpsEventSeverity.Warning,
+                $"AI client sign-ins refused: {hostCount}{(more ? " or more" : string.Empty)} new callback hosts",
+                null, "System.Maintenance",
+                new { hostCount, more, hosts });
+
         // ── Tenant: customer-initiated submissions ────────────────────────────────
         // Info events, so an alert rule can route them to any channel. Like FeedbackReceived, message
         // and details carry ids only — never the submitter or a comment; the portal page behind
@@ -1600,7 +1625,8 @@ namespace AutopilotMonitor.Functions.Services
         private static string TenantLabel(string tenantId, string? domainName)
             => string.IsNullOrWhiteSpace(domainName) ? tenantId : $"{domainName} ({tenantId})";
 
-        private async Task WriteAsync(string category, string eventType, string severity,
+        /// <summary>Writes the event and returns its id; null when the write failed (logged, never thrown).</summary>
+        private async Task<string?> WriteAsync(string category, string eventType, string severity,
             string message, string? tenantId, string? userId, object? details)
         {
             try
@@ -1625,11 +1651,13 @@ namespace AutopilotMonitor.Functions.Services
                 // event and tenant GUID forces the reader back into the portal for every alert.
                 // The id the save assigned becomes the alert's link to exactly this event.
                 _ = _alertDispatch.DispatchAsync(category, eventType, severity, message, tenantId, entry.Details, entry.Id);
+                return entry.Id;
             }
             catch (Exception ex)
             {
                 // Never throw from ops event recording — it must not break the calling flow
                 _logger.LogWarning(ex, "Failed to record ops event {Category}/{EventType}", category, eventType);
+                return null;
             }
         }
     }

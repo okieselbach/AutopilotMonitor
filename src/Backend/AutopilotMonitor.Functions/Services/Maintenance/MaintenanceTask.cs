@@ -90,5 +90,6 @@ namespace AutopilotMonitor.Functions.Services.Maintenance
         TenantRegionMaintenance TenantRegion,
         OrphanSessionSweeper OrphanSweeper,
         AdminIdentityBindingService IdentityBindings,
-        IPrincipalRenameService Renames);
+        IPrincipalRenameService Renames,
+        AiClientRefusalMaintenance AiClientRefusals);
 }

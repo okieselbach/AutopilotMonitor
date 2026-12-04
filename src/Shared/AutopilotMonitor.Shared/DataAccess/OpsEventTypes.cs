@@ -270,7 +270,8 @@ namespace AutopilotMonitor.Shared.DataAccess
         public const string SlaConsecutiveFailures = "SlaConsecutiveFailures";
         public const string SlaEvaluationCompleted = "SlaEvaluationCompleted";
 
-        // ── Platform ── Platform infrastructure alerts relayed from Azure Monitor, push channel health.
+        // ── Platform ── Platform infrastructure alerts relayed from Azure Monitor, push channel health,
+        // AI clients the MCP sign-in turned away.
         public const string AzureMonitorAlert = "AzureMonitorAlert";
         /// <summary>
         /// The push sender got a configuration-class answer from a push service (400/401/403:
@@ -285,6 +286,14 @@ namespace AutopilotMonitor.Shared.DataAccess
         /// endpoint (a credential) leaving the backend.
         /// </summary>
         public const string PushEndpointRefused = "PushEndpointRefused";
+        /// <summary>
+        /// The MCP server's sign-in turned away a callback host that is on no redirect list: an AI client
+        /// nobody has allowed yet (maintenance task <c>aiClientRefusals</c>). Warning; one event per host
+        /// in 30 days, and one summary event (<c>hostCount</c>, <c>hosts</c>) instead when a single run
+        /// finds more new hosts than it reports one by one. The message names the host only; the names
+        /// the clients gave themselves stay in the details.
+        /// </summary>
+        public const string AiClientSignInRefused = "AiClientSignInRefused";
 
         /// <summary>Every declared type, declaration order (grouped by category).</summary>
         public static readonly IReadOnlyList<string> All = new[]
@@ -295,7 +304,7 @@ namespace AutopilotMonitor.Shared.DataAccess
             OffboardingFeedbackReceived, FeedbackReceived, FeedbackRatingReceived, TenantSignup, SessionReportSubmitted, DiagFilesReportSubmitted, RuleSubmissionReceived, TenantOffboarded, TenantOffboardingFailed, TenantAutoApproved, WelcomeEmailSent, WelcomeEmailSkipped, WelcomeEmailFailed, FarewellEmailSent, FarewellEmailSkipped, FarewellEmailFailed, TenantTrialStarted, TenantTrialExpiring, TenantTrialExpired, TenantPlanDowngraded, TenantRetentionGraceExpiring, TenantRetentionGraceEnded, RuleFrequencyRegression, AppVersionDurationRegression, CollectLogsQuickConfigEnabled, DiagnosticsUploadEnabled, DiagnosticsUploadDisabled, RuleEvaluationStopped, McpQuotaExceeded,
             SessionActionQueued, SessionTimeouts, AgentEmergencyBreak, AgentBinaryIntegrityMismatch, CmTraceTimeSkewRegression, ExcessiveSessionEvents, NewImeVersionDetected, ImePatternDriftSuspected, BlobStorageMissing, BlobStorageUnreachable, TelemetryItemsRejected,
             SlaBreachNotification, SlaConsecutiveFailures, SlaEvaluationCompleted,
-            AzureMonitorAlert, PushDeliveryFailed, PushEndpointRefused,
+            AzureMonitorAlert, PushDeliveryFailed, PushEndpointRefused, AiClientSignInRefused,
         };
     }
 }
