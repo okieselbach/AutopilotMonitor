@@ -113,7 +113,8 @@ namespace AutopilotMonitor.Functions.Services
         /// <summary>
         /// The refused hosts of [<paramref name="fromUtc"/>, <paramref name="toUtc"/>), the ones tried most often first,
         /// one more than a run reads so it can tell that there were more. The line is matched by its start, never by
-        /// <c>has</c>: a query text that names the line shows up inside other log lines.
+        /// <c>has</c>: a query text that names the line shows up inside other log lines. The order is a <c>sort</c>
+        /// and the limit a <c>take</c>: <c>top</c> takes one sort expression, a second one is a syntax error.
         /// </summary>
         internal static string Query(DateTime fromUtc, DateTime toUtc) => $$"""
             ContainerAppConsoleLogs_CL
@@ -124,7 +125,8 @@ namespace AutopilotMonitor.Functions.Services
             | extend host = tolower(tostring(d.host))
             | where isnotempty(host)
             | summarize attempts = count(), firstSeen = min(TimeGenerated), lastSeen = max(TimeGenerated), paths = make_set(tostring(d.path), {{MaxPaths}}), stages = make_set(tostring(d.stage), {{MaxStages}}), clients = make_set(tostring(d.client), {{MaxClientNames}}) by host
-            | top {{MaxHostsRead + 1}} by attempts desc, lastSeen desc
+            | sort by attempts desc, lastSeen desc
+            | take {{MaxHostsRead + 1}}
             """;
 
         internal static List<RefusedHost> Parse(KqlTable table) => KqlRows.Read(table, r => new RefusedHost(
