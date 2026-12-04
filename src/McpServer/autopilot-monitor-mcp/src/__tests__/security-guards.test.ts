@@ -37,8 +37,7 @@ process.env.MCP_PRE_AUTH_RATE_LIMIT_PER_MINUTE = String(PRE_AUTH_TEST_LIMIT);
 const RATE_BUCKET_TEST_CAP = 10;
 process.env.MCP_RATE_BUCKET_MAX_ENTRIES = String(RATE_BUCKET_TEST_CAP);
 const {
-  isAllowedRedirectUri,
-  isAllowedRedirectUriWith,
+  matchRedirectUri,
   parseAllowedHosts,
   sanitizeForLog,
   createOAuthRouter,
@@ -48,6 +47,11 @@ const {
   MAX_REDIRECT_URI_LENGTH,
   MAX_CLIENT_NAME_LENGTH,
 } = await import('../oauth.js');
+
+// Most allowlist assertions below ask one question: is the address admitted?
+const isAllowedRedirectUri = (uri: unknown) => matchRedirectUri(uri).ok;
+const isAllowedRedirectUriWith = (uri: unknown, allowed: Parameters<typeof matchRedirectUri>[1]) =>
+  matchRedirectUri(uri, allowed).ok;
 
 describe('M1 — followNextLink basePath validation', () => {
   const basePath = '/api/global/audit/logs';
@@ -157,9 +161,34 @@ describe('H1 — OAuth redirect_uri allowlist (default = exact vendor callback U
     expect(isAllowedRedirectUri('https://insiders.vscode.dev/redirect')).toBe(true);
   });
 
-  it('tolerates a trailing slash and a query string on a path-template match', () => {
+  it('accepts the documented Cursor / Grok Build web callback, and no other path of that host', () => {
+    expect(isAllowedRedirectUri('https://www.cursor.com/agents/mcp/oauth/callback')).toBe(true);
+    // The vendor's bot callback and its apex host are not listed.
+    expect(isAllowedRedirectUri('https://www.cursor.com/bot/mcp/oauth/callback')).toBe(false);
+    expect(isAllowedRedirectUri('https://cursor.com/agents/mcp/oauth/callback')).toBe(false);
+  });
+
+  it('tolerates a trailing slash on a path-template match', () => {
     expect(isAllowedRedirectUri('https://vscode.dev/redirect/')).toBe(true);
-    expect(isAllowedRedirectUri('https://vscode.dev/redirect?quality=stable')).toBe(true);
+  });
+
+  it('rejects a list entry that brings its own query, a bare "?" included', () => {
+    // A vendor callback takes its parameters from this server; the callback appends them to the
+    // address as sent, so even an empty query would change what the vendor receives.
+    expect(isAllowedRedirectUri('https://vscode.dev/redirect?quality=stable')).toBe(false);
+    expect(isAllowedRedirectUri('https://claude.ai/api/mcp/auth_callback?')).toBe(false);
+  });
+
+  it('rejects a list entry on any port but the default one', () => {
+    expect(isAllowedRedirectUri('https://claude.ai:8443/api/mcp/auth_callback')).toBe(false);
+    expect(isAllowedRedirectUri('https://chatgpt.com:444/connector_platform_oauth_redirect')).toBe(false);
+    // An explicit default port is the same origin.
+    expect(isAllowedRedirectUri('https://claude.ai:443/api/mcp/auth_callback')).toBe(true);
+  });
+
+  it('keeps query and port free for loopback (native clients bind any port and may carry a query)', () => {
+    expect(isAllowedRedirectUri('http://localhost:1234/callback?source=cli')).toBe(true);
+    expect(isAllowedRedirectUri('http://127.0.0.1:8787/callback?')).toBe(true);
   });
 
   it('rejects other paths on allowlisted hosts (open-redirect containment)', () => {
@@ -211,6 +240,42 @@ describe('H1 — OAuth redirect_uri allowlist (default = exact vendor callback U
     expect(isAllowedRedirectUri('http://localhost:1234/callback#frag')).toBe(false);
   });
 
+  it('rejects an empty fragment too — URL parsing hides it, the callback would append to it', () => {
+    expect(new URL('https://claude.ai/api/mcp/auth_callback#').hash).toBe('');
+    expect(isAllowedRedirectUri('https://claude.ai/api/mcp/auth_callback#')).toBe(false);
+    expect(isAllowedRedirectUri('http://localhost:1234/callback#')).toBe(false);
+  });
+
+  it('names the reason of a refusal — "host" is the one that means an unknown AI client', () => {
+    const reason = (uri: unknown) => {
+      const match = matchRedirectUri(uri);
+      return match.ok ? 'admitted' : match.reason;
+    };
+    expect(reason('https://assistant.example.com/oauth/callback')).toBe('host');
+    expect(reason('https://claude.ai/some/other/path')).toBe('host');
+    expect(reason('https://vscode.dev/redirect?quality=stable')).toBe('query');
+    expect(reason('https://claude.ai:8443/api/mcp/auth_callback')).toBe('port');
+    expect(reason('https://claude.ai/api/mcp/auth_callback#')).toBe('fragment');
+    expect(reason('http://claude.ai/api/mcp/auth_callback')).toBe('scheme');
+    expect(reason('assistant://callback/oauth')).toBe('scheme');
+    expect(reason('https://user@claude.ai/api/mcp/auth_callback')).toBe('invalid');
+    expect(reason('not a url')).toBe('invalid');
+    expect(reason(['https://claude.ai/api/mcp/auth_callback'])).toBe('invalid');
+    expect(reason('http://localhost:1234/callback')).toBe('admitted');
+  });
+
+  it('tells loopback from a list entry and hands the entry back with its properties', () => {
+    expect(matchRedirectUri('http://127.0.0.1:33418/')).toEqual({ ok: true, loopback: true });
+    const claude = matchRedirectUri('https://claude.ai/api/mcp/auth_callback');
+    expect(claude).toMatchObject({ ok: true, loopback: false, entry: { host: 'claude.ai', label: 'Claude' } });
+    const cursor = matchRedirectUri('https://www.cursor.com/agents/mcp/oauth/callback');
+    expect(cursor).toMatchObject({
+      ok: true,
+      loopback: false,
+      entry: { label: 'Cursor / Grok Build', requireResource: true, standalone: true },
+    });
+  });
+
   it('rejects javascript:, data:, file:, ftp: schemes', () => {
     expect(isAllowedRedirectUri('javascript:alert(1)')).toBe(false);
     expect(isAllowedRedirectUri('data:text/html,<script>alert(1)</script>')).toBe(false);
@@ -249,6 +314,13 @@ describe('H1 — OAuth allowlist via MCP_ALLOWED_REDIRECT_HOSTS env override', (
     expect(find(r, 'foo.example.com')).toBeDefined();
   });
 
+  it('parseAllowedHosts lowercases the host only — a path is compared as written', () => {
+    const r = parseAllowedHosts('Pinned.Example.com/OAuth/Callback');
+    expect(find(r, 'pinned.example.com')).toMatchObject({ path: '/OAuth/Callback' });
+    expect(isAllowedRedirectUriWith('https://pinned.example.com/OAuth/Callback', r)).toBe(true);
+    expect(isAllowedRedirectUriWith('https://pinned.example.com/oauth/callback', r)).toBe(false);
+  });
+
   it('parseAllowedHosts trims whitespace and drops empty entries', () => {
     const r = parseAllowedHosts(' a.com ,  , b.com ');
     expect(r.entries).toHaveLength(2);
@@ -263,8 +335,45 @@ describe('H1 — OAuth allowlist via MCP_ALLOWED_REDIRECT_HOSTS env override', (
     expect(find(r, 'chatgpt.com')).toMatchObject({ path: '/connector_platform_oauth_redirect' });
     expect(find(r, 'vscode.dev')).toMatchObject({ path: '/redirect' });
     expect(find(r, 'insiders.vscode.dev')).toMatchObject({ path: '/redirect' });
+    expect(find(r, 'www.cursor.com')).toMatchObject({ path: '/agents/mcp/oauth/callback' });
     // No host-wide or wildcard entries remain in the defaults.
     expect(r.entries.every((e) => e.path !== null && !e.wildcard)).toBe(true);
+  });
+
+  it('every built-in entry names its assistant; only the newest one requires `resource` and stands alone', () => {
+    const r = parseAllowedHosts(undefined) as { entries: Array<{ host: string; label?: string; requireResource?: boolean; standalone?: boolean }> };
+    expect(r.entries.every((e) => typeof e.label === 'string' && e.label.length > 0)).toBe(true);
+    expect(r.entries.filter((e) => e.requireResource).map((e) => e.host)).toEqual(['www.cursor.com']);
+    expect(r.entries.filter((e) => e.standalone).map((e) => e.host)).toEqual(['www.cursor.com']);
+  });
+
+  it('an entry from the env override carries no assistant name and no extra rule', () => {
+    const [entry] = parseAllowedHosts('mycompany.example.com/cb').entries;
+    expect(entry).toEqual({ host: 'mycompany.example.com', wildcard: false, path: '/cb' });
+  });
+
+  it('an env entry that repeats a built-in address stays that entry — listing the defaults again strips no rule', () => {
+    const r = parseAllowedHosts('WWW.Cursor.com/agents/mcp/oauth/callback/, claude.ai/api/mcp/auth_callback, mycompany.example.com/cb');
+    expect(find(r, 'www.cursor.com')).toEqual({
+      host: 'www.cursor.com', wildcard: false, path: '/agents/mcp/oauth/callback',
+      label: 'Cursor / Grok Build', requireResource: true, standalone: true,
+    });
+    expect(find(r, 'claude.ai')).toMatchObject({ label: 'Claude' });
+    expect(find(r, 'mycompany.example.com')).toEqual({ host: 'mycompany.example.com', wildcard: false, path: '/cb' });
+    expect(matchRedirectUri('https://www.cursor.com/agents/mcp/oauth/callback', r)).toMatchObject({
+      ok: true, entry: { requireResource: true, standalone: true },
+    });
+    // Another path, the whole host or a wildcard is another address: a plain entry of the operator's own.
+    for (const other of ['www.cursor.com/agents/mcp/oauth/Callback', 'www.cursor.com', '*.cursor.com/agents/mcp/oauth/callback']) {
+      expect(parseAllowedHosts(other).entries[0]).not.toHaveProperty('standalone');
+    }
+  });
+
+  it('custom entries refuse a query and a port like the built-in ones', () => {
+    const r = parseAllowedHosts('pinned.example.com/oauth/cb,open.example.com');
+    expect(isAllowedRedirectUriWith('https://pinned.example.com/oauth/cb?x=1', r)).toBe(false);
+    expect(isAllowedRedirectUriWith('https://open.example.com/anything?x=1', r)).toBe(false);
+    expect(isAllowedRedirectUriWith('https://open.example.com:8443/anything', r)).toBe(false);
   });
 
   it('custom allowlist accepts only the configured entries (defaults are NOT additive)', () => {
@@ -323,6 +432,16 @@ describe('sanitizeForLog — user-controlled log-field hygiene', () => {
   it('stringifies null/undefined without throwing', () => {
     expect(sanitizeForLog(undefined)).toBe('');
     expect(sanitizeForLog(null)).toBe('');
+  });
+
+  it('never throws on a value that is no string: an object is named by its type, not converted', () => {
+    // String() throws for an object whose toString is not callable — which a JSON body can carry.
+    expect(sanitizeForLog({ toString: 1 })).toBe('[object]');
+    expect(sanitizeForLog(['a\r\n', 'b'])).toBe('[object]');
+    expect(sanitizeForLog(Symbol('s'))).toBe('[symbol]');
+    expect(sanitizeForLog(() => 'x')).toBe('[function]');
+    expect(sanitizeForLog(70008)).toBe('70008');
+    expect(sanitizeForLog(false)).toBe('false');
   });
 });
 

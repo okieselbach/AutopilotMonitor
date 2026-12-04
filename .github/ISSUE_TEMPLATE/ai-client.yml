@@ -1,0 +1,29 @@
+name: AI client request
+description: Your AI assistant cannot sign in to Autopilot Monitor yet.
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        The [documentation](https://docs.autopilotmonitor.com/integrations/ai-integration-mcp#supported-ai-clients) lists the AI clients that can sign in to Autopilot Monitor. Tell us which one you are missing, and we check whether it can be added.
+
+        A client your organization hosts itself does not need this form. A Tenant Admin registers it in the portal under Settings → AI Integration.
+  - type: input
+    id: assistant
+    attributes:
+      label: AI assistant
+      description: The product and where you use it, for example "Example Assistant, web app".
+    validations:
+      required: true
+  - type: input
+    id: host
+    attributes:
+      label: Callback host from the message
+      description: >-
+        The host after "callback host:", if your client showed the message. Only for a public AI service,
+        never your organization's own domain.
+  - type: textarea
+    id: notes
+    attributes:
+      label: Notes
+      description: Anything that helps, for example what the client showed when the sign-in failed. Please leave out tenant IDs and account names.

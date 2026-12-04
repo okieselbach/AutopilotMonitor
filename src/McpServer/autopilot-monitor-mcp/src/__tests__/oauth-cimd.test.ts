@@ -92,6 +92,37 @@ describe('/oauth/authorize with a metadata-document client_id', () => {
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 
+  it('refuses a sign-in for another server before the document is fetched, and names the document as the client', async () => {
+    const spy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const res = await authorize({ client_id: CLIENT_ID, redirect_uri: 'http://127.0.0.1:3000/callback', resource: 'https://mcp.rogue.example.test/mcp' });
+      expect(res.status).toBe(400);
+      expect(((await res.json()) as { error: string }).error).toBe('invalid_target');
+      expect(fetchImpl).not.toHaveBeenCalled();
+      const line = spy.mock.calls.map((call) => String(call[0])).find((l) => l.startsWith('{"type":"oauth_resource_refused"'));
+      expect(JSON.parse(line ?? '{}')).toEqual({
+        type: 'oauth_resource_refused', stage: 'authorize', resourceHost: 'mcp.rogue.example.test', client: CLIENT_ID, reason: 'foreign',
+      });
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('writes the sign-in line of a document client with the name its document gives', async () => {
+    fetchImpl.mockResolvedValue(doc(['http://127.0.0.1:3000/callback']));
+    const spy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const res = await authorize({ client_id: CLIENT_ID, redirect_uri: 'http://127.0.0.1:3000/callback', resource: `${baseUrl}/mcp` });
+      expect(res.status).toBe(302);
+      const line = spy.mock.calls.map((call) => String(call[0])).find((l) => l.startsWith('{"type":"oauth_sign_in"'));
+      expect(JSON.parse(line ?? '{}')).toEqual({
+        type: 'oauth_sign_in', stage: 'authorize', clientType: 'cimd', client: 'Example', target: 'loopback', host: '127.0.0.1', path: '/callback', resource: 'own', page: 'none',
+      });
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it('answers invalid_client when the document is unreachable or its client_id mismatches', async () => {
     fetchImpl.mockResolvedValueOnce(new Response('nope', { status: 503 }));
     let res = await authorize({ client_id: CLIENT_ID, redirect_uri: 'http://127.0.0.1:3000/callback' });

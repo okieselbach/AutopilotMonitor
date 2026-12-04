@@ -14,7 +14,7 @@
  * Trust model — what the document does and does NOT decide:
  *   - It only asserts WHICH redirect_uris a client claims. The requested
  *     redirect_uri must additionally pass the same host/path allowlist that
- *     gates dynamic registration (isAllowedRedirectUri in oauth.ts), so a
+ *     gates dynamic registration (matchRedirectUri in oauth.ts), so a
  *     self-hosted document cannot widen the set of destinations an
  *     authorization code may be sent to. Loopback stays allowed for every
  *     client (RFC 8252 §7.3) — `application_type: "native"` is informational.

@@ -41,6 +41,15 @@ export const DOCS_BASE_URL = 'https://docs.autopilotmonitor.com';
 export const PORTAL_BASE_URL = 'https://portal.autopilotmonitor.com';
 
 /**
+ * Where someone whose AI client cannot sign in yet asks for it: the issue form of the public
+ * repository. The OAuth proxy names it when it refuses a callback address it does not know.
+ */
+export const AI_CLIENT_REQUEST_URL = 'https://github.com/okieselbach/AutopilotMonitor/issues/new?template=ai-client.yml';
+
+/** The customer documentation's list of supported AI clients, named next to the request form. */
+export const AI_CLIENT_DOCS_URL = `${DOCS_BASE_URL}/integrations/ai-integration-mcp#supported-ai-clients`;
+
+/**
  * Cross-component deploy records (versions/{backend,mcp,web}.json), written by each deploy
  * workflow only after it verified the live endpoint. Blob origin on purpose: the pipelines and
  * the operator skill read the same URL, and the download. alias is documented for /agent only.
