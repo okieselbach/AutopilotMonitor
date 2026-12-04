@@ -17,9 +17,11 @@ import type { AddressInfo } from 'node:net';
 process.env.AUTOPILOT_ENTRA_CLIENT_ID ??= '00000000-0000-0000-0000-000000000000';
 process.env.MCP_OAUTH_RATE_LIMIT_PER_MINUTE = '100000';
 process.env.MCP_OAUTH_TOKEN_RATE_LIMIT_PER_MINUTE = '100000';
-const { createOAuthRouter, signState, clearTenantClientCache, tenantClientRegistrationId } = await import('../oauth.js');
+const oauth = await import('../oauth.js');
+const { createOAuthRouter, signClientId, clearTenantClientCache, tenantClientRegistrationId } = oauth;
 const { API_BASE_URL } = await import('../config.js');
 const { isSealedAuthorizationCode, isSealedRefreshToken } = await import('../refresh-envelope.js');
+const { confirmedState, openPage, pressContinue } = await import('./sign-in-page.js');
 
 const REG_ID = '0123456789abcdef0123456789abcdef';
 const CLIENT_ID = `amc_${REG_ID}`;
@@ -68,6 +70,10 @@ afterAll(() => {
   console.error = realConsoleError;
 });
 
+/** The JSON lines of one type the server wrote in the running test. */
+const logLines = (type: string) =>
+  logged.filter((line) => line.startsWith(`{"type":"${type}"`)).map((line) => JSON.parse(line) as Record<string, unknown>);
+
 afterEach(() => {
   vi.restoreAllMocks();
   clearTenantClientCache();
@@ -91,6 +97,8 @@ function stubOutbound(opts: {
   lookup: 'found' | 'missing' | 'error';
   /** The tenant of the registration, as the backend names it. */
   tenantId?: string;
+  /** The callback of the registration, where a test needs another one. */
+  redirectUri?: string;
   /** The tenant Entra's token is for. */
   tokenTid?: string;
   /** The access token itself, where a test needs one that names no tenant. */
@@ -106,7 +114,7 @@ function stubOutbound(opts: {
     if (url.startsWith(`${API_BASE_URL}/api/auth/mcp/client-registrations/`)) {
       if (opts.lookup === 'error') return new Response('boom', { status: 500 });
       if (opts.lookup === 'missing') return new Response(JSON.stringify({ error: 'not found', code: 'NotFound' }), { status: 404 });
-      return new Response(JSON.stringify({ registrationId: REG_ID, tenantId: opts.tenantId ?? TENANT, redirectUri: CALLBACK, name: 'Team chat' }), { status: 200 });
+      return new Response(JSON.stringify({ registrationId: REG_ID, tenantId: opts.tenantId ?? TENANT, redirectUri: opts.redirectUri ?? CALLBACK, name: 'Team chat' }), { status: 200 });
     }
     if (url.includes('/oauth2/v2.0/token')) {
       if (opts.entraError) {
@@ -143,8 +151,12 @@ function expectBareRefusal(text: string, json: Record<string, unknown>) {
 }
 
 /** A token request with the body as written; every answer that is no success is checked as a refusal. */
-async function tokenRaw(body: string, contentType = 'application/x-www-form-urlencoded'): Promise<TokenAnswer> {
-  const res = await fetch(`${baseUrl}/oauth/token`, { method: 'POST', headers: { 'Content-Type': contentType }, body });
+async function tokenRaw(
+  body: string,
+  contentType = 'application/x-www-form-urlencoded',
+  headers: Record<string, string> = {},
+): Promise<TokenAnswer> {
+  const res = await fetch(`${baseUrl}/oauth/token`, { method: 'POST', headers: { 'Content-Type': contentType, ...headers }, body });
   const text = await res.text();
   let json: Record<string, unknown> = {};
   try {
@@ -156,12 +168,19 @@ async function tokenRaw(body: string, contentType = 'application/x-www-form-urle
   return { status: res.status, json, text };
 }
 
-const token = (form: Record<string, string>) => tokenRaw(new URLSearchParams(form).toString());
+const token = (form: Record<string, string>, headers: Record<string, string> = {}) =>
+  tokenRaw(new URLSearchParams(form).toString(), 'application/x-www-form-urlencoded', headers);
 
-/** The proxy's answer to Entra's redirect, for a sign-in of the registration unless `state` says otherwise. */
-async function callback(query: string, state: { originalState?: string; redirectUri?: string; clientId?: string | null } = {}) {
-  const signed = signState({ originalState: 's1', redirectUri: CALLBACK, clientId: CLIENT_ID, ...state });
-  const res = await fetch(`${baseUrl}/oauth/callback?${query}&state=${encodeURIComponent(signed)}`, { redirect: 'manual' });
+/**
+ * The proxy's answer to Entra's redirect, for a sign-in of the registration unless `state` says
+ * otherwise, in the browser that passed the confirmation page.
+ */
+async function callback(query: string, state: { originalState?: string; redirectUri?: string; clientId?: string } = {}) {
+  const confirmed = confirmedState(oauth, { originalState: 's1', redirectUri: CALLBACK, clientId: CLIENT_ID, ...state });
+  const res = await fetch(`${baseUrl}/oauth/callback?${query}&state=${encodeURIComponent(confirmed.state)}`, {
+    redirect: 'manual',
+    headers: { Cookie: confirmed.cookie },
+  });
   const location = res.headers.get('location');
   return { status: res.status, text: await res.text(), location, target: location ? new URL(location) : null };
 }
@@ -178,6 +197,19 @@ async function sealedCode(code: string = ENTRA_CODE): Promise<string> {
   expect(r.status).toBe(302);
   return r.target!.searchParams.get('code')!;
 }
+
+/** A refresh token as a tenant client receives it from its code exchange. */
+async function sealedToken(): Promise<string> {
+  stubOutbound({ lookup: 'found' });
+  const r = await token({ grant_type: 'authorization_code', code: 'c1', code_verifier: VERIFIER, client_id: CLIENT_ID, redirect_uri: CALLBACK });
+  vi.restoreAllMocks();
+  clearTenantClientCache();
+  expect(r.status).toBe(200);
+  return r.json.refresh_token as string;
+}
+
+const entraRefreshToken = (outbound: Outbound[]) =>
+  new URLSearchParams(outbound.find((o) => o.url.includes('/oauth2/v2.0/token'))!.body).get('refresh_token');
 
 const exchange = (code: string, extra: Record<string, string> = {}) =>
   token({ grant_type: 'authorization_code', code, code_verifier: VERIFIER, redirect_uri: CALLBACK, ...extra });
@@ -198,9 +230,11 @@ describe('tenant client ids', () => {
 describe('/oauth/authorize with a tenant client', () => {
   it('admits the registered callback although its host is on no allowlist, at the tenant authority', async () => {
     const outbound = stubOutbound({ lookup: 'found' });
-    const res = await fetch(authorizeUrl(CLIENT_ID, CALLBACK), { redirect: 'manual' });
+    const page = await openPage(authorizeUrl(CLIENT_ID, CALLBACK));
+    expect(page.status).toBe(200);
+    const res = await pressContinue(baseUrl, page.ticket, page.cookie);
 
-    expect(res.status).toBe(302);
+    expect(res.status).toBe(303);
     const location = new URL(res.headers.get('location')!);
     expect(location.pathname).toBe(`/${TENANT}/oauth2/v2.0/authorize`);
     expect(location.pathname).not.toContain('organizations');
@@ -211,6 +245,52 @@ describe('/oauth/authorize with a tenant client', () => {
     stubOutbound({ lookup: 'found' });
     const res = await fetch(authorizeUrl(CLIENT_ID, 'https://chat.contoso.example/elsewhere'), { redirect: 'manual' });
     expect(res.status).toBe(400);
+  });
+
+  it('refuses the registered callback with userinfo added, at authorize and from a state', async () => {
+    stubOutbound({ lookup: 'found' });
+    const withUserinfo = CALLBACK.replace('https://', 'https://user:pw@');
+    const res = await fetch(authorizeUrl(CLIENT_ID, withUserinfo), { redirect: 'manual' });
+    expect(res.status).toBe(400);
+
+    // From a state, in the browser that confirmed: what refuses it is the address, nothing else.
+    const back = await callback('code=c1', { redirectUri: withUserinfo });
+    expect(back.status).toBe(400);
+    expect(back.location).toBeNull();
+    expect(back.text).toContain('redirect_uri does not match any URI registered for this client_id');
+  });
+
+  it('takes a registration of a listed callback for the registration it is: no rule of the list entry, no assistant name', async () => {
+    // The Cursor / Grok Build web callback requires `resource` as a list entry. Registered by a tenant it
+    // is that tenant's own entry: the sign-in is confined to the tenant, and the list's rule does not apply.
+    const listed = 'https://www.cursor.com/agents/mcp/oauth/callback';
+    stubOutbound({ lookup: 'found', redirectUri: listed });
+    const page = await openPage(authorizeUrl(CLIENT_ID, listed));
+
+    expect(page.status).toBe(200);
+    // The page names the registration and who registered it, never the assistant of the list entry.
+    expect(page.html).toContain('Registered by your organization');
+    expect(page.html).not.toContain('Cursor / Grok Build');
+    const res = await pressContinue(baseUrl, page.ticket, page.cookie);
+    expect(new URL(res.headers.get('location')!).pathname).toBe(`/${TENANT}/oauth2/v2.0/authorize`);
+    const line = {
+      type: 'oauth_sign_in', clientType: 'tenant', client: 'Team chat', target: 'registered',
+      host: 'www.cursor.com', path: '/agents/mcp/oauth/callback', resource: 'absent',
+    };
+    expect(logLines('oauth_sign_in')).toEqual([
+      { ...line, stage: 'authorize', page: 'shown' },
+      { ...line, stage: 'confirm', page: 'confirmed' },
+    ]);
+  });
+
+  it('names the registration in the line of a sign-in refused for its resource', async () => {
+    stubOutbound({ lookup: 'found' });
+    const res = await fetch(`${authorizeUrl(CLIENT_ID, CALLBACK)}&resource=${encodeURIComponent('https://mcp.rogue.example/mcp')}`, { redirect: 'manual' });
+
+    expect(res.status).toBe(400);
+    expect(logLines('oauth_resource_refused')).toEqual([
+      { type: 'oauth_resource_refused', stage: 'authorize', resourceHost: 'mcp.rogue.example', client: CLIENT_ID, reason: 'foreign' },
+    ]);
   });
 
   it('refuses an unknown or disabled registration', async () => {
@@ -271,16 +351,21 @@ describe('/oauth/callback with a tenant client', () => {
   // address has one. The server never sees that fragment, and Entra puts the code there when the link
   // the user followed asked for it. So the redirect to a callback a tenant chose brings its own.
   it('ends the redirect to a registered callback in a fragment of its own, so the browser carries none along', async () => {
-    stubOutbound({ lookup: 'found' });
-    const r = await callback(`code=${ENTRA_CODE}`);
+    const withQuery = 'https://chat.contoso.example/oauth/callback?instance=a';
+    for (const redirectUri of [CALLBACK, withQuery]) {
+      stubOutbound({ lookup: 'found', redirectUri });
+      const r = await callback(`code=${ENTRA_CODE}`, { redirectUri });
 
-    expect(r.status).toBe(302);
-    expect(r.location!.endsWith('#_')).toBe(true);
-    expect(r.location!.split('#')).toHaveLength(2);
-    // What the callback reads stays in the query.
-    expect(isSealedAuthorizationCode(r.target!.searchParams.get('code')!)).toBe(true);
-    expect(r.target!.searchParams.get('state')).toBe('s1');
-    expect(r.target!.searchParams.get('iss')).toBe(baseUrl);
+      expect(r.status).toBe(302);
+      expect(r.location!.endsWith('#_')).toBe(true);
+      expect(r.location!.split('#')).toHaveLength(2);
+      // What the callback reads stays in the query.
+      expect(isSealedAuthorizationCode(r.target!.searchParams.get('code')!)).toBe(true);
+      expect(r.target!.searchParams.get('state')).toBe('s1');
+      expect(r.target!.searchParams.get('iss')).toBe(baseUrl);
+      vi.restoreAllMocks();
+      clearTenantClientCache();
+    }
   });
 
   it('seals the code for every spelling of the registered callback it accepts', async () => {
@@ -328,12 +413,27 @@ describe('/oauth/callback with a tenant client', () => {
     expect(entraCall(outbound)).toBeUndefined();
   });
 
-  it('stops the flow when the registration was deleted after authorize', async () => {
+  it('stops the flow when the registration was deleted after authorize — as an ended registration, not as an unknown AI client', async () => {
     stubOutbound({ lookup: 'missing' });
     const r = await callback(`code=${ENTRA_CODE}`);
+
     expect(r.status).toBe(400);
+    expect((JSON.parse(r.text) as Record<string, unknown>).error).toBe('invalid_client');
     expect(r.location).toBeNull();
     expect(r.text).not.toContain(ENTRA_CODE);
+    // The callback is the customer's own host; a refusal line would report it as an AI client nobody listed.
+    expect(logLines('oauth_redirect_refused')).toEqual([]);
+  });
+
+  it('answers 503 when the registration cannot be checked at the callback, again without a refusal line', async () => {
+    stubOutbound({ lookup: 'error' });
+    const r = await callback(`code=${ENTRA_CODE}`);
+
+    expect(r.status).toBe(503);
+    expect((JSON.parse(r.text) as Record<string, unknown>).error).toBe('temporarily_unavailable');
+    expect(r.location).toBeNull();
+    expect(r.text).not.toContain(ENTRA_CODE);
+    expect(logLines('oauth_redirect_refused')).toEqual([]);
   });
 
   it('tells a callback it refuses nothing of the code', async () => {
@@ -347,7 +447,7 @@ describe('/oauth/callback with a tenant client', () => {
   it('leaves the code of every other client as Entra issued it, and its address without a fragment', async () => {
     for (const redirectUri of ['http://127.0.0.1:53682/callback', 'https://claude.ai/api/mcp/auth_callback']) {
       stubOutbound({ lookup: 'found' });
-      const r = await callback(`code=${ENTRA_CODE}`, { redirectUri, clientId: null });
+      const r = await callback(`code=${ENTRA_CODE}`, { redirectUri, clientId: signClientId([redirectUri], 'x') });
       expect(r.status).toBe(302);
       expect(r.target!.searchParams.get('code')).toBe(ENTRA_CODE);
       // A vendor's callback and a local one are no address a caller chose; they stay as they were.
@@ -577,19 +677,6 @@ describe('sealed authorization codes of a tenant client', () => {
 });
 
 describe('sealed refresh tokens of a tenant client', () => {
-  /** A refresh token as a tenant client receives it from its code exchange. */
-  async function sealedToken(): Promise<string> {
-    stubOutbound({ lookup: 'found' });
-    const r = await token({ grant_type: 'authorization_code', code: 'c1', code_verifier: 'v'.repeat(43), client_id: CLIENT_ID, redirect_uri: CALLBACK });
-    vi.restoreAllMocks();
-    clearTenantClientCache();
-    expect(r.status).toBe(200);
-    return r.json.refresh_token as string;
-  }
-
-  const entraRefreshToken = (outbound: Outbound[]) =>
-    new URLSearchParams(outbound.find((o) => o.url.includes('/oauth2/v2.0/token'))!.body).get('refresh_token');
-
   it('hands out the refresh token only sealed, never the Entra token', async () => {
     const sealed = await sealedToken();
     expect(sealed).not.toBe(ENTRA_REFRESH);
@@ -664,6 +751,127 @@ describe('sealed refresh tokens of a tenant client', () => {
     expect(r.status).toBe(200);
     expect(entraRefreshToken(outbound)).toBe(ENTRA_REFRESH);
     expect(isSealedRefreshToken(r.json.refresh_token as string)).toBe(true);
+  });
+});
+
+describe('/oauth/token — the client a request speaks for', () => {
+  const basic = (user: string, password = 'placeholder') => `Basic ${Buffer.from(`${user}:${password}`).toString('base64')}`;
+  const entraPath = (outbound: Outbound[]) => new URL(outbound.find((o) => o.url.includes('/oauth2/v2.0/token'))!.url).pathname;
+  const CODE_GRANT = { grant_type: 'authorization_code', code: 'c1', code_verifier: VERIFIER, redirect_uri: CALLBACK };
+
+  it('answers a request without a readable body with 400, not a server error', async () => {
+    const requests: RequestInit[] = [
+      { method: 'POST' },
+      { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: 'grant_type=authorization_code' },
+    ];
+    for (const init of requests) {
+      const res = await fetch(`${baseUrl}/oauth/token`, init);
+      expect(res.status).toBe(400);
+      expect(((await res.json()) as Record<string, unknown>).error).toBe('invalid_request');
+      expect(res.headers.get('cache-control')).toBe('no-store');
+    }
+  });
+
+  it('keeps the tenant authority and the sealing for a registered client that authenticates with Basic', async () => {
+    const outbound = stubOutbound({ lookup: 'found' });
+    const r = await token(CODE_GRANT, { Authorization: basic(CLIENT_ID) });
+
+    expect(r.status).toBe(200);
+    expect(entraPath(outbound)).toBe(`/${TENANT}/oauth2/v2.0/token`);
+    expect(isSealedRefreshToken(r.json.refresh_token as string)).toBe(true);
+    // The header's password is a placeholder the client had to enter somewhere; it never reaches Entra.
+    expect(outbound.find((o) => o.url.includes('/oauth2/v2.0/token'))!.body).not.toContain('placeholder');
+  });
+
+  it('keeps the tenant check for a registered client that authenticates with Basic', async () => {
+    stubOutbound({ lookup: 'found', tokenTid: OTHER_TENANT });
+    const r = await token(CODE_GRANT, { Authorization: basic(CLIENT_ID) });
+
+    expect(r.status).toBe(400);
+    expect(r.json.error).toBe('invalid_grant');
+    expect(r.json.access_token).toBeUndefined();
+  });
+
+  it('refuses the sealed token of one registration under the Basic id of another', async () => {
+    const sealed = await sealedToken();
+    const outbound = stubOutbound({ lookup: 'found' });
+    const r = await token({ grant_type: 'refresh_token', refresh_token: sealed }, { Authorization: basic(`amc_${'f'.repeat(32)}`) });
+
+    expect(r.status).toBe(400);
+    expect(r.json.error).toBe('invalid_grant');
+    expect(outbound).toHaveLength(0);
+  });
+
+  it('accepts the sealed token under the Basic id of its own registration', async () => {
+    const sealed = await sealedToken();
+    const outbound = stubOutbound({ lookup: 'found' });
+    const r = await token({ grant_type: 'refresh_token', refresh_token: sealed }, { Authorization: basic(CLIENT_ID) });
+
+    expect(r.status).toBe(200);
+    expect(entraRefreshToken(outbound)).toBe(ENTRA_REFRESH);
+  });
+
+  it('lets the form field win over the header', async () => {
+    const outbound = stubOutbound({ lookup: 'found' });
+    const r = await token({ grant_type: 'refresh_token', refresh_token: ENTRA_REFRESH, client_id: 'some-dcr-client' }, { Authorization: basic(CLIENT_ID) });
+
+    expect(r.status).toBe(200);
+    expect(entraPath(outbound)).toBe('/organizations/oauth2/v2.0/token');
+    expect(outbound.some((o) => o.url.includes('/client-registrations/'))).toBe(false);
+    expect(r.json.refresh_token).toBe(ENTRA_REFRESH);
+  });
+
+  it('reads the Basic scheme in any case and the id form-encoded, as RFC 6749 §2.3.1 sends it', async () => {
+    const headers = [
+      `basic ${Buffer.from(`${CLIENT_ID}:x`).toString('base64')}`,
+      `Basic ${Buffer.from(`${CLIENT_ID.replace('_', '%5F')}:x`).toString('base64')}`,
+    ];
+    for (const header of headers) {
+      const outbound = stubOutbound({ lookup: 'found' });
+      const r = await token(CODE_GRANT, { Authorization: header });
+      expect(r.status, header).toBe(200);
+      expect(entraPath(outbound)).toBe(`/${TENANT}/oauth2/v2.0/token`);
+      vi.restoreAllMocks();
+      clearTenantClientCache();
+    }
+  });
+
+  it('accepts a sealed token next to a Basic header that names no registration: the envelope decides', async () => {
+    const sealed = await sealedToken();
+    const outbound = stubOutbound({ lookup: 'found' });
+    const r = await token({ grant_type: 'refresh_token', refresh_token: sealed }, { Authorization: basic('some-dcr-client', 'secret') });
+
+    expect(r.status).toBe(200);
+    expect(entraPath(outbound)).toBe(`/${TENANT}/oauth2/v2.0/token`);
+    expect(entraRefreshToken(outbound)).toBe(ENTRA_REFRESH);
+  });
+
+  it('ignores a Basic header that names no registration, as it always did', async () => {
+    const outbound = stubOutbound({ lookup: 'found' });
+    const r = await token({ grant_type: 'refresh_token', refresh_token: ENTRA_REFRESH }, { Authorization: basic('some-dcr-client', 'secret') });
+
+    expect(r.status).toBe(200);
+    expect(entraPath(outbound)).toBe('/organizations/oauth2/v2.0/token');
+    expect(r.json.refresh_token).toBe(ENTRA_REFRESH);
+  });
+
+  it('reads a header without a colon and survives one that is broken', async () => {
+    // No colon: the whole value is the id.
+    let outbound = stubOutbound({ lookup: 'found' });
+    let r = await token(CODE_GRANT, { Authorization: `Basic ${Buffer.from(CLIENT_ID).toString('base64')}` });
+    expect(r.status).toBe(200);
+    expect(entraPath(outbound)).toBe(`/${TENANT}/oauth2/v2.0/token`);
+    vi.restoreAllMocks();
+    clearTenantClientCache();
+
+    // Not Base64, a broken percent escape, another scheme: each reads as "no client named".
+    for (const header of ['Basic %%%', `Basic ${Buffer.from('%E0%A4%A:x').toString('base64')}`, 'Basic', `Bearer ${CLIENT_ID}`]) {
+      outbound = stubOutbound({ lookup: 'found' });
+      r = await token({ grant_type: 'refresh_token', refresh_token: ENTRA_REFRESH }, { Authorization: header });
+      expect(r.status, header).toBe(200);
+      expect(entraPath(outbound)).toBe('/organizations/oauth2/v2.0/token');
+      vi.restoreAllMocks();
+    }
   });
 });
 

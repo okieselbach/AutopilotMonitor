@@ -87,6 +87,14 @@ describe('/oauth/* per-source-IP rate limiting (R-3)', () => {
     expect(throttled.status).toBe(429);
     expect(throttled.headers.get('Retry-After')).toBe('60');
 
+    // The form of the confirmation page draws on the same budget.
+    const confirm = await fetch(`${baseUrl}/oauth/authorize/confirm`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: 't=x',
+    });
+    expect(confirm.status).toBe(429);
+
     // And the throttled general budget must not leak back into the token
     // bucket's key space: token stays at ITS 429 (already exhausted above),
     // proving the two 429s come from distinct buckets rather than one shared
@@ -122,7 +130,7 @@ describe('every OAuth router route is throttled (D-281)', () => {
     const routes = firstHandlers();
     // Introspection sanity: the known surface is found (an Express upgrade that moves the stack fails here).
     expect([...routes.keys()]).toEqual(expect.arrayContaining([
-      ...UNTHROTTLED, 'POST /oauth/register', 'GET /oauth/authorize', 'GET /oauth/callback', 'POST /oauth/token',
+      ...UNTHROTTLED, 'POST /oauth/register', 'GET /oauth/authorize', 'POST /oauth/authorize/confirm', 'GET /oauth/callback', 'POST /oauth/token',
     ]));
 
     const unthrottled = [...routes].filter(([key, first]) =>

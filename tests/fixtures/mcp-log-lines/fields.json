@@ -1,12 +1,14 @@
 {
-  "_comment": "Lines of the MCP server's console log that the backend's MCP usage overview reads with KQL (McpUsageTelemetryQueries). The MCP suite proves the server writes every field and every line start listed here; the backend suite proves its queries read nothing that is not listed.",
+  "_comment": "Lines of the MCP server's console log that are read with KQL: tool_call, boot and mcp_refusal by the backend's MCP usage overview (McpUsageTelemetryQueries), oauth_redirect_refused (the OAuth proxy refused a callback address its redirect list does not admit) by whoever looks for AI clients that are not listed yet. The MCP suite proves the server writes every field and every line start listed here; the backend suite proves its queries read nothing that is not listed.",
   "prefixes": {
     "tool_call": "{\"type\":\"tool_call\"",
     "boot": "{\"type\":\"boot\"",
-    "mcp_refusal": "[mcp-auth] 429 kind=upn "
+    "mcp_refusal": "[mcp-auth] 429 kind=upn ",
+    "oauth_redirect_refused": "{\"type\":\"oauth_redirect_refused\""
   },
   "fields": {
     "tool_call": ["type", "tool", "durationMs", "isError", "cancelled", "resultChars", "overCap", "scope"],
-    "boot": ["type", "rateLimitPerMinute"]
+    "boot": ["type", "rateLimitPerMinute"],
+    "oauth_redirect_refused": ["type", "stage", "host", "path", "client", "reason"]
   }
 }

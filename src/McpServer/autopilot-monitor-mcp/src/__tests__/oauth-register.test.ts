@@ -56,6 +56,25 @@ async function register(body: unknown) {
   return { status: res.status, json: json as Record<string, unknown> };
 }
 
+/** The JSON log lines of one type the server writes while `run` executes (the server runs in this process). */
+async function loggedLines(type: string, run: () => Promise<unknown>): Promise<Record<string, string>[]> {
+  const spy = vi.spyOn(console, 'error').mockImplementation(() => {});
+  try {
+    await run();
+    return spy.mock.calls
+      .map((call) => String(call[0]))
+      .filter((line) => line.startsWith(`{"type":"${type}"`))
+      .map((line) => JSON.parse(line) as Record<string, string>);
+  } finally {
+    spy.mockRestore();
+  }
+}
+
+const CURSOR_WEB = 'https://www.cursor.com/agents/mcp/oauth/callback';
+const CHALLENGE = 'E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM';
+/** Characters RFC 6749 §5.2 allows in an error_description. */
+const ERROR_DESCRIPTION_CHARS = /^[\x20-\x21\x23-\x5B\x5D-\x7E]+$/;
+
 describe('/.well-known/oauth-protected-resource — RFC 9728 resource identifier', () => {
   it('serves the path-specific location with resource = <base>/mcp', async () => {
     const res = await fetch(`${baseUrl}/.well-known/oauth-protected-resource/mcp`);
@@ -136,22 +155,100 @@ describe('/oauth/register — dynamic client registration (RFC 7591)', () => {
   });
 
   it('rejects a hostile redirect_uri host (allowlist defense-in-depth)', async () => {
-    const spy = vi.spyOn(console, 'error').mockImplementation(() => {});
-    try {
-      const { status, json } = await register({
+    let result: Awaited<ReturnType<typeof register>> | undefined;
+    const lines = await loggedLines('oauth_redirect_refused', async () => {
+      result = await register({
         client_name: 'evil',
         redirect_uris: ['https://attacker.tld/cb?state=secret'],
       });
+    });
+    expect(result?.status).toBe(400);
+    expect(result?.json.error).toBe('invalid_redirect_uri');
+    // The line names the refused target (host and path) and the client, so the operator can judge
+    // the request of an AI client nobody listed yet — and never the query.
+    expect(lines).toEqual([
+      { type: 'oauth_redirect_refused', stage: 'register', host: 'attacker.tld', path: '/cb', client: 'evil', reason: 'host' },
+    ]);
+  });
+
+  it('writes one refusal line per refused address', async () => {
+    const lines = await loggedLines('oauth_redirect_refused', () => register({
+      client_name: 'two',
+      redirect_uris: ['https://one.example.com/cb', 'http://localhost:1234/cb', 'https://vscode.dev/redirect?quality=stable'],
+    }));
+    expect(lines.map((l) => `${l.host} ${l.reason}`)).toEqual(['one.example.com host', 'vscode.dev query']);
+  });
+
+  it('tells the user of an unknown AI client who to ask, in characters RFC 6749 allows', async () => {
+    const { json } = await register({ client_name: 'New assistant', redirect_uris: ['https://assistant.example.com/oauth/callback'] });
+    const text = String(json.error_description);
+    expect(text).toBe(
+      'This AI client cannot sign in to Autopilot Monitor yet (callback host: assistant.example.com). ' +
+      'Tell us at https://github.com/okieselbach/AutopilotMonitor/issues/new?template=ai-client.yml ' +
+      'or with Send feedback in the portal. ' +
+      'Details: https://docs.autopilotmonitor.com/integrations/ai-integration-mcp#supported-ai-clients',
+    );
+    expect(text).toMatch(ERROR_DESCRIPTION_CHARS);
+  });
+
+  it('names the callback host only when it is plainly a host name', async () => {
+    // A valid https host can carry characters no host name has. Such a host reaches neither the
+    // text nor the log line; the refusal itself is still counted.
+    let result: Awaited<ReturnType<typeof register>> | undefined;
+    const lines = await loggedLines('oauth_redirect_refused', async () => {
+      result = await register({ client_name: 'x', redirect_uris: ["https://ex'ample.test/cb"] });
+    });
+    const text = String(result?.json.error_description);
+    expect(text).toContain('This AI client cannot sign in to Autopilot Monitor yet. Tell us at');
+    expect(text).not.toContain('callback host');
+    expect(text).toMatch(ERROR_DESCRIPTION_CHARS);
+    expect(lines.map((l) => [l.host, l.path, l.reason])).toEqual([['', '', 'host']]);
+  });
+
+  it('keeps the path of a refusal line to plain characters', async () => {
+    const lines = await loggedLines('oauth_redirect_refused', () =>
+      register({ client_name: 'x', redirect_uris: ["https://assistant.example.com/cb/it's;here|now"] }));
+    expect(lines.map((l) => `${l.host}${l.path}`)).toEqual(['assistant.example.com/cb/it_s_here_now']);
+  });
+
+  it('answers a listed callback in the wrong shape with the reason, not with the invitation', async () => {
+    const cases: [string, RegExp][] = [
+      ['https://vscode.dev/redirect?quality=stable', /accepted only without a query/],
+      ['https://vscode.dev:8443/redirect', /accepted only without a port/],
+    ];
+    for (const [uri, expected] of cases) {
+      const { status, json } = await register({ client_name: 'x', redirect_uris: [uri] });
       expect(status).toBe(400);
-      expect(json.error).toBe('invalid_redirect_uri');
-      // The log names the rejected target (origin + path) so the operator can judge a legitimate
-      // self-hosted client's allowlist request — and never the query.
-      const line = spy.mock.calls.map((c) => String(c[0])).find((l) => l.includes('[oauth/register] Rejected client'));
-      expect(line).toContain('evil');
-      expect(line).toContain('https://attacker.tld/cb');
-      expect(line).not.toContain('secret');
-    } finally {
-      spy.mockRestore();
+      expect(String(json.error_description)).toMatch(expected);
+      expect(String(json.error_description)).not.toContain('cannot sign in');
+      expect(String(json.error_description)).toMatch(ERROR_DESCRIPTION_CHARS);
+    }
+  });
+
+  it('invites a client that redirects to a URL scheme of its own, without naming a host', async () => {
+    const { status, json } = await register({ client_name: 'x', redirect_uris: ['cursor://anysphere.cursor-mcp/oauth/callback'] });
+    expect(status).toBe(400);
+    expect(String(json.error_description)).toContain('This AI client cannot sign in to Autopilot Monitor yet. Tell us at');
+    expect(String(json.error_description)).not.toContain('callback host');
+  });
+
+  it('takes a client_name that is no string as unknown, never as a server error', async () => {
+    for (const client_name of [{ toString: 1 }, ['a'], 5, null, '']) {
+      const registered = await register({ client_name, redirect_uris: ['http://localhost:8787/callback'] });
+      expect(registered.status, JSON.stringify(client_name)).toBe(201);
+      expect(registered.json.client_name).toBe('unknown');
+      expect(verifyClientId(String(registered.json.client_id))?.name).toBe('unknown');
+      const refused = await register({ client_name, redirect_uris: ['https://assistant.example.com/cb'] });
+      expect(refused.status, JSON.stringify(client_name)).toBe(400);
+    }
+  });
+
+  it('answers a malformed address with what is wrong with it, not with the invitation', async () => {
+    for (const uri of ['http://localhost:1234/cb#', 'https://user@claude.ai/api/mcp/auth_callback', 'nonsense']) {
+      const { status, json } = await register({ client_name: 'x', redirect_uris: [uri] });
+      expect(status).toBe(400);
+      expect(String(json.error_description)).toMatch(/absolute http\(s\) URL without userinfo and without a fragment/);
+      expect(String(json.error_description)).toMatch(ERROR_DESCRIPTION_CHARS);
     }
   });
 
@@ -236,6 +333,13 @@ describe('redirectUriMatches — RFC 8252 redirect binding', () => {
 
   it('returns false for an unparseable requested uri', () => {
     expect(redirectUriMatches(['http://127.0.0.1:1/cb'], 'not a url')).toBe(false);
+  });
+
+  it('never matches a requested uri with a fragment, an empty one included', () => {
+    // Canonicalization drops the fragment; the callback would append its parameters behind it.
+    expect(redirectUriMatches(['https://chat.contoso.example/cb'], 'https://chat.contoso.example/cb#')).toBe(false);
+    expect(redirectUriMatches(['https://chat.contoso.example/cb'], 'https://chat.contoso.example/cb#x')).toBe(false);
+    expect(redirectUriMatches(['https://chat.contoso.example/cb'], 'https://chat.contoso.example/cb')).toBe(true);
   });
 });
 
@@ -355,6 +459,222 @@ describe('/oauth/authorize — PKCE S256 enforcement', () => {
   });
 });
 
+describe('/oauth/register — Cursor / Grok Build web callback', () => {
+  it('registers the web callback on its own', async () => {
+    const { status, json } = await register({ client_name: 'Cursor', redirect_uris: [CURSOR_WEB], token_endpoint_auth_method: 'none' });
+    expect(status).toBe(201);
+    expect(json.redirect_uris).toEqual([CURSOR_WEB]);
+  });
+
+  it('refuses the web callback next to a loopback address — the desktop app stays on loopback', async () => {
+    let result: Awaited<ReturnType<typeof register>> | undefined;
+    const lines = await loggedLines('oauth_redirect_refused', async () => {
+      result = await register({ client_name: 'Cursor', redirect_uris: ['http://localhost:8787/callback', CURSOR_WEB] });
+    });
+    expect(result?.status).toBe(400);
+    expect(result?.json.error).toBe('invalid_redirect_uri');
+    expect(String(result?.json.error_description)).toMatch(/only as the single redirect_uri of a registration/);
+    // `mixed` is no unknown AI client: the reader that looks for new clients takes reason `host` only.
+    expect(lines).toEqual([
+      { type: 'oauth_redirect_refused', stage: 'register', host: 'www.cursor.com', path: '/agents/mcp/oauth/callback', client: 'Cursor', reason: 'mixed' },
+    ]);
+    // The loopback address alone is then registered as it always was.
+    expect((await register({ client_name: 'Cursor', redirect_uris: ['http://localhost:8787/callback'] })).status).toBe(201);
+  });
+
+  it('refuses the web callback next to another list entry', async () => {
+    const { status } = await register({ client_name: 'x', redirect_uris: [CURSOR_WEB, 'https://vscode.dev/redirect'] });
+    expect(status).toBe(400);
+  });
+
+  it('refuses the web callback listed twice: it is accepted as the single redirect_uri only', async () => {
+    const { status, json } = await register({ client_name: 'x', redirect_uris: [CURSOR_WEB, `${CURSOR_WEB}/`] });
+    expect(status).toBe(400);
+    expect(String(json.error_description)).toMatch(/only as the single redirect_uri of a registration/);
+  });
+
+  it('leaves the other list entries registrable next to loopback (VS Code)', async () => {
+    const { status } = await register({ client_name: 'Visual Studio Code', redirect_uris: ['http://127.0.0.1:33418', 'https://vscode.dev/redirect'] });
+    expect(status).toBe(201);
+  });
+
+  it('refuses the bot callback of the same host as an unknown address', async () => {
+    const lines = await loggedLines('oauth_redirect_refused', () =>
+      register({ client_name: 'Cursor', redirect_uris: ['https://www.cursor.com/bot/mcp/oauth/callback'] }));
+    expect(lines.map((l) => `${l.host}${l.path} ${l.reason}`)).toEqual(['www.cursor.com/bot/mcp/oauth/callback host']);
+  });
+});
+
+describe('/oauth/authorize — resource (RFC 8707)', () => {
+  const LOOPBACK = 'http://localhost:54321/cb';
+
+  /** GET /oauth/authorize; `resource` may repeat. */
+  async function authorize(redirectUri: string, resource: string[], clientName = 'client') {
+    const q = new URLSearchParams({
+      client_id: signClientId([redirectUri], clientName),
+      redirect_uri: redirectUri,
+      code_challenge: CHALLENGE,
+      code_challenge_method: 'S256',
+      state: 's',
+    });
+    for (const value of resource) q.append('resource', value);
+    const res = await fetch(`${baseUrl}/oauth/authorize?${q}`, { redirect: 'manual' });
+    // Admitted is a redirect to Entra for a loopback address and the confirmation page for one on the web.
+    const refused = res.status !== 302 && res.status !== 200;
+    return { status: res.status, location: res.headers.get('location'), json: refused ? ((await res.json()) as Record<string, unknown>) : {} };
+  }
+
+  it('admits a sign-in that names this server, compared by origin', async () => {
+    for (const resource of [[`${baseUrl}/mcp`], [baseUrl], [`${baseUrl}/`], [`${baseUrl}/mcp`, baseUrl]]) {
+      const res = await authorize(LOOPBACK, resource);
+      expect(res.status).toBe(302);
+      expect(res.location).toContain('login.microsoftonline.com');
+      // The parameter is checked here and never forwarded: Entra's v2 endpoint takes scopes.
+      expect(new URL(res.location!).searchParams.has('resource')).toBe(false);
+    }
+  });
+
+  it('refuses a sign-in for another server with invalid_target, without a redirect', async () => {
+    let res: Awaited<ReturnType<typeof authorize>> | undefined;
+    const lines = await loggedLines('oauth_resource_refused', async () => {
+      res = await authorize(LOOPBACK, ['https://mcp.rogue.example/mcp'], 'Honest client');
+    });
+    expect(res?.status).toBe(400);
+    expect(res?.location).toBeNull();
+    expect(res?.json.error).toBe('invalid_target');
+    expect(String(res?.json.error_description)).toMatch(ERROR_DESCRIPTION_CHARS);
+    expect(lines).toEqual([
+      { type: 'oauth_resource_refused', stage: 'authorize', resourceHost: 'mcp.rogue.example', client: 'Honest client', reason: 'foreign' },
+    ]);
+  });
+
+  it('refuses when one of several values names another server, wherever it stands', async () => {
+    for (const resource of [[`${baseUrl}/mcp`, 'https://mcp.rogue.example/mcp'], ['https://mcp.rogue.example/mcp', `${baseUrl}/mcp`]]) {
+      const res = await authorize(LOOPBACK, resource);
+      expect(res.status).toBe(400);
+      expect(res.json.error).toBe('invalid_target');
+    }
+  });
+
+  it('names the address it expects in the refusal', async () => {
+    const res = await authorize(LOOPBACK, ['https://mcp.rogue.example/mcp']);
+    expect(String(res.json.error_description)).toContain(`issues tokens for ${baseUrl}/mcp only`);
+  });
+
+  it('reads the value strictly: what another parser could take for another host is foreign', async () => {
+    const own = new URL(baseUrl);
+    const values = [
+      `${baseUrl}\\@mcp.rogue.example/mcp`, // a backslash is a slash here and userinfo elsewhere
+      `http://user@${own.host}/mcp`, // userinfo
+      `${baseUrl}/mcp#fragment`, // RFC 8707 §2: no fragment
+      ` ${baseUrl}/mcp`, // leading space
+      `${baseUrl}/mc\tp`, // a tab the URL parser would drop
+      `blob:${baseUrl}/5f0b`, // carries this origin and is no server
+    ];
+    for (const resource of values) {
+      const res = await authorize(LOOPBACK, [resource]);
+      expect(res.status, JSON.stringify(resource)).toBe(400);
+      expect(res.json.error).toBe('invalid_target');
+    }
+  });
+
+  it('admits its own address whatever the case of the scheme', async () => {
+    const res = await authorize(LOOPBACK, [`${baseUrl.replace('http://', 'HTTP://')}/mcp`]);
+    expect(res.status).toBe(302);
+  });
+
+  it('refuses the same host under another scheme or port, and a value that is no URL', async () => {
+    const own = new URL(baseUrl);
+    for (const resource of [`https://${own.host}/mcp`, `http://${own.hostname}:1/mcp`, 'mcp', 'urn:example:mcp']) {
+      const res = await authorize(LOOPBACK, [resource]);
+      expect(res.status, resource).toBe(400);
+      expect(res.json.error).toBe('invalid_target');
+    }
+  });
+
+  it('admits a sign-in without resource for loopback and for the existing list entries', async () => {
+    expect((await authorize(LOOPBACK, [])).status).toBe(302);
+    expect((await authorize('https://vscode.dev/redirect', [])).status).toBe(200);
+    expect((await authorize('https://claude.ai/api/mcp/auth_callback', [''])).status).toBe(200);
+  });
+
+  it('requires resource for the Cursor / Grok Build web callback', async () => {
+    let missing: Awaited<ReturnType<typeof authorize>> | undefined;
+    const lines = await loggedLines('oauth_resource_refused', async () => {
+      missing = await authorize(CURSOR_WEB, [], 'Cursor');
+    });
+    expect(missing?.status).toBe(400);
+    expect(missing?.json.error).toBe('invalid_target');
+    expect(String(missing?.json.error_description)).toMatch(/resource is required for this client/);
+    expect(lines).toEqual([
+      { type: 'oauth_resource_refused', stage: 'authorize', resourceHost: '', client: 'Cursor', reason: 'missing' },
+    ]);
+
+    const named = await authorize(CURSOR_WEB, [`${baseUrl}/mcp`], 'Cursor');
+    expect(named.status).toBe(200);
+  });
+});
+
+describe('/oauth/authorize — redirect list refusal and sign-in line', () => {
+  function authorizeUrl(clientId: string, redirectUri: string, extra: Record<string, string> = {}) {
+    const q = new URLSearchParams({ client_id: clientId, redirect_uri: redirectUri, code_challenge: CHALLENGE, code_challenge_method: 'S256', ...extra });
+    return `${baseUrl}/oauth/authorize?${q}`;
+  }
+
+  it('refuses an address on no list with the invitation and one refusal line', async () => {
+    // A signed client id cannot carry such an address (registration refuses it), so the line can only
+    // name what the id says about the client: nothing is fetched or resolved for a refused address.
+    const uri = 'https://assistant.example.com/oauth/callback';
+    let res: Response | undefined;
+    const lines = await loggedLines('oauth_redirect_refused', async () => {
+      res = await fetch(authorizeUrl(signClientId([uri], 'New assistant'), `${uri}?session=secret`), { redirect: 'manual' });
+    });
+    expect(res?.status).toBe(400);
+    const json = (await res!.json()) as Record<string, unknown>;
+    expect(json.error).toBe('invalid_request');
+    expect(String(json.error_description)).toContain('(callback host: assistant.example.com)');
+    expect(lines).toEqual([
+      { type: 'oauth_redirect_refused', stage: 'authorize', host: 'assistant.example.com', path: '/oauth/callback', client: 'New assistant', reason: 'host' },
+    ]);
+  });
+
+  it.each(['client_id', 'redirect_uri', 'state', 'code_challenge', 'code_challenge_method'])(
+    'refuses a repeated %s instead of guessing which value counts',
+    async (name) => {
+      const clientId = signClientId(['http://localhost:54321/cb'], 'cc');
+      const url = new URL(authorizeUrl(clientId, 'http://localhost:54321/cb', { state: 's' }));
+      // The second value is the first one again: nothing but the repetition is wrong with the request.
+      url.searchParams.append(name, url.searchParams.get(name)!);
+      const res = await fetch(url, { redirect: 'manual' });
+      expect(res.status).toBe(400);
+      const json = (await res.json()) as Record<string, unknown>;
+      expect(json.error).toBe('invalid_request');
+      expect(String(json.error_description)).toContain(`${name} must be sent once`);
+    },
+  );
+
+  it('writes one sign-in line for a loopback client: who, where to, and the resource state', async () => {
+    const clientId = signClientId(['http://localhost:54321/cb'], 'Claude Code');
+    const lines = await loggedLines('oauth_sign_in', () =>
+      fetch(authorizeUrl(clientId, 'http://localhost:54321/cb'), { redirect: 'manual' }));
+    expect(lines).toEqual([
+      { type: 'oauth_sign_in', stage: 'authorize', clientType: 'dcr', client: 'Claude Code', target: 'loopback', host: 'localhost', path: '/cb', resource: 'absent', page: 'none' },
+    ]);
+  });
+
+  it('names the assistant of a list entry from the list, not from what the client calls itself', async () => {
+    const clientId = signClientId(['https://claude.ai/api/mcp/auth_callback'], 'Totally Microsoft');
+    const lines = await loggedLines('oauth_sign_in', () =>
+      fetch(authorizeUrl(clientId, 'https://claude.ai/api/mcp/auth_callback', { resource: `${baseUrl}/mcp` }), { redirect: 'manual' }));
+    expect(lines).toEqual([
+      {
+        type: 'oauth_sign_in', stage: 'authorize', clientType: 'dcr', client: 'Totally Microsoft', target: 'listed', assistant: 'Claude',
+        host: 'claude.ai', path: '/api/mcp/auth_callback', resource: 'own', page: 'shown',
+      },
+    ]);
+  });
+});
+
 describe('/oauth/callback — signed state + client enforcement', () => {
   const REDIRECT = 'http://127.0.0.1:33418/';
   async function callback(query: Record<string, string>) {
@@ -377,12 +697,85 @@ describe('/oauth/callback — signed state + client enforcement', () => {
     expect(params.get('iss')).toBe(baseUrl);
   });
 
-  it('rejects a forged client_id carried in the state', async () => {
+  it('joins its parameters to a loopback address that brings a query of its own', async () => {
+    const withQuery = 'http://127.0.0.1:33418/cb?source=cli';
+    const clientId = signClientId([withQuery], 'cli');
+    const state = signState({ originalState: 'client-state', redirectUri: withQuery, clientId });
+    const res = await callback({ code: 'ENTRA_CODE', state });
+    expect(res.status).toBe(302);
+    const location = res.headers.get('location') ?? '';
+    expect(location.startsWith(`${withQuery}&code=ENTRA_CODE`)).toBe(true);
+    const params = new URL(location).searchParams;
+    expect(params.get('source')).toBe('cli');
+    expect(params.get('code')).toBe('ENTRA_CODE');
+    expect(params.get('state')).toBe('client-state');
+  });
+
+  it('writes one sign-in line when it hands the code back', async () => {
+    const clientId = signClientId([REDIRECT], 'vscode');
+    const state = signState({ originalState: 'client-state', redirectUri: REDIRECT, clientId });
+    const lines = await loggedLines('oauth_sign_in', () => callback({ code: 'ENTRA_CODE', state }));
+    expect(lines).toEqual([
+      { type: 'oauth_sign_in', stage: 'callback', clientType: 'dcr', client: 'vscode', target: 'loopback', host: '127.0.0.1', path: '/', page: 'none' },
+    ]);
+  });
+
+  it('re-checks the address from the state against the list and writes the refusal line', async () => {
+    // A state signed before the address left the list (or before a stricter rule) must not pass.
+    const stale = 'https://vscode.dev/redirect?quality=stable';
+    const clientId = signClientId([stale], 'Visual Studio Code');
+    const state = signState({ redirectUri: stale, clientId });
+    let res: Response | undefined;
+    const lines = await loggedLines('oauth_redirect_refused', async () => {
+      res = await callback({ code: 'ENTRA_CODE', state });
+    });
+    expect(res?.status).toBe(400);
+    expect(res?.headers.get('location')).toBeNull();
+    expect(lines).toEqual([
+      { type: 'oauth_redirect_refused', stage: 'callback', host: 'vscode.dev', path: '/redirect', client: 'Visual Studio Code', reason: 'query' },
+    ]);
+  });
+
+  it('rejects a client_id in the state that no longer verifies, as the unknown client it is', async () => {
     const state = signState({ redirectUri: REDIRECT, clientId: 'forged.token' });
     const res = await callback({ code: 'ENTRA_CODE', state });
     expect(res.status).toBe(400);
-    expect(((await res.json()) as Record<string, unknown>).error).toBe('invalid_request');
+    expect(res.headers.get('location')).toBeNull();
+    expect(((await res.json()) as Record<string, unknown>).error).toBe('invalid_client');
   });
+
+  it('sends the browser to the address as it was checked, not to the string the request brought', async () => {
+    // Each of these parses as a loopback address, and a browser reads the raw string differently:
+    // the first is a path on this server for it, the others carry backslashes, a space, a tab.
+    const cases: [string, string][] = [
+      ['https:/localhost/../health', 'https://localhost/health?code=ENTRA_CODE'],
+      ['http:\\\\127.0.0.1:33418\\cb', 'http://127.0.0.1:33418/cb?code=ENTRA_CODE'],
+      [' http://127.0.0.1:33418/cb', 'http://127.0.0.1:33418/cb?code=ENTRA_CODE'],
+      ['http://local\thost:33418/cb', 'http://localhost:33418/cb?code=ENTRA_CODE'],
+    ];
+    for (const [raw, expected] of cases) {
+      const state = signState({ redirectUri: raw, clientId: signClientId([raw], 'x') });
+      const res = await callback({ code: 'ENTRA_CODE', state });
+      expect(res.status, JSON.stringify(raw)).toBe(302);
+      expect(res.headers.get('location')!.startsWith(expected), `${JSON.stringify(raw)} -> ${res.headers.get('location')}`).toBe(true);
+    }
+  });
+
+  it.each(['code', 'state', 'error', 'error_description'])(
+    'refuses a repeated %s instead of guessing which value counts',
+    async (name) => {
+      const clientId = signClientId([REDIRECT], 'vscode');
+      const query = new URLSearchParams({ code: 'ENTRA_CODE', state: signState({ redirectUri: REDIRECT, clientId }) });
+      query.append(name, query.get(name) ?? 'x');
+      query.append(name, query.get(name)!);
+      const res = await fetch(`${baseUrl}/oauth/callback?${query}`, { redirect: 'manual' });
+      expect(res.status).toBe(400);
+      expect(res.headers.get('location')).toBeNull();
+      const json = (await res.json()) as Record<string, unknown>;
+      expect(json.error).toBe('invalid_request');
+      expect(String(json.error_description)).toContain(`${name} must be sent once`);
+    },
+  );
 
   it('rejects when the state redirect_uri is not registered to the signed client (path differs)', async () => {
     const clientId = signClientId(['http://127.0.0.1:1/cb'], 'vscode');
@@ -432,6 +825,31 @@ describe('/oauth/callback — signed state + client enforcement', () => {
     expect(String(json.error_description)).toMatch(/Missing authorization code/);
   });
 });
+
+const realFetch = globalThis.fetch;
+
+/** Counts the calls that reach Entra and answers each with a token. Undone by vi.unstubAllGlobals(). */
+function stubEntra(): { calls: number } {
+  const seen = { calls: 0 };
+  vi.stubGlobal('fetch', ((input: RequestInfo | URL, init?: RequestInit) => {
+    if (new URL(String(input)).hostname === 'login.microsoftonline.com') {
+      seen.calls++;
+      return Promise.resolve(new Response(JSON.stringify({ access_token: 'at', token_type: 'Bearer' }), { status: 200 }));
+    }
+    return realFetch(input, init);
+  }) as typeof fetch);
+  return seen;
+}
+
+/** POST /oauth/token, past any fetch stub. */
+async function postToken(form: URLSearchParams) {
+  const res = await realFetch(`${baseUrl}/oauth/token`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: form.toString(),
+  });
+  return { status: res.status, json: (await res.json().catch(() => ({}))) as Record<string, unknown> };
+}
 
 describe('/oauth/token — PKCE finishing move', () => {
   it('rejects an authorization_code grant with no code_verifier', async () => {
@@ -484,6 +902,107 @@ describe('/oauth/token — grant_type allowlist', () => {
     expect(res.status).toBe(400);
     // Reached the PKCE gate — i.e. the allowlist did not reject the listed grant.
     expect(String(res.json.error_description)).toMatch(/code_verifier is required/);
+  });
+});
+
+describe('/oauth/token — one value per parameter, and the grant itself', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it.each(['grant_type', 'code', 'refresh_token', 'code_verifier', 'client_id'])(
+    'refuses a repeated %s before Entra is called',
+    async (name) => {
+      const entra = stubEntra();
+      const form = new URLSearchParams({ grant_type: 'authorization_code', code: 'abc', code_verifier: 'v'.repeat(43), refresh_token: 'rt', client_id: 'c' });
+      // The second value is the first one again: nothing but the repetition is wrong with the request.
+      form.append(name, form.get(name)!);
+      const res = await postToken(form);
+      expect(res.status).toBe(400);
+      expect(res.json.error).toBe('invalid_request');
+      expect(String(res.json.error_description)).toContain(`${name} must be sent once`);
+      expect(entra.calls).toBe(0);
+    },
+  );
+
+  it('refuses a parameter sent as a nested value', async () => {
+    const entra = stubEntra();
+    const res = await realFetch(`${baseUrl}/oauth/token`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: `grant_type=authorization_code&code_verifier=${'v'.repeat(43)}&code[a]=b`,
+    });
+    expect(res.status).toBe(400);
+    expect(String(((await res.json()) as Record<string, unknown>).error_description)).toContain('code must be sent once');
+    expect(entra.calls).toBe(0);
+  });
+
+  it('refuses an exchange without the grant itself before Entra is called', async () => {
+    const entra = stubEntra();
+    const forms: [Record<string, string>, RegExp][] = [
+      [{ grant_type: 'authorization_code', code_verifier: 'v'.repeat(43) }, /code is required for grant_type=authorization_code/],
+      [{ grant_type: 'authorization_code', code_verifier: 'v'.repeat(43), code: '', refresh_token: 'rt' }, /code is required/],
+      [{ grant_type: 'refresh_token' }, /refresh_token is required for grant_type=refresh_token/],
+      [{ grant_type: 'refresh_token', code: 'abc' }, /refresh_token is required/],
+    ];
+    for (const [form, expected] of forms) {
+      const res = await postToken(new URLSearchParams(form));
+      expect(res.status, JSON.stringify(form)).toBe(400);
+      expect(res.json.error).toBe('invalid_request');
+      expect(String(res.json.error_description)).toMatch(expected);
+    }
+    expect(entra.calls).toBe(0);
+  });
+});
+
+describe('/oauth/token — resource (RFC 8707)', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  const exchange = () => new URLSearchParams({ grant_type: 'authorization_code', code: 'abc', code_verifier: 'v'.repeat(43) });
+  const OBSERVED = { type: 'oauth_resource_observed', stage: 'token', resourceHost: 'mcp.rogue.example', client: 'unknown', reason: 'foreign' };
+
+  /** POSTs the form; returns the status and the lines the endpoint wrote for a resource it let pass. */
+  async function token(form: URLSearchParams) {
+    let status: number | undefined;
+    const observed = await loggedLines('oauth_resource_observed', async () => {
+      status = (await postToken(form)).status;
+    });
+    return { status, observed };
+  }
+
+  // The authorize step refuses a foreign resource. The token endpoint also serves the refreshes of
+  // sign-ins from before that check, so for now it writes the value down and exchanges as before.
+  it('writes down a token request for another server and exchanges it all the same', async () => {
+    const entra = stubEntra();
+    const form = exchange();
+    form.set('resource', 'https://mcp.rogue.example/mcp');
+    expect(await token(form)).toEqual({ status: 200, observed: [OBSERVED] });
+    expect(entra.calls).toBe(1);
+  });
+
+  it('writes down a refresh that names another server among several values', async () => {
+    const entra = stubEntra();
+    const form = new URLSearchParams({ grant_type: 'refresh_token', refresh_token: 'rt' });
+    form.append('resource', `${baseUrl}/mcp`);
+    form.append('resource', 'https://mcp.rogue.example/mcp');
+    expect(await token(form)).toEqual({ status: 200, observed: [OBSERVED] });
+    expect(entra.calls).toBe(1);
+  });
+
+  it('exchanges a request that names this server, and one that names none, without a line and without forwarding the parameter', async () => {
+    let entraBody = '';
+    vi.stubGlobal('fetch', ((input: RequestInfo | URL, init?: RequestInit) => {
+      if (new URL(String(input)).hostname === 'login.microsoftonline.com') {
+        entraBody = String(init?.body);
+        return Promise.resolve(new Response(JSON.stringify({ access_token: 'at', token_type: 'Bearer' }), { status: 200 }));
+      }
+      return realFetch(input, init);
+    }) as typeof fetch);
+
+    const named = exchange();
+    named.set('resource', `${baseUrl}/mcp`);
+    expect(await token(named)).toEqual({ status: 200, observed: [] });
+    expect(new URLSearchParams(entraBody).has('resource')).toBe(false);
+
+    expect(await token(exchange())).toEqual({ status: 200, observed: [] });
   });
 });
 
