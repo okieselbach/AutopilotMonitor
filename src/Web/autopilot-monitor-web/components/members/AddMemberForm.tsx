@@ -61,7 +61,7 @@ export function AddMemberForm({
                 onKindChange(k);
                 onValueChange("");
               }}
-              className={`px-3 py-2 ${kind === k ? "bg-purple-600 text-white" : "bg-white text-gray-700 hover:bg-gray-50"}`}
+              className={`px-3 py-2 ${kind === k ? "bg-green-600 text-white" : "bg-white text-gray-700 hover:bg-gray-50"}`}
             >
               {label}
             </button>
@@ -75,7 +75,7 @@ export function AddMemberForm({
           placeholder={addingApplication ? "Application (client) ID, e.g. 00000000-0000-0000-0000-000000000000" : "user@tenant.com"}
           aria-label={addingApplication ? "Application (client) ID" : "User email (UPN)"}
           autoComplete="off"
-          className={`${stacked ? "basis-full" : "grow basis-72"} min-w-0 px-4 py-2 border border-gray-300 rounded-lg text-gray-900 placeholder-gray-500 focus:outline-none focus:ring-2 focus:ring-purple-500 focus:border-purple-500 transition-colors`}
+          className={`${stacked ? "basis-full" : "grow basis-72"} min-w-0 px-4 py-2 border border-gray-300 rounded-lg text-gray-900 placeholder-gray-500 focus:outline-none focus:ring-2 focus:ring-green-500 focus:border-green-500 transition-colors`}
           onKeyDown={(e) => {
             if (e.key === "Enter") {
               e.preventDefault();
@@ -90,7 +90,7 @@ export function AddMemberForm({
             disabled={addingApplication}
             aria-label="Role"
             title={addingApplication ? "A service principal is always read-only (Viewer)" : undefined}
-            className="px-3 py-2 border border-gray-300 rounded-lg text-gray-700 bg-white focus:outline-none focus:ring-2 focus:ring-purple-500 focus:border-purple-500 transition-colors disabled:opacity-50"
+            className="px-3 py-2 border border-gray-300 rounded-lg text-gray-700 bg-white focus:outline-none focus:ring-2 focus:ring-green-500 focus:border-green-500 transition-colors disabled:opacity-50"
           >
             {MEMBER_ROLES.map((r) => (
               <option key={r} value={r}>
@@ -102,7 +102,7 @@ export function AddMemberForm({
             type="button"
             onClick={onAdd}
             disabled={!canSubmit}
-            className="px-6 py-2 bg-purple-600 text-white rounded-lg hover:bg-purple-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors flex items-center gap-2"
+            className="px-6 py-2 bg-green-600 text-white rounded-lg hover:bg-green-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors flex items-center gap-2"
           >
             {adding ? (
               <>
