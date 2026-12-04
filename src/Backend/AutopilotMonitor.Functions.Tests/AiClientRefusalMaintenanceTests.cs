@@ -129,8 +129,11 @@ public class AiClientRefusalMaintenanceTests
         Assert.Contains("| where tostring(d.reason) == 'host'", query);
         Assert.Contains("| where isnotempty(host)", query);
         Assert.Contains("TimeGenerated >= datetime(2026-12-08T10:00:00Z) and TimeGenerated < datetime(2026-12-10T10:00:00Z)", query);
-        // One more than a run reads, the hosts tried most often first.
-        Assert.Contains("| top 51 by attempts desc, lastSeen desc", query);
+        // One more than a run reads, the hosts tried most often first. Sorted and then taken: the log store
+        // refuses a top with a second sort expression as a syntax error, and with it the whole run.
+        Assert.Contains("| sort by attempts desc, lastSeen desc", query);
+        Assert.EndsWith("| take 51", query);
+        Assert.DoesNotContain("| top ", query);
         Assert.Contains("paths = make_set(tostring(d.path), 3), stages = make_set(tostring(d.stage), 4), clients = make_set(tostring(d.client), 5) by host", query);
     }
 
