@@ -1,5 +1,3 @@
-using System.Globalization;
-using System.Text.Json;
 using AutopilotMonitor.Functions.Functions.Raw;
 using AutopilotMonitor.Functions.Helpers;
 using AutopilotMonitor.Functions.Middleware;
@@ -33,10 +31,8 @@ internal static class McpUsageTelemetryQueries
         /// <summary>Query-API timespan that covers the window (the where clauses bound it exactly).</summary>
         public string Timespan => $"P{Math.Max(1, (int)Math.Ceiling((ToUtc - FromUtc).TotalDays)) + 1}D";
 
-        public string From => Literal(FromUtc);
-        public string To => Literal(ToUtc);
-
-        private static string Literal(DateTime utc) => $"datetime({utc.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture)})";
+        public string From => KqlRows.Literal(FromUtc);
+        public string To => KqlRows.Literal(ToUtc);
     }
 
     // ── App Insights (backend requests) ─────────────────────────────────────────────
@@ -182,76 +178,27 @@ internal static class McpUsageTelemetryQueries
     internal sealed record McpRefusalRow(string Principal, long Refused, DateTime? LastAt);
     internal sealed record ServerFacts(DateTime? Oldest, int? RateLimitPerMinute);
 
-    internal static List<CallRow> ParseCalls(KqlTable t) => Read(t, r => new CallRow(
+    internal static List<CallRow> ParseCalls(KqlTable t) => KqlRows.Read(t, r => new CallRow(
         r.Str("day"), r.Str("tool"), r.Str("tenant"), r.Str("principal"),
         r.Long("calls"), r.Long("servedCalls"), r.Long("charged"), r.Date("firstAt"), r.Str("role")));
 
-    internal static List<RouteRow> ParseRoutes(KqlTable t) => Read(t, r => new RouteRow(r.Str("tool"), r.Str("route"), r.Long("charged")));
+    internal static List<RouteRow> ParseRoutes(KqlTable t) => KqlRows.Read(t, r => new RouteRow(r.Str("tool"), r.Str("route"), r.Long("charged")));
 
-    internal static List<RefusalRow> ParseRefusals(KqlTable t) => Read(t, r => new RefusalRow(
+    internal static List<RefusalRow> ParseRefusals(KqlTable t) => KqlRows.Read(t, r => new RefusalRow(
         r.Str("gate"), r.Str("day"), r.Str("tenant"), r.Str("principal"), r.Str("level"), r.Str("scope"), r.Str("plan"),
         r.Long("refused"), r.Date("firstAt") ?? DateTime.MinValue, r.Date("lastAt") ?? DateTime.MinValue, r.LongOrNull("usedCount"), r.LongOrNull("limitValue")));
 
-    internal static List<PeakRow> ParsePeaks(KqlTable t) => Read(t, r => new PeakRow(
+    internal static List<PeakRow> ParsePeaks(KqlTable t) => KqlRows.Read(t, r => new PeakRow(
         r.Str("metric"), r.Str("tenant"), r.Str("principal"), r.Long("peak"), r.Date("peakAt")));
 
-    internal static List<ToolQualityRow> ParseToolQuality(KqlTable t) => Read(t, r => new ToolQualityRow(
+    internal static List<ToolQualityRow> ParseToolQuality(KqlTable t) => KqlRows.Read(t, r => new ToolQualityRow(
         r.Str("tool"), r.Long("calls"), r.Long("errors"), r.Long("cancelled"), r.Long("overCap"), r.LongOrNull("p95Ms"), r.DoubleOrNull("avgChars")));
 
-    internal static List<McpRefusalRow> ParseMcpRefusals(KqlTable t) => Read(t, r => new McpRefusalRow(r.Str("principal"), r.Long("refused"), r.Date("lastAt")));
+    internal static List<McpRefusalRow> ParseMcpRefusals(KqlTable t) => KqlRows.Read(t, r => new McpRefusalRow(r.Str("principal"), r.Long("refused"), r.Date("lastAt")));
 
     internal static ServerFacts ParseServerFacts(KqlTable t)
     {
-        var rows = Read(t, r => new ServerFacts(r.Date("oldest"), (int?)r.LongOrNull("rateLimitPerMinute")));
+        var rows = KqlRows.Read(t, r => new ServerFacts(r.Date("oldest"), (int?)r.LongOrNull("rateLimitPerMinute")));
         return rows.Count > 0 ? rows[0] : new ServerFacts(null, null);
-    }
-
-    private static List<T> Read<T>(KqlTable table, Func<RowReader, T> map)
-    {
-        var index = new Dictionary<string, int>(StringComparer.Ordinal);
-        for (var i = 0; i < table.Columns.Count; i++)
-            index[table.Columns[i].Name] = i;
-
-        var result = new List<T>(table.Rows.Count);
-        foreach (var row in table.Rows)
-            result.Add(map(new RowReader(index, row)));
-        return result;
-    }
-
-    /// <summary>Typed access to one Kusto row by column name; a missing column or a null cell reads as empty.</summary>
-    private readonly struct RowReader
-    {
-        private readonly Dictionary<string, int> _index;
-        private readonly IReadOnlyList<JsonElement> _cells;
-
-        public RowReader(Dictionary<string, int> index, IReadOnlyList<JsonElement> cells)
-        {
-            _index = index;
-            _cells = cells;
-        }
-
-        private JsonElement? Cell(string column)
-            => _index.TryGetValue(column, out var i) && i < _cells.Count && _cells[i].ValueKind != JsonValueKind.Null
-                ? _cells[i]
-                : null;
-
-        public string Str(string column) => Cell(column) is { ValueKind: JsonValueKind.String } c ? c.GetString() ?? string.Empty : string.Empty;
-
-        public long Long(string column) => LongOrNull(column) ?? 0;
-
-        public long? LongOrNull(string column) => Cell(column) switch
-        {
-            { ValueKind: JsonValueKind.Number } c when c.TryGetInt64(out var l) => l,
-            { ValueKind: JsonValueKind.Number } c => (long)Math.Round(c.GetDouble()),
-            _ => null,
-        };
-
-        public double? DoubleOrNull(string column) => Cell(column) is { ValueKind: JsonValueKind.Number } c ? c.GetDouble() : null;
-
-        public DateTime? Date(string column)
-            => Cell(column) is { ValueKind: JsonValueKind.String } c
-               && DateTime.TryParse(c.GetString(), CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out var d)
-                ? DateTime.SpecifyKind(d, DateTimeKind.Utc)
-                : null;
     }
 }

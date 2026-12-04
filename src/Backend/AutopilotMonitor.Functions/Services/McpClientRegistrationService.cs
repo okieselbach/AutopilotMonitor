@@ -7,7 +7,7 @@ using Microsoft.Extensions.Logging;
 namespace AutopilotMonitor.Functions.Services;
 
 /// <summary>
-/// Self-hosted MCP client registrations (see <see cref="IMcpClientRegistrationRepository"/>): validation,
+/// A tenant's MCP client registrations (see <see cref="IMcpClientRegistrationRepository"/>): validation,
 /// the per-tenant cap, the operator switch and the audit trail. The MCP server's OAuth proxy resolves a
 /// client id <c>amc_&lt;id&gt;</c> through <see cref="LookupAsync"/> and binds the flow to the registering tenant.
 /// </summary>
@@ -98,7 +98,7 @@ public class McpClientRegistrationService
     public virtual async Task<McpClientRegistrationResult> CreateAsync(string tenantId, string? name, string? redirectUri, string actor)
     {
         if (!await IsEnabledAsync())
-            return McpClientRegistrationResult.Fail(HttpStatusCode.Forbidden, "Self-hosted MCP client registration is not enabled on this platform.");
+            return McpClientRegistrationResult.Fail(HttpStatusCode.Forbidden, "AI client registration is not enabled on this platform.");
 
         var nameError = ValidateName(name);
         if (nameError != null) return McpClientRegistrationResult.Fail(HttpStatusCode.BadRequest, nameError);
@@ -111,7 +111,7 @@ public class McpClientRegistrationService
         var limit = await GetLimitAsync(tenant);
         if (existing.Count >= limit)
             return McpClientRegistrationResult.Fail(HttpStatusCode.Conflict,
-                $"This tenant can register {limit} self-hosted AI client{(limit == 1 ? "" : "s")}. Delete one first, or ask us to raise the limit.");
+                $"This tenant can register {limit} AI client{(limit == 1 ? "" : "s")}. Delete one first, or ask us to raise the limit.");
         if (existing.Any(r => string.Equals(r.RedirectUri, callback, StringComparison.OrdinalIgnoreCase)))
             return McpClientRegistrationResult.Fail(HttpStatusCode.Conflict, "This callback URL is already registered.");
 

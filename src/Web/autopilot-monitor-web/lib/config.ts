@@ -74,3 +74,21 @@ export const AGENT_DOWNLOAD_URL = "https://download.autopilotmonitor.com/agent";
 
 /** The MCP endpoint every AI client connects to. Counterpart of Constants.McpServerBaseUrl + "/mcp". */
 export const MCP_SERVER_URL = "https://mcp.autopilotmonitor.com/mcp";
+
+/**
+ * The OAuth callback Microsoft 365 Copilot uses for an MCP server, the same for every tenant. A
+ * registration with this callback is the tenant's Copilot registration (Settings → Tenant → AI Integration).
+ */
+export const COPILOT_CALLBACK_URL = "https://teams.microsoft.com/api/platform/v1.0/oAuthRedirect";
+
+/** Teams Developer Portal, Tools: where the OAuth client for Microsoft 365 Copilot is registered. */
+export const TEAMS_DEVELOPER_PORTAL_URL = "https://dev.teams.microsoft.com/tools";
+
+/** Microsoft 365 admin center: where the MCP server is added as a Copilot connector. */
+export const M365_ADMIN_CENTER_URL = "https://admin.cloud.microsoft";
+
+/**
+ * Issue form of the public repository for an AI client that cannot sign in yet. Counterpart of
+ * AI_CLIENT_REQUEST_URL in the MCP server's config.ts, which names it when it refuses a sign-in.
+ */
+export const AI_CLIENT_REQUEST_URL = "https://github.com/okieselbach/AutopilotMonitor/issues/new?template=ai-client.yml";

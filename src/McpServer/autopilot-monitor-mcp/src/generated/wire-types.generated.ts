@@ -144,7 +144,7 @@ export interface AdminConfiguration {
   mcpAccessPolicy: string;
   /** Client-app binding of delegated tokens. A user token obtained by an application other than the platform's own registrations (a self-hosted AI client, an in-house tool) is always measured. When true it is also enforced: the token is accepted only while that application is an enabled member of the caller's tenant, and the caller then has at most Viewer rights, no platform role and at most DelegatedReader on managed tenants. Default false: measure only. */
   enforceClientAppBinding: boolean;
-  /** Self-hosted MCP client registrations. When true, Tenant Admins can register the exact OAuth callback of a client their organization runs itself and connect it with client id amc_<id>; the MCP server binds that flow to the registering tenant. When false the portal section is hidden and every existing registration stops resolving (kill switch). Default false. */
+  /** MCP client registrations of a tenant. When true, Tenant Admins can register an exact OAuth callback (the one Microsoft uses for Microsoft 365 Copilot, or the one of a client their organization runs itself) and connect that client with client id amc_<id>; the MCP server binds that flow to the registering tenant. When false the portal section is hidden and every existing registration stops resolving (kill switch). Default false. */
   mcpClientRegistrationEnabled: boolean;
   /** NVD API key for higher rate limits (50 req/30s vs 5 req/30s without key). Free registration at https://nvd.nist.gov/developers/request-an-api-key null = operate without API key (slower, still functional). */
   nvdApiKey: string;
@@ -780,7 +780,7 @@ export interface AuthMeResponse {
   homedApp: string;
   bootstrapTokenEnabled: boolean;
   unrestrictedModeEnabled: boolean;
-  /** Whether Tenant Admins can register self-hosted MCP clients (platform switch); drives the settings section. */
+  /** Whether Tenant Admins can register MCP clients for their tenant (platform switch); drives the settings section. */
   mcpClientRegistrationEnabled: boolean;
   /** When this user last viewed the Platform tab of What's new; null = never and the key is omitted (client treats as first visit). */
   whatsNewSeenPlatformUtc?: string;
@@ -3454,10 +3454,10 @@ export interface ManagedTenantListResponse {
   tenants: ManagedTenantItem[];
 }
 
-/** One self-hosted MCP client registration as the portal lists it. */
+/** One MCP client registration of a tenant as the portal lists it. */
 export interface McpClientRegistrationItem {
   registrationId: string;
-  /** The OAuth client id the self-hosted client is configured with: amc_ + registration id. */
+  /** The OAuth client id the registered client is configured with: amc_ + registration id. */
   clientId: string;
   name: string;
   redirectUri: string;
@@ -3467,11 +3467,11 @@ export interface McpClientRegistrationItem {
 
 /** Response of GET tenants/{tenantId}/mcp-client-registrations. */
 export interface McpClientRegistrationListResponse {
-  /** Whether the platform currently accepts self-hosted client registrations (operator switch). */
+  /** Whether the platform currently accepts client registrations (operator switch). */
   enabled: boolean;
   /** How many registrations a tenant may hold. */
   maxRegistrations: number;
-  /** The MCP server URL the self-hosted client connects to. */
+  /** The MCP server URL the registered client connects to. */
   serverUrl: string;
   registrations: McpClientRegistrationItem[];
 }
@@ -5980,7 +5980,7 @@ export interface TenantConfiguration {
   mcpDisabled: boolean;
   /** Optional reason why MCP access was disabled. Shown to the caller in the 403 response. */
   mcpDisabledReason?: string | null;
-  /** How many self-hosted MCP client registrations this tenant may hold. Null = the platform default (one); set by a Global Admin on request, 1-10. Global-Admin-only (TenantConfigPatchService.GaOnlyFields). */
+  /** How many MCP client registrations this tenant may hold. Null = the platform default (one); set by a Global Admin on request, 1-10. Global-Admin-only (TenantConfigPatchService.GaOnlyFields). */
   mcpClientRegistrationLimit?: number | null;
   /** Operator control: the tenant withdrew its instruction for detection-improvement analysis (DPA purpose 4). Platform-role reads without a tenant filter leave its sessions out (DetectionOptOutService); a read that names the tenant or one of its sessions still works and is marked support-only. Aggregates, retention and maintenance are unaffected. Global Admin only. Default: false */
   detectionImprovementOptOut: boolean;

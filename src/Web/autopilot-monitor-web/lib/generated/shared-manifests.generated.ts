@@ -736,7 +736,8 @@ export const SHARED_MANIFEST = {
     "SlaEvaluationCompleted",
     "AzureMonitorAlert",
     "PushDeliveryFailed",
-    "PushEndpointRefused"
+    "PushEndpointRefused",
+    "AiClientSignInRefused"
   ],
   "maintenanceTaskNames": [
     "ensureTables",
@@ -758,6 +759,7 @@ export const SHARED_MANIFEST = {
     "agentBlobStorage",
     "embeddedCertExpiry",
     "poisonQueues",
+    "aiClientRefusals",
     "platformStats",
     "pushRetention",
     "channelHealth",

@@ -3,13 +3,13 @@ using System.Collections.Generic;
 
 namespace AutopilotMonitor.Shared.Models
 {
-    /// <summary>One self-hosted MCP client registration as the portal lists it.</summary>
+    /// <summary>One MCP client registration of a tenant as the portal lists it.</summary>
     // Declaration order == wire order.
     public class McpClientRegistrationItem
     {
         public string RegistrationId { get; set; } = default!;
 
-        /// <summary>The OAuth client id the self-hosted client is configured with: <c>amc_</c> + registration id.</summary>
+        /// <summary>The OAuth client id the registered client is configured with: <c>amc_</c> + registration id.</summary>
         public string ClientId { get; set; } = default!;
 
         public string Name { get; set; } = default!;
@@ -22,13 +22,13 @@ namespace AutopilotMonitor.Shared.Models
     // Declaration order == wire order.
     public class McpClientRegistrationListResponse : IApiResponse
     {
-        /// <summary>Whether the platform currently accepts self-hosted client registrations (operator switch).</summary>
+        /// <summary>Whether the platform currently accepts client registrations (operator switch).</summary>
         public bool Enabled { get; set; }
 
         /// <summary>How many registrations a tenant may hold.</summary>
         public int MaxRegistrations { get; set; }
 
-        /// <summary>The MCP server URL the self-hosted client connects to.</summary>
+        /// <summary>The MCP server URL the registered client connects to.</summary>
         public string ServerUrl { get; set; } = default!;
 
         public IReadOnlyList<McpClientRegistrationItem> Registrations { get; set; } = default!;

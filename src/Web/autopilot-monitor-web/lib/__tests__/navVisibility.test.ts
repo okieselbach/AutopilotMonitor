@@ -245,7 +245,7 @@ describe("item and sub-item filtering", () => {
     expect(subIds(bootstrapOperator)).not.toContain("cfg-agent-unrestricted");
   });
 
-  it("AI Integration shows for admins and for anyone with MCP access, independent of the self-hosted switch", () => {
+  it("AI Integration shows for admins and for anyone with MCP access, independent of the registration switch", () => {
     const flags = (u: Parameters<typeof user>[0]) =>
       deriveNavFlags({ user: user(u), hasGlobalScope: false, hasFleetScope: false, globalAdminMode: false });
     expect(subIds(flags({ isTenantAdmin: true, role: "Admin" }))).toContain("cfg-ai-integration");

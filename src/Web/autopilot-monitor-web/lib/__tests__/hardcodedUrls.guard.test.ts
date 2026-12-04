@@ -25,6 +25,8 @@ const ENFORCED_HOSTS = [
   "autopilotmonitoreu.blob.core.windows.net",
   "graph.microsoft.com",
   "login.microsoftonline.com",
+  "teams.microsoft.com",
+  "admin.cloud.microsoft",
 ] as const;
 
 const WEB_ROOT = join(__dirname, "..", "..");

@@ -232,7 +232,7 @@ namespace AutopilotMonitor.Functions.Helpers
 
             if (candidate.McpClientRegistrationLimit is int registrations
                 && (registrations < 1 || registrations > Services.McpClientRegistrationService.MaxRegistrationLimit))
-                return $"Self-hosted AI client registrations must be between 1 and {Services.McpClientRegistrationService.MaxRegistrationLimit} (or left blank for the default of {Services.McpClientRegistrationService.DefaultRegistrationLimit}).";
+                return $"AI client registrations must be between 1 and {Services.McpClientRegistrationService.MaxRegistrationLimit} (or left blank for the default of {Services.McpClientRegistrationService.DefaultRegistrationLimit}).";
 
             // Only a CHANGED value is checked (same rule as the retention cap below): a stored value
             // written before this rule existed must not block unrelated saves or backup reverts.

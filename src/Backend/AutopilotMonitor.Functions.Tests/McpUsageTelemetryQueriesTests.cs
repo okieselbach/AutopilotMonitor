@@ -131,18 +131,10 @@ public class McpUsageTelemetryQueriesTests
 
     // ── Parsers ──
 
-    private static KqlTable Table(string[] columns, params object?[][] rows)
-        => new()
-        {
-            Name = "PrimaryResult",
-            Columns = columns.Select(c => new KqlColumn { Name = c, Type = "dynamic" }).ToList(),
-            Rows = rows.Select(r => (IReadOnlyList<JsonElement>)r.Select(cell => JsonSerializer.SerializeToElement(cell)).ToList()).ToList(),
-        };
-
     [Fact]
     public void ParseCalls_ReadsByColumnName_WhateverTheOrder()
     {
-        var table = Table(
+        var table = KqlTables.Of(
             new[] { "role", "charged", "day", "principal", "tool", "calls", "tenant", "servedCalls", "firstAt" },
             new object?[] { "Admin", 59L, "20261028", "user@contoso.com", "get_time_attribution", 64L, "t1", 59L, "2026-10-28T16:12:30.4442709Z" });
 
@@ -156,7 +148,7 @@ public class McpUsageTelemetryQueriesTests
     [Fact]
     public void ParseRefusals_KeepsMissingCountsMissing()
     {
-        var table = Table(
+        var table = KqlTables.Of(
             new[] { "gate", "day", "tenant", "principal", "level", "scope", "plan", "refused", "firstAt", "lastAt", "usedCount", "limitValue" },
             new object?[] { "minute", "20261026", "t1", "user@contoso.com", "", "", "", 2L, "2026-10-26T07:55:42Z", "2026-10-26T07:55:43Z", null, null });
 
@@ -171,7 +163,7 @@ public class McpUsageTelemetryQueriesTests
     [Fact]
     public void ParseToolQuality_RoundsAFractionalCount_AndKeepsTheMean()
     {
-        var table = Table(
+        var table = KqlTables.Of(
             new[] { "tool", "calls", "errors", "cancelled", "overCap", "p95Ms", "avgChars" },
             new object?[] { "search_events", 26L, 1L, 0L, 0L, 1029.6, 10602.5 });
 
@@ -185,11 +177,11 @@ public class McpUsageTelemetryQueriesTests
     [Fact]
     public void ParseServerFacts_WithoutABootLine_HasNoLimit()
     {
-        var facts = ParseServerFacts(Table(new[] { "oldest", "rateLimitPerMinute" }, new object?[] { "2026-10-07T01:52:43.167992Z", null }));
+        var facts = ParseServerFacts(KqlTables.Of(new[] { "oldest", "rateLimitPerMinute" }, new object?[] { "2026-10-07T01:52:43.167992Z", null }));
 
         Assert.Equal(new DateTime(2026, 10, 7, 1, 52, 43, DateTimeKind.Utc).AddTicks(1_679_920), facts.Oldest);
         Assert.Null(facts.RateLimitPerMinute);
-        Assert.Equal(new ServerFacts(null, null), ParseServerFacts(Table(new[] { "oldest", "rateLimitPerMinute" })));
+        Assert.Equal(new ServerFacts(null, null), ParseServerFacts(KqlTables.Of(new[] { "oldest", "rateLimitPerMinute" })));
     }
 
     private static string FindRepoRoot()

@@ -1397,8 +1397,8 @@ export function registerAdminTools(server: McpServer, ga: boolean, strictGa: boo
       description:
         'Queue a maintenance run of the named tasks (catalog order) or of every task (all=true). Answers at once with ' +
         'the runId and the task list; the run takes seconds to minutes in the background. Name the tasks you ' +
-        'need: all=true includes the on-request repairs and several full scans (see the descriptions in ' +
-        'get_maintenance_tasks). date (yyyy-MM-dd, at most yesterday UTC) points the tasks with acceptsDate at that ' +
+        'need: all=true includes the on-request repairs and several full scans (see get_maintenance_tasks). ' +
+        'date (yyyy-MM-dd, at most yesterday UTC) points the tasks with acceptsDate at that ' +
         'day; the other tasks work on their usual day. Outcome: get_ops_events eventType=MaintenanceCompleted, the ' +
         'event whose details.runId is this run (failed, partial, skipped, deferred); get_maintenance_tasks shows ' +
         'progress. 409: another run holds the lease, wait as the error says. The 2-hour timer runs what is due ' +

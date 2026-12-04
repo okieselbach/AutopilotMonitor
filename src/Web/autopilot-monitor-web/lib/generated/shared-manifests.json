@@ -732,7 +732,8 @@
     "SlaEvaluationCompleted",
     "AzureMonitorAlert",
     "PushDeliveryFailed",
-    "PushEndpointRefused"
+    "PushEndpointRefused",
+    "AiClientSignInRefused"
   ],
   "maintenanceTaskNames": [
     "ensureTables",
@@ -754,6 +755,7 @@
     "agentBlobStorage",
     "embeddedCertExpiry",
     "poisonQueues",
+    "aiClientRefusals",
     "platformStats",
     "pushRetention",
     "channelHealth",
@@ -1961,7 +1963,7 @@
             "kind": "primitive",
             "name": "boolean"
           },
-          "doc": "Self-hosted MCP client registrations. When true, Tenant Admins can register the exact OAuth callback of a client their organization runs itself and connect it with client id amc_<id>; the MCP server binds that flow to the registering tenant. When false the portal section is hidden and every existing registration stops resolving (kill switch). Default false."
+          "doc": "MCP client registrations of a tenant. When true, Tenant Admins can register an exact OAuth callback (the one Microsoft uses for Microsoft 365 Copilot, or the one of a client their organization runs itself) and connect that client with client id amc_<id>; the MCP server binds that flow to the registering tenant. When false the portal section is hidden and every existing registration stops resolving (kill switch). Default false."
         },
         {
           "name": "nvdApiKey",
@@ -4885,7 +4887,7 @@
             "kind": "primitive",
             "name": "boolean"
           },
-          "doc": "Whether Tenant Admins can register self-hosted MCP clients (platform switch); drives the settings section."
+          "doc": "Whether Tenant Admins can register MCP clients for their tenant (platform switch); drives the settings section."
         },
         {
           "name": "whatsNewSeenPlatformUtc",
@@ -16436,7 +16438,7 @@
     },
     "McpClientRegistrationItem": {
       "kind": "object",
-      "doc": "One self-hosted MCP client registration as the portal lists it.",
+      "doc": "One MCP client registration of a tenant as the portal lists it.",
       "fields": [
         {
           "name": "registrationId",
@@ -16451,7 +16453,7 @@
             "kind": "primitive",
             "name": "string"
           },
-          "doc": "The OAuth client id the self-hosted client is configured with: amc_ + registration id."
+          "doc": "The OAuth client id the registered client is configured with: amc_ + registration id."
         },
         {
           "name": "name",
@@ -16493,7 +16495,7 @@
             "kind": "primitive",
             "name": "boolean"
           },
-          "doc": "Whether the platform currently accepts self-hosted client registrations (operator switch)."
+          "doc": "Whether the platform currently accepts client registrations (operator switch)."
         },
         {
           "name": "maxRegistrations",
@@ -16509,7 +16511,7 @@
             "kind": "primitive",
             "name": "string"
           },
-          "doc": "The MCP server URL the self-hosted client connects to."
+          "doc": "The MCP server URL the registered client connects to."
         },
         {
           "name": "registrations",
@@ -27382,7 +27384,7 @@
             "nullable": true
           },
           "optional": true,
-          "doc": "How many self-hosted MCP client registrations this tenant may hold. Null = the platform default (one); set by a Global Admin on request, 1-10. Global-Admin-only (TenantConfigPatchService.GaOnlyFields)."
+          "doc": "How many MCP client registrations this tenant may hold. Null = the platform default (one); set by a Global Admin on request, 1-10. Global-Admin-only (TenantConfigPatchService.GaOnlyFields)."
         },
         {
           "name": "detectionImprovementOptOut",

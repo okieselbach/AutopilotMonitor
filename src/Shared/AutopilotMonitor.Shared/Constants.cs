@@ -131,8 +131,11 @@ namespace AutopilotMonitor.Shared
         /// Opens one ops event's detail in the Ops page (Global Admin only). Carries the opaque
         /// event id only: the details stay behind the portal sign-in.
         /// </summary>
-        public static string PortalOpsEventUrl(string opsEventId) =>
-            $"{PortalBaseUrl}/admin/ops/?eventId={System.Uri.EscapeDataString(opsEventId ?? string.Empty)}";
+        public static string PortalOpsEventUrl(string opsEventId) => PortalBaseUrl + PortalOpsEventPath(opsEventId);
+
+        /// <summary>The same target as a path inside the portal, for a bell notification's link.</summary>
+        public static string PortalOpsEventPath(string opsEventId) =>
+            $"/admin/ops/?eventId={System.Uri.EscapeDataString(opsEventId ?? string.Empty)}";
 
         /// <summary>The tenant's hardware whitelist settings, which also list the rejected models.</summary>
         public const string PortalHardwareWhitelistPath = "/settings/tenant/hardware-whitelist";
@@ -1633,9 +1636,9 @@ namespace AutopilotMonitor.Shared
             // partition stays small enough that a second key layout would cost more than it saves.
             public const string RuleSubmissions = "RuleSubmissions";
 
-            // Self-hosted MCP client registrations (Tenant Admin, portal). PK = "registrations" for every
+            // MCP client registrations of a tenant (Tenant Admin, portal). PK = "registrations" for every
             // tenant, RK = registration id (32 hex); the MCP proxy's anonymous lookup is a point read, the
-            // tenant list a TenantId property filter (at most three rows per tenant).
+            // tenant list a TenantId property filter (at most ten rows per tenant).
             public const string McpClientRegistrations = "McpClientRegistrations";
 
             // Bootstrap sessions (OOBE pre-enrollment agent deployment)

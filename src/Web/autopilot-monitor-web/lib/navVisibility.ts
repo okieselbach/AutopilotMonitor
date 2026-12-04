@@ -42,7 +42,7 @@ export interface NavFlags {
   canManageBootstrapTokens: boolean;
   bootstrapTokenEnabled: boolean;
   unrestrictedModeEnabled: boolean;
-  /** Platform switch for self-hosted MCP client registrations. */
+  /** Platform switch for MCP client registrations (Microsoft 365 Copilot, clients a tenant hosts itself). */
   mcpClientRegistrationEnabled: boolean;
   /** Minimal nav (Progress Portal only): no tenant role and no fleet/platform scope. */
   isRegularUser: boolean;
@@ -139,7 +139,7 @@ export function filterExpandableNavGroups(
               return flags.isAdminLike && flags.unrestrictedModeEnabled;
             }
             // How to connect an AI assistant: for anyone who can use MCP, plus admins and platform scopes.
-            // The self-hosted registration part inside is Tenant Admin only and behind the platform switch.
+            // The registration part inside is Tenant Admin only and behind the platform switch.
             if (sub.id === "cfg-ai-integration") {
               return flags.hasMcpAccess || flags.isAdminLike || flags.hasGlobalScope;
             }
