@@ -28,7 +28,14 @@ import { API_BASE_URL, ENTRA_LOGIN_BASE_URL, getPublicBaseUrl } from './config.j
 import type { McpClientRegistrationLookupResponse } from './generated/wire-types.generated.js';
 import { ClientMetadataError, isClientIdMetadataUrl, resolveClientMetadata } from './cimd.js';
 import { MAX_CLIENT_NAME_LENGTH, MAX_REDIRECT_URIS_PER_CLIENT, MAX_REDIRECT_URI_LENGTH } from './oauth-limits.js';
-import { isSealedRefreshToken, openRefreshToken, sealRefreshToken } from './refresh-envelope.js';
+import {
+  isSealedAuthorizationCode,
+  isSealedRefreshToken,
+  openAuthorizationCode,
+  openRefreshToken,
+  sealAuthorizationCode,
+  sealRefreshToken,
+} from './refresh-envelope.js';
 
 export { MAX_CLIENT_NAME_LENGTH, MAX_REDIRECT_URIS_PER_CLIENT, MAX_REDIRECT_URI_LENGTH };
 
@@ -285,6 +292,13 @@ const OAUTH_CLIENT_ID_KEY: Buffer = crypto
 const OAUTH_REFRESH_ENVELOPE_KEY: Buffer = crypto
   .createHmac('sha256', OAUTH_STATE_SIGNING_KEY)
   .update('autopilot-mcp/oauth-refresh-envelope/v1')
+  .digest();
+
+// Key of the sealed authorization codes of tenant-bound sign-ins. Its own label: a sealed code does
+// not open as a refresh token, nor the other way round.
+const OAUTH_CODE_ENVELOPE_KEY: Buffer = crypto
+  .createHmac('sha256', OAUTH_STATE_SIGNING_KEY)
+  .update('autopilot-mcp/oauth-code-envelope/v1')
   .digest();
 
 interface ClientIdPayload {
@@ -571,9 +585,10 @@ async function resolveRegisteredClient(
 // portal and receives client_id `amc_<registrationId>`. The registration is that client's allowlist
 // entry — the global vendor allowlist keeps governing dynamic registration — and it binds the flow to
 // the registering tenant: authorize and token go to that tenant's Entra authority, and the token
-// endpoint discards a token whose tid is not the registration's. Such a client receives its refresh
-// token only sealed with the registration id (refresh-envelope.ts), so the registration governs every
-// refresh, whether or not the request names the client. Registrations live in the backend;
+// endpoint discards a token whose tid is not the registration's. Such a client receives its
+// authorization code and its refresh token only sealed with the registration id (refresh-envelope.ts),
+// so the registration governs the code exchange and every refresh, whether or not the request names
+// the client. Registrations live in the backend;
 // this server reads one through an anonymous lookup by its unguessable id (no user token exists
 // before the exchange) and caches the answer briefly, so a deletion or the operator switch takes
 // effect within TENANT_CLIENT_CACHE_MS.
@@ -992,13 +1007,27 @@ export function createOAuthRouter(): Router {
     // MCP spec 2026-07-28 requires clients to perform this check, so the value
     // must be present for them; RFC 9207 clients that predate it ignore
     // unknown response parameters (RFC 6749 §4.1.2).
+    //
+    // A tenant registration never receives Entra's code itself. Its sign-ins are confined to its
+    // tenant where the code is redeemed, and the token endpoint learns that a code belongs to a
+    // registration only from the code: the token request names its client or leaves it out, as its
+    // sender pleases, and the Entra link the user followed may be one somebody built on another
+    // authority around this state. Sealed with the registration id, the code is redeemable through
+    // the registration only (see /oauth/token).
+    const boundRegistrationId = tenantClientRegistrationId(clientId);
     const callbackParams = new URLSearchParams({
-      code,
+      code: boundRegistrationId ? await sealAuthorizationCode(OAUTH_CODE_ENVELOPE_KEY, code, boundRegistrationId) : code,
       ...(originalState ? { state: originalState } : {}),
       iss: baseUrl,
     });
 
-    res.redirect(`${redirectUri}?${callbackParams}`);
+    // A browser that follows a redirect keeps the fragment of the address it came from unless the new
+    // address has one of its own. This server never sees that fragment, and it is where Entra puts the
+    // code when the link the user followed asked for `response_mode=fragment`. A registered callback is
+    // the one web destination a caller chooses, so its address ends in a fragment of this server's own
+    // and nothing rides along with the sealed code (RFC 9700 §4.1.3).
+    const fragment = boundRegistrationId ? '#_' : '';
+    res.redirect(`${redirectUri}?${callbackParams}${fragment}`);
   });
 
   // --- Token: proxy token exchange to Entra ID ---
@@ -1049,25 +1078,35 @@ export function createOAuthRouter(): Router {
     }
 
     // A tenant-bound client exchanges at its tenant's authority, and only while its registration exists.
-    // Its refresh tokens are sealed with the registration id: at refresh the registration comes from the
-    // envelope, so a copy redeemed without (or with another) client_id still meets the registration check.
-    // The first grant keys off client_id, which RFC 6749 §4.1.3 requires of a public client's code exchange.
+    // Both of its grants are sealed with the registration id — the authorization code by the callback,
+    // the refresh token by this endpoint — and the registration comes from the envelope: a grant redeemed
+    // without (or with another) client_id still meets the registration check, the tenant's authority and
+    // the tid check below. A raw grant that names a tenant client is bound through that client_id, as
+    // before: a sign-in under way while this server is updated, or a refresh token from before sealing.
     let registrationId = tenantClientRegistrationId(params.client_id);
     let refreshToken = params.refresh_token;
-    if (params.grant_type === 'refresh_token' && typeof refreshToken === 'string' && isSealedRefreshToken(refreshToken)) {
-      const opened = await openRefreshToken(OAUTH_REFRESH_ENVELOPE_KEY, refreshToken);
+    let code = params.code;
+    const sealedGrant =
+      params.grant_type === 'refresh_token' && typeof refreshToken === 'string' && isSealedRefreshToken(refreshToken)
+        ? { name: 'refresh token', opened: await openRefreshToken(OAUTH_REFRESH_ENVELOPE_KEY, refreshToken) }
+        : params.grant_type === 'authorization_code' && typeof code === 'string' && isSealedAuthorizationCode(code)
+          ? { name: 'authorization code', opened: await openAuthorizationCode(OAUTH_CODE_ENVELOPE_KEY, code) }
+          : null;
+    if (sealedGrant) {
+      const { name, opened } = sealedGrant;
       if (!opened) {
-        console.error('[oauth/token] sealed refresh token rejected: cannot be opened');
-        res.status(400).json({ error: 'invalid_grant', error_description: 'refresh token is invalid' });
+        console.error(`[oauth/token] sealed ${name} rejected: cannot be opened`);
+        res.status(400).json({ error: 'invalid_grant', error_description: `${name} is invalid` });
         return;
       }
       if (params.client_id && registrationId !== opened.registrationId) {
-        console.error(`[oauth/token] sealed refresh token of tenant client ${opened.registrationId} presented by another client_id`);
-        res.status(400).json({ error: 'invalid_grant', error_description: 'refresh token was issued to another client' });
+        console.error(`[oauth/token] sealed ${name} of tenant client ${opened.registrationId} presented by another client_id`);
+        res.status(400).json({ error: 'invalid_grant', error_description: `${name} was issued to another client` });
         return;
       }
       registrationId = opened.registrationId;
-      refreshToken = opened.refreshToken;
+      if ('code' in opened) code = opened.code;
+      else refreshToken = opened.refreshToken;
     }
     let boundTenantId: string | null = null;
     if (registrationId) {
@@ -1093,7 +1132,7 @@ export function createOAuthRouter(): Router {
     body.set('redirect_uri', `${baseUrl}/oauth/callback`);
 
     body.set('grant_type', params.grant_type);
-    if (params.code) body.set('code', params.code);
+    if (code) body.set('code', code);
     if (refreshToken) body.set('refresh_token', refreshToken);
     if (params.code_verifier) body.set('code_verifier', params.code_verifier);
     // Always use server-defined SCOPES (see authorize endpoint comment)

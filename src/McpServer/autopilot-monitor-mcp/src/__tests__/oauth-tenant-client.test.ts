@@ -1,8 +1,13 @@
 /**
  * Tenant-bound clients (portal registrations): a self-hosted client presents client_id
  * `amc_<registrationId>`. The registration is its allowlist entry, the flow runs at the registering
- * tenant's Entra authority, and the token endpoint discards a token for any other tenant. The backend
- * lookup and Entra are stubbed; the router runs for real on an ephemeral server.
+ * tenant's Entra authority, and the token endpoint discards a token for any other tenant. Its
+ * authorization code and its refresh token leave the server only sealed with the registration. The
+ * backend lookup and Entra are stubbed; the router runs for real on an ephemeral server.
+ *
+ * Two checks run for every test of this file, because a value can leave the server through a channel
+ * no single assertion looks at: nothing Entra issued shows up in a log line, and an answer of the
+ * token endpoint that is no success carries the OAuth error fields and nothing else.
  */
 import { describe, it, expect, beforeAll, afterAll, afterEach, vi } from 'vitest';
 import express from 'express';
@@ -14,13 +19,24 @@ process.env.MCP_OAUTH_RATE_LIMIT_PER_MINUTE = '100000';
 process.env.MCP_OAUTH_TOKEN_RATE_LIMIT_PER_MINUTE = '100000';
 const { createOAuthRouter, signState, clearTenantClientCache, tenantClientRegistrationId } = await import('../oauth.js');
 const { API_BASE_URL } = await import('../config.js');
-const { isSealedRefreshToken } = await import('../refresh-envelope.js');
+const { isSealedAuthorizationCode, isSealedRefreshToken } = await import('../refresh-envelope.js');
 
 const REG_ID = '0123456789abcdef0123456789abcdef';
 const CLIENT_ID = `amc_${REG_ID}`;
 const TENANT = '11111111-1111-1111-1111-111111111111';
 const OTHER_TENANT = '22222222-2222-2222-2222-222222222222';
 const CALLBACK = 'https://chat.contoso.example/api/mcp/autopilot-monitor/oauth/callback';
+/** An authorization code as Entra hands it to the proxy's callback. */
+const ENTRA_CODE = '1.AXoAqGnBexample-entra-authorization-code_with.dots';
+/** One of the length Entra really issues. */
+const LONG_CODE = `1.AXoAqGnBlong-${'k'.repeat(1400)}`;
+/** A refresh token as Entra issues it. */
+const ENTRA_REFRESH = '1.AXoAqGnBexample-entra-refresh-token_with.dots';
+/** A tenant id with letters, for the one comparison where letter case matters. */
+const LETTER_TENANT = 'abcdef12-3456-7890-abcd-ef1234567890';
+const VERIFIER = 'v'.repeat(43);
+const ENTRA_ISSUED = [ENTRA_CODE, LONG_CODE, ENTRA_REFRESH];
+const JWT_LIKE = /eyJ[A-Za-z0-9_-]{8,}\.eyJ/;
 
 let server: Server;
 let baseUrl: string;
@@ -39,9 +55,25 @@ afterAll(async () => {
   await new Promise<void>((resolve) => server.close(() => resolve()));
 });
 
+// The server's log, recorded for the whole file. Replaced by hand and not through vi.spyOn: the tests
+// restore their mocks in the middle of a flow, and the recorder has to outlive that.
+const logged: string[] = [];
+const realConsoleError = console.error;
+beforeAll(() => {
+  console.error = (...args: unknown[]) => {
+    logged.push(args.map((a) => (a instanceof Error ? `${a.message} ${a.stack ?? ''}` : String(a))).join(' '));
+  };
+});
+afterAll(() => {
+  console.error = realConsoleError;
+});
+
 afterEach(() => {
   vi.restoreAllMocks();
   clearTenantClientCache();
+  const lines = logged.splice(0).join('\n');
+  for (const issued of ENTRA_ISSUED) expect(lines).not.toContain(issued);
+  expect(lines).not.toMatch(JWT_LIKE);
 });
 
 function jwt(claims: Record<string, unknown>): string {
@@ -55,7 +87,17 @@ type Outbound = { url: string; body?: string };
  * Stubs the two outbound calls the proxy makes — the backend registration lookup and the Entra token
  * endpoint — and lets requests to the local test server through.
  */
-function stubOutbound(opts: { lookup: 'found' | 'missing' | 'error'; tokenTid?: string }) {
+function stubOutbound(opts: {
+  lookup: 'found' | 'missing' | 'error';
+  /** The tenant of the registration, as the backend names it. */
+  tenantId?: string;
+  /** The tenant Entra's token is for. */
+  tokenTid?: string;
+  /** The access token itself, where a test needs one that names no tenant. */
+  accessToken?: string;
+  /** Entra refuses the exchange with this answer. */
+  entraError?: { status: number; body: Record<string, unknown> };
+}) {
   const outbound: Outbound[] = [];
   vi.spyOn(globalThis, 'fetch').mockImplementation(async (input: string | URL | Request, init?: RequestInit) => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
@@ -64,12 +106,15 @@ function stubOutbound(opts: { lookup: 'found' | 'missing' | 'error'; tokenTid?: 
     if (url.startsWith(`${API_BASE_URL}/api/auth/mcp/client-registrations/`)) {
       if (opts.lookup === 'error') return new Response('boom', { status: 500 });
       if (opts.lookup === 'missing') return new Response(JSON.stringify({ error: 'not found', code: 'NotFound' }), { status: 404 });
-      return new Response(JSON.stringify({ registrationId: REG_ID, tenantId: TENANT, redirectUri: CALLBACK, name: 'Team chat' }), { status: 200 });
+      return new Response(JSON.stringify({ registrationId: REG_ID, tenantId: opts.tenantId ?? TENANT, redirectUri: CALLBACK, name: 'Team chat' }), { status: 200 });
     }
     if (url.includes('/oauth2/v2.0/token')) {
+      if (opts.entraError) {
+        return new Response(JSON.stringify(opts.entraError.body), { status: opts.entraError.status, headers: { 'Content-Type': 'application/json' } });
+      }
       return new Response(JSON.stringify({
-        token_type: 'Bearer', expires_in: 3600, refresh_token: 'rt',
-        access_token: jwt({ tid: opts.tokenTid ?? TENANT, aud: 'api://x', upn: 'alice@contoso.example' }),
+        token_type: 'Bearer', expires_in: 3600, refresh_token: ENTRA_REFRESH,
+        access_token: opts.accessToken ?? jwt({ tid: opts.tokenTid ?? opts.tenantId ?? TENANT, aud: 'api://x', upn: 'alice@contoso.example' }),
       }), { status: 200, headers: { 'Content-Type': 'application/json' } });
     }
     throw new Error(`unexpected outbound call ${url}`);
@@ -85,14 +130,60 @@ function authorizeUrl(clientId: string, redirectUri: string): string {
   return `${baseUrl}/oauth/authorize?${q}`;
 }
 
-async function token(form: Record<string, string>) {
-  const res = await fetch(`${baseUrl}/oauth/token`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: new URLSearchParams(form).toString(),
-  });
-  return { status: res.status, json: (await res.json()) as Record<string, unknown> };
+type TokenAnswer = { status: number; json: Record<string, unknown>; text: string };
+
+/**
+ * A refusal says why and nothing else. Whatever the server held at that moment stays inside: Entra's
+ * code, a refresh token, a token of another organization, the fields of Entra's own error answer.
+ */
+function expectBareRefusal(text: string, json: Record<string, unknown>) {
+  expect(Object.keys(json).filter((key) => !['error', 'error_description', 'error_codes'].includes(key))).toEqual([]);
+  for (const issued of ENTRA_ISSUED) expect(text).not.toContain(issued);
+  expect(text).not.toMatch(JWT_LIKE);
 }
+
+/** A token request with the body as written; every answer that is no success is checked as a refusal. */
+async function tokenRaw(body: string, contentType = 'application/x-www-form-urlencoded'): Promise<TokenAnswer> {
+  const res = await fetch(`${baseUrl}/oauth/token`, { method: 'POST', headers: { 'Content-Type': contentType }, body });
+  const text = await res.text();
+  let json: Record<string, unknown> = {};
+  try {
+    json = JSON.parse(text) as Record<string, unknown>;
+  } catch {
+    // An error page is no JSON; the status says what happened.
+  }
+  if (res.status !== 200) expectBareRefusal(text, json);
+  return { status: res.status, json, text };
+}
+
+const token = (form: Record<string, string>) => tokenRaw(new URLSearchParams(form).toString());
+
+/** The proxy's answer to Entra's redirect, for a sign-in of the registration unless `state` says otherwise. */
+async function callback(query: string, state: { originalState?: string; redirectUri?: string; clientId?: string | null } = {}) {
+  const signed = signState({ originalState: 's1', redirectUri: CALLBACK, clientId: CLIENT_ID, ...state });
+  const res = await fetch(`${baseUrl}/oauth/callback?${query}&state=${encodeURIComponent(signed)}`, { redirect: 'manual' });
+  const location = res.headers.get('location');
+  return { status: res.status, text: await res.text(), location, target: location ? new URL(location) : null };
+}
+
+/** The `code` a redirect delivers, wherever in the address it ended up. */
+const deliveredCode = (location: string) => decodeURIComponent(/[?&]code=([^&#]*)/.exec(location)?.[1] ?? '');
+
+/** The code as the registered callback receives it after a sign-in. */
+async function sealedCode(code: string = ENTRA_CODE): Promise<string> {
+  stubOutbound({ lookup: 'found' });
+  const r = await callback(`code=${code}`);
+  vi.restoreAllMocks();
+  clearTenantClientCache();
+  expect(r.status).toBe(302);
+  return r.target!.searchParams.get('code')!;
+}
+
+const exchange = (code: string, extra: Record<string, string> = {}) =>
+  token({ grant_type: 'authorization_code', code, code_verifier: VERIFIER, redirect_uri: CALLBACK, ...extra });
+const entraCall = (outbound: Outbound[]) => outbound.find((o) => o.url.includes('/oauth2/v2.0/token'));
+/** The token request of a registration's code: without client_id, and naming the registration. */
+const namedOrNot: Record<string, string>[] = [{}, { client_id: CLIENT_ID }];
 
 describe('tenant client ids', () => {
   it('recognises only amc_ plus 32 lowercase hex', () => {
@@ -153,22 +244,116 @@ describe('/oauth/authorize with a tenant client', () => {
 });
 
 describe('/oauth/callback with a tenant client', () => {
-  it('returns the code to the registered callback', async () => {
+  it('returns the code to the registered callback only sealed, never as Entra issued it', async () => {
     stubOutbound({ lookup: 'found' });
-    const state = signState({ originalState: 's1', redirectUri: CALLBACK, clientId: CLIENT_ID });
-    const res = await fetch(`${baseUrl}/oauth/callback?code=c1&state=${encodeURIComponent(state)}`, { redirect: 'manual' });
+    const r = await callback(`code=${ENTRA_CODE}`);
 
-    expect(res.status).toBe(302);
-    const location = new URL(res.headers.get('location')!);
-    expect(`${location.origin}${location.pathname}`).toBe(CALLBACK);
-    expect(location.searchParams.get('code')).toBe('c1');
+    expect(r.status).toBe(302);
+    expect(`${r.target!.origin}${r.target!.pathname}`).toBe(CALLBACK);
+    expect(r.target!.searchParams.get('state')).toBe('s1');
+    expect(isSealedAuthorizationCode(r.target!.searchParams.get('code')!)).toBe(true);
+    expect(`${r.location} ${r.text}`).not.toContain(ENTRA_CODE);
+  });
+
+  // The code is sealed because of the registration in the state and of nothing else about the sign-in:
+  // not of a state the client sent, not of how the callback address is spelled, not of how the code came.
+  it('seals the code of a sign-in that carried no state of its own', async () => {
+    stubOutbound({ lookup: 'found' });
+    const r = await callback(`code=${ENTRA_CODE}`, { originalState: undefined });
+
+    expect(r.status).toBe(302);
+    expect(r.target!.searchParams.has('state')).toBe(false);
+    expect(isSealedAuthorizationCode(r.target!.searchParams.get('code')!)).toBe(true);
+    expect(`${r.location} ${r.text}`).not.toContain(ENTRA_CODE);
+  });
+
+  // A browser that follows a redirect keeps the fragment of the address it came from unless the new
+  // address has one. The server never sees that fragment, and Entra puts the code there when the link
+  // the user followed asked for it. So the redirect to a callback a tenant chose brings its own.
+  it('ends the redirect to a registered callback in a fragment of its own, so the browser carries none along', async () => {
+    stubOutbound({ lookup: 'found' });
+    const r = await callback(`code=${ENTRA_CODE}`);
+
+    expect(r.status).toBe(302);
+    expect(r.location!.endsWith('#_')).toBe(true);
+    expect(r.location!.split('#')).toHaveLength(2);
+    // What the callback reads stays in the query.
+    expect(isSealedAuthorizationCode(r.target!.searchParams.get('code')!)).toBe(true);
+    expect(r.target!.searchParams.get('state')).toBe('s1');
+    expect(r.target!.searchParams.get('iss')).toBe(baseUrl);
+  });
+
+  it('seals the code for every spelling of the registered callback it accepts', async () => {
+    const spellings = [
+      CALLBACK.replace('chat.contoso.example', 'CHAT.Contoso.Example'),
+      CALLBACK.replace('chat.contoso.example', 'chat.contoso.example:443'),
+      `${CALLBACK}/`,
+      `${CALLBACK}#`,
+      `${CALLBACK}#section`,
+    ];
+    const accepted: string[] = [];
+    for (const redirectUri of spellings) {
+      stubOutbound({ lookup: 'found' });
+      const r = await callback(`code=${ENTRA_CODE}`, { redirectUri });
+
+      expect(`${r.location} ${r.text}`).not.toContain(ENTRA_CODE);
+      if (r.status === 302) {
+        accepted.push(redirectUri);
+        expect(isSealedAuthorizationCode(deliveredCode(r.location!))).toBe(true);
+      } else {
+        expect(r.status).toBe(400);
+      }
+      vi.restoreAllMocks();
+      clearTenantClientCache();
+    }
+    // Host case and the default port are the same address, so these two are accepted for certain.
+    expect(accepted).toEqual(expect.arrayContaining(spellings.slice(0, 2)));
+  });
+
+  it('hands a code that came twice to nobody', async () => {
+    stubOutbound({ lookup: 'found' });
+    const r = await callback(`code=${ENTRA_CODE}&code=${LONG_CODE}`);
+
+    for (const issued of ENTRA_ISSUED) expect(`${r.location} ${r.text}`).not.toContain(issued);
+    if (r.status !== 302) {
+      expect(r.status).toBe(400);
+      return;
+    }
+    // Whatever went to the callback instead opens to nothing.
+    vi.restoreAllMocks();
+    clearTenantClientCache();
+    const outbound = stubOutbound({ lookup: 'found' });
+    const answer = await exchange(deliveredCode(r.location!));
+    expect(answer.status).toBe(400);
+    expect(entraCall(outbound)).toBeUndefined();
   });
 
   it('stops the flow when the registration was deleted after authorize', async () => {
     stubOutbound({ lookup: 'missing' });
-    const state = signState({ originalState: 's1', redirectUri: CALLBACK, clientId: CLIENT_ID });
-    const res = await fetch(`${baseUrl}/oauth/callback?code=c1&state=${encodeURIComponent(state)}`, { redirect: 'manual' });
-    expect(res.status).toBe(400);
+    const r = await callback(`code=${ENTRA_CODE}`);
+    expect(r.status).toBe(400);
+    expect(r.location).toBeNull();
+    expect(r.text).not.toContain(ENTRA_CODE);
+  });
+
+  it('tells a callback it refuses nothing of the code', async () => {
+    stubOutbound({ lookup: 'found' });
+    const r = await callback(`code=${ENTRA_CODE}`, { redirectUri: 'https://chat.contoso.example/elsewhere' });
+    expect(r.status).toBe(400);
+    expect(r.location).toBeNull();
+    expect(r.text).not.toContain(ENTRA_CODE);
+  });
+
+  it('leaves the code of every other client as Entra issued it, and its address without a fragment', async () => {
+    for (const redirectUri of ['http://127.0.0.1:53682/callback', 'https://claude.ai/api/mcp/auth_callback']) {
+      stubOutbound({ lookup: 'found' });
+      const r = await callback(`code=${ENTRA_CODE}`, { redirectUri, clientId: null });
+      expect(r.status).toBe(302);
+      expect(r.target!.searchParams.get('code')).toBe(ENTRA_CODE);
+      // A vendor's callback and a local one are no address a caller chose; they stay as they were.
+      expect(r.location).not.toContain('#');
+      vi.restoreAllMocks();
+    }
   });
 });
 
@@ -185,7 +370,7 @@ describe('/oauth/token with a tenant client', () => {
 
   it('discards a token of another tenant', async () => {
     stubOutbound({ lookup: 'found', tokenTid: OTHER_TENANT });
-    const r = await token({ grant_type: 'refresh_token', refresh_token: 'rt', client_id: CLIENT_ID });
+    const r = await token({ grant_type: 'refresh_token', refresh_token: ENTRA_REFRESH, client_id: CLIENT_ID });
 
     expect(r.status).toBe(400);
     expect(r.json.error).toBe('invalid_grant');
@@ -195,7 +380,7 @@ describe('/oauth/token with a tenant client', () => {
 
   it('refuses a deleted registration before calling Entra', async () => {
     const outbound = stubOutbound({ lookup: 'missing' });
-    const r = await token({ grant_type: 'refresh_token', refresh_token: 'rt', client_id: CLIENT_ID });
+    const r = await token({ grant_type: 'refresh_token', refresh_token: ENTRA_REFRESH, client_id: CLIENT_ID });
 
     expect(r.status).toBe(400);
     expect(r.json.error).toBe('invalid_client');
@@ -204,13 +389,190 @@ describe('/oauth/token with a tenant client', () => {
 
   it('leaves other clients on the organizations authority', async () => {
     const outbound = stubOutbound({ lookup: 'found' });
-    const r = await token({ grant_type: 'refresh_token', refresh_token: 'rt', client_id: 'some-dcr-client' });
+    const r = await token({ grant_type: 'refresh_token', refresh_token: ENTRA_REFRESH, client_id: 'some-dcr-client' });
 
     expect(r.status).toBe(200);
     const entra = outbound.find((o) => o.url.includes('/oauth2/v2.0/token'))!;
     expect(new URL(entra.url).pathname).toBe('/organizations/oauth2/v2.0/token');
     expect(outbound.some((o) => o.url.includes('/client-registrations/'))).toBe(false);
-    expect(r.json.refresh_token).toBe('rt');
+    expect(r.json.refresh_token).toBe(ENTRA_REFRESH);
+  });
+});
+
+describe('sealed authorization codes of a tenant client', () => {
+  it('redeems a sealed code without client_id at the registration tenant, with the code Entra issued', async () => {
+    const sealed = await sealedCode();
+    const outbound = stubOutbound({ lookup: 'found' });
+    const r = await exchange(sealed);
+
+    expect(r.status).toBe(200);
+    const entra = entraCall(outbound)!;
+    expect(new URL(entra.url).pathname).toBe(`/${TENANT}/oauth2/v2.0/token`);
+    expect(new URLSearchParams(entra.body).get('code')).toBe(ENTRA_CODE);
+    expect(isSealedRefreshToken(r.json.refresh_token as string)).toBe(true);
+  });
+
+  it('accepts the sealed code together with its own client_id', async () => {
+    const sealed = await sealedCode();
+    const outbound = stubOutbound({ lookup: 'found' });
+    const r = await exchange(sealed, { client_id: CLIENT_ID });
+
+    expect(r.status).toBe(200);
+    const entra = entraCall(outbound)!;
+    expect(new URL(entra.url).pathname).toBe(`/${TENANT}/oauth2/v2.0/token`);
+    expect(new URLSearchParams(entra.body).get('code')).toBe(ENTRA_CODE);
+  });
+
+  // A sign-in that reaches a registered callback need not have run at the registration's tenant: the
+  // callback only sees a state of this server and a code. Whatever the token request names, the code
+  // is redeemed through the registration, so an account of another organization yields no token.
+  it('hands out no token of another organization, with or without client_id', async () => {
+    const sealed = await sealedCode();
+    for (const extra of namedOrNot) {
+      const outbound = stubOutbound({ lookup: 'found', tokenTid: OTHER_TENANT });
+      const r = await exchange(sealed, extra);
+
+      expect(r.status).toBe(400);
+      expect(r.json.error).toBe('invalid_grant');
+      expect(r.json.access_token).toBeUndefined();
+      expect(r.json.refresh_token).toBeUndefined();
+      expect(new URL(entraCall(outbound)!.url).pathname).toBe(`/${TENANT}/oauth2/v2.0/token`);
+      vi.restoreAllMocks();
+      clearTenantClientCache();
+    }
+  });
+
+  it('refuses a sealed code presented by another client before any outbound call', async () => {
+    const sealed = await sealedCode();
+    for (const clientId of [`amc_${'f'.repeat(32)}`, 'some-dcr-client', 'https://client.contoso.example/oauth/client-metadata.json']) {
+      const outbound = stubOutbound({ lookup: 'found' });
+      const r = await exchange(sealed, { client_id: clientId });
+      expect(r.status).toBe(400);
+      expect(r.json.error).toBe('invalid_grant');
+      expect(outbound).toHaveLength(0);
+      vi.restoreAllMocks();
+    }
+  });
+
+  it('refuses a sealed code whose client_id comes twice, before any outbound call', async () => {
+    const sealed = await sealedCode();
+    const outbound = stubOutbound({ lookup: 'found' });
+    const body = new URLSearchParams({ grant_type: 'authorization_code', code: sealed, code_verifier: VERIFIER, redirect_uri: CALLBACK });
+    body.append('client_id', CLIENT_ID);
+    body.append('client_id', CLIENT_ID);
+    const r = await tokenRaw(body.toString());
+
+    expect(r.status).toBe(400);
+    expect(outbound).toHaveLength(0);
+  });
+
+  it('carries a code of the length Entra really issues', async () => {
+    const sealed = await sealedCode(LONG_CODE);
+    const outbound = stubOutbound({ lookup: 'found' });
+    const r = await exchange(sealed);
+
+    expect(r.status).toBe(200);
+    expect(new URLSearchParams(entraCall(outbound)!.body).get('code')).toBe(LONG_CODE);
+  });
+
+  it('hands out nothing when the token does not say which organization it is for', async () => {
+    const sealed = await sealedCode();
+    for (const accessToken of [jwt({ aud: 'api://x', upn: 'alice@contoso.example' }), 'an-opaque-access-token', '']) {
+      const outbound = stubOutbound({ lookup: 'found', accessToken });
+      const r = await exchange(sealed);
+      expect(r.status).toBe(400);
+      expect(r.json.error).toBe('invalid_grant');
+      expect(entraCall(outbound)).toBeDefined();
+      vi.restoreAllMocks();
+      clearTenantClientCache();
+    }
+  });
+
+  it('reads the tenant of a token whatever its letter case', async () => {
+    const sealed = await sealedCode();
+    stubOutbound({ lookup: 'found', tenantId: LETTER_TENANT, tokenTid: LETTER_TENANT.toUpperCase() });
+    expect((await exchange(sealed)).status).toBe(200);
+  });
+
+  it('relays a refusal of Entra only in its sanitized form', async () => {
+    const sealed = await sealedCode();
+    stubOutbound({
+      lookup: 'found',
+      entraError: {
+        status: 400,
+        body: {
+          error: 'invalid_grant',
+          error_description: 'AADSTS70008: The provided authorization code has expired. Trace ID: 11111111-aaaa Correlation ID: 22222222-bbbb Timestamp: 2026-12-04 10:00:00Z',
+          error_codes: [70008], timestamp: '2026-12-04 10:00:00Z', trace_id: '11111111-aaaa', correlation_id: '22222222-bbbb',
+          error_uri: 'https://login.microsoftonline.com/error?code=70008',
+        },
+      },
+    });
+    const r = await exchange(sealed);
+
+    expect(r.status).toBe(400);
+    expect(r.json).toEqual({ error: 'invalid_grant', error_description: 'AADSTS70008: The provided authorization code has expired.', error_codes: [70008] });
+  });
+
+  it('refuses a tampered sealed code before any outbound call', async () => {
+    const parts = (await sealedCode()).split('.');
+    parts[3] = (parts[3][0] === 'A' ? 'B' : 'A') + parts[3].slice(1);
+    const outbound = stubOutbound({ lookup: 'found' });
+    const r = await exchange(parts.join('.'));
+
+    expect(r.status).toBe(400);
+    expect(r.json.error).toBe('invalid_grant');
+    expect(outbound).toHaveLength(0);
+  });
+
+  it('ends a sealed code once the registration is deleted, with or without client_id', async () => {
+    const sealed = await sealedCode();
+    for (const extra of namedOrNot) {
+      const outbound = stubOutbound({ lookup: 'missing' });
+      const r = await exchange(sealed, extra);
+      expect(r.status).toBe(400);
+      expect(r.json.error).toBe('invalid_client');
+      expect(entraCall(outbound)).toBeUndefined();
+      vi.restoreAllMocks();
+      clearTenantClientCache();
+    }
+  });
+
+  it('fails closed with 503 when the registration of a sealed code cannot be checked', async () => {
+    const sealed = await sealedCode();
+    const outbound = stubOutbound({ lookup: 'error' });
+    const r = await exchange(sealed);
+
+    expect(r.status).toBe(503);
+    expect(entraCall(outbound)).toBeUndefined();
+  });
+
+  it('opens neither envelope as the other: the wrong one reaches Entra unopened and bound to no registration', async () => {
+    const sealed = await sealedCode();
+    stubOutbound({ lookup: 'found' });
+    const sealedRefresh = (await exchange(sealed)).json.refresh_token as string;
+    vi.restoreAllMocks();
+    clearTenantClientCache();
+
+    let outbound = stubOutbound({ lookup: 'found' });
+    await token({ grant_type: 'refresh_token', refresh_token: sealed });
+    expect(new URLSearchParams(entraCall(outbound)!.body).get('refresh_token')).toBe(sealed);
+    vi.restoreAllMocks();
+
+    outbound = stubOutbound({ lookup: 'found' });
+    await exchange(sealedRefresh);
+    expect(new URLSearchParams(entraCall(outbound)!.body).get('code')).toBe(sealedRefresh);
+  });
+
+  it('still binds a raw code that names the tenant client through its client_id', async () => {
+    const outbound = stubOutbound({ lookup: 'found', tokenTid: OTHER_TENANT });
+    const r = await exchange(ENTRA_CODE, { client_id: CLIENT_ID });
+
+    expect(r.status).toBe(400);
+    expect(r.json.error).toBe('invalid_grant');
+    const entra = entraCall(outbound)!;
+    expect(new URL(entra.url).pathname).toBe(`/${TENANT}/oauth2/v2.0/token`);
+    expect(new URLSearchParams(entra.body).get('code')).toBe(ENTRA_CODE);
   });
 });
 
@@ -230,7 +592,7 @@ describe('sealed refresh tokens of a tenant client', () => {
 
   it('hands out the refresh token only sealed, never the Entra token', async () => {
     const sealed = await sealedToken();
-    expect(sealed).not.toBe('rt');
+    expect(sealed).not.toBe(ENTRA_REFRESH);
     expect(isSealedRefreshToken(sealed)).toBe(true);
   });
 
@@ -242,7 +604,7 @@ describe('sealed refresh tokens of a tenant client', () => {
     expect(r.status).toBe(200);
     const entra = outbound.find((o) => o.url.includes('/oauth2/v2.0/token'))!;
     expect(new URL(entra.url).pathname).toBe(`/${TENANT}/oauth2/v2.0/token`);
-    expect(entraRefreshToken(outbound)).toBe('rt');
+    expect(entraRefreshToken(outbound)).toBe(ENTRA_REFRESH);
     expect(isSealedRefreshToken(r.json.refresh_token as string)).toBe(true);
   });
 
@@ -252,7 +614,7 @@ describe('sealed refresh tokens of a tenant client', () => {
     const r = await token({ grant_type: 'refresh_token', refresh_token: sealed, client_id: CLIENT_ID });
 
     expect(r.status).toBe(200);
-    expect(entraRefreshToken(outbound)).toBe('rt');
+    expect(entraRefreshToken(outbound)).toBe(ENTRA_REFRESH);
   });
 
   it('ends a sealed token once the registration is deleted, with or without client_id', async () => {
@@ -274,7 +636,7 @@ describe('sealed refresh tokens of a tenant client', () => {
 
   it('refuses a sealed token presented by another client before any outbound call', async () => {
     const sealed = await sealedToken();
-    for (const clientId of [`amc_${'f'.repeat(32)}`, 'some-dcr-client']) {
+    for (const clientId of [`amc_${'f'.repeat(32)}`, 'some-dcr-client', 'https://client.contoso.example/oauth/client-metadata.json']) {
       const outbound = stubOutbound({ lookup: 'found' });
       const r = await token({ grant_type: 'refresh_token', refresh_token: sealed, client_id: clientId });
       expect(r.status).toBe(400);
@@ -297,10 +659,78 @@ describe('sealed refresh tokens of a tenant client', () => {
 
   it('seals the next token when a tenant client still holds a raw one', async () => {
     const outbound = stubOutbound({ lookup: 'found' });
-    const r = await token({ grant_type: 'refresh_token', refresh_token: 'rt', client_id: CLIENT_ID });
+    const r = await token({ grant_type: 'refresh_token', refresh_token: ENTRA_REFRESH, client_id: CLIENT_ID });
 
     expect(r.status).toBe(200);
-    expect(entraRefreshToken(outbound)).toBe('rt');
+    expect(entraRefreshToken(outbound)).toBe(ENTRA_REFRESH);
     expect(isSealedRefreshToken(r.json.refresh_token as string)).toBe(true);
+  });
+});
+
+// The registration comes from the envelope. So nothing else a token request says or leaves out may
+// decide where the code is redeemed, whether the tenant of the token is checked, or how the refresh
+// token is handed out.
+describe('a sealed code is bound however the token request is written', () => {
+  const shapes: [string, (sealed: string) => Promise<TokenAnswer>][] = [
+    ['without redirect_uri', (code) => token({ grant_type: 'authorization_code', code, code_verifier: VERIFIER })],
+    ['with a scope of its own', (code) => exchange(code, { scope: 'openid offline_access https://graph.microsoft.com/.default' })],
+    ['as a JSON body', (code) => tokenRaw(JSON.stringify({ grant_type: 'authorization_code', code, code_verifier: VERIFIER }), 'application/json')],
+    ['with parameters nobody defined', (code) => exchange(code, { tenant: OTHER_TENANT, authority: 'organizations', tid: OTHER_TENANT })],
+  ];
+
+  for (const [shape, send] of shapes) {
+    it(`${shape}: the registration's authority, no token of another organization, the refresh token sealed`, async () => {
+      const sealed = await sealedCode();
+
+      let outbound = stubOutbound({ lookup: 'found', tokenTid: OTHER_TENANT });
+      const refused = await send(sealed);
+      expect(refused.status).toBe(400);
+      expect(refused.json.error).toBe('invalid_grant');
+      expect(new URL(entraCall(outbound)!.url).pathname).toBe(`/${TENANT}/oauth2/v2.0/token`);
+      vi.restoreAllMocks();
+      clearTenantClientCache();
+
+      outbound = stubOutbound({ lookup: 'found' });
+      const answer = await send(sealed);
+      expect(answer.status).toBe(200);
+      const entra = entraCall(outbound)!;
+      expect(new URL(entra.url).pathname).toBe(`/${TENANT}/oauth2/v2.0/token`);
+      expect(new URLSearchParams(entra.body).get('code')).toBe(ENTRA_CODE);
+      // The scope is the server's own, never the caller's.
+      expect(new URLSearchParams(entra.body).get('scope')).not.toContain('graph.microsoft.com');
+      expect(isSealedRefreshToken(answer.json.refresh_token as string)).toBe(true);
+    });
+  }
+
+  it('opens only the parameter its grant reads', async () => {
+    const sealed = await sealedCode();
+    stubOutbound({ lookup: 'found' });
+    const sealedRefresh = (await exchange(sealed)).json.refresh_token as string;
+    vi.restoreAllMocks();
+    clearTenantClientCache();
+
+    // A refresh with a raw token: a sealed code riding along is not opened and binds nothing.
+    let outbound = stubOutbound({ lookup: 'found' });
+    await token({ grant_type: 'refresh_token', refresh_token: 'a-raw-refresh-token', code: sealed });
+    expect(new URL(entraCall(outbound)!.url).pathname).toBe('/organizations/oauth2/v2.0/token');
+    expect(entraCall(outbound)!.body).not.toContain(ENTRA_CODE);
+    vi.restoreAllMocks();
+
+    // A code exchange with a raw code: a sealed refresh token riding along is not opened either.
+    outbound = stubOutbound({ lookup: 'found' });
+    await exchange('a-raw-code', { refresh_token: sealedRefresh });
+    expect(new URL(entraCall(outbound)!.url).pathname).toBe('/organizations/oauth2/v2.0/token');
+    expect(entraCall(outbound)!.body).not.toContain(ENTRA_REFRESH);
+  });
+
+  it('answers a missing or repeated grant value without failing', async () => {
+    stubOutbound({ lookup: 'found' });
+    const bodies = [
+      `grant_type=authorization_code&code_verifier=${VERIFIER}`,
+      `grant_type=authorization_code&code_verifier=${VERIFIER}&code=a&code=b`,
+      'grant_type=refresh_token',
+      'grant_type=refresh_token&refresh_token=a&refresh_token=b',
+    ];
+    for (const body of bodies) expect((await tokenRaw(body)).status).toBeLessThan(500);
   });
 });
