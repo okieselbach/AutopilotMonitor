@@ -16,6 +16,7 @@ import { buildEventTypeSearchDocs } from './resource-catalog.js';
 import { createOAuthRouter } from './oauth.js';
 import { accessGuard, RATE_LIMIT_PER_MINUTE } from './access-guard.js';
 import { originGuard } from './origin-guard.js';
+import { applyBaselineResponseHeaders } from './response-headers.js';
 import { toolLoggingEnabled, attachToolCallRejectionSniffer, bootLine } from './telemetry.js';
 import { API_BASE_URL } from './config.js';
 import { SERVER_VERSION, BUILD_COMMIT, BUILD_UTC, DOCS_COMMIT } from './build-info.js';
@@ -219,6 +220,9 @@ const app = express();
 // prepending its own X-Forwarded-For entries — which the per-source-IP pre-auth
 // throttle in access-guard relies on.
 app.set('trust proxy', 1);
+
+// The headers every answer carries (response-headers.ts). Mounted first, so nothing answers without them.
+applyBaselineResponseHeaders(app);
 
 // gzip tool responses. JSON compresses extremely well (measured 5-30× on these
 // payloads) and the CPU cost is sub-millisecond per response at the default
