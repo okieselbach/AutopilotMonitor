@@ -824,7 +824,7 @@ describe('/oauth/token — the client a request speaks for', () => {
   it('reads the Basic scheme in any case and the id form-encoded, as RFC 6749 §2.3.1 sends it', async () => {
     const headers = [
       `basic ${Buffer.from(`${CLIENT_ID}:x`).toString('base64')}`,
-      `Basic ${Buffer.from(`${CLIENT_ID.replace('_', '%5F')}:x`).toString('base64')}`,
+      `Basic ${Buffer.from(`${CLIENT_ID.replace(/_/g, '%5F')}:x`).toString('base64')}`,
     ];
     for (const header of headers) {
       const outbound = stubOutbound({ lookup: 'found' });
