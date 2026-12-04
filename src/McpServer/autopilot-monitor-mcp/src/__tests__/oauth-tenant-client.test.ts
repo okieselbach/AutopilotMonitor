@@ -267,6 +267,22 @@ describe('/oauth/callback with a tenant client', () => {
     expect(`${r.location} ${r.text}`).not.toContain(ENTRA_CODE);
   });
 
+  // A browser that follows a redirect keeps the fragment of the address it came from unless the new
+  // address has one. The server never sees that fragment, and Entra puts the code there when the link
+  // the user followed asked for it. So the redirect to a callback a tenant chose brings its own.
+  it('ends the redirect to a registered callback in a fragment of its own, so the browser carries none along', async () => {
+    stubOutbound({ lookup: 'found' });
+    const r = await callback(`code=${ENTRA_CODE}`);
+
+    expect(r.status).toBe(302);
+    expect(r.location!.endsWith('#_')).toBe(true);
+    expect(r.location!.split('#')).toHaveLength(2);
+    // What the callback reads stays in the query.
+    expect(isSealedAuthorizationCode(r.target!.searchParams.get('code')!)).toBe(true);
+    expect(r.target!.searchParams.get('state')).toBe('s1');
+    expect(r.target!.searchParams.get('iss')).toBe(baseUrl);
+  });
+
   it('seals the code for every spelling of the registered callback it accepts', async () => {
     const spellings = [
       CALLBACK.replace('chat.contoso.example', 'CHAT.Contoso.Example'),
@@ -328,11 +344,16 @@ describe('/oauth/callback with a tenant client', () => {
     expect(r.text).not.toContain(ENTRA_CODE);
   });
 
-  it('leaves the code of every other client as Entra issued it', async () => {
-    stubOutbound({ lookup: 'found' });
-    const r = await callback(`code=${ENTRA_CODE}`, { redirectUri: 'http://127.0.0.1:53682/callback', clientId: null });
-    expect(r.status).toBe(302);
-    expect(r.target!.searchParams.get('code')).toBe(ENTRA_CODE);
+  it('leaves the code of every other client as Entra issued it, and its address without a fragment', async () => {
+    for (const redirectUri of ['http://127.0.0.1:53682/callback', 'https://claude.ai/api/mcp/auth_callback']) {
+      stubOutbound({ lookup: 'found' });
+      const r = await callback(`code=${ENTRA_CODE}`, { redirectUri, clientId: null });
+      expect(r.status).toBe(302);
+      expect(r.target!.searchParams.get('code')).toBe(ENTRA_CODE);
+      // A vendor's callback and a local one are no address a caller chose; they stay as they were.
+      expect(r.location).not.toContain('#');
+      vi.restoreAllMocks();
+    }
   });
 });
 

@@ -1021,7 +1021,13 @@ export function createOAuthRouter(): Router {
       iss: baseUrl,
     });
 
-    res.redirect(`${redirectUri}?${callbackParams}`);
+    // A browser that follows a redirect keeps the fragment of the address it came from unless the new
+    // address has one of its own. This server never sees that fragment, and it is where Entra puts the
+    // code when the link the user followed asked for `response_mode=fragment`. A registered callback is
+    // the one web destination a caller chooses, so its address ends in a fragment of this server's own
+    // and nothing rides along with the sealed code (RFC 9700 §4.1.3).
+    const fragment = boundRegistrationId ? '#_' : '';
+    res.redirect(`${redirectUri}?${callbackParams}${fragment}`);
   });
 
   // --- Token: proxy token exchange to Entra ID ---
