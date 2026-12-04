@@ -13,8 +13,9 @@ using Microsoft.Extensions.Logging;
 namespace AutopilotMonitor.Functions.Functions.Admin;
 
 /// <summary>
-/// Self-hosted MCP client registrations: Tenant Admins (or a Global Admin) manage the exact callbacks of
-/// clients their organization runs itself; the MCP server's OAuth proxy resolves a client id
+/// A tenant's MCP client registrations: Tenant Admins (or a Global Admin) manage the exact callbacks
+/// registered for the tenant (Microsoft 365 Copilot, clients the organization runs itself); the MCP
+/// server's OAuth proxy resolves a client id
 /// <c>amc_&lt;id&gt;</c> through the anonymous lookup. The lookup sits under <c>/api/auth</c> because the
 /// Function App requires client certificates outside a fixed list of path prefixes.
 /// </summary>

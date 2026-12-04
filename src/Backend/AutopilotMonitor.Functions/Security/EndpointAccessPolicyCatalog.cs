@@ -428,7 +428,7 @@ public static class EndpointAccessPolicyCatalog
         new("GET",    "tenants/{tenantId}/admins",           EndpointPolicy.TenantAdminOrGA, TenantScoping.RouteParam),
         new("POST",   "tenants/{tenantId}/admins",           EndpointPolicy.TenantAdminOrGA, TenantScoping.RouteParam),
         new("DELETE", "tenants/{tenantId}/admins/{adminUpn}", EndpointPolicy.TenantAdminOrGA, TenantScoping.RouteParam),
-        // Self-hosted MCP client registrations (the OAuth callback a tenant's own client uses).
+        // A tenant's MCP client registrations (the OAuth callback of Microsoft 365 Copilot or of a client of its own).
         new("GET",    "tenants/{tenantId}/mcp-client-registrations",                  EndpointPolicy.TenantAdminOrGA, TenantScoping.RouteParam),
         new("POST",   "tenants/{tenantId}/mcp-client-registrations",                  EndpointPolicy.TenantAdminOrGA, TenantScoping.RouteParam),
         new("DELETE", "tenants/{tenantId}/mcp-client-registrations/{registrationId}", EndpointPolicy.TenantAdminOrGA, TenantScoping.RouteParam),

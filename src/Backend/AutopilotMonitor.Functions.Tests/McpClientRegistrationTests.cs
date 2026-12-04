@@ -1,6 +1,7 @@
 using System.Net;
 using AutopilotMonitor.Functions.DataAccess.TableStorage;
 using AutopilotMonitor.Functions.Functions.Admin;
+using AutopilotMonitor.Functions.Helpers;
 using AutopilotMonitor.Functions.Services;
 using AutopilotMonitor.Shared.DataAccess;
 using AutopilotMonitor.Shared.Models;
@@ -12,7 +13,7 @@ using Xunit;
 namespace AutopilotMonitor.Functions.Tests;
 
 /// <summary>
-/// Self-hosted MCP client registrations: storage round trip, wire parity, callback validation (the MCP proxy
+/// A tenant's MCP client registrations: storage round trip, wire parity, callback validation (the MCP proxy
 /// redirects authorization codes to the stored URL), the per-tenant cap, the operator switch (create refused,
 /// lookup 404, delete still possible) and the audit trail.
 /// </summary>
@@ -189,6 +190,7 @@ public class McpClientRegistrationTests
         var result = await h.Sut.CreateAsync(TenantA, "Team chat", Callback, "admin@contoso.example");
 
         Assert.Equal(HttpStatusCode.Forbidden, result.Status);
+        Assert.Equal("AI client registration is not enabled on this platform.", result.Error);
         h.Repo.Verify(r => r.CreateAsync(It.IsAny<McpClientRegistration>()), Times.Never);
     }
 
@@ -202,7 +204,7 @@ public class McpClientRegistrationTests
         var otherTenant = await h.Sut.CreateAsync(TenantB, "chat", Callback, "b");
 
         Assert.Equal(HttpStatusCode.Conflict, second.Status);
-        Assert.Contains("raise the limit", second.Error);
+        Assert.Equal("This tenant can register 1 AI client. Delete one first, or ask us to raise the limit.", second.Error);
         Assert.Equal(HttpStatusCode.Created, otherTenant.Status); // the limit and the duplicate check are per tenant
         Assert.Equal(1, await h.Sut.GetLimitAsync(TenantA));
     }
@@ -214,11 +216,34 @@ public class McpClientRegistrationTests
         Assert.Equal(3, await h.Sut.GetLimitAsync(TenantA.ToUpperInvariant()));
         for (var i = 0; i < 3; i++)
             Assert.Equal(HttpStatusCode.Created, (await h.Sut.CreateAsync(TenantA, $"chat {i}", $"https://chat{i}.contoso.example/cb", "a")).Status);
-        Assert.Equal(HttpStatusCode.Conflict, (await h.Sut.CreateAsync(TenantA, "chat 4", "https://chat4.contoso.example/cb", "a")).Status);
+        var fourth = await h.Sut.CreateAsync(TenantA, "chat 4", "https://chat4.contoso.example/cb", "a");
+        Assert.Equal(HttpStatusCode.Conflict, fourth.Status);
+        Assert.Equal("This tenant can register 3 AI clients. Delete one first, or ask us to raise the limit.", fourth.Error);
 
         var dup = Build(tenantLimit: 3);
         await dup.Sut.CreateAsync(TenantA, "one", Callback, "a");
         Assert.Equal(HttpStatusCode.Conflict, (await dup.Sut.CreateAsync(TenantA, "two", Callback.ToUpperInvariant(), "a")).Status);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(11)]
+    public void ALimitOutsideOneToTen_IsRefused_WhenAGlobalAdminSavesIt(int limit)
+    {
+        var error = TenantConfigValidation.ValidateModel(
+            new TenantConfiguration { McpClientRegistrationLimit = limit }, new TenantConfiguration(), isGlobalAdmin: true);
+
+        Assert.Equal("AI client registrations must be between 1 and 10 (or left blank for the default of 1).", error);
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(10)]
+    [InlineData(null)]
+    public void ALimitFromOneToTen_OrNone_IsAccepted(int? limit)
+    {
+        Assert.Null(TenantConfigValidation.ValidateModel(
+            new TenantConfiguration { McpClientRegistrationLimit = limit }, new TenantConfiguration(), isGlobalAdmin: true));
     }
 
     [Theory]

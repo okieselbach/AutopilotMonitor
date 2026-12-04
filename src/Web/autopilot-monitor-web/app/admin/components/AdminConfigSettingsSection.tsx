@@ -341,9 +341,9 @@ export function AdminConfigSettingsSection({
                   className="mt-1 h-5 w-5 rounded border-indigo-300 dark:border-indigo-600 text-green-600 focus:ring-green-500"
                 />
                 <span>
-                  <span className="text-indigo-900 dark:text-indigo-100 font-medium">Self-hosted MCP client registration</span>
+                  <span className="text-indigo-900 dark:text-indigo-100 font-medium">AI client registration</span>
                   <p className="text-sm text-indigo-800 dark:text-gray-300 mt-1">
-                    When{" "}<strong>on</strong>, Tenant Admins see Settings → Tenant → Self-hosted AI clients and can register the exact OAuth callback of an AI client their organization runs itself; the client then signs in through the MCP server, bound to that tenant. When{" "}<strong>off</strong>{" "}(default), the section is hidden and existing registrations stop working within a few minutes (kill switch).
+                    When{" "}<strong>on</strong>, Tenant Admins see Registered AI clients under Settings → Tenant → AI Integration and can register an OAuth callback for their tenant: the one Microsoft uses for Microsoft 365 Copilot, or the exact one of an AI client their organization hosts itself. Such a client then signs in through the MCP server, bound to that tenant. When{" "}<strong>off</strong>{" "}(default), that part is hidden and existing registrations stop working within a few minutes (kill switch).
                   </p>
                 </span>
               </label>

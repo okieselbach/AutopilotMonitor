@@ -233,8 +233,9 @@ namespace AutopilotMonitor.Shared.Models
         public bool EnforceClientAppBinding { get; set; } = false;
 
         /// <summary>
-        /// Self-hosted MCP client registrations. When true, Tenant Admins can register the exact OAuth
-        /// callback of a client their organization runs itself and connect it with client id amc_&lt;id&gt;;
+        /// MCP client registrations of a tenant. When true, Tenant Admins can register an exact OAuth
+        /// callback (the one Microsoft uses for Microsoft 365 Copilot, or the one of a client their
+        /// organization runs itself) and connect that client with client id amc_&lt;id&gt;;
         /// the MCP server binds that flow to the registering tenant. When false the portal section is
         /// hidden and every existing registration stops resolving (kill switch). Default false.
         /// </summary>

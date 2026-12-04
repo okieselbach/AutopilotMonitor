@@ -5,8 +5,9 @@ using System.Threading.Tasks;
 namespace AutopilotMonitor.Shared.DataAccess
 {
     /// <summary>
-    /// Self-hosted MCP client registrations: a Tenant Admin registers the exact OAuth callback of a client
-    /// the organization runs itself (a self-hosted chat front end) and hands it client id
+    /// A tenant's MCP client registrations: a Tenant Admin registers an exact OAuth callback for the tenant
+    /// (the one Microsoft uses for Microsoft 365 Copilot, or the one of a client the organization runs
+    /// itself, such as a chat front end) and configures that client with client id
     /// <c>amc_&lt;RegistrationId&gt;</c>. The MCP server's OAuth proxy treats the registration as that
     /// client's redirect allowlist entry and binds the flow to <see cref="McpClientRegistration.TenantId"/>.
     /// One partition for every tenant (a registration is a rare, deliberate act), RK = registration id, so
@@ -27,7 +28,7 @@ namespace AutopilotMonitor.Shared.DataAccess
         Task<bool> DeleteAsync(string registrationId);
     }
 
-    /// <summary>One self-hosted MCP client registration.</summary>
+    /// <summary>One MCP client registration of a tenant.</summary>
     public class McpClientRegistration
     {
         /// <summary>32 lowercase hex characters; the client id is <c>amc_</c> + this value.</summary>

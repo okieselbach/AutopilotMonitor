@@ -208,19 +208,19 @@ function ChannelRows({ config }: { config: TenantConfiguration }) {
   );
 }
 
-// ── Self-hosted AI clients (separate table, not part of TenantConfiguration) ──
+// ── Registered AI clients (separate table, not part of TenantConfiguration) ──
 
-function SelfHostedAiClientRows({ list }: { list: McpClientRegistrationListResponse }) {
+function RegisteredAiClientRows({ list }: { list: McpClientRegistrationListResponse }) {
   return (
     <>
-      <ConfigRow label="Self-hosted AI (platform switch)" display={list.enabled ? 'On' : 'Off'} />
-      {list.registrations.length === 0 && <ConfigRow label="Self-hosted AI Clients" display="—" />}
+      <ConfigRow label="AI Client Registration (platform switch)" display={list.enabled ? 'On' : 'Off'} />
+      {list.registrations.length === 0 && <ConfigRow label="Registered AI Clients" display="—" />}
       {list.registrations.map((r) => (
         <tr key={r.registrationId}>
           <td colSpan={2} className={`p-0 ${GROUP_SEPARATOR}`}>
             <table className="w-full">
               <tbody className="divide-y divide-gray-100 dark:divide-gray-700">
-                <ConfigRow label="Self-hosted AI Client" display={r.name} />
+                <ConfigRow label="Registered AI Client" display={r.name} />
                 <ConfigRow label="Callback URL" display={r.redirectUri} />
                 <ConfigRow label="Client ID" display={r.clientId} />
                 <ConfigRow label="Registered" display={`${formatDate(r.createdUtc)} by ${r.createdBy || '—'}`} />
@@ -271,8 +271,8 @@ export function SectionTenantConfigReport() {
     fetchTenants();
   }, [user?.isGlobalAdmin, getAccessToken]);
 
-  // Fetch the stored config plus the two backend-resolved views of it and the self-hosted AI
-  // client registrations (own table). The stored config is the report; feature-flags (effective
+  // Fetch the stored config plus the two backend-resolved views of it and the AI client
+  // registrations (own table). The stored config is the report; feature-flags (effective
   // entitlement, header), the effective agent config (runtime column) and the registrations are
   // fail-soft — a notice replaces them instead of blocking the page.
   const fetchConfig = useCallback(async () => {
@@ -295,7 +295,7 @@ export function SectionTenantConfigReport() {
       const sideFailures = [
         flagsResult.status === 'rejected' ? `feature flags: ${apiErrorText(flagsResult.reason)}` : null,
         effectiveResult.status === 'rejected' ? `effective agent config: ${apiErrorText(effectiveResult.reason)}` : null,
-        aiClientsResult.status === 'rejected' ? `self-hosted AI clients: ${apiErrorText(aiClientsResult.reason)}` : null,
+        aiClientsResult.status === 'rejected' ? `registered AI clients: ${apiErrorText(aiClientsResult.reason)}` : null,
       ].filter((s): s is string => s !== null);
       setSideError(sideFailures.length ? `Backend-resolved views unavailable — ${sideFailures.join('; ')}` : null);
     } catch (err) {
@@ -467,7 +467,7 @@ export function SectionTenantConfigReport() {
                       />
                     );
                   })}
-                  {section === 'Tenant Status' && aiClients && <SelfHostedAiClientRows list={aiClients} />}
+                  {section === 'Tenant Status' && aiClients && <RegisteredAiClientRows list={aiClients} />}
                 </Section>
               ))}
             </div>

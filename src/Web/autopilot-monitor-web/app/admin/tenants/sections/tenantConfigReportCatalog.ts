@@ -98,7 +98,7 @@ export const TENANT_FIELDS: Record<keyof TenantConfiguration, TenantRow | Exclud
   disabledReason: { section: "Tenant Status", label: "Disabled Reason", informational: true },
   disabledUntil: { section: "Tenant Status", label: "Disabled Until", kind: "date", informational: true },
   mcpDisabled: { section: "Tenant Status", label: "MCP Disabled" },
-  mcpClientRegistrationLimit: { section: "Tenant Status", label: "Self-hosted AI Client Limit" },
+  mcpClientRegistrationLimit: { section: "Tenant Status", label: "AI Client Registration Limit" },
   mcpDisabledReason: { section: "Tenant Status", label: "MCP Disabled Reason", informational: true },
   detectionImprovementOptOut: { section: "Tenant Status", label: "Detection-Improvement Analysis Withdrawn" },
   detectionImprovementOptOutReason: { section: "Tenant Status", label: "Withdrawal Note", informational: true },

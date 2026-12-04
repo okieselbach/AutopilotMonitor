@@ -5,7 +5,7 @@ export const TENANT_NAV_SECTIONS = [
   { id: "hardware-whitelist", label: "Hardware Whitelist", description: "Manufacturer and model whitelist configuration" },
   { id: "notifications", label: "Notifications", description: "Notification channels and paired push devices" },
   { id: "sla-targets", label: "SLA Targets", description: "SLA targets and breach notification settings" },
-  { id: "ai-integration", label: "AI Integration", description: "Connect AI assistants and self-hosted AI clients through MCP" },
+  { id: "ai-integration", label: "AI Integration", description: "Connect AI assistants through MCP; register Microsoft 365 Copilot or a client of your own" },
   { id: "bootstrap-sessions", label: "Bootstrap Sessions", description: "Create and manage bootstrap tokens" },
   { id: "graph-permissions", label: "Optional Graph capabilities", description: "Grant additional Microsoft Graph permissions for optional features" },
   { id: "support", label: "Submit Logs", description: "Send diagnostic files to the Autopilot Monitor team" },

@@ -265,7 +265,7 @@ namespace AutopilotMonitor.Shared.Models
         public string? McpDisabledReason { get; set; }
 
         /// <summary>
-        /// How many self-hosted MCP client registrations this tenant may hold. Null = the platform default
+        /// How many MCP client registrations this tenant may hold. Null = the platform default
         /// (one); set by a Global Admin on request, 1-10. Global-Admin-only (TenantConfigPatchService.GaOnlyFields).
         /// </summary>
         public int? McpClientRegistrationLimit { get; set; } = null;
