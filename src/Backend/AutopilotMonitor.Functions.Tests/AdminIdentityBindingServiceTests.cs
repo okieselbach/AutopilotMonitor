@@ -582,6 +582,51 @@ public class AdminIdentityBindingServiceTests
     }
 
     [Fact]
+    public async Task Ensure_DifferentTenant_OnAPinnedBinding_NamesThePinInsteadOfAskingForARebind()
+    {
+        // An operator bound this account by tenant id and object id, outside the tenant of the name's domain. A later
+        // grant with the name alone resolves to the domain's tenant, and its refusal must not read like "rebind it".
+        var (svc, _) = Build(Binding(HomeTenant, Oid));
+
+        var conflict = await Assert.ThrowsAsync<IdentityBindingConflictException>(
+            () => svc.EnsureBoundAsync(Upn, ForeignTenant, null, "ga@vendor.example"));
+
+        Assert.Equal(
+            $"{Upn} is bound to the account with object id {Oid} in tenant {HomeTenant}, not to tenant {ForeignTenant}. "
+            + "To grant to that account, state its tenant id and object id; a rebind hands the name and every role under it to another account",
+            conflict.Message);
+    }
+
+    [Fact]
+    public async Task Ensure_DifferentTenant_OnAnUnpinnedBinding_AsksForARebind()
+    {
+        // Nobody has signed in under the name yet, so there is no account a rebind would take anything from.
+        var (svc, _) = Build(Binding(HomeTenant));
+
+        var conflict = await Assert.ThrowsAsync<IdentityBindingConflictException>(
+            () => svc.EnsureBoundAsync(Upn, ForeignTenant, null, "ga@vendor.example"));
+
+        Assert.Equal($"{Upn} is already bound to tenant {HomeTenant}; rebind explicitly to move it to {ForeignTenant}", conflict.Message);
+    }
+
+    [Theory]
+    [InlineData(null, "(not pinned yet)")]
+    [InlineData(Oid, Oid)]
+    public async Task Ensure_ANewBinding_IsLoggedWithItsTenantItsPinAndWhoCausedIt(string? objectId, string pin)
+    {
+        // The one trail every grant shares: an MCP user grant, for one, writes nothing else that reaches the logs.
+        var logger = new Mock<ILogger<AdminIdentityBindingService>>();
+        var (svc, _) = Build(stored: null, logger: logger.Object);
+
+        await svc.EnsureBoundAsync(Upn, HomeTenant, objectId, "ga@vendor.example");
+        // A second grant under the name keeps the binding: nothing new to report.
+        await svc.EnsureBoundAsync(Upn, HomeTenant, objectId, "ga@vendor.example");
+
+        VerifyWarned(logger, $"NEW BINDING for {Upn}: tenant {HomeTenant}, object id {pin}, by ga@vendor.example", Times.Once());
+        VerifyWarned(logger, "NEW BINDING", Times.Once());
+    }
+
+    [Fact]
     public async Task Ensure_DifferentPinnedObjectId_Conflicts()
     {
         var (svc, _) = Build(Binding(HomeTenant, Oid));

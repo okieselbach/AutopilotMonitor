@@ -233,6 +233,10 @@ public class AdminIdentityBindingService
             if (await _adminRepo.TryAddIdentityBindingAsync(upn, tenantId, objectId, boundBy))
             {
                 _cache.Remove(CacheKey(upn));
+                // Warning on purpose, the level that reaches App Insights: from now on this name resolves cross-tenant
+                // roles for an account of this tenant, and not every grant leaves another trail of it.
+                _logger.LogWarning("[IdentityBinding] NEW BINDING for {Upn}: tenant {TenantId}, object id {ObjectId}, by {BoundBy}",
+                    upn, tenantId, objectId ?? UnpinnedInLogs, boundBy);
                 return (await _adminRepo.GetIdentityBindingAsync(upn))!;
             }
             existing = await _adminRepo.GetIdentityBindingAsync(upn)
@@ -240,8 +244,11 @@ public class AdminIdentityBindingService
         }
 
         if (!string.Equals(existing.TenantId, tenantId, StringComparison.OrdinalIgnoreCase))
-            throw new IdentityBindingConflictException(
-                $"{upn} is already bound to tenant {existing.TenantId}; rebind explicitly to move it to {tenantId}");
+            throw new IdentityBindingConflictException(existing.IsObjectIdPinned
+                // The pin is named so that nobody rebinds an account an operator bound on purpose (a guest, bound by tenant
+                // id and object id) just because the name's domain belongs to another tenant.
+                ? $"{upn} is bound to the account with object id {existing.ObjectId} in tenant {existing.TenantId}, not to tenant {tenantId}. To grant to that account, state its tenant id and object id; a rebind hands the name and every role under it to another account"
+                : $"{upn} is already bound to tenant {existing.TenantId}; rebind explicitly to move it to {tenantId}");
         if (objectId != null && existing.IsObjectIdPinned
             && !string.Equals(existing.ObjectId, objectId, StringComparison.OrdinalIgnoreCase))
             throw new IdentityBindingConflictException(
@@ -302,6 +309,9 @@ public class AdminIdentityBindingService
         _cache.Remove(CacheKey(upn));
         _logger.LogInformation("[IdentityBinding] Released the binding of {Upn}: its last cross-tenant role was removed", upn);
     }
+
+    /// <summary>What a log line says in place of an object id nobody stated: the first sign-in from the bound tenant pins it.</summary>
+    private const string UnpinnedInLogs = "(not pinned yet)";
 
     /// <summary>A leftover younger than this is left alone: it may be a grant or a removal still in flight.</summary>
     internal static readonly TimeSpan LeftoverMinAge = TimeSpan.FromHours(1);

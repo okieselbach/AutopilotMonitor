@@ -690,18 +690,22 @@ namespace AutopilotMonitor.Functions.Services
         /// <summary>
         /// A Global Admin granted, changed or removed a platform role on Global Users (D-461). Warning, every time: the
         /// only trail of platform role changes, which never reach a customer's audit log. Recorded against the person's
-        /// home tenant (the tenant of the identity binding), the acting Global Admin as user.
+        /// home tenant (the tenant of the identity binding), the acting Global Admin as user. The message names that
+        /// tenant: the role resolves for an account of it and of no other, whatever the name suggests.
         /// </summary>
         public virtual Task RecordPlatformRoleChangedAsync(PlatformRoleChange change, string by)
-            => WriteAsync(OpsEventCategory.Security, OpsEventTypes.PlatformRoleChanged, OpsEventSeverity.Warning,
+        {
+            var bound = change.HomeTenantId == null ? "without an identity binding" : $"bound to tenant {change.HomeTenantId}";
+            return WriteAsync(OpsEventCategory.Security, OpsEventTypes.PlatformRoleChanged, OpsEventSeverity.Warning,
                 change switch
                 {
-                    { PreviousRole: null } => $"Platform role granted: {change.Upn} is now {change.Role} (by {by})",
-                    { Role: null } => $"Platform role removed: {change.Upn} was {change.PreviousRole} (by {by})",
-                    _ => $"Platform role changed: {change.Upn} {change.PreviousRole} -> {change.Role} (by {by})",
+                    { PreviousRole: null } => $"Platform role granted: {change.Upn} is now {change.Role}, {bound} (by {by})",
+                    { Role: null } => $"Platform role removed: {change.Upn} was {change.PreviousRole}, {bound} (by {by})",
+                    _ => $"Platform role changed: {change.Upn} {change.PreviousRole} -> {change.Role}, {bound} (by {by})",
                 },
                 change.HomeTenantId, by,
                 new { upn = change.Upn, previousRole = change.PreviousRole, role = change.Role, by, homeTenantId = change.HomeTenantId });
+        }
 
         /// <summary>
         /// A member entry is pinned to another account than the one signing in under its UPN (D-456).
