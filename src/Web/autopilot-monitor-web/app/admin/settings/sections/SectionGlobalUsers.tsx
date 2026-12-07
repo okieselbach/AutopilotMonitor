@@ -4,13 +4,15 @@ import { useEffect, useState } from "react";
 import { useAuth } from "@/contexts/AuthContext";
 import { useAuthenticatedFetch } from "@/hooks/useAuthenticatedFetch";
 import { useCanMutatePlatform } from "@/hooks/useCanMutatePlatform";
-import { ApiError, apiErrorText, fetchOk, jsonBody } from "@/lib/apiClient";
+import { useNotificationMessages } from "@/hooks/useNotificationMessages";
+import { useTenantList } from "@/hooks/useTenantList";
+import { apiErrorText, fetchJson, fetchOk, jsonBody } from "@/lib/apiClient";
 import { api } from "@/lib/api";
-import { HOME_TENANT_UNRESOLVED } from "@/lib/identityBinding";
-import { HomeTenantSelect } from "@/components/HomeTenantSelect";
+import { grantNote } from "@/lib/identityBinding";
 import { SectionCardHeader } from "@/components/SectionCardHeader";
 import type {
   AddGlobalAdminRequest,
+  AddGlobalAdminResponse,
   GetGlobalAdminsResponse,
   GlobalAdminRow,
   UpdateGlobalAdminRoleRequest,
@@ -29,23 +31,21 @@ import {
 /**
  * Global-Admin management of the platform roles (D-461): grant a person Global Admin or Global Reader,
  * change the role, remove it. Writes go through /api/auth/global-admins (GlobalAdminOnly); the backend
- * binds the person's identity before it writes the role (D-458) and records every change as a
- * PlatformRoleChanged ops event.
+ * binds the name in the tenant Microsoft Entra names for its domain before it writes the role (D-458),
+ * answers with that tenant, and records every change as a PlatformRoleChanged ops event.
  */
 export function SectionGlobalUsers() {
   const { getAccessToken, user } = useAuth();
   const canMutate = useCanMutatePlatform();
   const list = useAuthenticatedFetch<GetGlobalAdminsResponse>();
   const { execute: load } = list;
+  // Names the tenant a grant was bound in; only who can grant needs it.
+  const tenants = useTenantList(canMutate);
 
   const [error, setError] = useState<string | null>(null);
-  const [successMessage, setSuccessMessage] = useState<string | null>(null);
+  const { successMessage, showSuccess, clearSuccess } = useNotificationMessages();
   const [newUpn, setNewUpn] = useState("");
   const [newRole, setNewRole] = useState<GlobalRole>(DEFAULT_GLOBAL_ROLE);
-  // Only shown after the backend answered 422 HomeTenantUnresolved (UPN never signed in AND its domain
-  // belongs to no onboarded tenant) — the one case the identity binding cannot be resolved automatically.
-  const [needHomeTenant, setNeedHomeTenant] = useState(false);
-  const [homeTenantPick, setHomeTenantPick] = useState("");
   const [adding, setAdding] = useState(false);
   const [busyUpn, setBusyUpn] = useState<string | null>(null);
 
@@ -55,35 +55,21 @@ export function SectionGlobalUsers() {
 
   const reload = () => load(api.globalAdmins.list(), undefined, { silent: true });
 
-  const flash = (msg: string) => {
-    setSuccessMessage(msg);
-    setTimeout(() => setSuccessMessage(null), 3000);
-  };
-
   const handleAdd = async () => {
     const upn = newUpn.trim();
-    if (!upn || (needHomeTenant && !homeTenantPick)) return;
+    if (!upn) return;
     setAdding(true);
     setError(null);
+    clearSuccess();
     try {
-      try {
-        await fetchOk(api.globalAdmins.add(), getAccessToken, {
-          method: "POST",
-          body: jsonBody<AddGlobalAdminRequest>({
-            upn,
-            role: newRole,
-            homeTenantId: needHomeTenant ? homeTenantPick : undefined,
-          }),
-        });
-      } catch (err) {
-        if (err instanceof ApiError && err.status === 422 && err.code === HOME_TENANT_UNRESOLVED) setNeedHomeTenant(true);
-        throw err;
-      }
-      flash(`${upn} is now ${GLOBAL_ROLE_LABELS[newRole]}.`);
+      const added = await fetchJson<AddGlobalAdminResponse>(api.globalAdmins.add(), getAccessToken, {
+        method: "POST",
+        body: jsonBody<AddGlobalAdminRequest>({ upn, role: newRole }),
+      });
+      const note = grantNote(`${upn} is now ${GLOBAL_ROLE_LABELS[newRole]}.`, added.homeTenantId, tenants);
+      showSuccess(note.text, note.timeout);
       setNewUpn("");
       setNewRole(DEFAULT_GLOBAL_ROLE);
-      setNeedHomeTenant(false);
-      setHomeTenantPick("");
       await reload();
     } catch (err) {
       setError(apiErrorText(err, "Failed to add the role"));
@@ -97,12 +83,13 @@ export function SectionGlobalUsers() {
     if (role === row.role || !confirm(roleChangeQuestion(row.upn, role))) return;
     setBusyUpn(row.upn);
     setError(null);
+    clearSuccess();
     try {
       await fetchOk(api.globalAdmins.update(row.upn), getAccessToken, {
         method: "PATCH",
         body: jsonBody<UpdateGlobalAdminRoleRequest>({ role }),
       });
-      flash(`${row.upn} is now ${GLOBAL_ROLE_LABELS[role]}.`);
+      showSuccess(`${row.upn} is now ${GLOBAL_ROLE_LABELS[role]}.`);
       await reload();
     } catch (err) {
       setError(apiErrorText(err, "Failed to change the role"));
@@ -115,9 +102,10 @@ export function SectionGlobalUsers() {
     if (!confirm(removeQuestion(row))) return;
     setBusyUpn(row.upn);
     setError(null);
+    clearSuccess();
     try {
       await fetchOk(api.globalAdmins.remove(row.upn), getAccessToken, { method: "DELETE" });
-      flash(`Removed ${row.upn}.`);
+      showSuccess(`Removed ${row.upn}.`);
       await reload();
     } catch (err) {
       setError(apiErrorText(err, "Failed to remove the role"));
@@ -189,16 +177,9 @@ export function SectionGlobalUsers() {
                   </option>
                 ))}
               </select>
-              {needHomeTenant && (
-                <HomeTenantSelect
-                  value={homeTenantPick}
-                  onChange={setHomeTenantPick}
-                  className="flex-1 min-w-0 px-3 py-2 focus:ring-sky-500"
-                />
-              )}
               <button
                 onClick={() => void handleAdd()}
-                disabled={adding || !newUpn.trim() || (needHomeTenant && !homeTenantPick)}
+                disabled={adding || !newUpn.trim()}
                 className="px-6 py-2 bg-sky-600 text-white rounded-lg hover:bg-sky-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors flex items-center justify-center space-x-2"
               >
                 {adding ? (
@@ -212,8 +193,8 @@ export function SectionGlobalUsers() {
               </button>
             </div>
             <p className="text-xs text-sky-700">
-              The role is bound to the person&rsquo;s own tenant and account automatically. Nobody can change their own
-              entry.
+              The role is bound to the tenant Microsoft Entra names for the UPN&rsquo;s domain, and to the account at
+              its first sign-in from there. Nobody can change their own entry.
             </p>
           </div>
         )}

@@ -2,16 +2,19 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { useAuth } from "../../../contexts/AuthContext";
-import { ApiError, apiErrorText, fetchJson, fetchOk, jsonBody } from "@/lib/apiClient";
+import { useNotificationMessages } from "@/hooks/useNotificationMessages";
+import { useTenantList } from "@/hooks/useTenantList";
+import { apiErrorText, fetchJson, fetchOk, jsonBody } from "@/lib/apiClient";
 import { api } from "@/lib/api";
 import { patchAdminConfigFields } from "@/lib/adminConfigSave";
-import { HOME_TENANT_UNRESOLVED } from "@/lib/identityBinding";
+import { grantNote } from "@/lib/identityBinding";
 import { isApplicationKey, looksLikeGuid, principalLabel } from "@/lib/principalKeys";
 import { SectionCardHeader } from "@/components/SectionCardHeader";
 import { HomeTenantSelect } from "@/components/HomeTenantSelect";
 import { DOCS_PATHS } from "@/lib/docsPaths";
 import type {
   AddMcpUserRequest,
+  AddMcpUserResponse,
   GetMcpUsersResponse,
   McpUserEntry,
   PlanTierDefinition as PlanTierDefinitionWire,
@@ -48,25 +51,26 @@ const LIST_PURPOSE: Record<Exclude<McpPolicy, "Disabled">, string> = {
 
 export default function McpUsersSection() {
   const { getAccessToken } = useAuth();
-  
+  // The pick of a service principal's tenant, and the name of the tenant an entry was bound in.
+  const tenants = useTenantList(true);
+
   const [users, setUsers] = useState<McpUser[]>([]);
   const [policy, setPolicy] = useState<McpPolicy>("WhitelistOnly");
   const [loading, setLoading] = useState(true);
   const [newEmail, setNewEmail] = useState("");
-  // Only shown after the backend answered 422 HomeTenantUnresolved (UPN never signed in AND its domain
-  // belongs to no onboarded tenant) — the one case the identity binding cannot be resolved automatically.
-  const [needHomeTenant, setNeedHomeTenant] = useState(false);
-  const [homeTenantPick, setHomeTenantPick] = useState("");
-  // A service principal (application calling with an app-only token) has no sign-in history and no UPN
-  // domain, so its home tenant is always picked explicitly; the entry is stored under app:<client-id>.
+  // A person is bound in the tenant Microsoft Entra names for the domain of the UPN. A service principal
+  // (an application calling with an app-only token) has no such name, so its tenant is picked here; the
+  // entry is stored under app:<client-id>.
   const [addingApplication, setAddingApplication] = useState(false);
-  const homeTenantRequired = needHomeTenant || addingApplication;
-  const newEntryValid = addingApplication ? looksLikeGuid(newEmail) : newEmail.trim().length > 0;
+  const [homeTenantPick, setHomeTenantPick] = useState("");
+  const newEntryValid = addingApplication
+    ? looksLikeGuid(newEmail) && homeTenantPick !== ""
+    : newEmail.trim().length > 0;
   const [adding, setAdding] = useState(false);
   const [removingUpn, setRemovingUpn] = useState<string | null>(null);
   const [togglingUpn, setTogglingUpn] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [successMessage, setSuccessMessage] = useState<string | null>(null);
+  const { successMessage, showSuccess, clearSuccess } = useNotificationMessages();
   const [searchQuery, setSearchQuery] = useState("");
   const [currentPage, setCurrentPage] = useState(0);
   const [savingPolicy, setSavingPolicy] = useState(false);
@@ -108,109 +112,104 @@ export default function McpUsersSection() {
     try {
       setSavingPolicy(true);
       setError(null);
-      setSuccessMessage(null);
+      clearSuccess();
 
       // Only this one field is sent; the backend writes nothing else (D-285).
       await patchAdminConfigFields({ mcpAccessPolicy: newPolicy }, getAccessToken);
 
       setPolicy(newPolicy);
-      setSuccessMessage(`MCP access policy changed to "${POLICY_LABELS[newPolicy]}".`);
-      setTimeout(() => setSuccessMessage(null), 3000);
+      showSuccess(`MCP access policy changed to "${POLICY_LABELS[newPolicy]}".`);
     } catch (err) {
       setError(apiErrorText(err, "Failed to save policy"));
     } finally {
       setSavingPolicy(false);
     }
-  }, [getAccessToken]);
+  }, [getAccessToken, showSuccess, clearSuccess]);
 
   const handleAddUser = useCallback(async () => {
-    if (!newEntryValid || (homeTenantRequired && !homeTenantPick)) return;
+    if (!newEntryValid) return;
     try {
       setAdding(true);
       setError(null);
-      setSuccessMessage(null);
+      clearSuccess();
 
-      const body = addingApplication
-        ? { applicationId: newEmail.trim(), homeTenantId: homeTenantPick }
-        : { upn: newEmail.trim(), homeTenantId: needHomeTenant ? homeTenantPick : undefined };
-      try {
-        await fetchOk(api.mcpUsers.add(), getAccessToken, { method: "POST", body: jsonBody<AddMcpUserRequest>(body) });
-      } catch (err) {
-        if (err instanceof ApiError && err.status === 422 && err.code === HOME_TENANT_UNRESOLVED) setNeedHomeTenant(true);
-        throw err;
-      }
+      const entry = newEmail.trim();
+      const added = await fetchJson<AddMcpUserResponse>(api.mcpUsers.add(), getAccessToken, {
+        method: "POST",
+        body: jsonBody<AddMcpUserRequest>(
+          addingApplication ? { applicationId: entry, homeTenantId: homeTenantPick } : { upn: entry },
+        ),
+      });
 
-      setSuccessMessage(`MCP user ${newEmail} added successfully!`);
+      const note = grantNote(`MCP user ${entry} added.`, added.homeTenantId, tenants);
+      showSuccess(note.text, note.timeout);
       setNewEmail("");
-      setNeedHomeTenant(false);
       setHomeTenantPick("");
       await fetchMcpUsers();
-      setTimeout(() => setSuccessMessage(null), 3000);
     } catch (err) {
       setError(apiErrorText(err, "Failed to add user"));
     } finally {
       setAdding(false);
     }
-  }, [newEmail, newEntryValid, addingApplication, homeTenantRequired, needHomeTenant, homeTenantPick, getAccessToken, fetchMcpUsers]);
+  }, [newEmail, newEntryValid, addingApplication, homeTenantPick, getAccessToken, fetchMcpUsers, tenants, showSuccess, clearSuccess]);
 
   const handleRemoveUser = useCallback(async (upn: string) => {
     if (!confirm(`Remove ${upn} from MCP users?`)) return;
     try {
       setRemovingUpn(upn);
       setError(null);
-      setSuccessMessage(null);
+      clearSuccess();
 
       await fetchOk(api.mcpUsers.remove(upn), getAccessToken, {
         method: "DELETE",
       });
 
-      setSuccessMessage(`MCP user ${upn} removed.`);
+      showSuccess(`MCP user ${upn} removed.`);
       await fetchMcpUsers();
-      setTimeout(() => setSuccessMessage(null), 3000);
     } catch (err) {
       setError(apiErrorText(err, "Failed to remove user"));
     } finally {
       setRemovingUpn(null);
     }
-  }, [getAccessToken, fetchMcpUsers]);
+  }, [getAccessToken, fetchMcpUsers, showSuccess, clearSuccess]);
 
   const handleToggleUser = useCallback(async (upn: string, currentlyEnabled: boolean) => {
     try {
       setTogglingUpn(upn);
       setError(null);
+      clearSuccess();
 
       const url = currentlyEnabled ? api.mcpUsers.disable(upn) : api.mcpUsers.enable(upn);
       await fetchOk(url, getAccessToken, { method: "PATCH" });
 
-      setSuccessMessage(`MCP user ${upn} ${currentlyEnabled ? "disabled" : "enabled"}.`);
+      showSuccess(`MCP user ${upn} ${currentlyEnabled ? "disabled" : "enabled"}.`);
       await fetchMcpUsers();
-      setTimeout(() => setSuccessMessage(null), 3000);
     } catch (err) {
       setError(apiErrorText(err, "Failed to update user"));
     } finally {
       setTogglingUpn(null);
     }
-  }, [getAccessToken, fetchMcpUsers]);
+  }, [getAccessToken, fetchMcpUsers, showSuccess, clearSuccess]);
 
   const handleSetUsagePlan = useCallback(async (upn: string, usagePlan: string) => {
     try {
       setChangingPlanUpn(upn);
       setError(null);
+      clearSuccess();
 
       await fetchOk(api.mcpUsers.setUsagePlan(upn), getAccessToken, {
         method: "PATCH",
         body: jsonBody<SetUsagePlanRequest>({ usagePlan: usagePlan || null }),
       });
 
-      setSuccessMessage(`Usage plan for ${upn} updated.`);
+      showSuccess(`Usage plan for ${upn} updated.`);
       await fetchMcpUsers();
-      setTimeout(() => setSuccessMessage(null), 3000);
     } catch (err) {
       setError(apiErrorText(err, "Failed to set usage plan"));
     } finally {
       setChangingPlanUpn(null);
     }
-  }, [getAccessToken, fetchMcpUsers]);
+  }, [getAccessToken, fetchMcpUsers, showSuccess, clearSuccess]);
 
   // Filter & paginate
   const filteredUsers = users.filter((u) =>
@@ -283,7 +282,7 @@ export default function McpUsersSection() {
                   <button
                     key={label}
                     type="button"
-                    onClick={() => { setAddingApplication(app); setNewEmail(""); setNeedHomeTenant(false); setHomeTenantPick(""); }}
+                    onClick={() => { setAddingApplication(app); setNewEmail(""); setHomeTenantPick(""); }}
                     className={`px-3 py-2 ${addingApplication === app ? "bg-purple-600 text-white" : "bg-white text-gray-700 hover:bg-gray-50"}`}
                   >
                     {label}
@@ -304,17 +303,17 @@ export default function McpUsersSection() {
                 autoComplete="off"
                 className="flex-1 min-w-0 px-4 py-2 border border-gray-300 rounded-lg text-sm text-gray-900 placeholder-gray-500 focus:outline-none focus:ring-2 focus:ring-purple-500 focus:border-purple-500 transition-colors"
               />
-              {homeTenantRequired && (
+              {addingApplication && (
                 <HomeTenantSelect
+                  tenants={tenants}
                   value={homeTenantPick}
                   onChange={setHomeTenantPick}
-                  servicePrincipal={addingApplication}
                   className="flex-1 min-w-0 px-3 py-2 focus:ring-purple-500"
                 />
               )}
               <button
                 onClick={handleAddUser}
-                disabled={adding || !newEntryValid || (homeTenantRequired && !homeTenantPick)}
+                disabled={adding || !newEntryValid}
                 className="px-6 py-2 bg-purple-600 text-white rounded-lg hover:bg-purple-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors flex items-center space-x-2"
               >
                 {adding ? (

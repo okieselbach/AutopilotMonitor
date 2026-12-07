@@ -2,15 +2,19 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useAuth } from "@/contexts/AuthContext";
+import { useNotificationMessages } from "@/hooks/useNotificationMessages";
 import { useTenantList } from "@/hooks/useTenantList";
 import { ApiError, apiErrorText, fetchJson, fetchOk, jsonBody } from "@/lib/apiClient";
 import { api } from "@/lib/api";
-import { HOME_TENANT_UNRESOLVED } from "@/lib/identityBinding";
+import { grantNote } from "@/lib/identityBinding";
 import { parseSlotLimitError, type SlotLimitError } from "@/lib/delegatedSlots";
 import { DelegatedSlotPrompt, raiseDelegatedSlotLimit } from "@/components/DelegatedSlotPrompt";
 import { SectionCardHeader } from "@/components/SectionCardHeader";
-import { HomeTenantSelect } from "@/components/HomeTenantSelect";
-import type { DelegatedAdminListResponse, GrantDelegatedAdminRequest } from "@/lib/generated/wire-types.generated";
+import type {
+  DelegatedAdminGrantResponse,
+  DelegatedAdminListResponse,
+  GrantDelegatedAdminRequest,
+} from "@/lib/generated/wire-types.generated";
 
 /** One delegated-admin assignment as returned by /api/global/delegated-admins (camelCase JSON). */
 interface DelegatedAssignment {
@@ -32,8 +36,9 @@ const ROLE_LABELS: Record<string, string> = {
 /**
  * GlobalAdmin-only management of delegated-admin ("MSP mode") assignments: grant a UPN read access to a
  * subset of tenants, then enable/disable/revoke. Mirrors the MCP-user management section. Writes go through
- * /api/global/delegated-admins (GlobalAdminOnly); the backend stamps source=OperatorGranted, status=Active
- * and invalidates the caller's scope cache, so changes take effect on the next request (no 5-min wait).
+ * /api/global/delegated-admins (GlobalAdminOnly); the backend binds the name in the tenant Microsoft Entra
+ * names for its domain and answers with that tenant, stamps source=OperatorGranted, status=Active and
+ * invalidates the caller's scope cache, so changes take effect on the next request (no 5-min wait).
  */
 export function SectionDelegatedAdmins() {
   const { getAccessToken } = useAuth();
@@ -42,15 +47,11 @@ export function SectionDelegatedAdmins() {
   const [assignments, setAssignments] = useState<DelegatedAssignment[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [successMessage, setSuccessMessage] = useState<string | null>(null);
+  const { successMessage, showSuccess, clearSuccess } = useNotificationMessages();
 
   const [newUpn, setNewUpn] = useState("");
   const [newTenantId, setNewTenantId] = useState("");
   const [newRole, setNewRole] = useState("DelegatedReader");
-  // Only shown after the backend answered 422 HomeTenantUnresolved (UPN never signed in AND its domain
-  // belongs to no onboarded tenant) — the one case the identity cannot be resolved automatically.
-  const [needHomeTenant, setNeedHomeTenant] = useState(false);
-  const [homeTenantPick, setHomeTenantPick] = useState("");
   const [granting, setGranting] = useState(false);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   // 409 DelegatedSlotLimitReached: the home tenant's slots are full — offer to raise the limit and retry
@@ -62,11 +63,6 @@ export function SectionDelegatedAdmins() {
     const map = new Map(tenants.map((t) => [t.tenantId.toLowerCase(), t.domainName]));
     return (tenantId: string) => map.get(tenantId.toLowerCase()) || "";
   }, [tenants]);
-
-  const flash = (msg: string) => {
-    setSuccessMessage(msg);
-    setTimeout(() => setSuccessMessage(null), 3000);
-  };
 
   const handleError = (err: unknown, fallback: string) => setError(apiErrorText(err, fallback));
 
@@ -91,23 +87,19 @@ export function SectionDelegatedAdmins() {
 
   const handleGrant = useCallback(async () => {
     const upn = newUpn.trim();
-    if (!upn || !newTenantId || (needHomeTenant && !homeTenantPick)) return;
+    if (!upn || !newTenantId) return;
     try {
       setGranting(true);
       setError(null);
+      clearSuccess();
+      let granted: DelegatedAdminGrantResponse;
       try {
-        await fetchOk(api.delegatedAdmins.grant(), getAccessToken, {
+        granted = await fetchJson<DelegatedAdminGrantResponse>(api.delegatedAdmins.grant(), getAccessToken, {
           method: "POST",
-          body: jsonBody<GrantDelegatedAdminRequest>({
-            upn,
-            tenantId: newTenantId,
-            role: newRole,
-            homeTenantId: needHomeTenant ? homeTenantPick : undefined,
-          }),
+          body: jsonBody<GrantDelegatedAdminRequest>({ upn, tenantId: newTenantId, role: newRole }),
         });
       } catch (err) {
         if (err instanceof ApiError) {
-          if (err.status === 422 && err.code === HOME_TENANT_UNRESOLVED) setNeedHomeTenant(true);
           const slot = parseSlotLimitError(err.status, err.body);
           if (slot) {
             // Keep the form as-is; the prompt's "raise & retry" re-runs this grant.
@@ -119,19 +111,22 @@ export function SectionDelegatedAdmins() {
       }
       setSlotPrompt(null);
       const dom = domainOf(newTenantId);
-      flash(`Granted ${upn} ${ROLE_LABELS[newRole] ?? newRole} on ${dom || newTenantId}.`);
+      const note = grantNote(
+        `Granted ${upn} ${ROLE_LABELS[newRole] ?? newRole} on ${dom || newTenantId}.`,
+        granted.homeTenantId,
+        tenants,
+      );
+      showSuccess(note.text, note.timeout);
       setNewUpn("");
       setNewTenantId("");
       setNewRole("DelegatedReader");
-      setNeedHomeTenant(false);
-      setHomeTenantPick("");
       await fetchAssignments();
     } catch (err) {
       handleError(err, "Failed to grant");
     } finally {
       setGranting(false);
     }
-  }, [newUpn, newTenantId, newRole, needHomeTenant, homeTenantPick, getAccessToken, fetchAssignments, domainOf]);
+  }, [newUpn, newTenantId, newRole, getAccessToken, fetchAssignments, domainOf, tenants, showSuccess, clearSuccess]);
 
   const handleRaiseSlots = useCallback(async (newLimit: number) => {
     if (!slotPrompt) return;
@@ -152,18 +147,19 @@ export function SectionDelegatedAdmins() {
     try {
       setBusyKey(key);
       setError(null);
+      clearSuccess();
       const url = a.isEnabled
         ? api.delegatedAdmins.disable(a.upn, a.tenantId)
         : api.delegatedAdmins.enable(a.upn, a.tenantId);
       await fetchOk(url, getAccessToken, { method: "PATCH" });
-      flash(`${a.upn} ${a.isEnabled ? "disabled" : "enabled"} on ${domainOf(a.tenantId) || a.tenantId}.`);
+      showSuccess(`${a.upn} ${a.isEnabled ? "disabled" : "enabled"} on ${domainOf(a.tenantId) || a.tenantId}.`);
       await fetchAssignments();
     } catch (err) {
       handleError(err, "Failed to update assignment");
     } finally {
       setBusyKey(null);
     }
-  }, [getAccessToken, fetchAssignments, domainOf]);
+  }, [getAccessToken, fetchAssignments, domainOf, showSuccess, clearSuccess]);
 
   const handleRevoke = useCallback(async (a: DelegatedAssignment) => {
     const dom = domainOf(a.tenantId) || a.tenantId;
@@ -172,17 +168,18 @@ export function SectionDelegatedAdmins() {
     try {
       setBusyKey(key);
       setError(null);
+      clearSuccess();
       await fetchOk(api.delegatedAdmins.revoke(a.upn, a.tenantId), getAccessToken, {
         method: "DELETE",
       });
-      flash(`Revoked ${a.upn}'s access to ${dom}.`);
+      showSuccess(`Revoked ${a.upn}'s access to ${dom}.`);
       await fetchAssignments();
     } catch (err) {
       handleError(err, "Failed to revoke");
     } finally {
       setBusyKey(null);
     }
-  }, [getAccessToken, fetchAssignments, domainOf]);
+  }, [getAccessToken, fetchAssignments, domainOf, showSuccess, clearSuccess]);
 
   // Group rows by delegated admin (UPN) so a multi-tenant MSP reads as one block.
   const grouped = useMemo(() => {
@@ -270,16 +267,9 @@ export function SectionDelegatedAdmins() {
               <option value="DelegatedReader">{ROLE_LABELS.DelegatedReader}</option>
               <option value="DelegatedAdmin">{ROLE_LABELS.DelegatedAdmin}</option>
             </select>
-            {needHomeTenant && (
-              <HomeTenantSelect
-                value={homeTenantPick}
-                onChange={setHomeTenantPick}
-                className="flex-1 min-w-0 px-3 py-2 focus:ring-sky-500"
-              />
-            )}
             <button
               onClick={handleGrant}
-              disabled={granting || !newUpn.trim() || !newTenantId || (needHomeTenant && !homeTenantPick)}
+              disabled={granting || !newUpn.trim() || !newTenantId}
               className="px-6 py-2 bg-sky-600 text-white rounded-lg hover:bg-sky-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors flex items-center justify-center space-x-2"
             >
               {granting ? (
@@ -294,7 +284,8 @@ export function SectionDelegatedAdmins() {
           </div>
           <p className="text-xs text-sky-700">
             Reader is read-only (secrets redacted). The tenant must be onboarded to appear in the list above.
-            The grant is bound to the person&rsquo;s own tenant and account automatically.
+            The grant is bound to the tenant Microsoft Entra names for the UPN&rsquo;s domain, and to the account at
+            its first sign-in from there.
           </p>
         </div>
 

@@ -1,38 +1,26 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-
-// The tenant list loads through the shared (cached) hook; its fetch is covered there.
-vi.mock("@/hooks/useTenantList", () => ({
-  useTenantList: () => [
-    { tenantId: "11111111-1111-1111-1111-111111111111", domainName: "contoso.example" },
-    { tenantId: "22222222-2222-2222-2222-222222222222", domainName: "" },
-  ],
-}));
-
 import { HomeTenantSelect } from "../HomeTenantSelect";
 
-const render = (servicePrincipal?: boolean) =>
+const render = () =>
   renderToStaticMarkup(
     createElement(HomeTenantSelect, {
+      tenants: [
+        { tenantId: "11111111-1111-1111-1111-111111111111", domainName: "contoso.example" },
+        { tenantId: "22222222-2222-2222-2222-222222222222", domainName: "" },
+      ],
       value: "",
       onChange: () => {},
-      servicePrincipal,
       className: "flex-1 px-3 py-2 focus:ring-sky-500",
     }),
   );
 
 describe("HomeTenantSelect", () => {
-  it("asks a person's form for the tenant they sign in from", () => {
+  it("asks for the tenant the service principal lives in", () => {
     const html = render();
-    expect(html).toContain('aria-label="Home tenant of the person"');
-    expect(html).toContain('<option value="" selected="">Home tenant they sign in from…</option>');
-  });
-
-  it("asks a service principal's form for the tenant it lives in", () => {
-    const html = render(true);
     expect(html).toContain('aria-label="Tenant the service principal lives in"');
-    expect(html).toContain(">Tenant the service principal lives in…</option>");
+    expect(html).toContain('<option value="" selected="">Tenant the service principal lives in…</option>');
   });
 
   it("lists every tenant by domain, by id when it has none", () => {

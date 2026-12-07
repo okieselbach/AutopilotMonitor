@@ -324,7 +324,6 @@ export const API_ERROR_CODES = [
   "TelemetryItemsRejected",
   "SessionOwnerMismatch",
   "TenantGraphAccessLost",
-  "HomeTenantUnresolved",
   "TrialAlreadyConsumed",
   "AlreadyPro",
   "ContactProfileRequired",
