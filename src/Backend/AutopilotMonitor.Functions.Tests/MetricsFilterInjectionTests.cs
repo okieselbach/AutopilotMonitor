@@ -63,23 +63,6 @@ public class MetricsFilterInjectionTests
     }
 
     [Fact]
-    public void BuildLegacyRuleStatsFilter_KeepsTheOldShapeWhileLegacyRowsCanExist()
-    {
-        var filter = TableStorageService.BuildLegacyRuleStatsFilter("tenant1", "2024-01-01", "2024-02-01", "analyze", new DateTime(2026, 10, 1, 0, 0, 0, DateTimeKind.Utc));
-
-        Assert.Equal(
-            "PartitionKey ge '2024-01-01' and PartitionKey le '2024-02-01' and " +
-            "RowKey ge 'tenant1_' and RowKey lt 'tenant1_~' and RuleType eq 'analyze'",
-            filter);
-    }
-
-    [Fact]
-    public void BuildLegacyRuleStatsFilter_IsGoneAfterTheRetentionHorizon()
-    {
-        Assert.Null(TableStorageService.BuildLegacyRuleStatsFilter("tenant1", null, null, null, new DateTime(2026, 12, 5, 0, 0, 0, DateTimeKind.Utc)));
-    }
-
-    [Fact]
     public void BuildRuleStatsCleanupFilter_IsAScopedRangeBelowTheCutoff()
     {
         Assert.Equal(

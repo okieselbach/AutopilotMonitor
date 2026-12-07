@@ -1850,8 +1850,7 @@ namespace AutopilotMonitor.Functions.Services
         // ===== RULE STATS METHODS =====
         // Layout D-199 (see RuleStatsKeys): PartitionKey "{scope}_{yyyy-MM-dd}", RowKey = ruleId.
         // Writer: one partition read + one transaction per scope and analysis, CAS as a unit.
-        // Readers: PartitionKey ranges. Legacy rows (PartitionKey = date) are consulted until
-        // RuleStatsKeys.LegacyLayoutUntil.
+        // Readers and the cleanup: PartitionKey ranges per scope.
 
         /// <summary>
         /// Above <see cref="TableCasRetry.DefaultRetries"/>: when the hourly sweep closes several
@@ -1992,8 +1991,7 @@ namespace AutopilotMonitor.Functions.Services
 
         /// <summary>
         /// Rule stats of ONE scope (a tenant id or "global") for a date range, optionally by rule
-        /// type. A key-range read on the D-199 layout plus, while legacy rows can still exist,
-        /// the legacy cross-partition query. Cross-tenant reads go through
+        /// type: one key-range read on the D-199 layout. Cross-tenant reads go through
         /// <see cref="GetRuleStatsForTenantsAsync"/>.
         /// </summary>
         public async Task<List<RuleStatsEntry>> GetRuleStatsAsync(
@@ -2009,10 +2007,6 @@ namespace AutopilotMonitor.Functions.Services
                 var results = new List<RuleStatsEntry>();
 
                 await CollectRuleStatsAsync(tableClient, BuildRuleStatsFilter(tenantId, startDate, endDate, ruleType), results, maxResults, tenantId).ConfigureAwait(false);
-
-                var legacyFilter = BuildLegacyRuleStatsFilter(tenantId, startDate, endDate, ruleType, DateTime.UtcNow);
-                if (legacyFilter != null && results.Count < maxResults)
-                    await CollectRuleStatsAsync(tableClient, legacyFilter, results, maxResults, tenantId).ConfigureAwait(false);
 
                 return results;
             }
@@ -2079,32 +2073,6 @@ namespace AutopilotMonitor.Functions.Services
             return filter;
         }
 
-        /// <summary>
-        /// The pre-D-199 filter (PartitionKey = date range, RowKey prefix = scope), or null once
-        /// no legacy row can exist any more. The RowKey prefix keeps D-199 rows (RowKey = ruleId)
-        /// out of the legacy result even where a tenant GUID sorts inside the date range.
-        /// </summary>
-        internal static string? BuildLegacyRuleStatsFilter(string scope, string? startDate, string? endDate, string? ruleType, DateTime utcNow)
-        {
-            if (!RuleStatsKeys.LegacyLayoutActive(utcNow))
-                return null;
-
-            var filters = new List<string>();
-            if (!string.IsNullOrEmpty(startDate))
-                filters.Add($"PartitionKey ge '{ODataSanitizer.EscapeValue(startDate)}'");
-            if (!string.IsNullOrEmpty(endDate))
-                filters.Add($"PartitionKey le '{ODataSanitizer.EscapeValue(endDate)}'");
-
-            var safeScope = ODataSanitizer.EscapeValue(scope);
-            filters.Add($"RowKey ge '{safeScope}_'");
-            filters.Add($"RowKey lt '{safeScope}_~'");
-
-            if (!string.IsNullOrEmpty(ruleType))
-                filters.Add($"RuleType eq '{ODataSanitizer.EscapeValue(ruleType)}'");
-
-            return string.Join(" and ", filters);
-        }
-
         /// <summary>PartitionKey range that selects one scope's rows older than the cutoff date.</summary>
         internal static string BuildRuleStatsCleanupFilter(string scope, string cutoffDate)
         {
@@ -2115,10 +2083,8 @@ namespace AutopilotMonitor.Functions.Services
         /// <summary>
         /// Retention cleanup: per scope a PartitionKey range delete — every tenant at
         /// <paramref name="tenantCutoffDate"/> (the ceiling; each tenant's own retention is applied by
-        /// <see cref="DeleteTenantRuleStatsOlderThanAsync"/>), "global" at <paramref name="platformCutoffDate"/>;
-        /// while legacy rows can still exist, additionally the legacy date-keyed rows at the platform
-        /// cutoff — checked row by row, because a bare date range would also match tenant GUIDs that
-        /// sort inside it. Per-row failures are logged and skipped so one 404 does not abort the sweep.
+        /// <see cref="DeleteTenantRuleStatsOlderThanAsync"/>), "global" at <paramref name="platformCutoffDate"/>.
+        /// Per-row failures are logged and skipped so one 404 does not abort the sweep.
         /// </summary>
         public async Task<int> DeleteRuleStatsOlderThanAsync(
             DateTime tenantCutoffDate, DateTime platformCutoffDate, IReadOnlyCollection<string> tenantIds)
@@ -2135,12 +2101,9 @@ namespace AutopilotMonitor.Functions.Services
                     .Distinct(StringComparer.OrdinalIgnoreCase);
 
                 foreach (var scope in tenantScopes)
-                    deleted += await DeleteRuleStatsRowsAsync(tableClient, BuildRuleStatsCleanupFilter(scope, tenantCutoffStr), requireLegacyKey: false).ConfigureAwait(false);
+                    deleted += await DeleteRuleStatsRowsAsync(tableClient, BuildRuleStatsCleanupFilter(scope, tenantCutoffStr)).ConfigureAwait(false);
 
-                deleted += await DeleteRuleStatsRowsAsync(tableClient, BuildRuleStatsCleanupFilter(RuleStatsKeys.GlobalScope, platformCutoffStr), requireLegacyKey: false).ConfigureAwait(false);
-
-                if (RuleStatsKeys.LegacyLayoutActive(DateTime.UtcNow))
-                    deleted += await DeleteRuleStatsRowsAsync(tableClient, $"PartitionKey ge '2000-01-01' and PartitionKey lt '{platformCutoffStr}'", requireLegacyKey: true).ConfigureAwait(false);
+                deleted += await DeleteRuleStatsRowsAsync(tableClient, BuildRuleStatsCleanupFilter(RuleStatsKeys.GlobalScope, platformCutoffStr)).ConfigureAwait(false);
 
                 if (deleted > 0)
                     _logger.LogInformation("Deleted {Count} rule stats entries (tenant ceiling {TenantCutoff}, platform {PlatformCutoff})",
@@ -2161,7 +2124,7 @@ namespace AutopilotMonitor.Functions.Services
             {
                 var tableClient = _tableServiceClient.GetTableClient(Constants.TableNames.RuleStats);
                 return await DeleteRuleStatsRowsAsync(
-                    tableClient, BuildRuleStatsCleanupFilter(tenantId, cutoffDate.ToString("yyyy-MM-dd")), requireLegacyKey: false).ConfigureAwait(false);
+                    tableClient, BuildRuleStatsCleanupFilter(tenantId, cutoffDate.ToString("yyyy-MM-dd"))).ConfigureAwait(false);
             }
             catch (Exception ex)
             {
@@ -2170,15 +2133,12 @@ namespace AutopilotMonitor.Functions.Services
             }
         }
 
-        private async Task<int> DeleteRuleStatsRowsAsync(TableClient tableClient, string filter, bool requireLegacyKey)
+        private async Task<int> DeleteRuleStatsRowsAsync(TableClient tableClient, string filter)
         {
             var deleted = 0;
             var query = tableClient.QueryAsync<TableEntity>(filter: filter, select: new[] { "PartitionKey", "RowKey" });
             await foreach (var entity in query.ConfigureAwait(false))
             {
-                if (requireLegacyKey && !RuleStatsKeys.IsLegacyPartitionKey(entity.PartitionKey))
-                    continue;
-
                 try
                 {
                     await tableClient.DeleteEntityAsync(entity.PartitionKey, entity.RowKey).ConfigureAwait(false);
