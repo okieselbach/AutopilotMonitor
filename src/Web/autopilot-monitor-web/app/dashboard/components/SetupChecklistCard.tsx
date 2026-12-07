@@ -290,6 +290,13 @@ function WaitingDetails({ canEdit, tenantId }: { canEdit: boolean; tenantId: str
           <li>The test device is fresh: reset or new, and switched on for less than 12 hours.</li>
           <li>Virtual machines report their own manufacturer. It has to be on the hardware whitelist.</li>
           <li>
+            The Autopilot Monitor API host is excluded from TLS inspection:{" "}
+            <a href={`${DOCS_URL}${DOCS_PATHS.networkEndpointsTlsInspection}`} target="_blank" rel="noopener noreferrer" className="font-medium text-green-700 hover:underline dark:text-green-400">
+              Network endpoints
+            </a>
+            .
+          </li>
+          <li>
             The dry run on the device shows why the agent skipped it:{" "}
             <a href={`${DOCS_URL}${DOCS_PATHS.deployTheAgent}`} target="_blank" rel="noopener noreferrer" className="font-medium text-green-700 hover:underline dark:text-green-400">
               Deploy the agent

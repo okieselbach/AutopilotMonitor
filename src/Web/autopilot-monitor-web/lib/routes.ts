@@ -116,6 +116,14 @@ export function customsArchiveUrl(tenantId: string, historyRowKey: string): Rout
   });
 }
 
+/** Anchor of the TLS-inspection device list under Settings → Autopilot Validation. */
+export const TLS_INSPECTION_ANCHOR = "tls-inspection";
+
+/** The TLS-inspection device list (dashboard notice); the bell links the same place (Constants.PortalTlsInspectionPath). */
+export function tlsInspectionUrl(): Route {
+  return withQuery("/settings/tenant/autopilot", {}, TLS_INSPECTION_ANCHOR);
+}
+
 /** The push receiver's history; `fragment` is pushCore's entryFragment(id) to open one entry. */
 export function pushHistoryUrl(fragment?: string): Route {
   return withQuery("/push", {}, fragment);

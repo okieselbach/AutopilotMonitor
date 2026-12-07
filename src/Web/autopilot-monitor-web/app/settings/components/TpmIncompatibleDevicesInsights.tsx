@@ -3,23 +3,11 @@
 import { useState, useEffect, useCallback } from "react";
 import { api } from "@/lib/api";
 import { fetchJson } from "@/lib/apiClient";
+import { formatShortDateTime } from "@/lib/formatting";
 import type { TpmPssUnsupportedResponse } from "@/lib/generated/wire-types.generated";
 
 interface TpmIncompatibleDevicesInsightsProps {
   getAccessToken: () => Promise<string | null>;
-}
-
-function formatDate(iso: string): string {
-  try {
-    return new Date(iso).toLocaleString(undefined, {
-      month: "short",
-      day: "numeric",
-      hour: "2-digit",
-      minute: "2-digit",
-    });
-  } catch {
-    return iso;
-  }
 }
 
 const SUBTITLE =
@@ -123,12 +111,12 @@ export function TpmIncompatibleDevicesPanel({ data }: { data: TpmPssUnsupportedR
                   <td className="py-3 pr-4 text-gray-700">{row.model || "–"}</td>
                   <td className="py-3 pr-4 font-mono text-gray-700 whitespace-nowrap">{row.tpmVersion || "–"}</td>
                   <td className="py-3 pr-4 text-right font-mono text-gray-900">{row.attemptCount}</td>
-                  <td className="py-3 pr-4 text-gray-500 whitespace-nowrap">{formatDate(row.firstSeen)}</td>
-                  <td className="py-3 pr-4 text-gray-500 whitespace-nowrap">{formatDate(row.lastSeen)}</td>
+                  <td className="py-3 pr-4 text-gray-500 whitespace-nowrap">{formatShortDateTime(row.firstSeen)}</td>
+                  <td className="py-3 pr-4 text-gray-500 whitespace-nowrap">{formatShortDateTime(row.lastSeen)}</td>
                   <td className="py-3 whitespace-nowrap">
                     {row.connectedAt ? (
                       <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-green-100 text-green-800">
-                        {`Connected ${formatDate(row.connectedAt)}`}
+                        {`Connected ${formatShortDateTime(row.connectedAt)}`}
                       </span>
                     ) : (
                       <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-gray-100 text-gray-700">

@@ -15,6 +15,7 @@ import { AppHomingAddOnStep } from "../../components/AppHomingAddOnStep";
 import { GraphAccessCard } from "../../components/GraphAccessCard";
 import AutopilotValidationSection from "../../components/AutopilotValidationSection";
 import NotRegisteredDevicesInsights from "../../components/NotRegisteredDevicesInsights";
+import TlsInspectionInsights from "../../components/TlsInspectionInsights";
 import type { GetGraphPermissionsStatusResponse } from "@/lib/generated/wire-types.generated";
 import { addOnGranted, CLOUD_PC_FEATURE, INTUNE_ENROLLMENT_FEATURE } from "@/lib/deviceValidation";
 
@@ -210,6 +211,7 @@ export function SectionAutopilotValidation() {
         onDetectExistingAccess={detectExistingAccess}
       />
       <NotRegisteredDevicesInsights getAccessToken={getAccessToken} />
+      <TlsInspectionInsights getAccessToken={getAccessToken} />
     </>
   );
 }

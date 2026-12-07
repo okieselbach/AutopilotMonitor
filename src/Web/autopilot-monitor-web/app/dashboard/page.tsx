@@ -16,6 +16,7 @@ import { ActivelyDevelopedBanner } from "./components/ActivelyDevelopedBanner";
 import { AppHomingBanner } from "./components/AppHomingBanner";
 import { GraphAccessBanner } from "./components/GraphAccessBanner";
 import { AddOnPermissionBanner } from "./components/AddOnPermissionBanner";
+import { TlsInspectionBanner } from "./components/TlsInspectionBanner";
 import { SessionTable } from "./components/SessionTable";
 import { TenantFilterBar } from "./components/TenantFilterBar";
 import { OptOutScopeChip } from "./components/OptOutScopeChip";
@@ -27,6 +28,7 @@ import { markSetup } from "@/lib/setupGuideStore";
 import { useDeleteSession } from "./hooks/useDeleteSession";
 import { useBlockDevice } from "./hooks/useBlockDevice";
 import { useTenantSecurityConfig } from "./hooks/useTenantSecurityConfig";
+import { useTlsInspectionNotice } from "./hooks/useTlsInspectionNotice";
 import { useTenantList } from "./hooks/useTenantList";
 import { delegatedScopedTenantList, upnDomain } from "@/lib/homeTenantScope";
 import { resolveTenantFilterInput } from "@/lib/tenantFilterResolve";
@@ -307,6 +309,7 @@ function HomeContent() {
     deviceValidationEnabled, proContactMissing, proContactMissingParts, appHomingFunnelActive,
     graphAccessRejected, graphAccessAppMissing, addOnPermissionMissing, addOnPermissionMissingBlocksAll,
   } = useTenantSecurityConfig(tenantId, user, getAccessToken, notifyError);
+  const tlsInspection = useTlsInspectionNotice(tenantId, user, getAccessToken);
 
   // A tenant that never enrolled a device gets the setup checklist instead of an empty page. While
   // the checklist is on, its required validation step stands in for the red validation banner; the
@@ -500,6 +503,15 @@ function HomeContent() {
               kinds={addOnPermissionMissing}
               blocksAll={addOnPermissionMissingBlocksAll}
               canFix={!isDelegated && !!(user?.isTenantAdmin || user?.isGlobalAdmin)}
+            />
+          )}
+
+          {/* Devices reported TLS inspection on their path to the backend (amber, not dismissable). */}
+          {tlsInspection && (
+            <TlsInspectionBanner
+              devices={tlsInspection.devices}
+              windowDays={tlsInspection.windowDays}
+              canOpenSettings={!isDelegated && !!(user?.isTenantAdmin || user?.isGlobalAdmin)}
             />
           )}
 

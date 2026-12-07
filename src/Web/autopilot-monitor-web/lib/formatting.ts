@@ -1,5 +1,5 @@
 /**
- * Canonical formatting helpers for bytes, throughput, durations and percentages.
+ * Canonical formatting helpers for bytes, throughput, durations, percentages and short timestamps.
  *
  * Before this module these were copy-pasted ~10x across pages/components with
  * subtle divergences (decimals, zero-handling, GB-vs-TB ceiling). Centralizing
@@ -63,4 +63,21 @@ export function formatUtcOffset(minutes: number, zero = "—"): string {
   const h = Math.floor(abs / 60);
   const m = abs % 60;
   return `UTC${sign}${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}`;
+}
+
+/**
+ * Month, day and time in the viewer's locale, e.g. "Dec 7, 02:05 PM": the first/last-seen columns
+ * of the device lists under Settings. The input comes back unchanged if formatting throws.
+ */
+export function formatShortDateTime(iso: string): string {
+  try {
+    return new Date(iso).toLocaleString(undefined, {
+      month: "short",
+      day: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+  } catch {
+    return iso;
+  }
 }

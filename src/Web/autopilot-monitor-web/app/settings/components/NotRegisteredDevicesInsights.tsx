@@ -3,25 +3,13 @@
 import { useState, useEffect, useCallback } from "react";
 import { api } from "@/lib/api";
 import { apiErrorText, fetchJson } from "@/lib/apiClient";
+import { formatShortDateTime } from "@/lib/formatting";
 import type { DeviceNotRegisteredResponse } from "@/lib/generated/wire-types.generated";
 
 
 
 interface NotRegisteredDevicesInsightsProps {
   getAccessToken: () => Promise<string | null>;
-}
-
-function formatDate(iso: string): string {
-  try {
-    return new Date(iso).toLocaleString(undefined, {
-      month: "short",
-      day: "numeric",
-      hour: "2-digit",
-      minute: "2-digit",
-    });
-  } catch {
-    return iso;
-  }
 }
 
 export default function NotRegisteredDevicesInsights({
@@ -183,8 +171,8 @@ export default function NotRegisteredDevicesInsights({
                         )}
                       </td>
                       <td className="py-3 pr-4 text-right font-mono text-gray-900">{row.attemptCount}</td>
-                      <td className="py-3 pr-4 text-gray-500 whitespace-nowrap">{formatDate(row.firstSeen)}</td>
-                      <td className="py-3 text-gray-500 whitespace-nowrap">{formatDate(row.lastSeen)}</td>
+                      <td className="py-3 pr-4 text-gray-500 whitespace-nowrap">{formatShortDateTime(row.firstSeen)}</td>
+                      <td className="py-3 text-gray-500 whitespace-nowrap">{formatShortDateTime(row.lastSeen)}</td>
                     </tr>
                   ))}
                 </tbody>
