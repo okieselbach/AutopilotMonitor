@@ -300,12 +300,11 @@ public class McpUserServiceIdentityBindingTests
     }
     // ── POST global/mcp-users: the typed UPN is checked before anything is bound or written (D-461) ──
 
+    /// <summary>What Microsoft Entra answers for a name's domain: the test UPN's domain belongs to its home tenant.</summary>
+    private readonly StubEntraDomainOwnerLookup _entra = new StubEntraDomainOwnerLookup().Owns("customer.example", HomeTenant);
+
     private McpUserFunction Function() => new(
-        NullLogger<McpUserFunction>.Instance, _sut,
-        new Mock<AdminIdentityResolver>(Mock.Of<IMetricsRepository>(),
-            new TenantConfigurationService(Mock.Of<IConfigRepository>(), NullLogger<TenantConfigurationService>.Instance,
-                new MemoryCache(new MemoryCacheOptions())),
-            NullLogger<AdminIdentityResolver>.Instance) { CallBase = false }.Object,
+        NullLogger<McpUserFunction>.Instance, _sut, _entra.Resolver(),
         Mock.Of<IMetricsRepository>(), new Mock<OpsEventService>(null!, null!, null!) { CallBase = false }.Object,
         new MemoryCache(new MemoryCacheOptions()));
 
@@ -339,5 +338,82 @@ public class McpUserServiceIdentityBindingTests
 
         Assert.Equal(HttpStatusCode.Created, response.StatusCode);
         _adminRepo.Verify(x => x.AddMcpUserAsync(Upn, It.IsAny<string>()), Times.Once);
+    }
+
+    // ── POST global/mcp-users: a person is bound in the tenant Microsoft Entra names for the name's domain ──
+
+    [Fact]
+    public async Task Adding_a_name_alone_binds_it_in_the_tenant_Entra_names_and_answers_with_it()
+    {
+        var (req, ctx) = OperatorRequest(new { upn = Upn });
+
+        var response = await Function().AddMcpUser(req, ctx);
+
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+        Assert.Equal(HomeTenant, EndpointHarness.Text(response, "homeTenantId"));
+        Assert.Equal((Upn, HomeTenant, (string?)null), Assert.Single(_bindings.Bindings));
+    }
+
+    [Theory]
+    // Entra names another tenant than the stated one.
+    [InlineData(Upn, ForeignTenant, HttpStatusCode.Conflict, Constants.ApiErrorCodes.Conflict, HomeTenant)]
+    // A typo in the domain: Entra knows no tenant for it.
+    [InlineData("user@custmer.example", null, HttpStatusCode.Conflict, Constants.ApiErrorCodes.Conflict, "knows no tenant")]
+    [InlineData("user@custmer.example", HomeTenant, HttpStatusCode.Conflict, Constants.ApiErrorCodes.Conflict, "knows no tenant")]
+    // Entra does not answer.
+    [InlineData("user@slow.example", null, HttpStatusCode.BadGateway, Constants.ApiErrorCodes.UpstreamError, "did not answer")]
+    [InlineData("user@slow.example", HomeTenant, HttpStatusCode.BadGateway, Constants.ApiErrorCodes.UpstreamError, "did not answer")]
+    public async Task Adding_a_name_Entra_does_not_confirm_is_refused_and_binds_and_writes_nothing(
+        string upn, string? homeTenantId, HttpStatusCode status, string code, string reason)
+    {
+        _entra.Unanswered("slow.example");
+        var (req, ctx) = OperatorRequest(new { upn, homeTenantId });
+
+        var response = await Function().AddMcpUser(req, ctx);
+
+        Assert.Equal(status, response.StatusCode);
+        Assert.Equal(code, EndpointHarness.ErrorCode(response));
+        Assert.Contains(reason, EndpointHarness.Text(response, "error"));
+        Assert.Empty(_bindings.Bindings);
+        _adminRepo.Verify(x => x.AddMcpUserAsync(It.IsAny<string>(), It.IsAny<string>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task Adding_a_person_with_tenant_and_object_id_binds_that_account_without_asking_Entra()
+    {
+        var (req, ctx) = OperatorRequest(new { upn = Upn, homeTenantId = ForeignTenant, objectId = OtherOid });
+
+        var response = await Function().AddMcpUser(req, ctx);
+
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+        Assert.Equal(ForeignTenant, EndpointHarness.Text(response, "homeTenantId"));
+        Assert.Equal((Upn, ForeignTenant, (string?)OtherOid), Assert.Single(_bindings.Bindings));
+        Assert.Empty(_entra.Asked);
+    }
+
+    [Fact]
+    public async Task Adding_an_application_binds_it_in_the_stated_tenant_without_asking_Entra()
+    {
+        const string applicationId = "cccccccc-3333-3333-3333-cccccccccccc";
+        var (req, ctx) = OperatorRequest(new { applicationId, homeTenantId = ForeignTenant });
+
+        var response = await Function().AddMcpUser(req, ctx);
+
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+        Assert.Equal(ForeignTenant, EndpointHarness.Text(response, "homeTenantId"));
+        Assert.Equal((Constants.PrincipalKeys.ForApplication(applicationId), ForeignTenant, (string?)null), Assert.Single(_bindings.Bindings));
+        Assert.Empty(_entra.Asked);
+    }
+
+    [Fact]
+    public async Task Adding_an_application_without_its_tenant_is_400_and_asks_nobody()
+    {
+        var (req, ctx) = OperatorRequest(new { applicationId = "cccccccc-3333-3333-3333-cccccccccccc" });
+
+        var response = await Function().AddMcpUser(req, ctx);
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Empty(_bindings.Bindings);
+        Assert.Empty(_entra.Asked);
     }
 }

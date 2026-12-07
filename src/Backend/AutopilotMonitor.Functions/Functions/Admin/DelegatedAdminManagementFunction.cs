@@ -77,15 +77,15 @@ public class DelegatedAdminManagementFunction
         if (validationError != null)
             return await Bad(req, validationError);
 
-        // The UPN's identity binding (home tenant + object id) is resolved automatically — sign-in history,
-        // then UPN domain → onboarded tenant; the body may override it. Unresolvable ⇒ 422 and the UI asks
-        // the operator to pick the tenant. Edition note: TARGET tenants may be any edition — an MSP on Pro
+        // The UPN is bound in the tenant Microsoft Entra names for its domain; the body may only state that
+        // tenant, or an account in full. Entra names another tenant or none ⇒ 409, no answer ⇒ 502.
+        // Edition note: TARGET tenants may be any edition — an MSP on Pro
         // may manage Community customers; the Pro requirement applies to the HOME tenant and is enforced at
         // resolve time (DelegatedAdminService.GetScopeAsync gates on the JWT tid), so grants to non-Pro-homed
         // admins are simply inert. A binding conflict (UPN already homed elsewhere) is a 409, never a silent rebind.
-        var identity = await IdentityBindingRules.ResolveForGrantAsync(_identityResolver, upn, body.HomeTenantId, body.ObjectId);
-        if (identity == null)
-            return await Unresolved(req);
+        var resolution = await _identityResolver.ResolveForGrantAsync(upn, body.HomeTenantId, body.ObjectId);
+        if (!resolution.Binds(out var identity, out var refusal))
+            return await IdentityBindingRules.RefusedAsync(req, upn, refusal);
 
         // Slot limit of the HOME tenant (the MSP seat's plan): a new managed tenant needs a free slot. Fresh
         // read, so a Global Admin's "raise the limit, then retry" round trip works on every instance.
@@ -113,7 +113,7 @@ public class DelegatedAdminManagementFunction
                 { "Role", entry.Role },
                 { "Status", entry.Status },
                 { "Source", entry.Source },
-                { "HomeTenantId", identity.TenantId.ToLowerInvariant() },
+                { "HomeTenantId", identity.TenantId },
             });
 
         _slots.Invalidate(identity.TenantId);
@@ -121,7 +121,7 @@ public class DelegatedAdminManagementFunction
             entry.Upn, entry.TenantId, entry.Role, currentUpn);
 
         var response = req.CreateResponse(HttpStatusCode.Created);
-        await response.WriteAsJsonAsync(new DelegatedAdminGrantResponse { Assignment = entry });
+        await response.WriteAsJsonAsync(new DelegatedAdminGrantResponse { Assignment = entry, HomeTenantId = identity.TenantId });
         return response;
     }
 
@@ -262,10 +262,5 @@ public class DelegatedAdminManagementFunction
     private static async Task<HttpResponseData> Conflict(HttpRequestData req, string error)
     {
         return await req.ConflictAsync(error);
-    }
-
-    private static async Task<HttpResponseData> Unresolved(HttpRequestData req)
-    {
-        return await req.ErrorAsync(HttpStatusCode.UnprocessableEntity, IdentityBindingRules.HomeTenantUnresolvedCode, IdentityBindingRules.HomeTenantUnresolvedMessage);
     }
 }

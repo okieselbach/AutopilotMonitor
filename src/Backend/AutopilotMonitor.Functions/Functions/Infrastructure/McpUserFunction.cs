@@ -65,10 +65,10 @@ public class McpUserFunction
     /// POST /api/global/mcp-users
     /// Adds a user to the MCP whitelist. GlobalAdminOnly.
     /// Body: { "upn": "user@domain.com", "homeTenantId"?: "&lt;guid&gt;", "objectId"?: "&lt;guid&gt;" }.
-    /// The row is inert until the UPN is bound to the identity that may use it; the home tenant is resolved
-    /// automatically (sign-in history, then UPN domain → onboarded tenant) and the body may override it —
-    /// 422 HomeTenantUnresolved when neither works, 409 when the UPN is already bound elsewhere. Same
-    /// contract as POST auth/global-admins and POST global/delegated-admins.
+    /// The row is inert until the UPN is bound to the identity that may use it. A person's home tenant is the
+    /// one Microsoft Entra names for the UPN's domain: 409 when Entra names another tenant than the stated one,
+    /// or none, 502 when it does not answer, 409 when the UPN is already bound elsewhere. Same contract as
+    /// POST auth/global-admins and POST global/delegated-admins.
     /// </summary>
     [Function("AddMcpUser")]
     [Authorize]
@@ -96,9 +96,9 @@ public class McpUserFunction
         {
             return await req.BadRequestAsync(upnError);
         }
-        // An application has no sign-in history and no UPN domain to resolve a home tenant from: the tenant
-        // its service principal lives in must be named. The object id (that tenant's SP object id) is pinned
-        // on the first call, exactly like a person's.
+        // An application has no domain Entra could be asked about: the tenant its service principal lives in
+        // must be named. The object id (that tenant's SP object id) is pinned on the first call, exactly like
+        // a person's.
         var bindingError = isApplication
             ? IdentityBindingRules.Validate(body.HomeTenantId, body.ObjectId)
             : IdentityBindingRules.ValidateOptional(body.HomeTenantId, body.ObjectId);
@@ -107,11 +107,9 @@ public class McpUserFunction
             return await req.BadRequestAsync(bindingError);
         }
         var principalKey = isApplication ? Constants.PrincipalKeys.ForApplication(body.ApplicationId!) : upn;
-        var identity = await IdentityBindingRules.ResolveForGrantAsync(_identityResolver, principalKey, body.HomeTenantId, body.ObjectId);
-        if (identity == null)
-        {
-            return await req.ErrorAsync(HttpStatusCode.UnprocessableEntity, IdentityBindingRules.HomeTenantUnresolvedCode, IdentityBindingRules.HomeTenantUnresolvedMessage);
-        }
+        var resolution = await _identityResolver.ResolveForGrantAsync(principalKey, body.HomeTenantId, body.ObjectId);
+        if (!resolution.Binds(out var identity, out var refusal))
+            return await IdentityBindingRules.RefusedAsync(req, principalKey, refusal);
 
         McpUserEntry user;
         try
@@ -124,7 +122,7 @@ public class McpUserFunction
         }
 
         var response = req.CreateResponse(HttpStatusCode.Created);
-        await response.WriteAsJsonAsync(new AddMcpUserResponse { User = user });
+        await response.WriteAsJsonAsync(new AddMcpUserResponse { User = user, HomeTenantId = identity.TenantId });
         return response;
     }
 

@@ -118,6 +118,8 @@ namespace AutopilotMonitor.Shared.Models
     public class AddGlobalAdminResponse : IApiResponse
     {
         public GlobalAdminRow Admin { get; set; } = default!;
+        /// <summary>The Entra tenant the grantee's name is bound to.</summary>
+        public string HomeTenantId { get; set; } = default!;
     }
 
     /// <summary>
@@ -251,6 +253,8 @@ namespace AutopilotMonitor.Shared.Models
     public class AddMcpUserResponse : IApiResponse
     {
         public McpUserEntry User { get; set; } = default!;
+        /// <summary>The Entra tenant the grantee's name, or the application, is bound to.</summary>
+        public string HomeTenantId { get; set; } = default!;
     }
 
     /// <summary>
@@ -316,10 +320,10 @@ namespace AutopilotMonitor.Shared.Models
         public string? Upn { get; set; }
         /// <summary>
         /// The Entra application (client) id of a service principal; stored under the <c>app:&lt;client-id&gt;</c>
-        /// key. <see cref="HomeTenantId"/> is then required (no sign-in history to resolve it from).
+        /// key. <see cref="HomeTenantId"/> is then required (an application has no domain to take it from).
         /// </summary>
         public string? ApplicationId { get; set; }
-        /// <summary>The grantee's HOME Entra tenant id (optional override) — resolved from sign-in history / UPN domain when omitted.</summary>
+        /// <summary>The grantee's HOME Entra tenant id (optional). Omitted, it is the tenant Microsoft Entra names for the UPN's domain; stated, it must be that tenant unless the object id is stated too.</summary>
         public string? HomeTenantId { get; set; }
         /// <summary>The grantee's Entra object id (optional); without it the object id is pinned on their first sign-in, never taken from the sign-in history.</summary>
         public string? ObjectId { get; set; }

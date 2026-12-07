@@ -25,6 +25,9 @@ internal sealed class StubAdminIdentityBindingService : AdminIdentityBindingServ
     /// <summary>The home tenant <see cref="GetAsync"/> answers per UPN: seeded by a test, or the latest bind / rebind.</summary>
     public Dictionary<string, string> BoundTenants { get; } = new(StringComparer.OrdinalIgnoreCase);
 
+    /// <summary>The object id <see cref="GetAsync"/> answers per UPN, seeded by a test. A UPN without one is unpinned.</summary>
+    public Dictionary<string, string> PinnedObjectIds { get; } = new(StringComparer.OrdinalIgnoreCase);
+
     /// <summary>When set, <see cref="GetAsync"/> throws it (a storage failure on the binding read).</summary>
     public Exception? GetThrows { get; set; }
 
@@ -104,7 +107,12 @@ internal sealed class StubAdminIdentityBindingService : AdminIdentityBindingServ
         if (GetThrows != null)
             throw GetThrows;
         return Task.FromResult(BoundTenants.TryGetValue(upn, out var tenantId)
-            ? new AdminIdentityBinding { Upn = upn.ToLowerInvariant(), TenantId = tenantId }
+            ? new AdminIdentityBinding
+            {
+                Upn = upn.ToLowerInvariant(),
+                TenantId = tenantId,
+                ObjectId = PinnedObjectIds.GetValueOrDefault(upn, string.Empty),
+            }
             : null);
     }
 }

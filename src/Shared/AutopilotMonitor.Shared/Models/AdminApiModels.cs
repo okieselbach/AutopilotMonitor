@@ -431,6 +431,17 @@ namespace AutopilotMonitor.Shared.Models
     public class DelegatedAdminGrantResponse : IApiResponse
     {
         public DelegatedAdminEntry Assignment { get; set; } = default!;
+        /// <summary>The Entra tenant the grantee's name is bound to.</summary>
+        public string HomeTenantId { get; set; } = default!;
+    }
+
+    /// <summary>Response of POST global/tenant-groups/{groupId}/assignees (201).</summary>
+    // Declaration order == wire order.
+    public class AssignGroupResponse : IApiResponse
+    {
+        public string Message { get; set; } = default!;
+        /// <summary>The Entra tenant the assignee's name is bound to.</summary>
+        public string HomeTenantId { get; set; } = default!;
     }
 
     /// <summary>
@@ -697,7 +708,7 @@ namespace AutopilotMonitor.Shared.Models
         /// <summary>The MANAGED (target) tenant the UPN may read.</summary>
         public string TenantId { get; set; } = string.Empty;
         public string? Role { get; set; }
-        /// <summary>The grantee's HOME Entra tenant id (optional override) — resolved from sign-in history / UPN domain when omitted.</summary>
+        /// <summary>The grantee's HOME Entra tenant id (optional). Omitted, it is the tenant Microsoft Entra names for the UPN's domain; stated, it must be that tenant unless the object id is stated too.</summary>
         public string? HomeTenantId { get; set; }
         /// <summary>The grantee's Entra object id (optional); without it the object id is pinned on their first sign-in, never taken from the sign-in history.</summary>
         public string? ObjectId { get; set; }
@@ -757,7 +768,7 @@ namespace AutopilotMonitor.Shared.Models
     {
         public string Upn { get; set; } = string.Empty;
         public string? Role { get; set; }
-        /// <summary>The assignee's HOME Entra tenant id (optional override) — resolved from sign-in history / UPN domain when omitted.</summary>
+        /// <summary>The assignee's HOME Entra tenant id (optional). Omitted, it is the tenant Microsoft Entra names for the UPN's domain; stated, it must be that tenant unless the object id is stated too.</summary>
         public string? HomeTenantId { get; set; }
         /// <summary>The assignee's Entra object id (optional); without it the object id is pinned on their first sign-in, never taken from the sign-in history.</summary>
         public string? ObjectId { get; set; }
@@ -769,7 +780,7 @@ namespace AutopilotMonitor.Shared.Models
         public string Upn { get; set; } = string.Empty;
         /// <summary>The platform role: <c>GlobalAdmin</c> or <c>GlobalReader</c>. Omitted ⇒ <c>GlobalReader</c> (least privilege); anything else is refused.</summary>
         public string? Role { get; set; }
-        /// <summary>The grantee's home Entra tenant id (optional override) — resolved from sign-in history / UPN domain when omitted.</summary>
+        /// <summary>The grantee's home Entra tenant id (optional). Omitted, it is the tenant Microsoft Entra names for the UPN's domain; stated, it must be that tenant unless the object id is stated too.</summary>
         public string? HomeTenantId { get; set; }
         /// <summary>The grantee's Entra object id (optional); without it the object id is pinned on their first sign-in, never taken from the sign-in history.</summary>
         public string? ObjectId { get; set; }

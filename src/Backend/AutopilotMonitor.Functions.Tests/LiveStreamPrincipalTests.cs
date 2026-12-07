@@ -155,8 +155,10 @@ public class LiveStreamPrincipalTests
     private static (IdentityBindingManagementFunction Fn, FakeSignalRNotificationService SignalR, StubAdminIdentityBindingService Bindings) BuildBindingFn()
     {
         var (revoker, signalR, bindings) = BuildRevoker();
+        // Microsoft Entra names the tenant the binding moves to for the name's domain.
+        var entra = new StubEntraDomainOwnerLookup().Owns("partner.example", OtherTenantId);
         var fn = new IdentityBindingManagementFunction(
-            NullLogger<IdentityBindingManagementFunction>.Instance, bindings, Mock.Of<IMaintenanceRepository>(), revoker);
+            NullLogger<IdentityBindingManagementFunction>.Instance, bindings, entra.Resolver(), Mock.Of<IMaintenanceRepository>(), revoker);
         return (fn, signalR, bindings);
     }
 

@@ -19,8 +19,9 @@ namespace AutopilotMonitor.Shared.Models
 
         /// <summary>
         /// Domain of the onboarding member's UPN (e.g. contoso.com), seeded once by the first member
-        /// login and never from an external identity. Tenant identity, not only display: transactional
-        /// mails render it, and cross-tenant grants resolve a never-signed-in UPN's home tenant through it.
+        /// login and never from an external identity. The name the tenant is shown under and that
+        /// transactional mails render. It decides nothing about identity: which tenant a sign-in name
+        /// belongs to is asked of Microsoft Entra.
         /// </summary>
         public string DomainName { get; set; } = default!;
 

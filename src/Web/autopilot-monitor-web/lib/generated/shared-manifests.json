@@ -1582,7 +1582,7 @@
             "nullable": true
           },
           "optional": true,
-          "doc": "The grantee's home Entra tenant id (optional override) — resolved from sign-in history / UPN domain when omitted."
+          "doc": "The grantee's home Entra tenant id (optional). Omitted, it is the tenant Microsoft Entra names for the UPN's domain; stated, it must be that tenant unless the object id is stated too."
         },
         {
           "name": "objectId",
@@ -1606,6 +1606,14 @@
             "kind": "ref",
             "name": "GlobalAdminRow"
           }
+        },
+        {
+          "name": "homeTenantId",
+          "type": {
+            "kind": "primitive",
+            "name": "string"
+          },
+          "doc": "The Entra tenant the grantee's name is bound to."
         }
       ]
     },
@@ -1664,7 +1672,7 @@
             "nullable": true
           },
           "optional": true,
-          "doc": "The Entra application (client) id of a service principal; stored under the app:<client-id> key. HomeTenantId is then required (no sign-in history to resolve it from)."
+          "doc": "The Entra application (client) id of a service principal; stored under the app:<client-id> key. HomeTenantId is then required (an application has no domain to take it from)."
         },
         {
           "name": "homeTenantId",
@@ -1674,7 +1682,7 @@
             "nullable": true
           },
           "optional": true,
-          "doc": "The grantee's HOME Entra tenant id (optional override) — resolved from sign-in history / UPN domain when omitted."
+          "doc": "The grantee's HOME Entra tenant id (optional). Omitted, it is the tenant Microsoft Entra names for the UPN's domain; stated, it must be that tenant unless the object id is stated too."
         },
         {
           "name": "objectId",
@@ -1698,6 +1706,14 @@
             "kind": "ref",
             "name": "McpUserEntry"
           }
+        },
+        {
+          "name": "homeTenantId",
+          "type": {
+            "kind": "primitive",
+            "name": "string"
+          },
+          "doc": "The Entra tenant the grantee's name, or the application, is bound to."
         }
       ]
     },
@@ -4650,7 +4666,7 @@
             "nullable": true
           },
           "optional": true,
-          "doc": "The assignee's HOME Entra tenant id (optional override) — resolved from sign-in history / UPN domain when omitted."
+          "doc": "The assignee's HOME Entra tenant id (optional). Omitted, it is the tenant Microsoft Entra names for the UPN's domain; stated, it must be that tenant unless the object id is stated too."
         },
         {
           "name": "objectId",
@@ -4661,6 +4677,27 @@
           },
           "optional": true,
           "doc": "The assignee's Entra object id (optional); without it the object id is pinned on their first sign-in, never taken from the sign-in history."
+        }
+      ]
+    },
+    "AssignGroupResponse": {
+      "kind": "object",
+      "doc": "Response of POST global/tenant-groups/{groupId}/assignees (201).",
+      "fields": [
+        {
+          "name": "message",
+          "type": {
+            "kind": "primitive",
+            "name": "string"
+          }
+        },
+        {
+          "name": "homeTenantId",
+          "type": {
+            "kind": "primitive",
+            "name": "string"
+          },
+          "doc": "The Entra tenant the assignee's name is bound to."
         }
       ]
     },
@@ -7346,6 +7383,14 @@
             "kind": "ref",
             "name": "DelegatedAdminEntry"
           }
+        },
+        {
+          "name": "homeTenantId",
+          "type": {
+            "kind": "primitive",
+            "name": "string"
+          },
+          "doc": "The Entra tenant the grantee's name is bound to."
         }
       ]
     },
@@ -13112,7 +13157,7 @@
             "nullable": true
           },
           "optional": true,
-          "doc": "The grantee's HOME Entra tenant id (optional override) — resolved from sign-in history / UPN domain when omitted."
+          "doc": "The grantee's HOME Entra tenant id (optional). Omitted, it is the tenant Microsoft Entra names for the UPN's domain; stated, it must be that tenant unless the object id is stated too."
         },
         {
           "name": "objectId",
@@ -27064,7 +27109,7 @@
             "kind": "primitive",
             "name": "string"
           },
-          "doc": "Domain of the onboarding member's UPN (e.g. contoso.com), seeded once by the first member login and never from an external identity. Tenant identity, not only display: transactional mails render it, and cross-tenant grants resolve a never-signed-in UPN's home tenant through it."
+          "doc": "Domain of the onboarding member's UPN (e.g. contoso.com), seeded once by the first member login and never from an external identity. The name the tenant is shown under and that transactional mails render. It decides nothing about identity: which tenant a sign-in name belongs to is asked of Microsoft Entra."
         },
         {
           "name": "lastUpdated",

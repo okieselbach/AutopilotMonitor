@@ -703,8 +703,16 @@ public class AdminWireParityTests
         var entry = SampleDelegatedAdmin();
 
         AssertParity(
-            new { assignment = entry },
-            new DelegatedAdminGrantResponse { Assignment = entry });
+            new { assignment = entry, homeTenantId = SampleTenantId },
+            new DelegatedAdminGrantResponse { Assignment = entry, HomeTenantId = SampleTenantId });
+    }
+
+    [Fact]
+    public void AssignGroupResponse_matches_the_message_and_home_tenant_shape()
+    {
+        AssertParity(
+            new { message = "Assigned to group", homeTenantId = SampleTenantId },
+            new AssignGroupResponse { Message = "Assigned to group", HomeTenantId = SampleTenantId });
     }
 
     // ---- DeviceBlock / GetAllBlockedDevices ----------------------------------------------

@@ -41,7 +41,7 @@ export interface AddGlobalAdminRequest {
   upn: string;
   /** The platform role: GlobalAdmin or GlobalReader. Omitted ⇒ GlobalReader (least privilege); anything else is refused. */
   role?: string | null;
-  /** The grantee's home Entra tenant id (optional override) — resolved from sign-in history / UPN domain when omitted. */
+  /** The grantee's home Entra tenant id (optional). Omitted, it is the tenant Microsoft Entra names for the UPN's domain; stated, it must be that tenant unless the object id is stated too. */
   homeTenantId?: string | null;
   /** The grantee's Entra object id (optional); without it the object id is pinned on their first sign-in, never taken from the sign-in history. */
   objectId?: string | null;
@@ -50,6 +50,8 @@ export interface AddGlobalAdminRequest {
 /** Response of POST auth/global-admins (201): the created row. */
 export interface AddGlobalAdminResponse {
   admin: GlobalAdminRow;
+  /** The Entra tenant the grantee's name is bound to. */
+  homeTenantId: string;
 }
 
 /** Body of POST global/tenant-groups/{groupId}/tenants. */
@@ -67,9 +69,9 @@ export interface AddIgnoredSoftwareResponse {
 export interface AddMcpUserRequest {
   /** The person's UPN. Omit when adding an application (ApplicationId). */
   upn?: string | null;
-  /** The Entra application (client) id of a service principal; stored under the app:<client-id> key. HomeTenantId is then required (no sign-in history to resolve it from). */
+  /** The Entra application (client) id of a service principal; stored under the app:<client-id> key. HomeTenantId is then required (an application has no domain to take it from). */
   applicationId?: string | null;
-  /** The grantee's HOME Entra tenant id (optional override) — resolved from sign-in history / UPN domain when omitted. */
+  /** The grantee's HOME Entra tenant id (optional). Omitted, it is the tenant Microsoft Entra names for the UPN's domain; stated, it must be that tenant unless the object id is stated too. */
   homeTenantId?: string | null;
   /** The grantee's Entra object id (optional); without it the object id is pinned on their first sign-in, never taken from the sign-in history. */
   objectId?: string | null;
@@ -78,6 +80,8 @@ export interface AddMcpUserRequest {
 /** Response of POST global/mcp-users (201): the created whitelist row. */
 export interface AddMcpUserResponse {
   user: McpUserEntry;
+  /** The Entra tenant the grantee's name, or the application, is bound to. */
+  homeTenantId: string;
 }
 
 /** Body of POST tenants/{tenantId}/admins. */
@@ -733,10 +737,17 @@ export interface AppsListResponse {
 export interface AssignGroupRequest {
   upn: string;
   role?: string | null;
-  /** The assignee's HOME Entra tenant id (optional override) — resolved from sign-in history / UPN domain when omitted. */
+  /** The assignee's HOME Entra tenant id (optional). Omitted, it is the tenant Microsoft Entra names for the UPN's domain; stated, it must be that tenant unless the object id is stated too. */
   homeTenantId?: string | null;
   /** The assignee's Entra object id (optional); without it the object id is pinned on their first sign-in, never taken from the sign-in history. */
   objectId?: string | null;
+}
+
+/** Response of POST global/tenant-groups/{groupId}/assignees (201). */
+export interface AssignGroupResponse {
+  message: string;
+  /** The Entra tenant the assignee's name is bound to. */
+  homeTenantId: string;
 }
 
 export interface AuditLogEntry {
@@ -1381,6 +1392,8 @@ export interface DelegatedAdminEntry {
 /** Response of POST global/delegated-admins: the granted (created/replaced) assignment. */
 export interface DelegatedAdminGrantResponse {
   assignment: DelegatedAdminEntry;
+  /** The Entra tenant the grantee's name is bound to. */
+  homeTenantId: string;
 }
 
 /** Response of GET global/delegated-admins: every delegated assignment. */
@@ -2734,7 +2747,7 @@ export interface GrantDelegatedAdminRequest {
   /** The MANAGED (target) tenant the UPN may read. */
   tenantId: string;
   role?: string | null;
-  /** The grantee's HOME Entra tenant id (optional override) — resolved from sign-in history / UPN domain when omitted. */
+  /** The grantee's HOME Entra tenant id (optional). Omitted, it is the tenant Microsoft Entra names for the UPN's domain; stated, it must be that tenant unless the object id is stated too. */
   homeTenantId?: string | null;
   /** The grantee's Entra object id (optional); without it the object id is pinned on their first sign-in, never taken from the sign-in history. */
   objectId?: string | null;
@@ -5914,7 +5927,7 @@ export interface TenantConfigPatchOutcomeResponse {
 export interface TenantConfiguration {
   /** Tenant ID (PartitionKey in Table Storage) */
   tenantId: string;
-  /** Domain of the onboarding member's UPN (e.g. contoso.com), seeded once by the first member login and never from an external identity. Tenant identity, not only display: transactional mails render it, and cross-tenant grants resolve a never-signed-in UPN's home tenant through it. */
+  /** Domain of the onboarding member's UPN (e.g. contoso.com), seeded once by the first member login and never from an external identity. The name the tenant is shown under and that transactional mails render. It decides nothing about identity: which tenant a sign-in name belongs to is asked of Microsoft Entra. */
   domainName: string;
   /** When the configuration was last updated */
   lastUpdated: string;

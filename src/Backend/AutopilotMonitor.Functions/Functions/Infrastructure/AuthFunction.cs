@@ -191,8 +191,8 @@ public class AuthFunction
         // config row). A delegated user who legitimately participates in their own tenant (member/global)
         // still onboards normally; the handlers self-gate when the config already exists.
         // An external identity (a guest: this tid is not its home) never participates, whatever it was
-        // granted: its home domain would become this tenant's DomainName, which resolves cross-tenant grants,
-        // and its UPN the OnboardedBy that activation promotes to Tenant Admin.
+        // granted: its home domain would become this tenant's DomainName, the name the tenant is shown and
+        // mailed under, and its UPN the OnboardedBy that activation promotes to Tenant Admin.
         var isDelegated = delegatedTenantIds.Count > 0;
         var isExternalIdentity = principal.IsExternalIdentity();
         var isHomeTenantParticipant = !isExternalIdentity
@@ -465,18 +465,16 @@ public class AuthFunction
         {
             return await req.BadRequestAsync(GlobalAdminService.RoleError);
         }
-        // The row is inert until the UPN is bound to the identity that may use it. The home tenant is resolved
-        // automatically (sign-in history, then UPN domain → onboarded tenant); the body may override it.
+        // The row is inert until the UPN is bound to the identity that may use it. The home tenant is the one
+        // Microsoft Entra names for the UPN's domain; the body may only state that tenant, or an account in full.
         var bindingError = IdentityBindingRules.ValidateOptional(body.HomeTenantId, body.ObjectId);
         if (bindingError != null)
         {
             return await req.BadRequestAsync(bindingError);
         }
-        var identity = await IdentityBindingRules.ResolveForGrantAsync(_identityResolver, upn, body.HomeTenantId, body.ObjectId);
-        if (identity == null)
-        {
-            return await req.ErrorAsync(HttpStatusCode.UnprocessableEntity, IdentityBindingRules.HomeTenantUnresolvedCode, IdentityBindingRules.HomeTenantUnresolvedMessage);
-        }
+        var resolution = await _identityResolver.ResolveForGrantAsync(upn, body.HomeTenantId, body.ObjectId);
+        if (!resolution.Binds(out var identity, out var refusal))
+            return await IdentityBindingRules.RefusedAsync(req, upn, refusal);
 
         GlobalAdminRow? newAdmin;
         try
@@ -497,7 +495,7 @@ public class AuthFunction
         _logger.LogInformation("Platform role granted: {Upn} as {Role} by {By}", upn, role, currentUpn);
 
         var response = req.CreateResponse(HttpStatusCode.Created);
-        await response.WriteAsJsonAsync(new AddGlobalAdminResponse { Admin = newAdmin });
+        await response.WriteAsJsonAsync(new AddGlobalAdminResponse { Admin = newAdmin, HomeTenantId = identity.TenantId });
         return response;
     }
 
