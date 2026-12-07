@@ -161,7 +161,8 @@ export function TlsInspectionPanel({ data }: { data: TlsInspectionResponse }) {
       </div>
 
       <div className="p-6">
-        <div className="overflow-x-auto">
+        {/* relative: the scroller is the containing block of the sr-only header, so it cannot widen the page. */}
+        <div className="relative overflow-x-auto">
           <table className="min-w-full text-sm">
             <thead>
               <tr className="text-left text-xs text-gray-500 uppercase tracking-wider border-b border-gray-200">
