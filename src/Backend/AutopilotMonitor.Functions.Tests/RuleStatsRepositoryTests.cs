@@ -18,9 +18,7 @@ namespace AutopilotMonitor.Functions.Tests;
 
 /// <summary>
 /// RuleStats after D-199: the writer folds a session into one partition read plus one CAS
-/// transaction per scope; readers are PartitionKey ranges per scope (plus the legacy query
-/// while legacy rows can exist); the cleanup deletes per scope and never mistakes a tenant
-/// GUID that sorts inside a date range for a legacy row.
+/// transaction per scope; a reader and the cleanup run one PartitionKey range per scope.
 /// </summary>
 public class RuleStatsRepositoryTests
 {
@@ -79,13 +77,6 @@ public class RuleStatsRepositoryTests
         };
         e.ETag = new ETag(etag);
         return e;
-    }
-
-    /// <summary>A row in the pre-D-199 layout: PartitionKey = date, RowKey = "{scope}_{ruleId}", RuleId column = ruleId.</summary>
-    private static TableEntity LegacyRow(string date, string scope, string ruleId)
-    {
-        var e = ExistingRow(date, ruleId, fires: 0, evals: 1, confSum: 0, etag: "e");
-        return new TableEntity(date, $"{scope}_{ruleId}") { ["RuleId"] = ruleId, ["RuleType"] = e.GetString("RuleType"), ["EvaluationCount"] = 1 };
     }
 
     // ---------- writer ----------
@@ -173,27 +164,20 @@ public class RuleStatsRepositoryTests
     // ---------- readers ----------
 
     [Fact]
-    public async Task Reader_maps_both_layouts_and_queries_one_partition_range_per_scope()
+    public async Task Reader_queries_one_partition_range_per_scope_and_maps_scope_date_and_rule()
     {
         var h = new Harness
         {
-            RowsFor = f =>
-                f.StartsWith($"PartitionKey ge '{Tenant}_")
-                    ? new[] { ExistingRow($"{Tenant}_2026-09-03", "ANALYZE-X", 1, 1, 50, "e") }
-                    : f.Contains($"RowKey ge '{Tenant}_'")
-                        ? new[] { LegacyRow("2026-09-02", Tenant, "ANALYZE-Y") }
-                        : Array.Empty<TableEntity>()
+            RowsFor = f => f.StartsWith($"PartitionKey ge '{Tenant}_")
+                ? new[] { ExistingRow($"{Tenant}_2026-09-03", "ANALYZE-X", 1, 1, 50, "e") }
+                : Array.Empty<TableEntity>()
         };
 
         var entries = await h.Sut.GetRuleStatsAsync(Tenant, "2026-09-01", "2026-09-05");
 
-        Assert.Contains($"PartitionKey ge '{Tenant}_2026-09-01' and PartitionKey le '{Tenant}_2026-09-05'", h.Filters);
-        Assert.Contains($"PartitionKey ge '2026-09-01' and PartitionKey le '2026-09-05' and RowKey ge '{Tenant}_' and RowKey lt '{Tenant}_~'", h.Filters);
-
-        var x = Assert.Single(entries, e => e.RuleId == "ANALYZE-X");
-        Assert.Equal((Tenant, "2026-09-03"), (x.TenantId, x.Date));
-        var y = Assert.Single(entries, e => e.RuleId == "ANALYZE-Y");
-        Assert.Equal((Tenant, "2026-09-02"), (y.TenantId, y.Date));
+        Assert.Equal($"PartitionKey ge '{Tenant}_2026-09-01' and PartitionKey le '{Tenant}_2026-09-05'", Assert.Single(h.Filters));
+        var x = Assert.Single(entries);
+        Assert.Equal((Tenant, "2026-09-03", "ANALYZE-X"), (x.TenantId, x.Date, x.RuleId));
     }
 
     [Fact]
@@ -218,18 +202,14 @@ public class RuleStatsRepositoryTests
     // ---------- cleanup ----------
 
     [Fact]
-    public async Task Cleanup_bounds_tenants_at_the_ceiling_global_and_legacy_at_the_platform_cutoff()
+    public async Task Cleanup_bounds_tenants_at_the_ceiling_and_global_at_the_platform_cutoff()
     {
         var h = new Harness
         {
-            RowsFor = f => f.StartsWith("PartitionKey ge '2000-01-01'")
-                ? new[]
-                {
-                    new TableEntity("2026-05-01", $"{Tenant}_ANALYZE-A"),                     // legacy → delete
-                    new TableEntity("2020a3f1-0000-0000-0000-000000000000_2026-05-01", "ANALYZE-A"), // GUID inside the date range → keep
-                }
-                : f.StartsWith($"PartitionKey ge '{Tenant}_'")
-                    ? new[] { new TableEntity($"{Tenant}_2025-09-30", "ANALYZE-B") }
+            RowsFor = f => f.StartsWith($"PartitionKey ge '{Tenant}_'")
+                ? new[] { new TableEntity($"{Tenant}_2025-09-30", "ANALYZE-B") }
+                : f.StartsWith("PartitionKey ge 'global_'")
+                    ? new[] { new TableEntity("global_2026-05-01", "ANALYZE-A") }
                     : Array.Empty<TableEntity>()
         };
 
@@ -238,14 +218,14 @@ public class RuleStatsRepositoryTests
             platformCutoffDate: new DateTime(2026, 6, 7, 0, 0, 0, DateTimeKind.Utc),
             new[] { Tenant, "global" });
 
+        // One range per scope and nothing else: a "global" tenant id is no second pass, and no
+        // date range without a scope runs.
+        Assert.Equal(2, h.Filters.Count);
         Assert.Contains($"PartitionKey ge '{Tenant}_' and PartitionKey lt '{Tenant}_2025-10-09'", h.Filters);
         Assert.Contains("PartitionKey ge 'global_' and PartitionKey lt 'global_2026-06-07'", h.Filters);
-        Assert.Contains("PartitionKey ge '2000-01-01' and PartitionKey lt '2026-06-07'", h.Filters);
-        Assert.Single(h.Filters, f => f.StartsWith("PartitionKey ge 'global_'")); // a "global" tenant id is no second pass
         Assert.Equal(2, deleted);
-        Assert.Contains(("2026-05-01", $"{Tenant}_ANALYZE-A"), h.Deleted);
         Assert.Contains(($"{Tenant}_2025-09-30", "ANALYZE-B"), h.Deleted);
-        Assert.DoesNotContain(h.Deleted, d => d.Pk.StartsWith("2020a3f1"));
+        Assert.Contains(("global_2026-05-01", "ANALYZE-A"), h.Deleted);
     }
 
     [Fact]

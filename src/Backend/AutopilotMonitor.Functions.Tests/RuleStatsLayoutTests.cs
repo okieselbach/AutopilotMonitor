@@ -6,7 +6,7 @@ using Xunit;
 
 namespace AutopilotMonitor.Functions.Tests;
 
-/// <summary>Key layout D-199 for RuleStats plus the legacy-layout detection the readers rely on.</summary>
+/// <summary>Key layout D-199 for RuleStats and the per-rule delta merge.</summary>
 public class RuleStatsLayoutTests
 {
     private const string Tenant = "11111111-1111-1111-1111-111111111111";
@@ -19,18 +19,6 @@ public class RuleStatsLayoutTests
         Assert.Equal("ANALYZE-APP-001", RuleStatsKeys.RowKey("ANALYZE-APP-001"));
     }
 
-    [Theory]
-    [InlineData("2026-09-05", true)]
-    [InlineData("2020-01-01", true)]
-    [InlineData("global_2026-09-05", false)]
-    [InlineData("2026abcd-1111-2222-3333-444444444444_2026-09-05", false)]
-    [InlineData("2026-09-5", false)]
-    [InlineData("2026_09_05", false)]
-    [InlineData("", false)]
-    [InlineData(null, false)]
-    public void Legacy_partition_key_is_exactly_a_bare_date(string? partitionKey, bool expected)
-        => Assert.Equal(expected, RuleStatsKeys.IsLegacyPartitionKey(partitionKey));
-
     [Fact]
     public void Parse_reads_the_new_layout_and_keeps_underscores_in_the_rule_id()
     {
@@ -39,23 +27,6 @@ public class RuleStatsLayoutTests
         Assert.Equal(Tenant, scope);
         Assert.Equal("2026-09-05", date);
         Assert.Equal("CONTOSO_WIFI_001", ruleId);
-    }
-
-    [Fact]
-    public void Parse_reads_the_legacy_layout_splitting_at_the_first_underscore()
-    {
-        var (scope, date, ruleId) = RuleStatsKeys.Parse("2026-09-05", $"{Tenant}_CONTOSO_WIFI_001");
-
-        Assert.Equal(Tenant, scope);
-        Assert.Equal("2026-09-05", date);
-        Assert.Equal("CONTOSO_WIFI_001", ruleId);
-    }
-
-    [Fact]
-    public void Legacy_layout_is_consulted_until_the_retention_horizon_only()
-    {
-        Assert.True(RuleStatsKeys.LegacyLayoutActive(new DateTime(2026, 12, 4, 23, 59, 0, DateTimeKind.Utc)));
-        Assert.False(RuleStatsKeys.LegacyLayoutActive(RuleStatsKeys.LegacyLayoutUntil));
     }
 
     [Fact]
