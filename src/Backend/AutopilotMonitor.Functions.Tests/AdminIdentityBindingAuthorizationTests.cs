@@ -284,8 +284,8 @@ public class AdminIdentityBindingAuthorizationTests
         var guest = (await h.Middleware.DecideAsync("GET", "/api/global/raw/tables", null,
             Token(HomeTenant, GaUpn, extra: new Claim("acct", "1")))).Context!;
 
-        Assert.Equal(new TokenFacts(FreshIat.UtcDateTime, MayBeExternal: false), AdminIdentity.FromRequestContext(member)!.Token);
-        Assert.Equal(new TokenFacts(FreshIat.UtcDateTime, MayBeExternal: true), AdminIdentity.FromRequestContext(guest)!.Token);
+        Assert.Equal(new TokenFacts(FreshIat.UtcDateTime, ExternalSignal: null), AdminIdentity.FromRequestContext(member)!.Token);
+        Assert.Equal(new TokenFacts(FreshIat.UtcDateTime, ExternalSignal: "acct=1"), AdminIdentity.FromRequestContext(guest)!.Token);
     }
 
     // ── The first pin is for a member of the bound tenant ─────────────────────────

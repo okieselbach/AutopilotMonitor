@@ -16,8 +16,11 @@ internal static class TokenIdentity
             : null;
 
     /// <summary>What the token of a member of its tenant says, issued at <paramref name="issuedAtUtc"/> (null: without an <c>iat</c>).</summary>
-    public static TokenFacts Member(DateTime? issuedAtUtc) => new(issuedAtUtc, MayBeExternal: false);
+    public static TokenFacts Member(DateTime? issuedAtUtc) => new(issuedAtUtc, ExternalSignal: null);
 
-    /// <summary>What the token of a guest, or of an account another identity provider signed in, says.</summary>
-    public static TokenFacts External(DateTime? issuedAtUtc) => new(issuedAtUtc, MayBeExternal: true);
+    /// <summary>What the token of a guest says: Entra's guest flag.</summary>
+    public static TokenFacts External(DateTime? issuedAtUtc) => new(issuedAtUtc, ExternalSignal: GuestFlag);
+
+    /// <summary>The signal <see cref="External"/> carries, as the log names it.</summary>
+    public const string GuestFlag = "acct=1";
 }

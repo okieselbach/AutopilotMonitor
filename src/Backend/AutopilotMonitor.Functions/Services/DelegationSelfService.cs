@@ -440,14 +440,16 @@ public class DelegationSelfService : ISelfServiceAssignees
         "This sign-in name is already bound to another account or organization, so it cannot be assigned here. Try again in a few hours; if it still fails, contact support to have the binding reviewed.";
 
     internal const string NotThisOrganizationMessage =
-        "Delegated access can only be given to accounts of your own organization, and Microsoft Entra does not assign this sign-in name to it. Check the spelling of the name.";
+        "Delegated access can only be given to accounts of the managing organization, and Microsoft Entra does not assign this sign-in name to that organization. Check the spelling of the name.";
 
     internal const string EntraDidNotAnswerMessage =
-        "Microsoft Entra did not answer whether this sign-in name belongs to your organization, so nothing was assigned. Try again in a moment.";
+        "Microsoft Entra did not answer whether this sign-in name belongs to the managing organization, so nothing was assigned. Try again in a moment.";
 
     /// <summary>
-    /// The refusal a tenant sees: 502 when Entra gave no answer, 409 otherwise. The text never names the tenant
-    /// Entra assigns the name to; that is another organization's fact.
+    /// The refusal of a self-service assignment: 502 when Entra gave no answer, 409 otherwise. The managing tenant reads
+    /// it, and so does a Global Admin assigning into that tenant's group, so the text speaks of "the managing
+    /// organization", never of "yours". It never names the tenant Entra assigns the name to; that is another
+    /// organization's fact.
     /// </summary>
     private static DelegationResult<TenantGroupAssignment> NotAnAccountOfThisOrganization(HomeTenantRefusal refusal)
         => refusal.Reason == HomeTenantRefusalReason.NoAnswer

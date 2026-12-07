@@ -80,12 +80,16 @@ public sealed record AdminIdentity(string Upn, string TenantId, string ObjectId,
 
 /// <summary>
 /// The two facts of a token that decide whether its caller may take the first pin of an identity binding: when Entra
-/// issued it (the JWT <c>iat</c>, UTC; null without the claim), and whether it leaves open that the caller is external
-/// to the token's tenant (<see cref="ClaimsPrincipalExtensions.MayBeExternalIdentity"/>). They exist only together:
-/// whoever states an issue time states the other fact with it, so "external" never becomes false by being left out.
+/// issued it (the JWT <c>iat</c>, UTC; null without the claim), and what in it leaves open that the caller is external
+/// to the token's tenant (<see cref="ClaimsPrincipalExtensions.ExternalIdentitySignal"/>; null for a member's token).
+/// They exist only together: whoever states an issue time states the other fact with it, so "external" never becomes
+/// false by being left out.
 /// </summary>
-public sealed record TokenFacts(DateTime? IssuedAtUtc, bool MayBeExternal)
+public sealed record TokenFacts(DateTime? IssuedAtUtc, string? ExternalSignal)
 {
+    /// <summary>The token leaves open that its caller is external to the token's tenant (<see cref="ClaimsPrincipalExtensions.MayBeExternalIdentity"/>).</summary>
+    public bool MayBeExternal => ExternalSignal != null;
+
     /// <summary>The facts of a validated principal's token.</summary>
-    public static TokenFacts Of(ClaimsPrincipal principal) => new(principal.GetIssuedAtUtc(), principal.MayBeExternalIdentity());
+    public static TokenFacts Of(ClaimsPrincipal principal) => new(principal.GetIssuedAtUtc(), principal.ExternalIdentitySignal());
 }

@@ -1425,6 +1425,8 @@ public class PrincipalRenameServiceTests
             Assert.NotNull(await h.Fixture.GetAsync(table, pk, rk));
         var refused = Assert.Single(h.Events, e => e.EventType == OpsEventTypes.PrincipalRenameRefused);
         Assert.Equal(OpsEventSeverity.Critical, refused.Severity);
+        // The event names the sign in the token that decided, as the Warning of a refused first pin does.
+        Assert.Equal(TokenIdentity.GuestFlag, Json(refused).GetProperty("details").GetProperty("externalSignal").GetString());
 
         // The token is all that stood in the way: with one that shows a member, the same move goes through.
         var moved = await h.Service().FollowAsync(CallerIssued(afterTheGrant));
@@ -1458,7 +1460,9 @@ public class PrincipalRenameServiceTests
         Assert.NotNull(await h.Fixture.GetAsync(RenameTable.IdentityBindings, AdminIdentityBindingEntity.Partition, A));
         Assert.NotNull(await h.Fixture.GetAsync(RenameTable.GlobalAdmins, GlobalAdminEntity.Partition, A));
         Assert.Null(await h.Fixture.GetAsync(RenameTable.GlobalAdmins, GlobalAdminEntity.Partition, N));
-        Assert.Equal(OpsEventSeverity.Critical, Assert.Single(h.Events, e => e.EventType == OpsEventTypes.PrincipalRenameRefused).Severity);
+        var refused = Assert.Single(h.Events, e => e.EventType == OpsEventTypes.PrincipalRenameRefused);
+        Assert.Equal(OpsEventSeverity.Critical, refused.Severity);
+        Assert.Equal(TokenIdentity.GuestFlag, Json(refused).GetProperty("details").GetProperty("externalSignal").GetString());
     }
 
     [Theory, MemoryStore, AzuriteStore]

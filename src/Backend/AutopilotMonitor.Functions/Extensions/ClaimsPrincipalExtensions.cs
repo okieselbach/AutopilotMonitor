@@ -122,7 +122,7 @@ public static class ClaimsPrincipalExtensions
     /// Inbound claim mapping renames <c>tid</c> and <c>idp</c>, so both are read in either form.
     /// </summary>
     public static bool IsExternalIdentity(this ClaimsPrincipal principal)
-        => principal.CarriesGuestSignal() || principal.AuthenticatedBy() == IdentityProviderKind.Elsewhere;
+        => principal.GuestSignal() != null || principal.AuthenticatedBy() == IdentityProviderKind.Elsewhere;
 
     /// <summary>
     /// True when the token does not show its caller to be a member of the token's tenant: every signal of
@@ -134,13 +134,29 @@ public static class ClaimsPrincipalExtensions
     /// role to the wrong account, a false "external" asks an operator for the account's object id.
     /// </summary>
     public static bool MayBeExternalIdentity(this ClaimsPrincipal principal)
-        => principal.CarriesGuestSignal()
-           || principal.AuthenticatedBy() is not (IdentityProviderKind.NotNamed or IdentityProviderKind.TokenTenant);
+        => principal.ExternalIdentitySignal() != null;
 
-    /// <summary>The guest flag, or the <c>#EXT#</c> marker in a user-name claim.</summary>
-    private static bool CarriesGuestSignal(this ClaimsPrincipal principal)
-        => string.Equals(principal.FindFirst("acct")?.Value?.Trim(), "1", StringComparison.Ordinal)
-           || UserNameClaimTypes.Any(type => IsExternalUpn(principal.FindFirst(type)?.Value));
+    /// <summary>
+    /// What makes <see cref="MayBeExternalIdentity"/> true, for the log: <c>acct=1</c>, <c>#EXT#</c>, or <c>idp=</c>
+    /// followed by the claim's value; null for a token that shows a member of its tenant. An <c>idp</c> value is the
+    /// issuer URI of a sign-in service or the name of a provider, never a person's name, so a false "external" shows in
+    /// the log as what it is: a member whose token named, say, its domain's federation server.
+    /// </summary>
+    public static string? ExternalIdentitySignal(this ClaimsPrincipal principal)
+        => principal.GuestSignal()
+           ?? (principal.AuthenticatedBy() is IdentityProviderKind.NotNamed or IdentityProviderKind.TokenTenant
+               ? null
+               : "idp=" + principal.IdentityProvider());
+
+    /// <summary>The guest flag (<c>acct=1</c>) or the <c>#EXT#</c> marker in a user-name claim; null without either.</summary>
+    private static string? GuestSignal(this ClaimsPrincipal principal)
+        => string.Equals(principal.FindFirst("acct")?.Value?.Trim(), "1", StringComparison.Ordinal) ? "acct=1"
+           : UserNameClaimTypes.Any(type => IsExternalUpn(principal.FindFirst(type)?.Value)) ? ExternalUpnMarker
+           : null;
+
+    /// <summary>The <c>idp</c> claim in either form, trimmed; null without one.</summary>
+    private static string? IdentityProvider(this ClaimsPrincipal principal)
+        => (principal.FindFirst("idp")?.Value ?? principal.FindFirst(IdentityProviderClaimType)?.Value)?.Trim();
 
     /// <summary>True when a user name carries the <c>#EXT#</c> marker of an external account's resource-tenant UPN.</summary>
     internal static bool IsExternalUpn(string? userName)
@@ -164,7 +180,7 @@ public static class ClaimsPrincipalExtensions
 
     private static IdentityProviderKind AuthenticatedBy(this ClaimsPrincipal principal)
     {
-        var idp = (principal.FindFirst("idp")?.Value ?? principal.FindFirst(IdentityProviderClaimType)?.Value)?.Trim();
+        var idp = principal.IdentityProvider();
         if (string.IsNullOrEmpty(idp))
             return IdentityProviderKind.NotNamed;
         if (ExternalOnlyIdentityProviders.Contains(idp))

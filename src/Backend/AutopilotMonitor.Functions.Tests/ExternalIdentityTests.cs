@@ -153,4 +153,34 @@ public class ExternalIdentityTests
         Assert.True(Principal(new Claim(MappedIdp, "live.com")).MayBeExternalIdentity());
         Assert.True(Principal(new Claim("idp", "mail")).MayBeExternalIdentity());
     }
+
+    // ── ExternalIdentitySignal: what the log names ──────────────────────────────
+
+    /// <summary>A token's claims (type, value pairs), and the signal the log names for it; null for a member's token.</summary>
+    public static TheoryData<string[], string?> Signals => new()
+    {
+        { new string[0], null },
+        { new[] { "acct", "0" }, null },
+        { new[] { "idp", $"https://sts.windows.net/{Tid}/" }, null },
+        { new[] { MappedIdp, $"https://login.microsoftonline.com/{Tid}/v2.0" }, null },
+        { new[] { "idp", "" }, null },
+        { new[] { "acct", "1" }, "acct=1" },
+        { new[] { "upn", "alice_contoso.example#EXT#@fabrikam.example" }, "#EXT#" },
+        { new[] { "idp", $"https://sts.windows.net/{OtherTenant}/" }, $"idp=https://sts.windows.net/{OtherTenant}/" },
+        { new[] { MappedIdp, "live.com" }, "idp=live.com" },
+        { new[] { "idp", " http://adfs.contoso.example/adfs/services/trust " }, "idp=http://adfs.contoso.example/adfs/services/trust" },
+        { new[] { "acct", "1", "idp", $"https://sts.windows.net/{OtherTenant}/" }, "acct=1" },
+    };
+
+    [Theory]
+    [MemberData(nameof(Signals))]
+    public void TheSignal_NamesWhatInTheTokenLeavesOpenThatItsCallerIsExternal(string[] claims, string? expected)
+    {
+        // The log of a refused first pin shows which sign decided, so a member whose token names, say, its domain's
+        // federation server is told apart from a guest without decoding a token.
+        var principal = Principal(Enumerable.Range(0, claims.Length / 2).Select(i => new Claim(claims[2 * i], claims[2 * i + 1])).ToArray());
+
+        Assert.Equal(expected, principal.ExternalIdentitySignal());
+        Assert.Equal(expected != null, principal.MayBeExternalIdentity());
+    }
 }

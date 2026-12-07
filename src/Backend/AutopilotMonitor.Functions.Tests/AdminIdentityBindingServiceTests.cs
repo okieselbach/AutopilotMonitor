@@ -179,6 +179,22 @@ public class AdminIdentityBindingServiceTests
     }
 
     [Fact]
+    public async Task PinResult_MovedToAnotherTenant_IsNotBound_EvenWithTheCallersObjectId()
+    {
+        // This instance still holds the binding as unpinned in the caller's tenant. An operator has meanwhile bound the
+        // name to another tenant, stating an object id that happens to be the caller's. The stored row decides, its
+        // tenant first: the caller signed in from a tenant the binding no longer lives in.
+        var logger = new Mock<ILogger<AdminIdentityBindingService>>();
+        var (svc, repo) = Build(Binding(HomeTenant), logger: logger.Object);
+        repo.Setup(r => r.TryPinOnSignInAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<DateTime>()))
+            .ReturnsAsync(Binding(ForeignTenant, Oid));
+
+        Assert.Equal(IdentityBindingCheck.NotBound, await svc.CheckAsync(Caller()));
+        VerifyWarned(logger, $"TENANT MISMATCH for {Upn}: token tid={HomeTenant} bound tid={ForeignTenant}", Times.Once());
+        VerifyWarned(logger, "Pinned object id", Times.Never());
+    }
+
+    [Fact]
     public async Task PinResult_Null_MeansBindingVanished_IsNotBound()
     {
         // Binding removed between the cached read and the pin (operator DELETE racing the sign-in).
@@ -432,7 +448,17 @@ public class AdminIdentityBindingServiceTests
         Assert.False(stored.IsObjectIdPinned);
         VerifyNoPin(repo);
         VerifyWarned(logger, "EXTERNAL IDENTITY", Times.Once());
+        // The log names the sign that decided, so a member whose token only looks external is told apart from a guest.
+        VerifyWarned(logger, $"does not show a member of that tenant ({ExpectedSignal(claimType, claimValue)})", Times.Once());
     }
+
+    /// <summary>The signal the log names for one of <see cref="ExternalTokens"/>.</summary>
+    private static string ExpectedSignal(string? claimType, string? claimValue) => claimType switch
+    {
+        "acct" => "acct=1",
+        "idp" => "idp=" + claimValue,
+        _ => "#EXT#",
+    };
 
     [Fact]
     public async Task UnpinnedBinding_AfterAnExternalAccountWasRefused_TheMemberOfTheNameStillPins()

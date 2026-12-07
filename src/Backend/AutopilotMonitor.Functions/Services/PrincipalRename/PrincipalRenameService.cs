@@ -378,7 +378,7 @@ public sealed class PrincipalRenameService : IPrincipalRenameService
         // by an account its token does not show to be a member of the tenant, and only with a token issued after the
         // binding's last write (D-462), because an older token may be one its previous holder still has. Nothing moves yet.
         if (bindingMoves && bindingN != null && ExternalCallerWouldPin(bindingN, caller))
-            return await RefuseAsync(move, ExternalClaimReason, BindingFacts(bindingN), throttle: true, dryRun);
+            return await RefuseAsync(move, ExternalClaimReason, ExternalClaimFacts(bindingN, caller), throttle: true, dryRun);
         if (bindingMoves && bindingN != null && !TokenMayClaim(bindingN, caller.IssuedAtUtc))
             return AwaitFreshToken(move);
 
@@ -523,9 +523,12 @@ public sealed class PrincipalRenameService : IPrincipalRenameService
         {
             var claim = await ClaimBindingAsync(move, bindingA!, bindingN);
             if (claim is BindingClaim.OtherIdentity or BindingClaim.ExternalIdentity)
-                return await RefuseAsync(move, claim == BindingClaim.OtherIdentity ? "TargetBoundToOtherIdentity" : ExternalClaimReason,
-                    BindingFacts(await _store.GetAsync(RenameTable.IdentityBindings, AdminIdentityBindingEntity.Partition, caller.Upn)),
-                    throttle: true);
+            {
+                var claimed = await _store.GetAsync(RenameTable.IdentityBindings, AdminIdentityBindingEntity.Partition, caller.Upn);
+                return claim == BindingClaim.OtherIdentity
+                    ? await RefuseAsync(move, "TargetBoundToOtherIdentity", BindingFacts(claimed), throttle: true)
+                    : await RefuseAsync(move, ExternalClaimReason, ExternalClaimFacts(claimed, caller), throttle: true);
+            }
             if (claim == BindingClaim.AwaitsFreshToken)
                 return AwaitFreshToken(move);
         }
@@ -1108,6 +1111,16 @@ public sealed class PrincipalRenameService : IPrincipalRenameService
             homeTenantId = RenameRows.Text(binding, RenameRows.TenantId),
             pinned = IsPinned(binding),
         };
+
+    /// <summary>
+    /// The facts of a refused claim by an account that may be external: the binding, and what in the caller's token said
+    /// so (<see cref="TokenFacts.ExternalSignal"/>), the way the Warning <c>[IdentityBinding] EXTERNAL IDENTITY</c> names it.
+    /// </summary>
+    private static object ExternalClaimFacts(TableEntity? binding, AdminIdentity caller) => new
+    {
+        binding = BindingFacts(binding),
+        externalSignal = caller.Token?.ExternalSignal,
+    };
 
     /// <summary>
     /// What Microsoft Entra says about the new and the previous name of a UPN change, for the tenant the account lives
