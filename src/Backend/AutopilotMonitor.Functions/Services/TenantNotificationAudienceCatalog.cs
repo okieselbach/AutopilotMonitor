@@ -27,6 +27,8 @@ public static class TenantNotificationAudienceCatalog
     {
         ["hardware_rejection"]       = NotificationAudience.Admin,
         ["tpm_pss_unsupported"]      = NotificationAudience.Admin,
+        // TLS inspection blocks the agent: only admins can get the exclusion set.
+        ["tls_inspection"]           = NotificationAudience.Admin,
         ["sla_breach"]               = NotificationAudience.Member,
         ["sla_consecutive_failures"] = NotificationAudience.Member,
         ["sla_resolved"]             = NotificationAudience.Member,

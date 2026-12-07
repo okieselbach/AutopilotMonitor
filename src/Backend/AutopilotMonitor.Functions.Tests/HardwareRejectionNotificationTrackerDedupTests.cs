@@ -135,6 +135,74 @@ public class HardwareRejectionNotificationTrackerDedupTests
         Assert.Equal(2, harness.Store.Count);
     }
 
+    // ── TLS inspection: one bell per tenant, whatever the reported issuer ──────────
+
+    [Fact]
+    public async Task TlsInspection_FirstReport_RegistersOneRowForTheTenant()
+    {
+        var harness = new Harness();
+
+        Assert.True(await harness.Sut.TryRegisterFirstTlsInspectionNotificationAsync(TenantId));
+
+        var entity = Assert.Single(harness.Store.Values);
+        Assert.Equal(TenantId.ToLowerInvariant(), entity.PartitionKey);
+        Assert.Equal("tlsinspection", entity.RowKey);
+        Assert.Equal(TenantId, entity.GetString("TenantId"));
+        Assert.NotNull(entity.GetDateTime("FirstNotifiedAt"));
+    }
+
+    [Fact]
+    public async Task TlsInspection_SecondReport_ReturnsFalse_OtherTenantRings()
+    {
+        var harness = new Harness();
+
+        Assert.True(await harness.Sut.TryRegisterFirstTlsInspectionNotificationAsync(TenantId));
+        Assert.False(await harness.Sut.TryRegisterFirstTlsInspectionNotificationAsync(TenantId.ToUpperInvariant()));
+        Assert.True(await harness.Sut.TryRegisterFirstTlsInspectionNotificationAsync(OtherTenantId));
+        Assert.Equal(2, harness.Store.Count);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("   ")]
+    public async Task TlsInspection_BlankTenant_ReturnsFalse_WithoutTouchingTheTable(string tenantId)
+    {
+        var harness = new Harness();
+
+        Assert.False(await harness.Sut.TryRegisterFirstTlsInspectionNotificationAsync(tenantId));
+        Assert.Empty(harness.Store);
+    }
+
+    [Fact]
+    public async Task TlsInspection_UnexpectedTableFailure_ReturnsFalse()
+    {
+        var harness = new Harness { AddFailure = new RequestFailedException(503, "ServerBusy") };
+
+        Assert.False(await harness.Sut.TryRegisterFirstTlsInspectionNotificationAsync(TenantId));
+    }
+
+    [Fact]
+    public async Task TlsInspection_AndHardwareRejection_DoNotDedupEachOther()
+    {
+        var harness = new Harness();
+
+        Assert.True(await harness.Sut.TryRegisterFirstNotificationAsync(TenantId, "tlsinspection", "x"));
+        Assert.True(await harness.Sut.TryRegisterFirstTlsInspectionNotificationAsync(TenantId));
+        Assert.Equal(2, harness.Store.Count);
+    }
+
+    [Fact]
+    public async Task DeleteOlderThanAsync_PrunesTlsInspectionRows_AndReArmsTheTenantsBell()
+    {
+        var harness = new Harness();
+        Assert.True(await harness.Sut.TryRegisterFirstTlsInspectionNotificationAsync(TenantId));
+        harness.AgeRows(TimeSpan.FromDays(31));
+
+        Assert.Equal(1, await harness.Sut.DeleteOlderThanAsync(DateTime.UtcNow.AddDays(-30)));
+        // A tenant that still has not set the exclusion gets one reminder a month, never a stream.
+        Assert.True(await harness.Sut.TryRegisterFirstTlsInspectionNotificationAsync(TenantId));
+    }
+
     // ── F3 rule regression: one bell per episode, keyspaces stay independent ──────
 
     [Fact]

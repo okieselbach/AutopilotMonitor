@@ -140,6 +140,9 @@ namespace AutopilotMonitor.Shared
         /// <summary>The tenant's hardware whitelist settings, which also list the rejected models.</summary>
         public const string PortalHardwareWhitelistPath = "/settings/tenant/hardware-whitelist";
 
+        /// <summary>The list of devices behind TLS inspection on the tenant's Autopilot Validation settings.</summary>
+        public const string PortalTlsInspectionPath = "/settings/tenant/autopilot#tls-inspection";
+
         /// <summary>The Global Admin list of every feedback kind (help menu, rating bubble, offboarding).</summary>
         public const string PortalUserFeedbackPath = "/admin/reports/user-feedback";
 

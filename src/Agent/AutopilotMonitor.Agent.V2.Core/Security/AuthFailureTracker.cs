@@ -202,16 +202,14 @@ namespace AutopilotMonitor.Agent.V2.Core.Security
         /// the streak — an interception says nothing about this device's authorization, and five
         /// of them must not shut a healthy agent down. The first one per process dispatches
         /// <see cref="DistressErrorType.ClientCertificateNotReceived"/>: the distress channel needs
-        /// no client certificate, so it gets through where the request did not. Message order is
-        /// operation, status, sub-reason, page title, server-certificate issuer (the reporter cuts
-        /// at 256 characters).
+        /// no client certificate, so it gets through where the request did not. The message is
+        /// <see cref="ClientCertificateNotReceivedMessage.Format"/>: the backend reads it back for the
+        /// tenant's TLS-inspection notice.
         /// </summary>
         private void RecordForeignResponse(int statusCode, string operation, ResponseClassification classification)
         {
-            var finding =
-                $"{operation} http {statusCode} {classification.ForeignReason}; " +
-                $"page \"{classification.PageTitle ?? "(none)"}\"; " +
-                $"server cert issuer \"{classification.ServerCertIssuer ?? "(unknown)"}\"";
+            var finding = ClientCertificateNotReceivedMessage.Format(
+                operation, statusCode, classification.ForeignReason, classification.PageTitle, classification.ServerCertIssuer);
             _logger.Info($"AuthFailureTracker: answer did not come from the backend — not an authentication failure, not counted ({finding}).", repeatKey: "AuthFailureTracker.notBackend");
 
             if (_distressReporter == null || Interlocked.CompareExchange(ref _foreignDistressDispatched, 1, 0) != 0)

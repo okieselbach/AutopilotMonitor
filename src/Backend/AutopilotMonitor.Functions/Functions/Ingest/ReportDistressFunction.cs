@@ -341,6 +341,29 @@ namespace AutopilotMonitor.Functions.Functions.Ingest
                     }
                 }
 
+                // In-app bell when a device reports TLS inspection: at most one per tenant until the
+                // tracker's retention cleanup re-arms it. The text is ours alone: the issuer arrives
+                // unauthenticated and shows only in the tenant's list, marked unverified.
+                if (ReportsTlsInspection(errorType, message))
+                {
+                    try
+                    {
+                        if (await _hardwareBellTracker.TryRegisterFirstTlsInspectionNotificationAsync(tenantId))
+                        {
+                            await _tenantNotificationService.CreateNotificationAsync(
+                                tenantId,
+                                type: "tls_inspection",
+                                title: TlsInspectionBellTitle,
+                                message: TlsInspectionBellMessage,
+                                href: Constants.PortalTlsInspectionPath);
+                        }
+                    }
+                    catch (Exception bellEx)
+                    {
+                        _logger.LogWarning(bellEx, "TlsInspection bell notification failed for tenant {TenantId}", tenantId);
+                    }
+                }
+
                 // Structured log (Warning, not Critical — data is unverified)
                 _logger.LogWarning(
                     "AgentDistress [{ErrorType}] reported={ReportedErrorType} tenant={TenantId} mfr={Manufacturer} model={Model} sn={SerialNumber} cloudPc={IsCloudPc} http={HttpStatusCode} ver={AgentVersion} os={OsBuild} esp={EspPhase} oobe={OobeState} boot={DeviceBootUtc} tpm={TpmVersion} certState={CertSourceState} thumbprint={CertThumbprint}: {Message}",
@@ -466,6 +489,23 @@ namespace AutopilotMonitor.Functions.Functions.Ingest
             var age = reportTimestamp - boot;
             return age >= -MaxTimestampFuture && age <= MaxDeviceBootAge ? boot : null;
         }
+
+        /// <summary>
+        /// True when a ClientCertificateNotReceived report proves TLS inspection: its message names a
+        /// known server-certificate issuer that is not Microsoft (a Microsoft issuer means the device
+        /// lost its certificate, which has another remedy).
+        /// </summary>
+        internal static bool ReportsTlsInspection(DistressErrorType errorType, string? message) =>
+            errorType == DistressErrorType.ClientCertificateNotReceived
+            && ClientCertificateNotReceivedMessage.TryParse(message, out var finding)
+            && finding.InspectingIssuer != null;
+
+        /// <summary>The tenant bell for TLS inspection: fixed text, the reported issuer never goes into it.</summary>
+        internal const string TlsInspectionBellTitle = "TLS inspection is blocking device monitoring";
+
+        internal const string TlsInspectionBellMessage =
+            "A device reported that TLS inspection intercepted its connection to Autopilot Monitor. " +
+            "Exclude the Autopilot Monitor API host from TLS inspection.";
 
         /// <summary>The tenant bell for the first TPM-PSS report of a device.</summary>
         internal static string BuildTpmPssBellMessage(string serialNumber, string? manufacturer, string? model)

@@ -6445,6 +6445,50 @@ export interface TimeAttributionSpan {
   seconds: number;
 }
 
+/** One device in a TlsInspectionIssuerItem. All values are self-reported by the device through the unauthenticated distress channel — UNVERIFIED. */
+export interface TlsInspectionDeviceItem {
+  serialNumber: string;
+  manufacturer: string;
+  model: string;
+  reportCount: number;
+  firstSeen: string;
+  lastSeen: string;
+  /** Agent route of the newest report: agent/register-session or agent/config (agent start), agent/telemetry (upload). */
+  operation: string;
+  /** Autopilot ESP phase of the newest report that carries one (device_setup, account_setup, …); null from agents that predate it. */
+  espPhase?: string;
+}
+
+/** One inspecting certificate issuer in the GetTlsInspection aggregation, with the devices that saw a server certificate from it. The issuer is self-reported — UNVERIFIED. */
+export interface TlsInspectionIssuerItem {
+  /** Issuer distinguished name as the device reported it (at most 128 characters, possibly cut). */
+  issuer: string;
+  /** Short name for display: the issuer's CN, else its O. */
+  issuerName: string;
+  deviceCount: number;
+  reportCount: number;
+  firstSeen: string;
+  lastSeen: string;
+  /** The devices, newest report first. */
+  devices: TlsInspectionDeviceItem[];
+}
+
+/** Success body of GET audit/tls-inspection: devices whose connection to the backend went through TLS inspection (ClientCertificateNotReceived distress reports whose server certificate came from a known issuer that is not Microsoft), grouped by issuer over the distress-report retention window. */
+export interface TlsInspectionResponse {
+  success: boolean;
+  /** Inspecting issuers, newest report first; empty when no device reported one. */
+  issuers: TlsInspectionIssuerItem[];
+  /** Distinct devices across all issuers: a device that saw two issuers counts once. */
+  deviceCount: number;
+  /** Distinct devices with a report in the last RecentWindowDays days; the dashboard notice shows while it is above zero. */
+  recentDeviceCount: number;
+  /** Length of the window behind RecentDeviceCount, in days. */
+  recentWindowDays: number;
+  /** Count of the inspection reports behind the aggregation. */
+  totalRawReports: number;
+  dataQualityNotice: string;
+}
+
 /** A single CVE ranked by how many devices it affects in scope. EpssScore is the highest EPSS probability seen across the rows (null = unscored / legacy rows); Priority the highest act/attend/track band (empty on legacy rows). */
 export interface TopCve {
   cveId: string;

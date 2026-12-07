@@ -347,6 +347,11 @@ namespace AutopilotMonitor.Agent.V2.Core.Tests.Security
                 call.Message.IndexOf(InterceptionFixtures.PlatformPageTitle, StringComparison.Ordinal) <
                 call.Message.IndexOf(InterceptionFixtures.InspectionIssuer, StringComparison.Ordinal));
             Assert.True(call.Message.Length <= 256, $"distress message is {call.Message.Length} characters");
+            // The backend parses this text for the tenant's TLS-inspection notice: pinned byte for byte.
+            Assert.Equal(
+                "agent/register-session http 403 client_certificate_required; page \"Web App - Unavailable\"; " +
+                "server cert issuer \"CN=Example Inspection CA, O=Example Security Ltd, C=US\"",
+                call.Message);
         }
 
         [Fact]

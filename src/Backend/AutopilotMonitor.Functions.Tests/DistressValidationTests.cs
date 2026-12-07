@@ -631,6 +631,36 @@ public class DistressValidationTests
             message);
     }
 
+    // =========================================================================
+    // TLS-inspection bell: fixed text, fires only for a proven inspection
+    // =========================================================================
+
+    [Fact]
+    public void TlsInspectionBell_IsOurTextOnly_WithTheWayOut()
+    {
+        Assert.Equal("TLS inspection is blocking device monitoring", ReportDistressFunction.TlsInspectionBellTitle);
+        Assert.Equal(
+            "A device reported that TLS inspection intercepted its connection to Autopilot Monitor. " +
+            "Exclude the Autopilot Monitor API host from TLS inspection.",
+            ReportDistressFunction.TlsInspectionBellMessage);
+    }
+
+    [Theory]
+    [InlineData(DistressErrorType.ClientCertificateNotReceived,
+        "agent/telemetry http 403 client_certificate_required; page \"Web App - Unavailable\"; server cert issuer \"CN=Example Inspection CA, O=Example Security Ltd\"", true)]
+    [InlineData(DistressErrorType.ClientCertificateNotReceived,
+        "agent/telemetry http 403 client_certificate_required; page \"Web App - Unavailable\"; server cert issuer \"CN=Microsoft Azure RSA TLS Issuing CA 03, O=Microsoft Corporation, C=US\"", false)]
+    [InlineData(DistressErrorType.ClientCertificateNotReceived,
+        "agent/config http 403 client_certificate_required; page \"(none)\"; server cert issuer \"(unknown)\"", false)]
+    [InlineData(DistressErrorType.ClientCertificateNotReceived, "not the agent's format", false)]
+    [InlineData(DistressErrorType.ClientCertificateNotReceived, null, false)]
+    [InlineData(DistressErrorType.DeviceNotRegistered,
+        "agent/telemetry http 403 client_certificate_required; page \"Web App - Unavailable\"; server cert issuer \"CN=Example Inspection CA, O=Example Security Ltd\"", false)]
+    public void ReportsTlsInspection_OnlyForAKnownNonMicrosoftIssuer(DistressErrorType errorType, string? message, bool expected)
+    {
+        Assert.Equal(expected, ReportDistressFunction.ReportsTlsInspection(errorType, message));
+    }
+
     [Fact]
     public void TpmPssBellMessage_WithoutManufacturerAndModel_NamesSerialOnly()
     {

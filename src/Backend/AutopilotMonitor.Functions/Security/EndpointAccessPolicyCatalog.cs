@@ -371,6 +371,7 @@ public static class EndpointAccessPolicyCatalog
         new("GET",    "audit/hardware-rejected", EndpointPolicy.MemberRead),
         new("GET",    "audit/device-not-registered", EndpointPolicy.MemberRead),
         new("GET",    "audit/tpm-pss-unsupported", EndpointPolicy.MemberRead),
+        new("GET",    "audit/tls-inspection",      EndpointPolicy.MemberRead),
         new("GET",    "diagnostics/download-url",  EndpointPolicy.MemberRead, TenantScoping.QueryParam),
         new("POST",   "diagnostics/download-ticket", EndpointPolicy.MemberRead, TenantScoping.QueryParam, viewAsAccess: ViewAsAccess.Read),
         // Platform-defined diagnostics collection (built-in catalog + global paths): read-only,
