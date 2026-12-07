@@ -26,7 +26,9 @@ namespace AutopilotMonitor.Functions.Services.PrincipalRename;
 /// evidence existed. Anything else, such as a role granted, changed or enabled again under the old name after the account
 /// left it, stays under the previous UPN untouched, and so does the binding guarding it.</item>
 /// <item>A new UPN that belongs to another identity, or holds cross-tenant rows a new binding would unlock, refuses the
-/// move before anything is written (Critical ops event, no hint to the caller).</item>
+/// move before anything is written (Critical ops event, no hint to the caller). So does a new UPN whose binding nobody
+/// pinned yet when the caller's token does not show a member of the tenant: taking that pin is a first sign-in under
+/// the name, and it is for a member (<see cref="AdminIdentityBindingService.CheckAsync"/>).</item>
 /// <item>A binding follows a name change only inside one tenant: Microsoft Entra has to assign the previous and the new
 /// name to the account's tenant (<see cref="IEntraDomainOwnerLookup"/>). A name of another tenant refuses the move; a
 /// name Entra knows no tenant for leaves the cross-tenant rows under the previous UPN for an operator. The member row is
@@ -372,8 +374,11 @@ public sealed class PrincipalRenameService : IPrincipalRenameService
         if (bindingN != null && !AdmitsCaller(bindingN, caller))
             return await RefuseAsync(move, "TargetBoundToOtherIdentity", BindingFacts(bindingN), throttle: true, dryRun);
 
-        // An unpinned binding of the new UPN takes the account's pin only from a token issued after its last write, as at
-        // a first sign-in (D-462): an older token may be one its previous holder still has. Nothing moves yet.
+        // Claiming an unpinned binding of the new UPN is a first sign-in under that name, with the rules of one: never
+        // by an account its token does not show to be a member of the tenant, and only with a token issued after the
+        // binding's last write (D-462), because an older token may be one its previous holder still has. Nothing moves yet.
+        if (bindingMoves && bindingN != null && ExternalCallerWouldPin(bindingN, caller))
+            return await RefuseAsync(move, ExternalClaimReason, BindingFacts(bindingN), throttle: true, dryRun);
         if (bindingMoves && bindingN != null && !TokenMayClaim(bindingN, caller.IssuedAtUtc))
             return AwaitFreshToken(move);
 
@@ -517,8 +522,8 @@ public sealed class PrincipalRenameService : IPrincipalRenameService
         if (bindingMoves)
         {
             var claim = await ClaimBindingAsync(move, bindingA!, bindingN);
-            if (claim == BindingClaim.OtherIdentity)
-                return await RefuseAsync(move, "TargetBoundToOtherIdentity",
+            if (claim is BindingClaim.OtherIdentity or BindingClaim.ExternalIdentity)
+                return await RefuseAsync(move, claim == BindingClaim.OtherIdentity ? "TargetBoundToOtherIdentity" : ExternalClaimReason,
                     BindingFacts(await _store.GetAsync(RenameTable.IdentityBindings, AdminIdentityBindingEntity.Partition, caller.Upn)),
                     throttle: true);
             if (claim == BindingClaim.AwaitsFreshToken)
@@ -590,13 +595,17 @@ public sealed class PrincipalRenameService : IPrincipalRenameService
         return move.Outcome(status);
     }
 
-    private enum BindingClaim { Claimed, OtherIdentity, AwaitsFreshToken }
+    private enum BindingClaim { Claimed, OtherIdentity, ExternalIdentity, AwaitsFreshToken }
+
+    /// <summary>The refusal of an account that may be external to its tenant and would pin the new UPN's unpinned binding.</summary>
+    private const string ExternalClaimReason = "TargetUnpinnedForExternalIdentity";
 
     /// <summary>
     /// Step 1: the new UPN gets the previous binding (a raw copy, stamped for the brake), or its existing binding is
     /// claimed (pinned if unpinned, stamped). <see cref="BindingClaim.OtherIdentity"/> when, read again after a race, it
-    /// belongs to another identity; <see cref="BindingClaim.AwaitsFreshToken"/> when it is unpinned and was written after
-    /// the caller's token (D-462). Nothing is written in either case.
+    /// belongs to another identity; <see cref="BindingClaim.ExternalIdentity"/> when it is unpinned and the caller's token
+    /// does not show a member of the tenant; <see cref="BindingClaim.AwaitsFreshToken"/> when it is unpinned and was
+    /// written after the caller's token (D-462). Nothing is written in any of these cases.
     /// </summary>
     private async Task<BindingClaim> ClaimBindingAsync(AliasMove move, TableEntity bindingA, TableEntity? bindingN)
     {
@@ -618,6 +627,8 @@ public sealed class PrincipalRenameService : IPrincipalRenameService
             {
                 if (!AdmitsCaller(bindingN, move.Caller))
                     return BindingClaim.OtherIdentity;
+                if (ExternalCallerWouldPin(bindingN, move.Caller))
+                    return BindingClaim.ExternalIdentity;
                 if (!TokenMayClaim(bindingN, move.IssuedAtUtc))
                     return BindingClaim.AwaitsFreshToken;
                 if (await _store.MergeAsync(RenameTable.IdentityBindings, Claim(bindingN, move)) == RowWriteResult.Done)
@@ -1024,7 +1035,7 @@ public sealed class PrincipalRenameService : IPrincipalRenameService
     private static TableEntity Claim(TableEntity row, AliasMove move)
     {
         var claim = RenameRows.Patch(row);
-        if (string.IsNullOrEmpty(RenameRows.Text(row, RenameRows.ObjectId)))
+        if (!IsPinned(row))
         {
             claim[RenameRows.ObjectId] = move.Caller.ObjectId;
             claim[RenameRows.ObjectIdPinnedDate] = move.Now;
@@ -1043,7 +1054,17 @@ public sealed class PrincipalRenameService : IPrincipalRenameService
     /// unpinned one only when the token was issued after its last write (D-462).
     /// </summary>
     private static bool TokenMayClaim(TableEntity binding, DateTime? issuedAtUtc)
-        => !string.IsNullOrEmpty(RenameRows.Text(binding, RenameRows.ObjectId)) || TokenFreshness.IssuedAfter(issuedAtUtc, binding.Timestamp);
+        => IsPinned(binding) || TokenFreshness.IssuedAfter(issuedAtUtc, binding.Timestamp);
+
+    /// <summary>
+    /// Whether claiming the new UPN's binding would hand its first pin to an account its token does not show to be a
+    /// member of the tenant. That pin is for a member, here as at a first sign-in
+    /// (<see cref="AdminIdentityBindingService.CheckAsync"/>).
+    /// </summary>
+    private static bool ExternalCallerWouldPin(TableEntity binding, AdminIdentity caller)
+        => caller.MayBeExternal && !IsPinned(binding);
+
+    private static bool IsPinned(TableEntity row) => !string.IsNullOrEmpty(RenameRows.Text(row, RenameRows.ObjectId));
 
     /// <summary>When a binding was created or last rebound (its BoundDate column), UTC; null when it carries none.</summary>
     private static DateTime? BoundSince(TableEntity binding) => RenameRows.Utc(binding, RenameRows.BoundDate);
@@ -1085,7 +1106,7 @@ public sealed class PrincipalRenameService : IPrincipalRenameService
         {
             exists = true,
             homeTenantId = RenameRows.Text(binding, RenameRows.TenantId),
-            pinned = !string.IsNullOrEmpty(RenameRows.Text(binding, RenameRows.ObjectId)),
+            pinned = IsPinned(binding),
         };
 
     /// <summary>

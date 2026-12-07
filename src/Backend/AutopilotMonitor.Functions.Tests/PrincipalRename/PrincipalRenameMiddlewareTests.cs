@@ -55,7 +55,7 @@ public class PrincipalRenameMiddlewareTests
         await sut.FollowAsync(Person());
 
         var caller = Assert.Single(renames.Calls);
-        Assert.Equal(new AdminIdentity("adm.person@new.example", Tid, Oid) { IssuedAtUtc = IssuedAt.UtcDateTime }, caller);
+        Assert.Equal(new AdminIdentity("adm.person@new.example", Tid, Oid) { Token = TokenIdentity.Member(IssuedAt.UtcDateTime) }, caller);
     }
 
     [Fact]

@@ -122,38 +122,62 @@ public static class ClaimsPrincipalExtensions
     /// Inbound claim mapping renames <c>tid</c> and <c>idp</c>, so both are read in either form.
     /// </summary>
     public static bool IsExternalIdentity(this ClaimsPrincipal principal)
-    {
-        if (string.Equals(principal.FindFirst("acct")?.Value?.Trim(), "1", StringComparison.Ordinal))
-            return true;
+        => principal.CarriesGuestSignal() || principal.AuthenticatedBy() == IdentityProviderKind.Elsewhere;
 
-        if (UserNameClaimTypes.Any(type => IsExternalUpn(principal.FindFirst(type)?.Value)))
-            return true;
+    /// <summary>
+    /// True when the token does not show its caller to be a member of the token's tenant: every signal of
+    /// <see cref="IsExternalIdentity"/>, and any <c>idp</c> that names something else than that tenant. Entra sends an
+    /// <c>idp</c> that differs from the issuer only for an account outside the issuer's tenant, and a guest who signs in
+    /// through a federated SAML or WS-Fed provider carries that provider's issuer there, on a host of its own.
+    /// <see cref="IsExternalIdentity"/> lets such a value pass because a false positive there strands a tenant's first
+    /// sign-in. This one decides who takes the first pin of an identity binding: a false "member" hands a cross-tenant
+    /// role to the wrong account, a false "external" asks an operator for the account's object id.
+    /// </summary>
+    public static bool MayBeExternalIdentity(this ClaimsPrincipal principal)
+        => principal.CarriesGuestSignal()
+           || principal.AuthenticatedBy() is not (IdentityProviderKind.NotNamed or IdentityProviderKind.TokenTenant);
 
-        var identityProvider = principal.FindFirst("idp")?.Value ?? principal.FindFirst(IdentityProviderClaimType)?.Value;
-        return IsForeignIdentityProvider(identityProvider, principal.GetTenantId());
-    }
+    /// <summary>The guest flag, or the <c>#EXT#</c> marker in a user-name claim.</summary>
+    private static bool CarriesGuestSignal(this ClaimsPrincipal principal)
+        => string.Equals(principal.FindFirst("acct")?.Value?.Trim(), "1", StringComparison.Ordinal)
+           || UserNameClaimTypes.Any(type => IsExternalUpn(principal.FindFirst(type)?.Value));
 
     /// <summary>True when a user name carries the <c>#EXT#</c> marker of an external account's resource-tenant UPN.</summary>
     internal static bool IsExternalUpn(string? userName)
         => userName != null && userName.Contains(ExternalUpnMarker, StringComparison.OrdinalIgnoreCase);
 
-    /// <summary>
-    /// True when an <c>idp</c> claim value shows that the account authenticated outside <paramref name="tenantId"/>.
-    /// </summary>
-    internal static bool IsForeignIdentityProvider(string? identityProvider, string? tenantId)
+    /// <summary>What a token's <c>idp</c> claim says about where its account authenticated, read against the token's tenant.</summary>
+    private enum IdentityProviderKind
     {
-        var idp = identityProvider?.Trim();
+        /// <summary>A value that names neither a known external provider nor a tenant on an Entra sign-in host.</summary>
+        Unrecognized = 0,
+
+        /// <summary>No <c>idp</c>: Entra leaves it out when it equals the issuer.</summary>
+        NotNamed,
+
+        /// <summary>The token's own tenant on an Entra sign-in host.</summary>
+        TokenTenant,
+
+        /// <summary>A personal Microsoft account, an external sign-in provider, or another tenant on an Entra sign-in host.</summary>
+        Elsewhere,
+    }
+
+    private static IdentityProviderKind AuthenticatedBy(this ClaimsPrincipal principal)
+    {
+        var idp = (principal.FindFirst("idp")?.Value ?? principal.FindFirst(IdentityProviderClaimType)?.Value)?.Trim();
         if (string.IsNullOrEmpty(idp))
-            return false;
+            return IdentityProviderKind.NotNamed;
         if (ExternalOnlyIdentityProviders.Contains(idp))
-            return true;
+            return IdentityProviderKind.Elsewhere;
         if (!Uri.TryCreate(idp, UriKind.Absolute, out var uri) || !EntraSignInHosts.Contains(uri.Host))
-            return false;
+            return IdentityProviderKind.Unrecognized;
         if (!Guid.TryParse(uri.AbsolutePath.Trim('/').Split('/')[0], out var authenticatingTenant))
-            return false;
-        return authenticatingTenant == PersonalMicrosoftAccountTenantId
-            || !Guid.TryParse(tenantId, out var tokenTenant)
-            || authenticatingTenant != tokenTenant;
+            return IdentityProviderKind.Unrecognized;
+        return authenticatingTenant != PersonalMicrosoftAccountTenantId
+               && Guid.TryParse(principal.GetTenantId(), out var tokenTenant)
+               && authenticatingTenant == tokenTenant
+            ? IdentityProviderKind.TokenTenant
+            : IdentityProviderKind.Elsewhere;
     }
 
     /// <summary>

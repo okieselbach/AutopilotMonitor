@@ -41,7 +41,10 @@ public class PrincipalRenameServiceTests
     private static AdminIdentity Caller(string upn = N) => CallerIssued(FreshToken, upn);
 
     /// <summary>The account under <paramref name="upn"/> with a token issued at <paramref name="issuedAtUtc"/> (none: null).</summary>
-    private static AdminIdentity CallerIssued(DateTime? issuedAtUtc, string upn = N) => new(upn, Tid, Oid) { IssuedAtUtc = issuedAtUtc };
+    private static AdminIdentity CallerIssued(DateTime? issuedAtUtc, string upn = N) => new(upn, Tid, Oid) { Token = TokenIdentity.Member(issuedAtUtc) };
+
+    /// <summary>The account under the new name with a token that does not show a member of its tenant (a guest, another identity provider).</summary>
+    private static AdminIdentity ExternalCallerIssued(DateTime issuedAtUtc) => new(N, Tid, Oid) { Token = TokenIdentity.External(issuedAtUtc) };
 
     // ── Rows ─────────────────────────────────────────────────────────────────
 
@@ -250,7 +253,7 @@ public class PrincipalRenameServiceTests
         await h.Fixture.SeedAsync(RenameTable.TenantAdmins, Member(Tid, "app:client-1", Oid));
 
         Assert.Empty((await h.Service().FollowAsync(Caller())).Aliases);
-        Assert.Empty((await h.Service().FollowAsync(new AdminIdentity("app:client-2", Tid, Oid) { IssuedAtUtc = FreshToken })).Aliases);
+        Assert.Empty((await h.Service().FollowAsync(new AdminIdentity("app:client-2", Tid, Oid) { Token = TokenIdentity.Member(FreshToken) })).Aliases);
         Assert.Empty(h.Fixture.Store.Writes);
     }
 
@@ -1395,6 +1398,105 @@ public class PrincipalRenameServiceTests
         Assert.NotNull(await h.Fixture.GetAsync(RenameTable.GlobalAdmins, GlobalAdminEntity.Partition, A));
         Assert.Null(await h.Fixture.GetAsync(RenameTable.GlobalAdmins, GlobalAdminEntity.Partition, N));
         Assert.Empty(h.Events);
+    }
+
+    // ── The first pin under the new name is for a member of the tenant ───────
+
+    private const string ExternalClaimRefused = "TargetUnpinnedForExternalIdentity";
+
+    [Theory, MemoryStore, AzuriteStore]
+    public async Task An_account_its_token_does_not_show_as_a_member_never_claims_the_new_names_unpinned_binding(string store)
+    {
+        // An operator granted the new name without an object id, so its binding waits for the member the name belongs
+        // to. The account moving onto the name holds its own roles, but claiming that binding is a first sign-in under
+        // the name, and its token does not show a member: it would take whatever was granted to the name.
+        await using var h = await Harness.CreateAsync(store);
+        await SeedAccountAsync(h);
+        await h.Fixture.SeedAsync(RenameTable.IdentityBindings, Binding(N, Tid, ""));
+        var afterTheGrant = (await h.Fixture.GetAsync(RenameTable.IdentityBindings, AdminIdentityBindingEntity.Partition, N))!.Timestamp!.Value.UtcDateTime.AddMinutes(1);
+
+        var outcome = await h.Service().FollowAsync(ExternalCallerIssued(afterTheGrant));
+
+        var alias = Assert.Single(outcome.Aliases);
+        Assert.Equal((RenameStatus.Refused, ExternalClaimRefused), (alias.Status, alias.Reason));
+        Assert.Empty(h.Fixture.Store.Writes);
+        Assert.Equal("", (await h.Fixture.GetAsync(RenameTable.IdentityBindings, AdminIdentityBindingEntity.Partition, N))!.GetString("ObjectId"));
+        foreach (var (table, pk, rk) in AccountRows(A))
+            Assert.NotNull(await h.Fixture.GetAsync(table, pk, rk));
+        var refused = Assert.Single(h.Events, e => e.EventType == OpsEventTypes.PrincipalRenameRefused);
+        Assert.Equal(OpsEventSeverity.Critical, refused.Severity);
+
+        // The token is all that stood in the way: with one that shows a member, the same move goes through.
+        var moved = await h.Service().FollowAsync(CallerIssued(afterTheGrant));
+
+        Assert.Equal(RenameStatus.Moved, Assert.Single(moved.Aliases).Status);
+        Assert.Equal(Oid, (await h.Fixture.GetAsync(RenameTable.IdentityBindings, AdminIdentityBindingEntity.Partition, N))!.GetString("ObjectId"));
+    }
+
+    [Theory, MemoryStore, AzuriteStore]
+    public async Task A_grant_of_the_new_name_during_the_move_is_never_claimed_by_an_external_account(string store)
+    {
+        // The new name had no binding when the move looked, so the account's own binding would have followed it. An
+        // operator grants the name without an object id just before that: the claim reads the grant's binding, and its
+        // first pin is not this account's to take, however new its token is.
+        await using var h = await Harness.CreateAsync(store);
+        await SeedAccountAsync(h);
+        h.Fixture.Store.BeforeWrite = async w =>
+        {
+            if (w.Table == RenameTable.IdentityBindings && w.RowKey == N)
+            {
+                h.Fixture.Store.BeforeWrite = null;
+                await h.Fixture.SeedAsync(RenameTable.IdentityBindings, Binding(N, Tid, ""));
+            }
+        };
+
+        var outcome = await h.Service().FollowAsync(ExternalCallerIssued(DateTime.UtcNow.AddMinutes(10)));
+
+        var alias = Assert.Single(outcome.Aliases);
+        Assert.Equal((RenameStatus.Refused, ExternalClaimRefused), (alias.Status, alias.Reason));
+        Assert.Equal("", (await h.Fixture.GetAsync(RenameTable.IdentityBindings, AdminIdentityBindingEntity.Partition, N))!.GetString("ObjectId"));
+        Assert.NotNull(await h.Fixture.GetAsync(RenameTable.IdentityBindings, AdminIdentityBindingEntity.Partition, A));
+        Assert.NotNull(await h.Fixture.GetAsync(RenameTable.GlobalAdmins, GlobalAdminEntity.Partition, A));
+        Assert.Null(await h.Fixture.GetAsync(RenameTable.GlobalAdmins, GlobalAdminEntity.Partition, N));
+        Assert.Equal(OpsEventSeverity.Critical, Assert.Single(h.Events, e => e.EventType == OpsEventTypes.PrincipalRenameRefused).Severity);
+    }
+
+    [Theory, MemoryStore, AzuriteStore]
+    public async Task An_external_account_still_moves_what_is_pinned_to_it(string store)
+    {
+        // Bound by an operator with its object id, it keeps its roles through a name change like any other account:
+        // nothing gets pinned that was not pinned to it before.
+        foreach (var ownBindingUnderTheNewName in new[] { false, true })
+        {
+            await using var h = await Harness.CreateAsync(store);
+            await SeedAccountAsync(h);
+            if (ownBindingUnderTheNewName)
+                await h.Fixture.SeedAsync(RenameTable.IdentityBindings, Binding(N, Tid, Oid));
+
+            var outcome = await h.Service().FollowAsync(ExternalCallerIssued(FreshToken));
+
+            Assert.Equal(RenameStatus.Moved, Assert.Single(outcome.Aliases).Status);
+            Assert.Equal(Oid, (await h.Fixture.GetAsync(RenameTable.IdentityBindings, AdminIdentityBindingEntity.Partition, N))!.GetString("ObjectId"));
+            Assert.NotNull(await h.Fixture.GetAsync(RenameTable.GlobalAdmins, GlobalAdminEntity.Partition, N));
+            Assert.DoesNotContain(h.Events, e => e.EventType == OpsEventTypes.PrincipalRenameRefused);
+        }
+    }
+
+    [Fact]
+    public async Task A_dry_run_reports_the_claim_of_an_external_account_as_the_refusal_it_would_be()
+    {
+        await using var h = await Harness.CreateAsync(Azurite.Memory, mode: "DryRun");
+        await SeedAccountAsync(h);
+        await h.Fixture.SeedAsync(RenameTable.IdentityBindings, Binding(N, Tid, ""));
+
+        var outcome = await h.Service().FollowAsync(ExternalCallerIssued(DateTime.UtcNow.AddMinutes(10)));
+
+        Assert.Equal((RenameStatus.Refused, ExternalClaimRefused), (outcome.Aliases[0].Status, outcome.Aliases[0].Reason));
+        Assert.DoesNotContain(h.Events, e => e.EventType == OpsEventTypes.PrincipalRenameRefused);
+        var report = Assert.Single(h.Events, e => e.EventType == OpsEventTypes.PrincipalRenamed);
+        Assert.Equal(OpsEventSeverity.Warning, report.Severity);
+        Assert.Equal(ExternalClaimRefused, Json(report).GetProperty("summary").GetProperty("wouldRefuse").GetString());
+        Assert.Empty(h.Fixture.Store.Writes);
     }
 
     [Theory, MemoryStore, AzuriteStore]

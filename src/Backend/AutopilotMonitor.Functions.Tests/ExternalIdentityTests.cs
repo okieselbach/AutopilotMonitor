@@ -9,6 +9,10 @@ namespace AutopilotMonitor.Functions.Tests;
 /// never claims it (no first-login seed, no first-user Tenant Admin, no activation promotion). Positive evidence
 /// only — every case expecting a member pins a false positive that would silently strand a genuine first sign-in.
 /// A validated token carries tid and idp only under their inbound-mapped names, so both forms are covered.
+/// <para>
+/// <see cref="ClaimsPrincipalExtensions.MayBeExternalIdentity"/> is the stricter reading for the first pin of an
+/// identity binding: it also counts an idp that names neither the token's tenant nor a known external provider.
+/// </para>
 /// </summary>
 public class ExternalIdentityTests
 {
@@ -104,5 +108,49 @@ public class ExternalIdentityTests
         }, "TestAuth"));
 
         Assert.False(principal.IsExternalIdentity());
+    }
+
+    // ── MayBeExternalIdentity: whom a token does not show to be a member ────────
+
+    [Theory]
+    [InlineData("http://adfs.contoso.example/adfs/services/trust")]   // a guest's federated SAML or WS-Fed provider
+    [InlineData("https://auth.idp.example/" + OtherTenant + "/as")]   // a GUID segment on a foreign host
+    [InlineData("https://auth.idp.example/" + Tid + "/as")]           // even the token's own tenant id there
+    [InlineData("https://login.microsoftonline.com/common/v2.0")]     // an Entra sign-in host that names no tenant
+    [InlineData("partner.example")]
+    public void AnIdpNamingNeitherTheTokensTenantNorAKnownProvider_IsNoProofOfAGuest_AndNoneOfAMember(string idp)
+    {
+        var principal = Principal(new Claim("idp", idp));
+
+        Assert.False(principal.IsExternalIdentity());
+        Assert.True(principal.MayBeExternalIdentity());
+    }
+
+    [Theory]
+    [InlineData("idp")]
+    [InlineData(MappedIdp)]
+    public void AnUnrecognizedIdp_CountsInEitherClaimForm(string idpClaimType)
+        => Assert.True(Principal(new Claim(idpClaimType, "http://adfs.contoso.example/adfs/services/trust")).MayBeExternalIdentity());
+
+    [Fact]
+    public void AMembersToken_IsNeverTakenForExternal()
+    {
+        // Entra leaves idp out when it equals the issuer, and sends the issuer's own tenant otherwise.
+        Assert.False(Principal().MayBeExternalIdentity());
+        Assert.False(Principal(new Claim("idp", "")).MayBeExternalIdentity());
+        Assert.False(Principal(new Claim("idp", $"https://sts.windows.net/{Tid}/")).MayBeExternalIdentity());
+        Assert.False(Principal(new Claim(MappedIdp, $"https://login.microsoftonline.com/{Tid}/v2.0")).MayBeExternalIdentity());
+        Assert.False(Principal(new Claim("acct", "0")).MayBeExternalIdentity());
+        Assert.False(WithUpn("m.muster_ext_@contoso.example").MayBeExternalIdentity());
+    }
+
+    [Fact]
+    public void EverySignalOfAnExternalIdentity_CountsHereToo()
+    {
+        Assert.True(Principal(new Claim("acct", "1")).MayBeExternalIdentity());
+        Assert.True(WithUpn("alice_contoso.example#EXT#@fabrikam.example").MayBeExternalIdentity());
+        Assert.True(Principal(new Claim("idp", $"https://sts.windows.net/{OtherTenant}/")).MayBeExternalIdentity());
+        Assert.True(Principal(new Claim(MappedIdp, "live.com")).MayBeExternalIdentity());
+        Assert.True(Principal(new Claim("idp", "mail")).MayBeExternalIdentity());
     }
 }

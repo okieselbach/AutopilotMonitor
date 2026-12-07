@@ -34,8 +34,9 @@ public enum RenameStatus
     AwaitsFreshToken,
 
     /// <summary>
-    /// The new UPN belongs to another identity, Microsoft Entra assigns the previous or the new name to another tenant, or
-    /// a binding changed during the move; a Critical ops event says which.
+    /// The new UPN belongs to another identity, Microsoft Entra assigns the previous or the new name to another tenant,
+    /// the new UPN's unpinned binding would get its first pin from an account its token does not show to be a member of
+    /// the tenant, or a binding changed during the move; a Critical ops event says which.
     /// </summary>
     Refused,
 

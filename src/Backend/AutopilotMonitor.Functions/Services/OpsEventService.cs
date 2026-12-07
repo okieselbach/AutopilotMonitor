@@ -675,9 +675,10 @@ namespace AutopilotMonitor.Functions.Services
 
         /// <summary>
         /// A UPN change was not followed (D-456): the new UPN belongs to another identity, Microsoft
-        /// Entra assigns the previous or the new name to another tenant, a binding changed during the
-        /// move, or a row could not be re-created after its old copy was deleted
-        /// (<paramref name="details"/> then carries the row for a manual restore).
+        /// Entra assigns the previous or the new name to another tenant, the new UPN's unpinned binding
+        /// would get its first pin from an account its token does not show to be a member of the tenant,
+        /// a binding changed during the move, or a row could not be re-created after its old copy was
+        /// deleted (<paramref name="details"/> then carries the row for a manual restore).
         /// </summary>
         public Task RecordPrincipalRenameRefusedAsync(string tenantId, string objectId, string previousUpn, string upn,
             string reason, object? details)

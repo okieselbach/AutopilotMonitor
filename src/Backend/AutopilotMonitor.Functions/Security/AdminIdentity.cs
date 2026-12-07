@@ -36,29 +36,39 @@ public sealed record AdminIdentity(string Upn, string TenantId, string ObjectId,
     public bool IsCapped => IsApplication || ClientCapped;
 
     /// <summary>
-    /// When Entra issued the caller's token (the JWT <c>iat</c>, UTC). Null for an identity rebuilt from stored data
-    /// instead of a token, and for a token without the claim: an unpinned identity binding admits only a token issued
-    /// after its last write (D-462), so such an identity never pins one and gets no role from it.
+    /// What the caller's token says about itself. Null for an identity rebuilt from stored data instead of a token:
+    /// an unpinned identity binding is pinned only by a token (D-462), so such an identity never pins one and gets no
+    /// role from it.
     /// </summary>
-    public DateTime? IssuedAtUtc { get; init; }
+    public TokenFacts? Token { get; init; }
+
+    /// <summary>When Entra issued the caller's token (the JWT <c>iat</c>, UTC); null without a token or without the claim.</summary>
+    public DateTime? IssuedAtUtc => Token?.IssuedAtUtc;
+
+    /// <summary>
+    /// The caller's token does not show a member of the token's tenant
+    /// (<see cref="ClaimsPrincipalExtensions.MayBeExternalIdentity"/>). Such a caller never takes the first pin of an
+    /// identity binding; it gets a role only from a binding an operator pinned to its object id.
+    /// </summary>
+    public bool MayBeExternal => Token is { MayBeExternal: true };
 
     /// <summary>Builds the identity from a validated principal, or null when upn, tid or oid is missing.</summary>
     public static AdminIdentity? FromPrincipal(ClaimsPrincipal? principal)
         => principal == null
             ? null
-            : IssuedAt(Create(principal.GetUserPrincipalName(), principal.GetTenantId(), principal.GetObjectId(),
-                principal.IsClientCapped()), principal.GetIssuedAtUtc());
+            : WithToken(Create(principal.GetUserPrincipalName(), principal.GetTenantId(), principal.GetObjectId(),
+                principal.IsClientCapped()), TokenFacts.Of(principal));
 
     /// <summary>Builds the identity from the middleware-resolved request context, or null when incomplete.</summary>
     public static AdminIdentity? FromRequestContext(RequestContext context)
-        => IssuedAt(Create(context.UserPrincipalName, context.TenantId, context.ObjectId, context.ClientCapped), context.IssuedAtUtc);
+        => WithToken(Create(context.UserPrincipalName, context.TenantId, context.ObjectId, context.ClientCapped), context.Token);
 
-    private static AdminIdentity? IssuedAt(AdminIdentity? identity, DateTime? issuedAtUtc)
-        => identity == null ? null : identity with { IssuedAtUtc = issuedAtUtc };
+    private static AdminIdentity? WithToken(AdminIdentity? identity, TokenFacts? token)
+        => identity == null ? null : identity with { Token = token };
 
     /// <summary>
     /// Normalizing factory: all three parts required (whitespace counts as missing), all lowercased. Without a token
-    /// behind it the identity carries no <see cref="IssuedAtUtc"/>: it never pins an identity binding.
+    /// behind it the identity carries no <see cref="Token"/>: it never pins an identity binding.
     /// </summary>
     public static AdminIdentity? Create(string? upn, string? tenantId, string? objectId, bool clientCapped = false)
     {
@@ -66,4 +76,16 @@ public sealed record AdminIdentity(string Upn, string TenantId, string ObjectId,
             return null;
         return new AdminIdentity(upn.ToLowerInvariant(), tenantId.ToLowerInvariant(), objectId.ToLowerInvariant(), clientCapped);
     }
+}
+
+/// <summary>
+/// The two facts of a token that decide whether its caller may take the first pin of an identity binding: when Entra
+/// issued it (the JWT <c>iat</c>, UTC; null without the claim), and whether it leaves open that the caller is external
+/// to the token's tenant (<see cref="ClaimsPrincipalExtensions.MayBeExternalIdentity"/>). They exist only together:
+/// whoever states an issue time states the other fact with it, so "external" never becomes false by being left out.
+/// </summary>
+public sealed record TokenFacts(DateTime? IssuedAtUtc, bool MayBeExternal)
+{
+    /// <summary>The facts of a validated principal's token.</summary>
+    public static TokenFacts Of(ClaimsPrincipal principal) => new(principal.GetIssuedAtUtc(), principal.MayBeExternalIdentity());
 }
