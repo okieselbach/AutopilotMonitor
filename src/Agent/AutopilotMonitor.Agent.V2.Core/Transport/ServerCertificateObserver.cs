@@ -74,13 +74,6 @@ namespace AutopilotMonitor.Agent.V2.Core.Transport
         public ServerCertificateRejection? RejectionBehind(Exception? failure) =>
             TransportErrorCodes.HasWebStatus(failure, WebExceptionStatus.TrustFailure) ? LastRejection : null;
 
-        /// <summary>
-        /// The backend's own certificate comes from a Microsoft CA, so any other issuer means
-        /// something on the network path terminates TLS. Evidence, never a trust decision.
-        /// </summary>
-        internal static bool IsMicrosoftIssuer(string? issuer) =>
-            issuer != null && issuer.IndexOf("O=Microsoft Corporation", StringComparison.Ordinal) >= 0;
-
         private static string? IssuerOf(X509Certificate2? certificate)
         {
             var issuer = certificate?.Issuer;
@@ -120,7 +113,7 @@ namespace AutopilotMonitor.Agent.V2.Core.Transport
         public X509ChainStatusFlags ChainStatus { get; }
 
         /// <summary>False for an inspection CA, a captive portal or any other certificate that is not the backend's.</summary>
-        public bool IssuedByMicrosoft => ServerCertificateObserver.IsMicrosoftIssuer(Issuer);
+        public bool IssuedByMicrosoft => Shared.Models.ServerCertificateIssuer.IsMicrosoft(Issuer);
 
         /// <summary>
         /// One line: who issued the certificate, why it was rejected, what to do. The cause leads

@@ -59,7 +59,10 @@ export const ENTRA_LOGIN_URL = "https://login.microsoftonline.com";
 /** Microsoft Graph origin (CSP connect-src: the browser loads the signed-in user's profile photo). */
 export const GRAPH_URL = "https://graph.microsoft.com";
 
-/** Production backend origin (CSP connect-src + server-side env fallback). */
+/**
+ * Production backend origin (CSP connect-src + server-side env fallback). Agents connect to the same
+ * host (Constants.ApiBaseUrl on the C# side), so the TLS-inspection list offers it for the exclusion.
+ */
 export const API_URL_PROD = "https://autopilotmonitor-api-eu.azurewebsites.net";
 
 /** Production blob origin (CSP connect-src: diagnostics SAS uploads). */

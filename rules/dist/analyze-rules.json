@@ -4637,6 +4637,89 @@
       ]
     },
     {
+      "ruleId": "ANALYZE-NET-006",
+      "title": "Device Uploads Blocked by TLS Inspection",
+      "description": "Detects telemetry uploads that TLS inspection intercepted: the device saw a server certificate that Microsoft did not issue, so the device certificate could not reach Autopilot Monitor.",
+      "severity": "warning",
+      "category": "network",
+      "version": "1.0.0",
+      "author": "Autopilot Monitor",
+      "enabled": true,
+      "trigger": "single",
+      "evaluateOn": [
+        "enrollment_end",
+        "on_event:telemetry_upload_blocked"
+      ],
+      "baseConfidence": 80,
+      "conditions": [
+        {
+          "signal": "inspecting_issuer",
+          "source": "event_data",
+          "eventType": "telemetry_upload_blocked",
+          "dataField": "serverCertIssuer",
+          "operator": "not_regex",
+          "value": "^$|O=Microsoft Corporation",
+          "required": true
+        }
+      ],
+      "confidenceFactors": [],
+      "confidenceThreshold": 70,
+      "explanation": "A proxy or security client inspected the TLS connection to the Autopilot Monitor API host. The device certificate cannot pass through TLS inspection, so the platform refused the agent's uploads. The agent paused them and resumed once the path cleared. The device saw a server certificate from: {{inspecting_issuer.value}}.",
+      "remediation": [
+        {
+          "title": "Exclude the API host from TLS inspection",
+          "steps": [
+            "The certificate issuer above names the inspecting product.",
+            "In that product, exclude autopilotmonitor-api-eu.azurewebsites.net from TLS inspection (SSL bypass). A rule for *.autopilotmonitor.com does not cover it.",
+            "The exclusion must also cover device traffic before sign-in and security clients that the device installs during setup."
+          ]
+        },
+        {
+          "title": "Verify the fix",
+          "steps": [
+            "The next enrollment uploads without a pause. The Dashboard notice about TLS inspection disappears 7 days after the last report."
+          ]
+        }
+      ],
+      "relatedDocs": [
+        {
+          "title": "Autopilot Monitor: Devices Are Blocked by TLS Inspection",
+          "url": "https://docs.autopilotmonitor.com/troubleshooting-and-support/tls-inspection-blocks-devices"
+        },
+        {
+          "title": "Autopilot Monitor: Network Endpoints",
+          "url": "https://docs.autopilotmonitor.com/reference/network-endpoints#tls-inspection"
+        }
+      ],
+      "presentation": {
+        "role": "advisory",
+        "summary": "TLS inspection blocked the device's uploads",
+        "subject": {
+          "kind": "network",
+          "key": "tls-inspection",
+          "name": "TLS inspection"
+        },
+        "facts": [
+          {
+            "label": "Certificate issuer",
+            "value": "{{inspecting_issuer.value}}",
+            "format": "code"
+          },
+          {
+            "label": "Blocked since",
+            "value": "{{inspecting_issuer.timestamp}}",
+            "format": "timestamp"
+          }
+        ]
+      },
+      "tags": [
+        "network",
+        "proxy",
+        "ssl-inspection",
+        "tls-inspection"
+      ]
+    },
+    {
       "ruleId": "ANALYZE-OFFICE-001",
       "title": "Microsoft 365 Apps Install Failed",
       "description": "Detects when the Microsoft 365 Apps (Office Click-to-Run) install failed. The V2 OfficeInstallDetector watches the C2R client directly (registry, Delivery Optimization, process) and emits office_install_failed when the C2R INSTALL scenario records an error code. Completion is proven by the core Office binaries on disk; an install window that closes without that proof ends silently, never as a failure. This catches Office failures the deployment status hides: the Intune built-in app type is marked done once the configuration is delivered, and a Win32 or RealmJoin package once its installer exits, while C2R keeps installing in the background.",

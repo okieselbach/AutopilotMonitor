@@ -3,6 +3,7 @@
 import { useState, useEffect, useCallback } from "react";
 import { api } from "@/lib/api";
 import { apiErrorText, fetchJson } from "@/lib/apiClient";
+import { formatShortDateTime } from "@/lib/formatting";
 import type { HardwareRejectedResponse } from "@/lib/generated/wire-types.generated";
 import { reportedValueEntry } from "@/lib/hardwareWhitelist";
 
@@ -18,19 +19,6 @@ interface HardwareRejectionInsightsProps {
   hasWebhook: boolean;
   /** Read-only viewer (Operator): the notify toggle is disabled (insights stay browsable). */
   readOnly?: boolean;
-}
-
-function formatDate(iso: string): string {
-  try {
-    return new Date(iso).toLocaleString(undefined, {
-      month: "short",
-      day: "numeric",
-      hour: "2-digit",
-      minute: "2-digit",
-    });
-  } catch {
-    return iso;
-  }
 }
 
 function WebhookToggle({
@@ -258,8 +246,8 @@ export default function HardwareRejectionInsights({
                         <td className="py-3 pr-4 text-gray-700">{row.model || "\u2013"}</td>
                         <td className="py-3 pr-4 text-right font-mono text-gray-900">{row.attemptCount}</td>
                         <td className="py-3 pr-4 text-right font-mono text-gray-600">{row.uniqueSerials}</td>
-                        <td className="py-3 pr-4 text-gray-500 whitespace-nowrap">{formatDate(row.firstSeen)}</td>
-                        <td className="py-3 pr-4 text-gray-500 whitespace-nowrap">{formatDate(row.lastSeen)}</td>
+                        <td className="py-3 pr-4 text-gray-500 whitespace-nowrap">{formatShortDateTime(row.firstSeen)}</td>
+                        <td className="py-3 pr-4 text-gray-500 whitespace-nowrap">{formatShortDateTime(row.lastSeen)}</td>
                         <td className="py-3">
                           <div className="flex gap-1">
                             {onAddManufacturer && manufacturerEntry && (

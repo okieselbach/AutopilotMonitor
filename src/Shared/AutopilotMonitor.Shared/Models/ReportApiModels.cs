@@ -256,6 +256,76 @@ namespace AutopilotMonitor.Shared.Models
     }
 
     /// <summary>
+    /// One device in a <see cref="TlsInspectionIssuerItem"/>. All values are self-reported by the
+    /// device through the unauthenticated distress channel — UNVERIFIED.
+    /// </summary>
+    // Declaration order == wire order.
+    public class TlsInspectionDeviceItem
+    {
+        public string SerialNumber { get; set; } = default!;
+        public string Manufacturer { get; set; } = default!;
+        public string Model { get; set; } = default!;
+        public int ReportCount { get; set; }
+        public DateTime FirstSeen { get; set; }
+        public DateTime LastSeen { get; set; }
+
+        /// <summary>Agent route of the newest report: <c>agent/register-session</c> or <c>agent/config</c> (agent start), <c>agent/telemetry</c> (upload).</summary>
+        public string Operation { get; set; } = default!;
+
+        /// <summary>Autopilot ESP phase of the newest report that carries one (<c>device_setup</c>, <c>account_setup</c>, …); null from agents that predate it.</summary>
+        public string? EspPhase { get; set; }
+    }
+
+    /// <summary>
+    /// One inspecting certificate issuer in the GetTlsInspection aggregation, with the devices that
+    /// saw a server certificate from it. The issuer is self-reported — UNVERIFIED.
+    /// </summary>
+    // Declaration order == wire order.
+    public class TlsInspectionIssuerItem
+    {
+        /// <summary>Issuer distinguished name as the device reported it (at most 128 characters, possibly cut).</summary>
+        public string Issuer { get; set; } = default!;
+
+        /// <summary>Short name for display: the issuer's CN, else its O.</summary>
+        public string IssuerName { get; set; } = default!;
+        public int DeviceCount { get; set; }
+        public int ReportCount { get; set; }
+        public DateTime FirstSeen { get; set; }
+        public DateTime LastSeen { get; set; }
+
+        /// <summary>The devices, newest report first.</summary>
+        public IReadOnlyList<TlsInspectionDeviceItem> Devices { get; set; } = default!;
+    }
+
+    /// <summary>
+    /// Success body of GET audit/tls-inspection: devices whose connection to the backend went
+    /// through TLS inspection (ClientCertificateNotReceived distress reports whose server
+    /// certificate came from a known issuer that is not Microsoft), grouped by issuer over the
+    /// distress-report retention window.
+    /// </summary>
+    // Declaration order == wire order.
+    public class TlsInspectionResponse : IApiResponse
+    {
+        public bool Success { get; set; }
+
+        /// <summary>Inspecting issuers, newest report first; empty when no device reported one.</summary>
+        public IReadOnlyList<TlsInspectionIssuerItem> Issuers { get; set; } = default!;
+
+        /// <summary>Distinct devices across all issuers: a device that saw two issuers counts once.</summary>
+        public int DeviceCount { get; set; }
+
+        /// <summary>Distinct devices with a report in the last <see cref="RecentWindowDays"/> days; the dashboard notice shows while it is above zero.</summary>
+        public int RecentDeviceCount { get; set; }
+
+        /// <summary>Length of the window behind <see cref="RecentDeviceCount"/>, in days.</summary>
+        public int RecentWindowDays { get; set; }
+
+        /// <summary>Count of the inspection reports behind the aggregation.</summary>
+        public int TotalRawReports { get; set; }
+        public string DataQualityNotice { get; set; } = default!;
+    }
+
+    /// <summary>
     /// Success body of GET global/session-reports — both the non-paged and the paged variant
     /// (the non-paged variant simply carries no nextLink; WhenWritingNull keeps the wire
     /// identical to the historical shape).

@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { formatBytes, formatThroughput, formatDuration, formatPercent, formatUtcOffset } from "../formatting";
+import { formatBytes, formatThroughput, formatDuration, formatPercent, formatUtcOffset, formatShortDateTime } from "../formatting";
 
 describe("formatBytes", () => {
   it("returns the zero sentinel for 0 / negative / non-finite", () => {
@@ -63,5 +63,14 @@ describe("formatUtcOffset", () => {
 
   it("dashes on non-finite input", () => {
     expect(formatUtcOffset(NaN)).toBe("—");
+  });
+});
+
+describe("formatShortDateTime", () => {
+  it("shows month, day and time, without year or seconds", () => {
+    const text = formatShortDateTime("2026-12-07T14:05:09Z");
+    expect(text).toMatch(/\d{2}:\d{2}/);
+    expect(text).not.toContain("2026");
+    expect(text).not.toContain(":09");
   });
 });

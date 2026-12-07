@@ -29360,6 +29360,195 @@
         }
       ]
     },
+    "TlsInspectionDeviceItem": {
+      "kind": "object",
+      "doc": "One device in a TlsInspectionIssuerItem. All values are self-reported by the device through the unauthenticated distress channel — UNVERIFIED.",
+      "fields": [
+        {
+          "name": "serialNumber",
+          "type": {
+            "kind": "primitive",
+            "name": "string"
+          }
+        },
+        {
+          "name": "manufacturer",
+          "type": {
+            "kind": "primitive",
+            "name": "string"
+          }
+        },
+        {
+          "name": "model",
+          "type": {
+            "kind": "primitive",
+            "name": "string"
+          }
+        },
+        {
+          "name": "reportCount",
+          "type": {
+            "kind": "primitive",
+            "name": "number"
+          }
+        },
+        {
+          "name": "firstSeen",
+          "type": {
+            "kind": "primitive",
+            "name": "string"
+          }
+        },
+        {
+          "name": "lastSeen",
+          "type": {
+            "kind": "primitive",
+            "name": "string"
+          }
+        },
+        {
+          "name": "operation",
+          "type": {
+            "kind": "primitive",
+            "name": "string"
+          },
+          "doc": "Agent route of the newest report: agent/register-session or agent/config (agent start), agent/telemetry (upload)."
+        },
+        {
+          "name": "espPhase",
+          "type": {
+            "kind": "primitive",
+            "name": "string"
+          },
+          "optional": true,
+          "doc": "Autopilot ESP phase of the newest report that carries one (device_setup, account_setup, …); null from agents that predate it."
+        }
+      ]
+    },
+    "TlsInspectionIssuerItem": {
+      "kind": "object",
+      "doc": "One inspecting certificate issuer in the GetTlsInspection aggregation, with the devices that saw a server certificate from it. The issuer is self-reported — UNVERIFIED.",
+      "fields": [
+        {
+          "name": "issuer",
+          "type": {
+            "kind": "primitive",
+            "name": "string"
+          },
+          "doc": "Issuer distinguished name as the device reported it (at most 128 characters, possibly cut)."
+        },
+        {
+          "name": "issuerName",
+          "type": {
+            "kind": "primitive",
+            "name": "string"
+          },
+          "doc": "Short name for display: the issuer's CN, else its O."
+        },
+        {
+          "name": "deviceCount",
+          "type": {
+            "kind": "primitive",
+            "name": "number"
+          }
+        },
+        {
+          "name": "reportCount",
+          "type": {
+            "kind": "primitive",
+            "name": "number"
+          }
+        },
+        {
+          "name": "firstSeen",
+          "type": {
+            "kind": "primitive",
+            "name": "string"
+          }
+        },
+        {
+          "name": "lastSeen",
+          "type": {
+            "kind": "primitive",
+            "name": "string"
+          }
+        },
+        {
+          "name": "devices",
+          "type": {
+            "kind": "array",
+            "element": {
+              "kind": "ref",
+              "name": "TlsInspectionDeviceItem"
+            }
+          },
+          "doc": "The devices, newest report first."
+        }
+      ]
+    },
+    "TlsInspectionResponse": {
+      "kind": "object",
+      "doc": "Success body of GET audit/tls-inspection: devices whose connection to the backend went through TLS inspection (ClientCertificateNotReceived distress reports whose server certificate came from a known issuer that is not Microsoft), grouped by issuer over the distress-report retention window.",
+      "fields": [
+        {
+          "name": "success",
+          "type": {
+            "kind": "primitive",
+            "name": "boolean"
+          }
+        },
+        {
+          "name": "issuers",
+          "type": {
+            "kind": "array",
+            "element": {
+              "kind": "ref",
+              "name": "TlsInspectionIssuerItem"
+            }
+          },
+          "doc": "Inspecting issuers, newest report first; empty when no device reported one."
+        },
+        {
+          "name": "deviceCount",
+          "type": {
+            "kind": "primitive",
+            "name": "number"
+          },
+          "doc": "Distinct devices across all issuers: a device that saw two issuers counts once."
+        },
+        {
+          "name": "recentDeviceCount",
+          "type": {
+            "kind": "primitive",
+            "name": "number"
+          },
+          "doc": "Distinct devices with a report in the last RecentWindowDays days; the dashboard notice shows while it is above zero."
+        },
+        {
+          "name": "recentWindowDays",
+          "type": {
+            "kind": "primitive",
+            "name": "number"
+          },
+          "doc": "Length of the window behind RecentDeviceCount, in days."
+        },
+        {
+          "name": "totalRawReports",
+          "type": {
+            "kind": "primitive",
+            "name": "number"
+          },
+          "doc": "Count of the inspection reports behind the aggregation."
+        },
+        {
+          "name": "dataQualityNotice",
+          "type": {
+            "kind": "primitive",
+            "name": "string"
+          }
+        }
+      ]
+    },
     "TopCve": {
       "kind": "object",
       "doc": "A single CVE ranked by how many devices it affects in scope. EpssScore is the highest EPSS probability seen across the rows (null = unscored / legacy rows); Priority the highest act/attend/track band (empty on legacy rows).",

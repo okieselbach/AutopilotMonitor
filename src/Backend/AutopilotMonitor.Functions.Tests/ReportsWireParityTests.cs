@@ -172,6 +172,111 @@ public class ReportsWireParityTests
     }
 
     // =========================================================================
+    // GetTlsInspectionFunction — { success, issuers[{ …, devices[] }], deviceCount,
+    // recentDeviceCount, recentWindowDays, totalRawReports, dataQualityNotice }. A new route: the literal is the
+    // wire shape the web panel and banner read; espPhase is omitted when null (WhenWritingNull).
+    // =========================================================================
+
+    [Fact]
+    public void TlsInspection_envelope_issuer_and_device_match_the_wire_shape()
+    {
+        const string notice = "UNVERIFIED distress data.";
+        const string issuer = "CN=Example Inspection CA, O=Example Security Ltd, C=US";
+
+        ApiResponseWireParityTests.AssertWireIdentical(
+            new
+            {
+                success = true,
+                issuers = new List<object>
+                {
+                    new
+                    {
+                        issuer,
+                        issuerName = "Example Inspection CA",
+                        deviceCount = 2,
+                        reportCount = 3,
+                        firstSeen = T0,
+                        lastSeen = T0.AddHours(2),
+                        devices = new List<object>
+                        {
+                            new
+                            {
+                                serialNumber = "SN1",
+                                manufacturer = "Example Manufacturer",
+                                model = "Example Model 1",
+                                reportCount = 2,
+                                firstSeen = T0,
+                                lastSeen = T0.AddHours(2),
+                                operation = "agent/telemetry",
+                                espPhase = "account_setup"
+                            },
+                            new
+                            {
+                                serialNumber = "SN2",
+                                manufacturer = "Example Manufacturer",
+                                model = "Example Model 2",
+                                reportCount = 1,
+                                firstSeen = T0,
+                                lastSeen = T0,
+                                operation = "agent/config"
+                            }
+                        }
+                    }
+                },
+                deviceCount = 2,
+                recentDeviceCount = 2,
+                recentWindowDays = 7,
+                totalRawReports = 3,
+                dataQualityNotice = notice
+            },
+            new TlsInspectionResponse
+            {
+                Success = true,
+                Issuers = new List<TlsInspectionIssuerItem>
+                {
+                    new()
+                    {
+                        Issuer = issuer,
+                        IssuerName = "Example Inspection CA",
+                        DeviceCount = 2,
+                        ReportCount = 3,
+                        FirstSeen = T0,
+                        LastSeen = T0.AddHours(2),
+                        Devices = new List<TlsInspectionDeviceItem>
+                        {
+                            new()
+                            {
+                                SerialNumber = "SN1",
+                                Manufacturer = "Example Manufacturer",
+                                Model = "Example Model 1",
+                                ReportCount = 2,
+                                FirstSeen = T0,
+                                LastSeen = T0.AddHours(2),
+                                Operation = "agent/telemetry",
+                                EspPhase = "account_setup"
+                            },
+                            new()
+                            {
+                                SerialNumber = "SN2",
+                                Manufacturer = "Example Manufacturer",
+                                Model = "Example Model 2",
+                                ReportCount = 1,
+                                FirstSeen = T0,
+                                LastSeen = T0,
+                                Operation = "agent/config"
+                            }
+                        }
+                    }
+                },
+                DeviceCount = 2,
+                RecentDeviceCount = 2,
+                RecentWindowDays = 7,
+                TotalRawReports = 3,
+                DataQualityNotice = notice
+            });
+    }
+
+    // =========================================================================
     // GetSessionReportsFunction — non-paged { success, count, reports } and
     // paged { success, count, reports, nextLink } — one DTO (SessionReportListResponse)
     // =========================================================================

@@ -64,6 +64,9 @@ export const DOCS_PATHS = {
   enrollmentMonitoringInterrupted: "/troubleshooting-and-support/enrollment-monitoring-interrupted",
   // Switched-on validation without its add-on permission (dashboard banner, settings card)
   deviceValidationPermissionMissing: "/troubleshooting-and-support/device-validation-permission-missing",
+  // TLS inspection reported by devices (dashboard notice, Autopilot Validation list, setup checklist)
+  tlsInspection: "/troubleshooting-and-support/tls-inspection-blocks-devices",
+  networkEndpointsTlsInspection: "/reference/network-endpoints#tls-inspection",
   // Progress Portal access hint (members without a role)
   progressPortalOnly: "/troubleshooting-and-support/progress-portal-only",
   // Setup guide (dashboard checklist, guide dialog, empty-dashboard note)

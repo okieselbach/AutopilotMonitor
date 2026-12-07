@@ -16,6 +16,7 @@ namespace AutopilotMonitor.Functions.DataAccess.TableStorage
     ///   - hardware rejection: "{manufacturer-lower}|{model-lower}" (trimmed)
     ///   - TPM PSS unsupported: "tpmpss|{serial-lower}" (trimmed; the literal "tpmpss" prefix
     ///     cannot collide with a hardware key because no real manufacturer is named "tpmpss")
+    ///   - TLS inspection: "tlsinspection" (one row per tenant, no "|", so no hardware key matches it)
     ///   - F3 rule regression: "ruleregression|{ruleId-lower}" (trimmed; payload-carrying rows
     ///     that are refreshed while the episode is active and deleted on re-arm)
     ///   - app-version duration regression: "appversionregression|{app-lower}|{version-lower}"
@@ -46,38 +47,13 @@ namespace AutopilotMonitor.Functions.DataAccess.TableStorage
                 return false;
             }
 
-            var partitionKey = tenantId.ToLowerInvariant();
-            var rowKey = BuildRowKey(manufacturer, model);
-
-            var entity = new TableEntity(partitionKey, rowKey)
+            return await TryInsertOnceAsync(new TableEntity(tenantId.ToLowerInvariant(), BuildRowKey(manufacturer, model))
             {
                 ["TenantId"] = tenantId,
                 ["Manufacturer"] = manufacturer,
                 ["Model"] = model,
                 ["FirstNotifiedAt"] = DateTime.UtcNow
-            };
-
-            try
-            {
-                await _table.AddEntityAsync(entity);
-                _logger.LogInformation(
-                    "HardwareRejection tracker registered: tenant={TenantId} mfr={Manufacturer} model={Model}",
-                    tenantId, manufacturer, model);
-                return true;
-            }
-            catch (RequestFailedException ex) when (ex.Status == 409)
-            {
-                // Already notified for this (tenant, manufacturer, model) — no second bell.
-                return false;
-            }
-            catch (Exception ex)
-            {
-                _logger.LogWarning(ex,
-                    "HardwareRejection tracker failed: tenant={TenantId} mfr={Manufacturer} model={Model}",
-                    tenantId, manufacturer, model);
-                // On unexpected failure, return false so we do not double-fire if the row was actually written.
-                return false;
-            }
+            }, "HardwareRejection");
         }
 
         public async Task<bool> TryRegisterFirstTpmPssNotificationAsync(string tenantId, string serialNumber)
@@ -85,35 +61,46 @@ namespace AutopilotMonitor.Functions.DataAccess.TableStorage
             if (string.IsNullOrWhiteSpace(tenantId) || string.IsNullOrWhiteSpace(serialNumber))
                 return false;
 
-            var partitionKey = tenantId.ToLowerInvariant();
-            var rowKey = BuildTpmPssRowKey(serialNumber);
-
-            var entity = new TableEntity(partitionKey, rowKey)
+            return await TryInsertOnceAsync(new TableEntity(tenantId.ToLowerInvariant(), BuildTpmPssRowKey(serialNumber))
             {
                 ["TenantId"] = tenantId,
                 ["SerialNumber"] = serialNumber,
                 ["FirstNotifiedAt"] = DateTime.UtcNow
-            };
+            }, "TpmPssUnsupported");
+        }
 
+        public async Task<bool> TryRegisterFirstTlsInspectionNotificationAsync(string tenantId)
+        {
+            if (string.IsNullOrWhiteSpace(tenantId))
+                return false;
+
+            return await TryInsertOnceAsync(new TableEntity(tenantId.ToLowerInvariant(), TlsInspectionRowKey)
+            {
+                ["TenantId"] = tenantId,
+                ["FirstNotifiedAt"] = DateTime.UtcNow
+            }, "TlsInspection");
+        }
+
+        /// <summary>
+        /// Inserts an insert-once dedup row. True only when this call created it; 409 means the
+        /// subject was already notified. Any other failure returns false as well, so a row that was
+        /// written despite the error never rings twice.
+        /// </summary>
+        private async Task<bool> TryInsertOnceAsync(TableEntity entity, string subject)
+        {
             try
             {
                 await _table.AddEntityAsync(entity);
-                _logger.LogInformation(
-                    "TpmPssUnsupported tracker registered: tenant={TenantId} sn={SerialNumber}",
-                    tenantId, serialNumber);
+                _logger.LogInformation("{Subject} tracker registered: tenant={TenantId} key={RowKey}", subject, entity.PartitionKey, entity.RowKey);
                 return true;
             }
             catch (RequestFailedException ex) when (ex.Status == 409)
             {
-                // Already notified for this (tenant, serial) — no second bell.
                 return false;
             }
             catch (Exception ex)
             {
-                _logger.LogWarning(ex,
-                    "TpmPssUnsupported tracker failed: tenant={TenantId} sn={SerialNumber}",
-                    tenantId, serialNumber);
-                // On unexpected failure, return false so we do not double-fire if the row was actually written.
+                _logger.LogWarning(ex, "{Subject} tracker failed: tenant={TenantId} key={RowKey}", subject, entity.PartitionKey, entity.RowKey);
                 return false;
             }
         }
@@ -211,7 +198,8 @@ namespace AutopilotMonitor.Functions.DataAccess.TableStorage
                 // FirstNotifiedAt == the row's first registration (rule-regression refreshes carry
                 // it forward unchanged). Pruning here resets the dedup for EVERY key space in this
                 // table: a hardware model rejected again after the cutoff rings once more, so does
-                // a TPM-PSS device that reports again ("tpmpss|{serial}" rows), and a rule
+                // a TPM-PSS device that reports again ("tpmpss|{serial}" rows), so does a tenant
+                // whose devices still report TLS inspection ("tlsinspection"), and a rule
                 // regression still active after the window fires a fresh bell — a month-old
                 // still-burning regression is worth a reminder (spec §F3 retention re-arm).
                 var filter = $"FirstNotifiedAt lt datetime'{cutoffUtc:yyyy-MM-ddTHH:mm:ss}Z'";
@@ -255,6 +243,9 @@ namespace AutopilotMonitor.Functions.DataAccess.TableStorage
             var sn = (serialNumber ?? string.Empty).Trim().ToLowerInvariant();
             return $"tpmpss|{sn}";
         }
+
+        /// <summary>One TLS-inspection row per tenant; without a "|" it cannot collide with "{manufacturer}|{model}".</summary>
+        internal const string TlsInspectionRowKey = "tlsinspection";
 
         public async Task<bool> TryRegisterAppVersionRegressionAsync(string tenantId, AppVersionRegressionAlert alert)
         {

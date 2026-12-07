@@ -637,6 +637,7 @@ export const api = {
     hardwareRejected: () => `${API_BASE_URL}/api/audit/hardware-rejected`,
     deviceNotRegistered: () => `${API_BASE_URL}/api/audit/device-not-registered`,
     tpmPssUnsupported: () => `${API_BASE_URL}/api/audit/tpm-pss-unsupported`,
+    tlsInspection: () => `${API_BASE_URL}/api/audit/tls-inspection`,
   },
 
   // ── Ops Events ───────────────────────────────────────────────────────────

@@ -8,7 +8,7 @@ namespace AutopilotMonitor.Shared.DataAccess
     /// <summary>
     /// Notification dedup store (one table, RowKey-prefixed key spaces). Subjects:
     /// hardware rejections per (tenant, manufacturer, model), TPM PSS incompatibilities per
-    /// (tenant, serial number) — both lifetime insert-once — F3 rule-frequency
+    /// (tenant, serial number) and TLS inspection per tenant — all insert-once — F3 rule-frequency
     /// regressions per (tenant, ruleId), and app-version duration regressions per
     /// (tenant, app, version). The regression key spaces additionally carry the alert
     /// payload, are refreshed while the episode stays active, and are deleted on re-arm.
@@ -31,6 +31,14 @@ namespace AutopilotMonitor.Shared.DataAccess
         /// case-insensitively after trim.
         /// </summary>
         Task<bool> TryRegisterFirstTpmPssNotificationAsync(string tenantId, string serialNumber);
+
+        /// <summary>
+        /// Atomically records the first TLS-inspection notification of a tenant. Same semantics as
+        /// <see cref="TryRegisterFirstNotificationAsync"/>, with one row per tenant: the issuer
+        /// arrives unauthenticated, so a per-issuer key would let anyone who knows the tenant id ring
+        /// the bell at the distress rate limit. The retention cleanup re-arms it.
+        /// </summary>
+        Task<bool> TryRegisterFirstTlsInspectionNotificationAsync(string tenantId);
 
         // --- F3 rule-frequency regressions (RowKey "ruleregression|{ruleId}") ---
 
@@ -97,7 +105,8 @@ namespace AutopilotMonitor.Shared.DataAccess
         /// Retention cleanup: deletes tracker rows whose FirstNotifiedAt is older than
         /// <paramref name="cutoffUtc"/>. Every key space lives in one table, so pruning re-arms
         /// them all: a hardware model rejected again after the cutoff rings once more, so does a
-        /// TPM-PSS-incompatible device that reports again, and a rule regression still active
+        /// TPM-PSS-incompatible device that reports again, so does a tenant whose devices still
+        /// report TLS inspection, and a rule regression still active
         /// after 30 days fires a fresh bell (spec §F3: tracker retention cleanup re-arms — a
         /// month-old still-burning regression is worth a reminder). Returns rows deleted.
         /// </summary>
