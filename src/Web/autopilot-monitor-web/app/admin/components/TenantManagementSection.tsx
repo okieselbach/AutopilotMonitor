@@ -27,6 +27,7 @@ import { appHomingErrorMessage } from "@/lib/appHoming";
 import { trackEvent } from "@/lib/appInsights";
 import { patchTenantConfigFields } from "@/lib/tenantConfigSave";
 import { tenantEditorPatch } from "./tenantEditorFields";
+import { AdminNotifications } from "../AdminNotifications";
 import { TenantAdminSection } from "./TenantAdminSection";
 import { IdentityBindingsSection } from "./IdentityBindingsSection";
 import { AppHomingConfirmDialog } from "./AppHomingConfirmDialog";
@@ -571,6 +572,8 @@ function TenantManagementSectionInner({
 
   return (
     <>
+      {/* While the editor is open, its footer shows the messages instead: this banner would be behind the backdrop. */}
+      {!editingTenant && <AdminNotifications />}
       <div className="bg-gradient-to-br from-green-50 to-emerald-50 border-2 border-green-300 rounded-lg shadow-lg">
         <div
           className="p-6 border-b border-green-200 bg-gradient-to-r from-green-100 to-emerald-100 cursor-pointer select-none"
@@ -777,6 +780,9 @@ function TenantManagementSectionInner({
                               )}
                               <button
                                 onClick={async () => {
+                                  // The editor's messages belong to the tenant it shows.
+                                  setError(null);
+                                  setSuccessMessage(null);
                                   setEditingTenant(tenant);
                                   // Seed from the list's address map so the field is filled
                                   // immediately; the per-tenant read below stays authoritative.
@@ -1541,29 +1547,37 @@ function TenantManagementSectionInner({
 
               </div>
 
-              {/* Modal Actions */}
-              <div className="sticky bottom-0 bg-gray-50 px-6 py-4 border-t border-gray-200 rounded-b-lg flex justify-end space-x-3">
-                <button
-                  onClick={() => setEditingTenant(null)}
-                  disabled={savingTenant}
-                  className="px-4 py-2 border border-gray-300 rounded-md text-gray-700 bg-white hover:bg-gray-50 disabled:opacity-50"
-                >
-                  Cancel
-                </button>
-                <button
-                  onClick={() => handleSaveTenant(editingTenant)}
-                  disabled={!canMutate || savingTenant}
-                  className="px-4 py-2 bg-green-600 text-white rounded-md hover:bg-green-700 disabled:opacity-50 flex items-center space-x-2"
-                >
-                  {savingTenant ? (
-                    <>
-                      <div className="animate-spin rounded-full h-4 w-4 border-b-2 border-white"></div>
-                      <span>Saving...</span>
-                    </>
-                  ) : (
-                    <span>Save Changes</span>
-                  )}
-                </button>
+              {/* Modal Actions. Every box of the editor reports here (members, identity bindings, plan,
+                  save): the footer stays in view however far the editor is scrolled. */}
+              <div className="sticky bottom-0 bg-gray-50 px-6 py-4 border-t border-gray-200 rounded-b-lg">
+                <AdminNotifications />
+                <div className="flex justify-end space-x-3">
+                  <button
+                    onClick={() => {
+                      setError(null);
+                      setSuccessMessage(null);
+                      setEditingTenant(null);
+                    }}
+                    disabled={savingTenant}
+                    className="px-4 py-2 border border-gray-300 rounded-md text-gray-700 bg-white hover:bg-gray-50 disabled:opacity-50"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    onClick={() => handleSaveTenant(editingTenant)}
+                    disabled={!canMutate || savingTenant}
+                    className="px-4 py-2 bg-green-600 text-white rounded-md hover:bg-green-700 disabled:opacity-50 flex items-center space-x-2"
+                  >
+                    {savingTenant ? (
+                      <>
+                        <div className="animate-spin rounded-full h-4 w-4 border-b-2 border-white"></div>
+                        <span>Saving...</span>
+                      </>
+                    ) : (
+                      <span>Save Changes</span>
+                    )}
+                  </button>
+                </div>
               </div>
             </div>
           </div>
