@@ -59,6 +59,7 @@ import { bytesToBase64 } from "@/lib/base64";
 import { fitsReportRequest } from "@/lib/reportAttachments";
 import { useAdminMode } from "@/hooks/useAdminMode";
 import { DocsLink } from "@/components/DocsLink";
+import { SupportOnlyBadge } from "@/components/SupportOnlyBadge";
 import { DOCS_PATHS } from "@/lib/docsPaths";
 import type { SubmitSessionReportRequest } from "@/lib/generated/wire-types.generated";
 
@@ -519,10 +520,12 @@ function SessionDetailContent() {
       {/* Header */}
       <header className="bg-white shadow">
         <div className="py-6 px-4 sm:px-6 lg:px-8 flex flex-wrap items-center justify-between gap-y-3 gap-x-4">
-          <div>
+          <div className="flex items-center gap-3">
             <h1 className="text-2xl font-normal text-gray-900">
               Session Details
             </h1>
+            {/* Platform roles: the tenant withdrew detection-improvement analysis (DPA purpose 4). */}
+            {detail.supportOnly && <SupportOnlyBadge />}
           </div>
           <div className="flex flex-wrap items-center gap-3">
             {/* Always rendered (also disabled): the visible button is the nudge towards
@@ -629,11 +632,6 @@ function SessionDetailContent() {
 
       <main className="max-w-7xl mx-auto py-6 px-4 sm:px-6 lg:px-8">
         <div className="px-4 py-6 sm:px-0">
-          {/* Platform roles: the tenant withdrew detection-improvement analysis (DPA purpose 4). */}
-          {detail.supportOnly && (
-            <p className="mb-4 text-sm text-gray-600">Support only: this tenant withdrew detection-improvement analysis.</p>
-          )}
-
           {/* Session Info Card */}
           {session && (
             <div id="section-session-info">

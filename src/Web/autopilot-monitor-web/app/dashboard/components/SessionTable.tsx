@@ -4,7 +4,7 @@ import { sessionUrl } from "@/lib/routes";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import type { Route } from "next";
-import { useState, useEffect, useRef, useMemo, useDeferredValue } from "react";
+import { useState, useEffect, useRef, useMemo, useDeferredValue, type ReactNode } from "react";
 import { Session } from "../types";
 import { trackEvent } from "@/lib/appInsights";
 import { fuzzyContains } from "@/lib/fuzzy";
@@ -128,6 +128,8 @@ interface SessionTableProps {
    * append `?tenantId=` so a delegated viewer opens the session in the managed tenant's (read-only) context.
    * Receives the whole session because the target tenant is per-row (session.tenantId), not derivable from id. */
   sessionLinkTarget?: (session: Session) => Route;
+  /** Rendered beside the heading: the dashboard's opt-out scope chip or support-only badge. */
+  headingAddon?: ReactNode;
 }
 
 export function SessionTable({
@@ -173,6 +175,7 @@ export function SessionTable({
   fullWidth,
   onToggleFullWidth,
   sessionLinkTarget,
+  headingAddon,
 }: SessionTableProps) {
   const router = useRouter();
   const linkFor = (session: Session) =>
@@ -438,14 +441,17 @@ export function SessionTable({
   return (
     <div className="mt-4 bg-white shadow rounded-lg p-6">
       <div className="flex items-center justify-between mb-4 gap-3 flex-wrap">
-        <h2 className="text-xl font-semibold text-gray-900">
-          Sessions ({sessions.length}{hasMore ? '+' : ''})
-          {filteredSessions.length !== sessions.length && (
-            <span className="text-sm text-gray-500 ml-2">
-              ({filteredSessions.length} filtered)
-            </span>
-          )}
-        </h2>
+        <div className="flex items-center gap-3">
+          <h2 className="text-xl font-semibold text-gray-900">
+            Sessions ({sessions.length}{hasMore ? '+' : ''})
+            {filteredSessions.length !== sessions.length && (
+              <span className="text-sm text-gray-500 ml-2">
+                ({filteredSessions.length} filtered)
+              </span>
+            )}
+          </h2>
+          {headingAddon}
+        </div>
         <div className="flex items-center gap-2">
           {/* Activation status badge - only shown while the tenant is not activated yet */}
           {isActivationPending && (
