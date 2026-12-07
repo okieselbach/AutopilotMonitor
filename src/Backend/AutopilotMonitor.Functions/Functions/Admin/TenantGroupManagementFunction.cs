@@ -328,8 +328,8 @@ public class TenantGroupManagementFunction
     /// POST /api/global/tenant-groups/{groupId}/assignees — assign a UPN to the group. GlobalAdminOnly.
     /// Body: { "upn": "user@domain.com", "role": "DelegatedReader" | "DelegatedAdmin",
     ///         "homeTenantId": "&lt;optional override&gt;", "objectId": "&lt;optional&gt;" }.
-    /// The UPN's identity binding is resolved automatically (sign-in history, then UPN domain → onboarded
-    /// tenant); 422 HomeTenantUnresolved when neither works, 409 if the UPN is already bound elsewhere
+    /// The UPN is bound in the tenant Microsoft Entra names for its domain: 409 when Entra names another tenant
+    /// than the stated one, or none, 502 when it does not answer, 409 if the UPN is already bound elsewhere
     /// (rebind explicitly via global/identity-bindings). A tenant's self-service group takes only enabled members of
     /// its owner, read-only and bound to the owner (<see cref="AssignToOwnedGroupCoreAsync"/>).
     /// </summary>
@@ -358,15 +358,13 @@ public class TenantGroupManagementFunction
         {
             var failure = await AssignToOwnedGroupCoreAsync(owner, upn, role, body.HomeTenantId, body.ObjectId, currentUpn);
             return failure == null
-                ? await req.CreatedAsync(new MessageResponse { Message = "Assigned to group" })
+                ? await req.CreatedAsync(Assigned(owner))
                 : await DelegationSelfServiceFunction.FailAsync(req, failure);
         }
 
-        var identity = await IdentityBindingRules.ResolveForGrantAsync(_identityResolver, upn, body.HomeTenantId, body.ObjectId);
-        if (identity == null)
-        {
-            return await req.ErrorAsync(HttpStatusCode.UnprocessableEntity, IdentityBindingRules.HomeTenantUnresolvedCode, IdentityBindingRules.HomeTenantUnresolvedMessage);
-        }
+        var resolution = await _identityResolver.ResolveForGrantAsync(upn, body.HomeTenantId, body.ObjectId);
+        if (!resolution.Binds(out var identity, out var refusal))
+            return await IdentityBindingRules.RefusedAsync(req, upn, refusal);
 
         // Slot limit of the assignee's HOME tenant: the whole group's tenant set must fit (fresh read).
         var violation = await _slots.CheckAsync(identity.TenantId, group.TenantIds);
@@ -396,12 +394,16 @@ public class TenantGroupManagementFunction
                 { "GroupId", groupId },
                 { "Role", role },
                 { "Reason", DelegationSelfService.AssigneeReasons.GroupAssigned },
+                { "HomeTenantId", identity.TenantId },
             });
 
         _logger.LogInformation("Group {GroupId} assigned to {Upn} ({Role}) by {By}", groupId, upn, role, currentUpn);
 
-        return await req.CreatedAsync(new MessageResponse { Message = "Assigned to group" });
+        return await req.CreatedAsync(Assigned(identity.TenantId));
     }
+
+    private static AssignGroupResponse Assigned(string homeTenantId)
+        => new() { Message = "Assigned to group", HomeTenantId = homeTenantId };
 
     /// <summary>
     /// Testable core of a Global Admin assignment into a tenant's self-service group. The self-service assignee rule

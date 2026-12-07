@@ -152,6 +152,18 @@ public class AuthenticationMiddlewareTokenValidationTests
         var principal = Validate(Mint(RsaCreds, extraClaims: new[] { new Claim("idp", idp) }));
 
         Assert.Equal(external, principal.IsExternalIdentity());
+        Assert.Equal(external, principal.MayBeExternalIdentity());
+    }
+
+    [Fact]
+    public void IdpClaim_of_a_federated_provider_after_validation_leaves_open_who_the_caller_is()
+    {
+        // A guest who signs in through a federated SAML or WS-Fed provider: no proof of a guest for the tenant's first
+        // sign-in, no proof of a member for the first pin of an identity binding.
+        var principal = Validate(Mint(RsaCreds, extraClaims: new[] { new Claim("idp", "http://adfs.partner.example/adfs/services/trust") }));
+
+        Assert.False(principal.IsExternalIdentity());
+        Assert.True(principal.MayBeExternalIdentity());
     }
 
     [Theory]
@@ -170,6 +182,8 @@ public class AuthenticationMiddlewareTokenValidationTests
         var principal = Validate(Mint(RsaCreds, extraClaims: new[] { new Claim("upn", "alice@contoso.example") }));
 
         Assert.False(principal.IsExternalIdentity());
+        // Validation adds no identity provider of its own: a member without an idp claim stays one for the first pin.
+        Assert.False(principal.MayBeExternalIdentity());
     }
 
     // ── Issue time: the rename brake reads iat from the validated token ──

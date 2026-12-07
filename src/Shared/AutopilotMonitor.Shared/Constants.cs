@@ -493,9 +493,6 @@ namespace AutopilotMonitor.Shared
             /// </summary>
             public const string TenantGraphAccessLost = "TenantGraphAccessLost";
 
-            // ── identity binding (grant endpoints, HTTP 422) ──
-            public const string HomeTenantUnresolved = "HomeTenantUnresolved";
-
             // ── self-service Pro trial (PlanManagementFunction, HTTP 409) ──
             public const string TrialAlreadyConsumed = "TrialAlreadyConsumed";
             public const string AlreadyPro = "AlreadyPro";

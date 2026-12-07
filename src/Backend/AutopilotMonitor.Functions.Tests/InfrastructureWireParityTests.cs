@@ -333,8 +333,8 @@ public class InfrastructureWireParityTests
         };
 
         Assert.Equal(
-            "{\"admin\":{\"upn\":\"new.admin@contoso.com\",\"isEnabled\":true,\"addedDate\":\"2026-08-30T12:00:00Z\",\"addedBy\":\"admin@contoso.com\",\"role\":\"GlobalAdmin\"}}",
-            TestWire.Serialize(new AddGlobalAdminResponse { Admin = newAdmin }));
+            "{\"admin\":{\"upn\":\"new.admin@contoso.com\",\"isEnabled\":true,\"addedDate\":\"2026-08-30T12:00:00Z\",\"addedBy\":\"admin@contoso.com\",\"role\":\"GlobalAdmin\"},\"homeTenantId\":\"11111111-1111-1111-1111-111111111111\"}",
+            TestWire.Serialize(new AddGlobalAdminResponse { Admin = newAdmin, HomeTenantId = "11111111-1111-1111-1111-111111111111" }));
     }
 
     // ---- HealthCheckFunction: HealthCheck ------------------------------------------------
@@ -486,9 +486,11 @@ public class InfrastructureWireParityTests
             AddedBy = "admin@contoso.com",
         };
 
+        var homeTenantId = "11111111-1111-1111-1111-111111111111";
+
         AssertParity(
-            new { user },
-            new AddMcpUserResponse { User = user });
+            new { user, homeTenantId },
+            new AddMcpUserResponse { User = user, HomeTenantId = homeTenantId });
     }
 
     // ---- McpUserFunction: SetMcpUserUsagePlan --------------------------------------------

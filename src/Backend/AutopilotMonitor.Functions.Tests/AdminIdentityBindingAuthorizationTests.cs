@@ -103,8 +103,12 @@ public class AdminIdentityBindingAuthorizationTests
         };
     }
 
-    /// <summary>A validated token; issued after the binding's last write unless <paramref name="issuedAt"/> says otherwise.</summary>
-    private static ClaimsPrincipal Token(string tenantId, string upn, string? oid = Oid, DateTimeOffset? issuedAt = null)
+    /// <summary>
+    /// A validated token; issued after the binding's last write unless <paramref name="issuedAt"/> says otherwise, a
+    /// member's unless <paramref name="extra"/> adds a claim that says otherwise.
+    /// </summary>
+    private static ClaimsPrincipal Token(string tenantId, string upn, string? oid = Oid, DateTimeOffset? issuedAt = null,
+        Claim? extra = null)
     {
         var claims = new List<Claim>
         {
@@ -112,6 +116,7 @@ public class AdminIdentityBindingAuthorizationTests
             new("iat", (issuedAt ?? FreshIat).ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture), ClaimValueTypes.Integer64),
         };
         if (oid != null) claims.Add(new Claim("oid", oid));
+        if (extra != null) claims.Add(extra);
         return new ClaimsPrincipal(new ClaimsIdentity(claims, "TestAuth"));
     }
 
@@ -268,15 +273,61 @@ public class AdminIdentityBindingAuthorizationTests
     }
 
     [Fact]
-    public async Task TheRequestContext_CarriesTheTokenIssueTime_IntoTheIdentityBuiltFromIt()
+    public async Task TheRequestContext_CarriesWhatTheTokenSays_IntoTheIdentityBuiltFromIt()
     {
         // SignalR group joins and the health check build the caller from the request context: without the token's issue
-        // time there, an unpinned binding could never admit them (D-462).
+        // time there, an unpinned binding could never admit them (D-462), and without what the token says about its
+        // account, a guest could pin one through them.
         var h = Build(Bound(GaUpn, HomeTenant), globalRole: Constants.GlobalRoles.GlobalAdmin);
 
-        var context = (await h.Middleware.DecideAsync("GET", "/api/global/raw/tables", null, Token(HomeTenant, GaUpn))).Context!;
+        var member = (await h.Middleware.DecideAsync("GET", "/api/global/raw/tables", null, Token(HomeTenant, GaUpn))).Context!;
+        var guest = (await h.Middleware.DecideAsync("GET", "/api/global/raw/tables", null,
+            Token(HomeTenant, GaUpn, extra: new Claim("acct", "1")))).Context!;
 
-        Assert.Equal(FreshIat.UtcDateTime, AdminIdentity.FromRequestContext(context)!.IssuedAtUtc);
+        Assert.Equal(new TokenFacts(FreshIat.UtcDateTime, ExternalSignal: null), AdminIdentity.FromRequestContext(member)!.Token);
+        Assert.Equal(new TokenFacts(FreshIat.UtcDateTime, ExternalSignal: "acct=1"), AdminIdentity.FromRequestContext(guest)!.Token);
+    }
+
+    // ── The first pin is for a member of the bound tenant ─────────────────────────
+
+    [Theory]
+    [InlineData("acct", "1")]                                                    // a guest of the bound tenant
+    [InlineData("idp", "https://sts.windows.net/" + AttackerTenant + "/")]       // signed in by another Entra tenant
+    [InlineData("idp", "http://adfs.partner.example/adfs/services/trust")]       // signed in by a federated provider
+    public async Task UnpinnedBinding_AnAccountExternalToTheBoundTenant_ResolvesNoRole_AndLeavesThePinToTheMember(string claimType, string claimValue)
+    {
+        var h = Build(Bound(GaUpn, HomeTenant, objectId: ""), globalRole: Constants.GlobalRoles.GlobalAdmin);
+        var external = Token(HomeTenant, GaUpn, OtherOid, extra: new Claim(claimType, claimValue));
+
+        Assert.False((await h.Middleware.DecideAsync("GET", "/api/global/raw/tables", null, external)).Allowed);
+        Assert.False((await h.Middleware.DecideAsync("POST", "/api/auth/global-admins", null, external)).Allowed);
+        VerifyNoPin(h);
+
+        // The member the name was granted to pins with its first token, and the external account stays out.
+        Assert.True((await h.Middleware.DecideAsync("GET", "/api/global/raw/tables", null, Token(HomeTenant, GaUpn, Oid))).Allowed);
+        h.Repo.Verify(r => r.TryPinOnSignInAsync(GaUpn, HomeTenant, Oid, FreshIat.UtcDateTime), Times.Once);
+        Assert.False((await h.Middleware.DecideAsync("GET", "/api/global/raw/tables", null, external)).Allowed);
+    }
+
+    [Fact]
+    public async Task UnpinnedDelegation_AGuestOfTheBoundTenant_ReachesNoManagedTenant()
+    {
+        var h = Build(Bound(MspUpn, HomeTenant, objectId: ""), delegatedTenant: ManagedTenant);
+        var guest = Token(HomeTenant, MspUpn, OtherOid, extra: new Claim("acct", "1"));
+
+        Assert.False((await h.Middleware.DecideAsync("GET", $"/api/config/{ManagedTenant}", null, guest)).Allowed);
+        VerifyNoPin(h);
+        Assert.True((await h.Middleware.DecideAsync("GET", $"/api/config/{ManagedTenant}", null, Token(HomeTenant, MspUpn, Oid))).Allowed);
+    }
+
+    [Fact]
+    public async Task ABindingPinnedToAGuestsObjectId_AdmitsTheGuest()
+    {
+        // An operator who states tenant id and object id binds exactly that account, whatever kind it is.
+        var h = Build(Bound(GaUpn, HomeTenant, Oid), globalRole: Constants.GlobalRoles.GlobalAdmin);
+
+        Assert.True((await h.Middleware.DecideAsync("GET", "/api/global/raw/tables", null,
+            Token(HomeTenant, GaUpn, Oid, extra: new Claim("acct", "1")))).Allowed);
     }
 
     // ── Delegated (MSP) tier ──────────────────────────────────────────────────────

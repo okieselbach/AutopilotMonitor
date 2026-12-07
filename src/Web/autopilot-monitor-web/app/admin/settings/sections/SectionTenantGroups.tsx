@@ -2,15 +2,16 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useAuth } from "@/contexts/AuthContext";
+import { useNotificationMessages } from "@/hooks/useNotificationMessages";
 import { useTenantList } from "@/hooks/useTenantList";
-import { ApiError, apiErrorText, fetchJson, fetchOk, jsonBody } from "@/lib/apiClient";
+import { ApiError, apiErrorText, fetchJson, fetchOk, jsonBody, parseJsonBody } from "@/lib/apiClient";
 import { api } from "@/lib/api";
-import { HOME_TENANT_UNRESOLVED } from "@/lib/identityBinding";
+import { grantNote, type GrantNote } from "@/lib/identityBinding";
 import { SectionCardHeader } from "@/components/SectionCardHeader";
-import { HomeTenantSelect } from "@/components/HomeTenantSelect";
 import type {
   AddGroupTenantRequest,
   AssignGroupRequest,
+  AssignGroupResponse,
   CreateTenantGroupRequest,
   TenantGroup,
   TenantGroupListResponse,
@@ -19,9 +20,12 @@ import type {
 import { parseSlotLimitError, type SlotLimitError } from "@/lib/delegatedSlots";
 import { DelegatedSlotPrompt, raiseDelegatedSlotLimit } from "@/components/DelegatedSlotPrompt";
 
+/** The success line of a mutation: a fixed text, or one built from the answer (an assignment names the tenant it bound). */
+type SuccessLine = string | ((response: Response) => Promise<GrantNote>);
+
 /** A mutation held back by the slot limit, with everything needed to replay it after the limit is raised. */
 interface SlotPromptState extends SlotLimitError {
-  retry: { key: string; url: string; method: string; body: string | undefined; ok: string };
+  retry: { key: string; url: string; method: string; body: string | undefined; ok: SuccessLine };
 }
 
 /** What a managed customer sees for an operator group without a customer label (DelegationSelfService.OperatorLabel). */
@@ -37,6 +41,7 @@ const ROLE_LABELS: Record<string, string> = {
  * delegated-admin ("MSP mode") tier. Assign a person to a group instead of to each tenant; adding a tenant
  * to the group grants it to every assignee at once. Writes go through /api/global/tenant-groups
  * (GlobalAdminOnly); the backend invalidates affected scopes so changes take effect on the next request.
+ * An assignment binds the name in the tenant Microsoft Entra names for its domain and answers with that tenant.
  */
 export function SectionTenantGroups() {
   const { getAccessToken } = useAuth();
@@ -45,7 +50,7 @@ export function SectionTenantGroups() {
   const [groups, setGroups] = useState<TenantGroup[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [successMessage, setSuccessMessage] = useState<string | null>(null);
+  const { successMessage, showSuccess, clearSuccess } = useNotificationMessages();
 
   const [newName, setNewName] = useState("");
   const [creating, setCreating] = useState(false);
@@ -58,20 +63,11 @@ export function SectionTenantGroups() {
   const [tenantToAdd, setTenantToAdd] = useState<Record<string, string>>({});
   const [assignUpn, setAssignUpn] = useState<Record<string, string>>({});
   const [assignRole, setAssignRole] = useState<Record<string, string>>({});
-  // Per-group: shown only after a 422 HomeTenantUnresolved (UPN never signed in AND its domain belongs to
-  // no onboarded tenant) — the one case the identity binding cannot be resolved automatically.
-  const [needHomeTenant, setNeedHomeTenant] = useState<Record<string, boolean>>({});
-  const [homeTenantPick, setHomeTenantPick] = useState<Record<string, string>>({});
 
   const domainOf = useMemo(() => {
     const map = new Map(tenants.map((t) => [t.tenantId.toLowerCase(), t.domainName]));
     return (tenantId: string) => map.get(tenantId.toLowerCase()) || "";
   }, [tenants]);
-
-  const flash = (msg: string) => {
-    setSuccessMessage(msg);
-    setTimeout(() => setSuccessMessage(null), 3000);
-  };
 
   const handleError = (err: unknown, fallback: string) => setError(apiErrorText(err, fallback));
 
@@ -96,19 +92,18 @@ export function SectionTenantGroups() {
 
   /** Runs a mutation with shared busy/error/refetch handling. `body` is a jsonBody<T>() string; undefined ⇒ no JSON body. */
   const mutate = useCallback(
-    async (key: string, url: string, method: string, body: string | undefined, ok: string) => {
+    async (key: string, url: string, method: string, body: string | undefined, ok: SuccessLine) => {
       try {
         setBusyKey(key);
         setError(null);
+        clearSuccess();
         const init: RequestInit = { method };
         if (body !== undefined) init.body = body;
+        let response: Response;
         try {
-          await fetchOk(url, getAccessToken, init);
+          response = await fetchOk(url, getAccessToken, init);
         } catch (err) {
           if (err instanceof ApiError) {
-            if (err.status === 422 && err.code === HOME_TENANT_UNRESOLVED && key.startsWith("assign:")) {
-              setNeedHomeTenant((p) => ({ ...p, [key.slice("assign:".length)]: true }));
-            }
             const slot = parseSlotLimitError(err.status, err.body);
             if (slot) {
               setSlotPrompt({ ...slot, retry: { key, url, method, body, ok } });
@@ -118,7 +113,12 @@ export function SectionTenantGroups() {
           throw err;
         }
         setSlotPrompt(null);
-        flash(ok);
+        if (typeof ok === "string") {
+          showSuccess(ok);
+        } else {
+          const note = await ok(response);
+          showSuccess(note.text, note.timeout);
+        }
         await fetchGroups();
         return true;
       } catch (err) {
@@ -128,7 +128,7 @@ export function SectionTenantGroups() {
         setBusyKey(null);
       }
     },
-    [getAccessToken, fetchGroups],
+    [getAccessToken, fetchGroups, showSuccess, clearSuccess],
   );
 
   const handleRaiseSlots = useCallback(async (newLimit: number) => {
@@ -221,37 +221,25 @@ export function SectionTenantGroups() {
     [mutate, domainOf],
   );
 
-  /** True when the per-group assign form is complete (UPN, plus the home tenant if the backend asked for it). */
-  const canAssign = useCallback(
-    (groupId: string) =>
-      !!(assignUpn[groupId] || "").trim() && (!needHomeTenant[groupId] || !!homeTenantPick[groupId]),
-    [assignUpn, needHomeTenant, homeTenantPick],
-  );
-
   const handleAssign = useCallback(
     async (t: TenantGroup) => {
       const upn = (assignUpn[t.groupId] || "").trim();
-      if (!canAssign(t.groupId)) return;
+      if (!upn) return;
       // A self-service group is read-only for every assignee; the backend refuses any other role there.
       const role = t.ownerTenantId ? "DelegatedReader" : assignRole[t.groupId] || "DelegatedReader";
       const ok = await mutate(
         `assign:${t.groupId}`,
         api.tenantGroups.assign(t.groupId),
         "POST",
-        jsonBody<AssignGroupRequest>({
-          upn,
-          role,
-          homeTenantId: needHomeTenant[t.groupId] ? homeTenantPick[t.groupId] : undefined,
-        }),
-        `Assigned ${upn} to "${t.name}".`,
+        jsonBody<AssignGroupRequest>({ upn, role }),
+        async (response) => {
+          const assigned = await parseJsonBody<AssignGroupResponse>(response);
+          return grantNote(`Assigned ${upn} to "${t.name}".`, assigned.homeTenantId, tenants);
+        },
       );
-      if (ok) {
-        setAssignUpn((prev) => ({ ...prev, [t.groupId]: "" }));
-        setNeedHomeTenant((prev) => ({ ...prev, [t.groupId]: false }));
-        setHomeTenantPick((prev) => ({ ...prev, [t.groupId]: "" }));
-      }
+      if (ok) setAssignUpn((prev) => ({ ...prev, [t.groupId]: "" }));
     },
-    [assignUpn, assignRole, needHomeTenant, homeTenantPick, canAssign, mutate],
+    [assignUpn, assignRole, mutate, tenants],
   );
 
   const handleUnassign = useCallback(
@@ -521,19 +509,12 @@ export function SectionTenantGroups() {
                         )}
                         <button
                           onClick={() => handleAssign(t)}
-                          disabled={!canAssign(t.groupId) || busyKey === `assign:${t.groupId}`}
+                          disabled={!(assignUpn[t.groupId] || "").trim() || busyKey === `assign:${t.groupId}`}
                           className="shrink-0 px-3 py-1.5 text-sm bg-sky-600 text-white rounded-lg hover:bg-sky-700 disabled:opacity-50 transition-colors"
                         >
                           Assign
                         </button>
                       </div>
-                      {needHomeTenant[t.groupId] && (
-                        <HomeTenantSelect
-                          value={homeTenantPick[t.groupId] || ""}
-                          onChange={(tenantId) => setHomeTenantPick((p) => ({ ...p, [t.groupId]: tenantId }))}
-                          className="w-full px-2 py-1.5 focus:ring-sky-500"
-                        />
-                      )}
                     </div>
                   </div>
                 </div>

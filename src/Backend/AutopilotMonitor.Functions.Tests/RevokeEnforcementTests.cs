@@ -29,13 +29,8 @@ public class RevokeEnforcementTests
     private const string TenantB = "22222222-2222-2222-2222-222222222222";
     private const string GroupId = "tpl-aaaaaaaa";
 
-    /// <summary>Resolver stub: never consulted by the revoke/validation seams under test (loose mock ⇒ null).</summary>
-    private static AdminIdentityResolver Resolver() =>
-        new Mock<AdminIdentityResolver>(
-            Mock.Of<IMetricsRepository>(),
-            new Mock<TenantConfigurationService>(Mock.Of<IConfigRepository>(), NullLogger<TenantConfigurationService>.Instance,
-                new MemoryCache(new MemoryCacheOptions())) { CallBase = false }.Object,
-            NullLogger<AdminIdentityResolver>.Instance) { CallBase = false }.Object;
+    /// <summary>Resolver stub: never consulted by the revoke/validation seams under test.</summary>
+    private static AdminIdentityResolver Resolver() => new StubEntraDomainOwnerLookup().Resolver();
 
     private static DelegatedAdminService BuildService(Mock<IAdminRepository> repo, AdminIdentityBindingService bindings) =>
         new(
@@ -646,6 +641,7 @@ public class RevokeEnforcementTests
     [InlineData(400, Constants.DelegationCodes.NotATenantMember)]
     [InlineData(403, Constants.DelegationCodes.DelegatedAdminNotAllowed)]
     [InlineData(409, Constants.DelegationCodes.IdentityBindingConflict)]
+    [InlineData(502, Constants.ApiErrorCodes.UpstreamError)]
     public async Task AssignToOwnedGroupCore_RuleFailure_IsPassedThrough(int status, string code)
     {
         var assignees = new FakeSelfServiceAssignees { AssignFails = new DelegationFailure(status, code, "refused") };

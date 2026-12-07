@@ -6,7 +6,6 @@ using System.Threading;
 using System.Threading.Tasks;
 using AutopilotMonitor.Functions.Helpers;
 using AutopilotMonitor.Functions.Security;
-using AutopilotMonitor.Shared;
 using AutopilotMonitor.Shared.Models;
 
 namespace AutopilotMonitor.Functions.Services
@@ -70,39 +69,24 @@ namespace AutopilotMonitor.Functions.Services
             _httpClientFactory = httpClientFactory;
         }
 
-        internal static string MetadataUrl(Guid tenantId)
-            => $"{Constants.EntraLoginBaseUrl}/{tenantId:D}/v2.0/.well-known/openid-configuration";
-
-        public async Task<EntraTenantRegionLookupResult> LookupAsync(string tenantId, CancellationToken cancellationToken)
+        public Task<EntraTenantRegionLookupResult> LookupAsync(string tenantId, CancellationToken cancellationToken)
         {
             // The id lands in the URL path: anything but a GUID never leaves the process.
             if (!Guid.TryParse(tenantId, out var id))
-                return EntraTenantRegionLookupResult.Failed("tenant id is no GUID");
+                return Task.FromResult(EntraTenantRegionLookupResult.Failed("tenant id is no GUID"));
 
-            try
-            {
-                using var response = await _httpClientFactory.CreateClient()
-                    .GetAsync(MetadataUrl(id), cancellationToken).ConfigureAwait(false);
-                var body = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
-                if (!response.IsSuccessStatusCode)
-                    return ReadRefusal((int)response.StatusCode, body);
+            return EntraDiscoveryDocument.ReadAsync(
+                _httpClientFactory, id.ToString("D"), Read, EntraTenantRegionLookupResult.Failed, cancellationToken);
+        }
 
-                return ReadRegion(body) is { } region
-                    ? EntraTenantRegionLookupResult.Found(region)
-                    : EntraTenantRegionLookupResult.Failed("the metadata carries no usable tenant_region_scope");
-            }
-            catch (OperationCanceledException)
-            {
-                return EntraTenantRegionLookupResult.Failed("timed out");
-            }
-            catch (JsonException)
-            {
-                return EntraTenantRegionLookupResult.Failed("the metadata is no readable JSON object");
-            }
-            catch (Exception ex)
-            {
-                return EntraTenantRegionLookupResult.Failed(ex.GetType().Name);
-            }
+        private static EntraTenantRegionLookupResult Read(int statusCode, string body)
+        {
+            if (!EntraDiscoveryDocument.IsDocument(statusCode))
+                return ReadRefusal(statusCode, body);
+
+            return ReadRegion(body) is { } region
+                ? EntraTenantRegionLookupResult.Found(region)
+                : EntraTenantRegionLookupResult.Failed("the metadata carries no usable tenant_region_scope");
         }
 
         /// <summary>
@@ -113,10 +97,9 @@ namespace AutopilotMonitor.Functions.Services
         internal static EntraTenantRegionLookupResult ReadRefusal(int statusCode, string? body)
         {
             var refusal = EntraTokenRejection.Parse(statusCode, body);
-            var reason = refusal.ErrorCode is { } code ? $"HTTP {statusCode} {code}" : $"HTTP {statusCode}";
             return statusCode == 400 && refusal.IsTenantNotFound
-                ? EntraTenantRegionLookupResult.NotFound(reason)
-                : EntraTenantRegionLookupResult.Failed(reason);
+                ? EntraTenantRegionLookupResult.NotFound(refusal.Summary)
+                : EntraTenantRegionLookupResult.Failed(refusal.Summary);
         }
 
         /// <summary>

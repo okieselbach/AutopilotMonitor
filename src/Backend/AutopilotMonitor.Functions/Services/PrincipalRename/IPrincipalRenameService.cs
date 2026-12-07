@@ -33,7 +33,11 @@ public enum RenameStatus
     /// </summary>
     AwaitsFreshToken,
 
-    /// <summary>The new UPN belongs to another identity, or a binding changed during the move; a Critical ops event says which.</summary>
+    /// <summary>
+    /// The new UPN belongs to another identity, Microsoft Entra assigns the previous or the new name to another tenant,
+    /// the new UPN's unpinned binding would get its first pin from an account its token does not show to be a member of
+    /// the tenant, or a binding changed during the move; a Critical ops event says which.
+    /// </summary>
     Refused,
 
     /// <summary>Dry run: the move was computed and reported, nothing written.</summary>
@@ -47,7 +51,8 @@ public enum RenameStatus
 
     /// <summary>
     /// Rows the account never held as they are now (granted, enabled or changed after it last held the previous UPN) stay
-    /// there for an operator, and the previous binding with them; whatever the account did hold moved (D-458).
+    /// there for an operator, and the previous binding with them; whatever the account did hold moved (D-458). The same
+    /// for every cross-tenant row when Microsoft Entra knows no tenant for the previous or the new name.
     /// </summary>
     HeldBack,
 }
@@ -68,7 +73,8 @@ public interface IPrincipalRenameService
     /// <summary>
     /// Moves every row anchored to the caller's (tid, oid) under another UPN to the caller's UPN. The caller's
     /// <see cref="AdminIdentity.IssuedAtUtc"/> (the token's <c>iat</c>) decides the rename brake and whether the token may
-    /// claim an unpinned binding; an identity without one records no evidence and moves nothing past a brake.
+    /// claim an unpinned binding; an identity without one records no evidence and moves nothing past a brake. Throws when
+    /// a binding would move and Microsoft Entra gives no answer about the names: nothing was written, a later call asks again.
     /// </summary>
     Task<RenameOutcome> FollowAsync(AdminIdentity caller);
 

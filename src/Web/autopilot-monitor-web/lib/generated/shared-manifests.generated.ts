@@ -828,7 +828,6 @@ export const SHARED_MANIFEST = {
     "TelemetryItemsRejected",
     "SessionOwnerMismatch",
     "TenantGraphAccessLost",
-    "HomeTenantUnresolved",
     "TrialAlreadyConsumed",
     "AlreadyPro",
     "ContactProfileRequired",

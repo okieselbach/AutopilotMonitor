@@ -1,76 +1,79 @@
+using System.Diagnostics.CodeAnalysis;
+using AutopilotMonitor.Functions.Security;
+using AutopilotMonitor.Shared;
 using AutopilotMonitor.Shared.DataAccess;
 using Microsoft.Extensions.Logging;
 
 namespace AutopilotMonitor.Functions.Services;
 
 /// <summary>
-/// Resolves the Entra identity (home tenant id + object id) behind a UPN at grant time WITHOUT operator
-/// input, so granting a cross-tenant role is "type the UPN" and the identity binding is self-maintaining:
-/// <list type="number">
-/// <item><b>Sign-in history</b> (<see cref="Constants.TableNames.UserActivity"/>): the person has signed in
-/// before ⇒ tid + oid are known and verified (both came from validated tokens). Ambiguous history (the same
-/// UPN string seen under more than one tenant) is NOT auto-resolved — that is the very situation the binding
-/// exists for, and only the operator can say which one is meant.</item>
-/// <item><b>UPN domain → onboarded tenant</b>: the person has never signed in, but their UPN domain is the
-/// domain of an onboarded tenant ⇒ tid is known; the oid is pinned on their first sign-in from that tenant.</item>
-/// </list>
-/// Neither ⇒ null; the caller asks the operator to pick the home tenant (the only manual step left, and only
-/// for a UPN whose domain the platform has never seen).
+/// Decides which Entra tenant the identity binding of a name may live in. A person's binding lives in the tenant
+/// Microsoft Entra names for the domain of the sign-in name (<see cref="IEntraDomainOwnerLookup"/>) and nowhere
+/// else: a sign-in recorded under a name says which tenant issued a token carrying it, never whose name it is.
+/// <para>
+/// Two cases ask nobody. An application has no domain, so its tenant is the one stated. And an account stated in
+/// full, tenant id and object id, leaves no "first sign-in under this name" that could take the binding.
+/// </para>
 /// </summary>
 public class AdminIdentityResolver
 {
     private readonly IMetricsRepository _metricsRepo;
-    private readonly TenantConfigurationService _tenantConfigService;
+    private readonly IEntraDomainOwnerLookup _domainOwners;
     private readonly ILogger<AdminIdentityResolver> _logger;
 
     public AdminIdentityResolver(
         IMetricsRepository metricsRepo,
-        TenantConfigurationService tenantConfigService,
+        IEntraDomainOwnerLookup domainOwners,
         ILogger<AdminIdentityResolver> logger)
     {
         _metricsRepo = metricsRepo;
-        _tenantConfigService = tenantConfigService;
+        _domainOwners = domainOwners;
         _logger = logger;
     }
 
-    public virtual async Task<ResolvedAdminIdentity?> ResolveAsync(string upn)
+    /// <summary>
+    /// The identity a grant to <paramref name="key"/> binds, or why it binds none: <see cref="HomeTenantAsync"/> plus
+    /// the newest sign-in under the name from that tenant, a hint that can refuse a grant but never pins (D-458).
+    /// </summary>
+    public async Task<BindingResolution> ResolveForGrantAsync(string key, string? homeTenantId, string? objectId)
     {
-        upn = upn.ToLowerInvariant();
+        var resolution = await HomeTenantAsync(key, homeTenantId, objectId);
+        return resolution.Binds(out var identity, out _)
+            ? BindingResolution.Of(identity with { SignIn = await SignInHintAsync(key, identity.TenantId) })
+            : resolution;
+    }
 
-        var signIns = await _metricsRepo.GetSignInIdentitiesByUpnAsync(upn);
-        var tenants = signIns.Select(s => s.TenantId.ToLowerInvariant()).Distinct().ToList();
-        if (tenants.Count == 1)
+    /// <summary>
+    /// The tenant a binding of <paramref name="key"/> may live in, or why it may live in none. Without a stated
+    /// tenant it is the one Entra names; a stated tenant must be that one. The identity carries the ids in one
+    /// notation (<see cref="CanonicalId"/>), the one to store. Not virtual on purpose: a test double replaces what
+    /// Entra answers, never the rule.
+    /// </summary>
+    public async Task<BindingResolution> HomeTenantAsync(string key, string? homeTenantId, string? objectId)
+    {
+        homeTenantId = CanonicalId(homeTenantId);
+        objectId = CanonicalId(objectId);
+
+        if (homeTenantId != null && Constants.PrincipalKeys.IsApplication(key))
+            return BindingResolution.Of(new GrantIdentity(homeTenantId, objectId, SignIn: null));
+
+        if (homeTenantId != null && objectId != null)
         {
-            // Most recent sign-in wins for the oid (a re-created account in the same tenant shows up as a
-            // newer oid; the older one would be refused at sign-in anyway).
-            var latest = signIns.OrderByDescending(s => s.LastLoginAt).First();
-            return new ResolvedAdminIdentity(tenants[0],
-                string.IsNullOrWhiteSpace(latest.ObjectId) ? null : latest.ObjectId.ToLowerInvariant(),
-                ResolvedAdminIdentity.SourceSignIn, latest.LastLoginAt);
-        }
-        if (tenants.Count > 1)
-        {
-            _logger.LogWarning("[IdentityBinding] {Upn} has sign-ins from {Count} different tenants — not auto-resolving the home tenant",
-                upn, tenants.Count);
-            return null;
+            // Warning on purpose: the one way a name is bound outside the tenant of its domain.
+            _logger.LogWarning("[IdentityBinding] EXPLICIT ACCOUNT for {Key}: tenant {TenantId}, object id {ObjectId}, as stated by the caller. Microsoft Entra was not asked",
+                key, homeTenantId, objectId);
+            return BindingResolution.Of(new GrantIdentity(homeTenantId, objectId, SignIn: null));
         }
 
-        var at = upn.LastIndexOf('@');
-        if (at <= 0 || at == upn.Length - 1)
-            return null;
-        var domain = upn[(at + 1)..];
+        var owner = await _domainOwners.LookupAsync(key);
+        if (owner is not { Answer: EntraDomainOwnerAnswer.Tenant, TenantId: { } entraTenantId })
+            return BindingResolution.Refused(new HomeTenantRefusal(
+                owner.Answer == EntraDomainOwnerAnswer.NoTenant ? HomeTenantRefusalReason.NoTenant : HomeTenantRefusalReason.NoAnswer,
+                homeTenantId, EntraTenantId: null));
 
-        var configs = await _tenantConfigService.GetAllConfigurationsAsync();
-        var byDomain = configs
-            .Where(c => !string.IsNullOrWhiteSpace(c.DomainName)
-                        && string.Equals(c.DomainName.Trim(), domain, StringComparison.OrdinalIgnoreCase))
-            .Select(c => c.TenantId.ToLowerInvariant())
-            .Distinct()
-            .ToList();
-        if (byDomain.Count == 1)
-            return new ResolvedAdminIdentity(byDomain[0], null, ResolvedAdminIdentity.SourceDomain);
-
-        return null;
+        return homeTenantId == null || owner.Names(homeTenantId)
+            ? BindingResolution.Of(new GrantIdentity(entraTenantId, objectId, SignIn: null))
+            : BindingResolution.Refused(new HomeTenantRefusal(HomeTenantRefusalReason.OtherTenant, homeTenantId, entraTenantId));
     }
 
     /// <summary>
@@ -85,23 +88,64 @@ public class AdminIdentityResolver
             .FirstOrDefault();
         return latest == null ? null : new SignInHint(latest.ObjectId.ToLowerInvariant(), latest.LastLoginAt);
     }
+
+    /// <summary>
+    /// A stated tenant or object id in the notation tokens carry it (lowercase, hyphenated), so two spellings of one
+    /// id never count as two ids. Blank is absent; text that is no GUID stays as it is and matches no id.
+    /// </summary>
+    internal static string? CanonicalId(string? id)
+        => string.IsNullOrWhiteSpace(id) ? null : EntraAppRegistry.NormalizeClientId(id) ?? id.Trim().ToLowerInvariant();
 }
 
 /// <summary>
-/// Outcome of <see cref="AdminIdentityResolver.ResolveAsync"/>: the home tenant, the object id and time of the newest
-/// sign-in when the person has signed in before (null ⇒ pinned on first sign-in), and where the answer came from.
+/// The identity a grant binds (D-458): the home tenant, the object id the operator supplied (the only one that may pin),
+/// and the newest sign-in under the UPN (a hint that can refuse a grant, never pin).
 /// </summary>
-public sealed record ResolvedAdminIdentity(string TenantId, string? ObjectId, string Source, DateTime? SignedInAt = null)
-{
-    public const string SourceSignIn = "sign-in";
-    public const string SourceDomain = "domain";
-
-    /// <summary>The newest sign-in under the UPN as a hint for the grant; null when nobody signed in with it.</summary>
-    public SignInHint? SignIn => ObjectId != null && SignedInAt.HasValue ? new SignInHint(ObjectId, SignedInAt.Value) : null;
-}
+public sealed record GrantIdentity(string TenantId, string? ObjectId, SignInHint? SignIn);
 
 /// <summary>
 /// The newest sign-in under a UPN (D-458): which account, and when. A grant checks an existing pinned binding against
 /// it, and it never pins: it may name a previous holder of the name.
 /// </summary>
 public sealed record SignInHint(string ObjectId, DateTime At);
+
+/// <summary>Why a name is not bound to a tenant.</summary>
+public enum HomeTenantRefusalReason
+{
+    /// <summary>Microsoft Entra gave no answer. The default value: an unknown reason reads as "try again", never as a tenant.</summary>
+    NoAnswer = 0,
+
+    /// <summary>Entra knows no tenant for the name's domain.</summary>
+    NoTenant,
+
+    /// <summary>Entra assigns the name's domain to another tenant than the stated one.</summary>
+    OtherTenant,
+}
+
+/// <summary>Why a name is not bound, with the tenant that was stated and the one Entra names, where there is one.</summary>
+public sealed record HomeTenantRefusal(HomeTenantRefusalReason Reason, string? StatedTenantId, string? EntraTenantId);
+
+/// <summary>What a binding decision yields: the identity to bind, or the reason nothing is bound. Never both, never neither.</summary>
+public sealed class BindingResolution
+{
+    private readonly GrantIdentity? _identity;
+    private readonly HomeTenantRefusal? _refusal;
+
+    private BindingResolution(GrantIdentity? identity, HomeTenantRefusal? refusal)
+    {
+        _identity = identity;
+        _refusal = refusal;
+    }
+
+    public static BindingResolution Of(GrantIdentity identity) => new(identity, null);
+
+    public static BindingResolution Refused(HomeTenantRefusal refusal) => new(null, refusal);
+
+    /// <summary>True with the identity to bind; false with the reason nothing is bound.</summary>
+    public bool Binds([NotNullWhen(true)] out GrantIdentity? identity, [NotNullWhen(false)] out HomeTenantRefusal? refusal)
+    {
+        identity = _identity;
+        refusal = _refusal;
+        return identity != null;
+    }
+}

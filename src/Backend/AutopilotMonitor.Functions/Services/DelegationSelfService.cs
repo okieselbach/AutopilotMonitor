@@ -364,6 +364,12 @@ public class DelegationSelfService : ISelfServiceAssignees
         if (!await IsEnabledMemberAsync(home, normalizedUpn))
             return NotAnEnabledMember();
 
+        // Only an account of this organization: a member row takes any well-formed name, so Microsoft Entra has to
+        // name this tenant for the name's domain. Asked after the local checks and before the first write.
+        var resolution = await _identityResolver.ResolveForGrantAsync(normalizedUpn, home, objectId: null);
+        if (!resolution.Binds(out var identity, out var refusal))
+            return NotAnAccountOfThisOrganization(refusal);
+
         var groupId = await EnsureOwnedGroupAsync(home);
         try
         {
@@ -371,11 +377,12 @@ public class DelegationSelfService : ISelfServiceAssignees
             // under the name here only checks an existing binding, it never pins: it may be a previous holder's (D-458).
             // No slot check: the group's tenants already occupy this tenant's slots regardless of who is assigned.
             await _delegatedAdmins.AssignGroupAsync(normalizedUpn, groupId, Constants.DelegatedRoles.DelegatedReader, true,
-                actor.ToLowerInvariant(), home, objectId: null, await _identityResolver.SignInHintAsync(normalizedUpn, home));
+                actor.ToLowerInvariant(), identity.TenantId, identity.ObjectId, identity.SignIn);
         }
-        catch (IdentityBindingConflictException ex)
+        catch (IdentityBindingConflictException)
         {
-            return DelegationResult<TenantGroupAssignment>.Fail(409, Constants.DelegationCodes.IdentityBindingConflict, ex.Message);
+            // The conflict names the tenant the name is bound to: never shown to another tenant.
+            return DelegationResult<TenantGroupAssignment>.Fail(409, Constants.DelegationCodes.IdentityBindingConflict, BoundElsewhereMessage);
         }
 
         // Removing or disabling a member writes the member row first and then ends the assignment; this side writes
@@ -428,6 +435,26 @@ public class DelegationSelfService : ISelfServiceAssignees
 
     private static DelegationResult<TenantGroupAssignment> NotAnEnabledMember()
         => DelegationResult<TenantGroupAssignment>.Fail(400, Constants.DelegationCodes.NotATenantMember, "Only enabled members of the managing tenant (Access Management) can be assigned.");
+
+    internal const string BoundElsewhereMessage =
+        "This sign-in name is already bound to another account or organization, so it cannot be assigned here. Try again in a few hours; if it still fails, contact support to have the binding reviewed.";
+
+    internal const string NotThisOrganizationMessage =
+        "Delegated access can only be given to accounts of the managing organization, and Microsoft Entra does not assign this sign-in name to that organization. Check the spelling of the name.";
+
+    internal const string EntraDidNotAnswerMessage =
+        "Microsoft Entra did not answer whether this sign-in name belongs to the managing organization, so nothing was assigned. Try again in a moment.";
+
+    /// <summary>
+    /// The refusal of a self-service assignment: 502 when Entra gave no answer, 409 otherwise. The managing tenant reads
+    /// it, and so does a Global Admin assigning into that tenant's group, so the text speaks of "the managing
+    /// organization", never of "yours". It never names the tenant Entra assigns the name to; that is another
+    /// organization's fact.
+    /// </summary>
+    private static DelegationResult<TenantGroupAssignment> NotAnAccountOfThisOrganization(HomeTenantRefusal refusal)
+        => refusal.Reason == HomeTenantRefusalReason.NoAnswer
+            ? DelegationResult<TenantGroupAssignment>.Fail(502, Constants.ApiErrorCodes.UpstreamError, EntraDidNotAnswerMessage)
+            : DelegationResult<TenantGroupAssignment>.Fail(409, Constants.DelegationCodes.IdentityBindingConflict, NotThisOrganizationMessage);
 
     // ── Managers (managed tenant's side) ─────────────────────────────────────────
 

@@ -12,7 +12,8 @@ export interface UseNotificationMessagesOptions {
 export interface UseNotificationMessagesReturn {
   successMessage: string | null;
   error: string | null;
-  showSuccess: (message: string, timeout?: number) => void;
+  /** `timeout` null keeps the message until the next one replaces it or `clearSuccess` runs. */
+  showSuccess: (message: string, timeout?: number | null) => void;
   showError: (message: string, timeout?: number) => void;
   clearSuccess: () => void;
   clearError: () => void;
@@ -52,9 +53,11 @@ export function useNotificationMessages(
   }, []);
 
   const showSuccess = useCallback(
-    (message: string, timeout?: number) => {
+    (message: string, timeout?: number | null) => {
       if (successTimerRef.current) clearTimeout(successTimerRef.current);
+      successTimerRef.current = null;
       setSuccessMessage(message);
+      if (timeout === null) return;
       const ms = timeout ?? options?.successTimeout ?? 3000;
       successTimerRef.current = setTimeout(() => {
         setSuccessMessage(null);

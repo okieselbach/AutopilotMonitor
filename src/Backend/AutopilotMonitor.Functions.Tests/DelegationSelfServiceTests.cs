@@ -51,6 +51,9 @@ public class DelegationSelfServiceTests
 
         /// <summary>The newest sign-in per (UPN, tenant) the identity resolver answers with.</summary>
         public required Dictionary<(string Upn, string TenantId), SignInHint> SignIns { get; init; }
+
+        /// <summary>What Microsoft Entra answers for a name's domain; the managing tenant's own domain belongs to it.</summary>
+        public required StubEntraDomainOwnerLookup Entra { get; init; }
     }
 
     /// <summary>Pro by conferral only (managed by a Pro MSP): the shape that must never delegate onward.</summary>
@@ -136,8 +139,9 @@ public class DelegationSelfServiceTests
             NullLogger<ProConferralService>.Instance) { CallBase = false };
 
         var signIns = new Dictionary<(string Upn, string TenantId), SignInHint>();
-        var resolver = new Mock<AdminIdentityResolver>(Mock.Of<IMetricsRepository>(),
-            new TenantConfigurationService(configRepo.Object, NullLogger<TenantConfigurationService>.Instance, cache),
+        // What Microsoft Entra answers for a name's domain: the managing tenant's own domain belongs to it.
+        var entra = new StubEntraDomainOwnerLookup().Owns("partner.example", Home);
+        var resolver = new Mock<AdminIdentityResolver>(Mock.Of<IMetricsRepository>(), entra,
             NullLogger<AdminIdentityResolver>.Instance) { CallBase = false };
         resolver.Setup(r => r.SignInHintAsync(It.IsAny<string>(), It.IsAny<string>()))
             .ReturnsAsync((string upn, string tenantId) => signIns.TryGetValue((upn, tenantId), out var hint) ? hint : null);
@@ -148,7 +152,7 @@ public class DelegationSelfServiceTests
         return new Harness
         {
             Svc = svc, Repo = repo, Invitations = invitations, Audit = audit, SignalR = signalR, Bindings = bindings, Rows = rows,
-            GroupTenants = groupTenants, ProConferral = proConferral, SignIns = signIns, Slots = slots,
+            GroupTenants = groupTenants, ProConferral = proConferral, SignIns = signIns, Slots = slots, Entra = entra,
         };
     }
 
@@ -551,6 +555,121 @@ public class DelegationSelfServiceTests
         Assert.True(r.Ok);
         Assert.Equal((MspUser, Home, (string?)null), Assert.Single(h.Bindings.Bindings));
         Assert.Equal(hint, Assert.Single(h.Bindings.SignIns));
+    }
+
+    // ── Only accounts of the managing organization: Microsoft Entra has to name it for the name's domain ──
+
+    private static void IsAnEnabledMember(Harness h, string key) =>
+        h.Repo.Setup(x => x.GetTenantMemberAsync(Home, key)).ReturnsAsync(new TenantMember { Upn = key, TenantId = Home, Role = "Operator" });
+
+    private static void VerifyNothingWasAssigned(Harness h)
+    {
+        Assert.Empty(h.Bindings.Bindings);
+        h.Repo.Verify(x => x.AssignGroupAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<bool>(), It.IsAny<string>()), Times.Never);
+        h.Repo.Verify(x => x.EnsureOwnedTenantGroupAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>()), Times.Never);
+        VerifyNoAuditOf(h, "CREATE");
+    }
+
+    [Theory]
+    // Entra assigns the member's domain to another organization.
+    [InlineData("guest@other.example")]
+    // Entra knows no tenant for the member's domain.
+    [InlineData("guest@unknown.example")]
+    // A member key from before the name check (D-461): nothing can be asked about it.
+    [InlineData("legacy-member-key")]
+    public async Task Assign_AMemberEntraDoesNotAssignToThisOrganization_409_NothingWritten_NoTenantNamed(string member)
+    {
+        var h = Build();
+        h.GroupTenants.Add(Customer);
+        h.Entra.Owns("other.example", Other);
+        IsAnEnabledMember(h, member);
+
+        var r = await h.Svc.AssignAsync(Home, member, MspAdmin);
+
+        Assert.Equal(409, r.Failure!.Status);
+        Assert.Equal(Constants.DelegationCodes.IdentityBindingConflict, r.Failure.Code);
+        // Which tenant the name belongs to is another organization's fact.
+        Assert.Equal(DelegationSelfService.NotThisOrganizationMessage, r.Failure.Message);
+        Assert.DoesNotContain(Other, r.Failure.Message);
+        VerifyNothingWasAssigned(h);
+    }
+
+    [Fact]
+    public async Task Assign_WhileEntraDoesNotAnswer_502_NothingWritten()
+    {
+        var h = Build();
+        h.GroupTenants.Add(Customer);
+        h.Entra.Unanswered("partner.example");
+
+        var r = await h.Svc.AssignAsync(Home, MspUser, MspAdmin);
+
+        Assert.Equal(502, r.Failure!.Status);
+        Assert.Equal(Constants.ApiErrorCodes.UpstreamError, r.Failure.Code);
+        Assert.Equal(DelegationSelfService.EntraDidNotAnswerMessage, r.Failure.Message);
+        VerifyNothingWasAssigned(h);
+    }
+
+    [Fact]
+    public async Task Assign_AsksEntraOnlyAfterTheLocalChecks()
+    {
+        // Neither a tenant without the capability nor a name that is no member costs a request to Entra.
+        var community = Build(TenantEdition.Community);
+        var pro = Build();
+
+        await community.Svc.AssignAsync(Home, MspUser, MspAdmin);
+        await pro.Svc.AssignAsync(Home, "stranger@elsewhere.example", MspAdmin);
+
+        Assert.Empty(community.Entra.Asked);
+        Assert.Empty(pro.Entra.Asked);
+    }
+
+    [Fact]
+    public async Task Assign_ANameBoundElsewhere_409_WithoutNamingTheOtherTenant()
+    {
+        var h = Build();
+        h.GroupTenants.Add(Customer);
+        h.Bindings.OnEnsureBound = () => throw new IdentityBindingConflictException(
+            $"{MspUser} is already bound to tenant {Other}; rebind explicitly to move it to {Home}");
+
+        var r = await h.Svc.AssignAsync(Home, MspUser, MspAdmin);
+
+        Assert.Equal(409, r.Failure!.Status);
+        Assert.Equal(Constants.DelegationCodes.IdentityBindingConflict, r.Failure.Code);
+        Assert.Equal(DelegationSelfService.BoundElsewhereMessage, r.Failure.Message);
+        h.Repo.Verify(x => x.AssignGroupAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<bool>(), It.IsAny<string>()), Times.Never);
+        VerifyNoAuditOf(h, "CREATE");
+    }
+
+    [Fact]
+    public async Task Assign_AnApplicationMember_IsBoundToThisTenantWithoutAskingEntra()
+    {
+        // An application has no domain Entra could be asked about: its key is bound in the tenant that lists it.
+        var application = Constants.PrincipalKeys.ForApplication("cccccccc-3333-3333-3333-cccccccccccc");
+        var h = Build();
+        IsAnEnabledMember(h, application);
+
+        var r = await h.Svc.AssignAsync(Home, application, MspAdmin);
+
+        Assert.True(r.Ok);
+        Assert.Equal((application, Home, (string?)null), Assert.Single(h.Bindings.Bindings));
+        Assert.Empty(h.Entra.Asked);
+    }
+
+    [Theory]
+    [InlineData("guest@other.example", HttpStatusCode.Conflict, Constants.DelegationCodes.IdentityBindingConflict)]
+    [InlineData("slow@slow.example", HttpStatusCode.BadGateway, Constants.ApiErrorCodes.UpstreamError)]
+    public async Task Assign_Endpoint_AnswersTheRefusalWithItsStatusAndCode(string member, HttpStatusCode status, string code)
+    {
+        var h = Build();
+        h.Entra.Owns("other.example", Other).Unanswered("slow.example");
+        IsAnEnabledMember(h, member);
+        var (req, _) = EndpointHarness.Request(Home, MspAdmin, TestWire.Serialize(new { upn = member }));
+
+        var response = await new DelegationSelfServiceFunction(h.Svc, h.Slots).Assign(req);
+
+        Assert.Equal(status, response.StatusCode);
+        Assert.Equal(code, EndpointHarness.ErrorCode(response));
+        Assert.DoesNotContain(Other, EndpointHarness.Text(response, "error"));
     }
 
     [Fact]

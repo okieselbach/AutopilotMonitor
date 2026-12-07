@@ -511,9 +511,7 @@ builder.Services.AddSingleton<
     AutopilotMonitor.Functions.Security.IGraphAccessHealthRecorder,
     AutopilotMonitor.Functions.Security.GraphAccessHealthRecorder>();
 builder.Services.AddSingleton<AutopilotMonitor.Functions.Services.GraphAccessRecheckMaintenance>();
-builder.Services.AddSingleton<
-    AutopilotMonitor.Functions.Services.IEntraTenantRegionLookup,
-    AutopilotMonitor.Functions.Services.EntraTenantRegionLookup>();
+builder.Services.AddEntraDiscoveryLookups();
 builder.Services.AddSingleton<AutopilotMonitor.Functions.Services.TenantRegionMaintenance>();
 builder.Services.AddSingleton<AutopilotMonitor.Functions.Services.AiClientRefusalMaintenance>();
 builder.Services.AddSingleton<AutopilotMonitor.Functions.Security.GraphTokenService>();

@@ -18,7 +18,8 @@ namespace AutopilotMonitor.Functions.Services;
 /// tenant</b> and enforced from then on; a later token with the same UPN and tid but a different oid (the UPN
 /// re-assigned to another account) is refused until an operator explicitly rebinds. No binding at all ⇒ no role.
 /// The first sign-in counts only with a token issued after the binding's last write (D-462), so an account that held
-/// the UPN before a grant or a rebind cannot pin it with the token it still has.
+/// the UPN before a grant or a rebind cannot pin it with the token it still has. And it counts only for a member of the
+/// bound tenant: an account its token does not show to be one (a guest, another identity provider) never pins.
 /// </para>
 /// <para>
 /// Lifecycle (D-458): a binding exists exactly as long as its UPN holds a cross-tenant row. A grant creates it, the
@@ -67,6 +68,11 @@ public class AdminIdentityBindingService
     /// identity without a token behind it (rebuilt from stored data) never pins. An application's client id never
     /// passes to someone else, so its token pins whenever it was issued.
     /// </para>
+    /// <para>
+    /// A caller its token does not show to be a member of the bound tenant (a guest, another identity provider) never
+    /// pins either: the name of a binding nobody pinned belongs to a member of the tenant its domain belongs to. Such an
+    /// account gets a role only from a binding an operator pinned to its object id.
+    /// </para>
     /// </summary>
     public virtual async Task<IdentityBindingCheck> CheckAsync(AdminIdentity? identity)
     {
@@ -82,16 +88,14 @@ public class AdminIdentityBindingService
         }
 
         if (!string.Equals(binding.TenantId, identity.TenantId, StringComparison.OrdinalIgnoreCase))
-        {
-            _logger.LogWarning("[IdentityBinding] TENANT MISMATCH for {Upn}: token tid={TokenTenantId} bound tid={BoundTenantId} — no cross-tenant role resolved",
-                identity.Upn, identity.TenantId, binding.TenantId);
-            return IdentityBindingCheck.NotBound;
-        }
+            return TenantMismatch(identity, binding);
 
         if (!binding.IsObjectIdPinned)
         {
             if (identity.IssuedAtUtc is not { } issuedAt)
                 return IdentityBindingCheck.NotBound;
+            if (identity.MayBeExternal)
+                return ExternalIdentity(identity);
             if (!identity.IsApplication && !TokenFreshness.IssuedAfter(issuedAt, binding.WrittenAt))
                 return AwaitsFreshToken(identity, binding);
 
@@ -103,15 +107,19 @@ public class AdminIdentityBindingService
             _cache.Remove(CacheKey(identity.Upn));
             if (stored == null)
                 return IdentityBindingCheck.NotBound;
+            // The stored row decides from here on, its tenant first: a rebind this instance's cache had not seen yet may
+            // have moved it to another tenant, even with an object id that happens to be the caller's.
+            if (!string.Equals(stored.TenantId, identity.TenantId, StringComparison.OrdinalIgnoreCase))
+                return TenantMismatch(identity, stored);
             if (string.Equals(stored.ObjectId, identity.ObjectId, StringComparison.OrdinalIgnoreCase))
             {
                 _logger.LogWarning("[IdentityBinding] Pinned object id for {Upn} on first sign-in from bound tenant {TenantId}",
                     identity.Upn, identity.TenantId);
                 return IdentityBindingCheck.Bound;
             }
-            // Still unpinned in the caller's tenant: the repository judged the stored row and the token does not follow its
-            // last write (a grant, a grant's stamp or a rebind this instance's cache had not seen yet).
-            if (!stored.IsObjectIdPinned && string.Equals(stored.TenantId, identity.TenantId, StringComparison.OrdinalIgnoreCase))
+            // Still unpinned: the repository judged the stored row and the token does not follow its last write (a grant,
+            // a grant's stamp or a rebind this instance's cache had not seen yet).
+            if (!stored.IsObjectIdPinned)
                 return AwaitsFreshToken(identity, stored);
             binding = stored;
         }
@@ -150,21 +158,50 @@ public class AdminIdentityBindingService
         return await CheckAsync(identity) == IdentityBindingCheck.AwaitsFreshToken;
     }
 
-    /// <summary>One Warning per account and UPN per window on this instance: an old token repeats on every request.</summary>
-    internal static readonly TimeSpan StaleTokenLogWindow = TimeSpan.FromMinutes(15);
+    /// <summary>
+    /// One Warning per account, UPN and reason per window on this instance: a token that may not pin repeats on every
+    /// request.
+    /// </summary>
+    internal static readonly TimeSpan RefusedPinLogWindow = TimeSpan.FromMinutes(15);
 
     private IdentityBindingCheck AwaitsFreshToken(AdminIdentity identity, AdminIdentityBinding binding)
     {
-        var key = $"identity-binding-stale-token:{identity.Upn}:{identity.TenantId}:{identity.ObjectId}";
-        if (!_cache.TryGetValue(key, out _))
+        if (FirstRefusedPinInWindow("stale-token", identity))
         {
-            _cache.Set(key, true, StaleTokenLogWindow);
             // Every account granted a role sees this once, with the token it held before the grant; the portal and the MCP
             // client fetch a new one right away. An account the UPN no longer belongs to never gets past it.
             _logger.LogWarning("[IdentityBinding] STALE TOKEN for {Upn} in tenant {TenantId}: oid={TokenObjectId} issued {IssuedAt:o}, unpinned binding written {WrittenAt:o} — no pin, no cross-tenant role until a newer token",
                 identity.Upn, identity.TenantId, identity.ObjectId, identity.IssuedAtUtc, binding.WrittenAt);
         }
         return IdentityBindingCheck.AwaitsFreshToken;
+    }
+
+    private IdentityBindingCheck TenantMismatch(AdminIdentity identity, AdminIdentityBinding binding)
+    {
+        _logger.LogWarning("[IdentityBinding] TENANT MISMATCH for {Upn}: token tid={TokenTenantId} bound tid={BoundTenantId} — no cross-tenant role resolved",
+            identity.Upn, identity.TenantId, binding.TenantId);
+        return IdentityBindingCheck.NotBound;
+    }
+
+    private IdentityBindingCheck ExternalIdentity(AdminIdentity identity)
+    {
+        if (FirstRefusedPinInWindow("external", identity))
+        {
+            // A guest of the bound tenant, or an account another identity provider signed in. Not reported again within the
+            // window: its token says the same on every request.
+            _logger.LogWarning("[IdentityBinding] EXTERNAL IDENTITY for {Upn} in tenant {TenantId}: the token of oid={TokenObjectId} does not show a member of that tenant ({ExternalSignal}) — no pin, no cross-tenant role (an operator binds such an account by tenant id and object id)",
+                identity.Upn, identity.TenantId, identity.ObjectId, identity.Token?.ExternalSignal);
+        }
+        return IdentityBindingCheck.NotBound;
+    }
+
+    private bool FirstRefusedPinInWindow(string reason, AdminIdentity identity)
+    {
+        var key = $"identity-binding-{reason}:{identity.Upn}:{identity.TenantId}:{identity.ObjectId}";
+        if (_cache.TryGetValue(key, out _))
+            return false;
+        _cache.Set(key, true, RefusedPinLogWindow);
+        return true;
     }
 
     /// <summary>
@@ -203,6 +240,10 @@ public class AdminIdentityBindingService
             if (await _adminRepo.TryAddIdentityBindingAsync(upn, tenantId, objectId, boundBy))
             {
                 _cache.Remove(CacheKey(upn));
+                // Warning on purpose, the level that reaches App Insights: from now on this name resolves cross-tenant
+                // roles for an account of this tenant, and not every grant leaves another trail of it.
+                _logger.LogWarning("[IdentityBinding] NEW BINDING for {Upn}: tenant {TenantId}, object id {ObjectId}, by {BoundBy}",
+                    upn, tenantId, objectId ?? UnpinnedInLogs, boundBy);
                 return (await _adminRepo.GetIdentityBindingAsync(upn))!;
             }
             existing = await _adminRepo.GetIdentityBindingAsync(upn)
@@ -210,8 +251,11 @@ public class AdminIdentityBindingService
         }
 
         if (!string.Equals(existing.TenantId, tenantId, StringComparison.OrdinalIgnoreCase))
-            throw new IdentityBindingConflictException(
-                $"{upn} is already bound to tenant {existing.TenantId}; rebind explicitly to move it to {tenantId}");
+            throw new IdentityBindingConflictException(existing.IsObjectIdPinned
+                // The pin is named so that nobody rebinds an account an operator bound on purpose (a guest, bound by tenant
+                // id and object id) just because the name's domain belongs to another tenant.
+                ? $"{upn} is bound to the account with object id {existing.ObjectId} in tenant {existing.TenantId}, not to tenant {tenantId}. To grant to that account, state its tenant id and object id; a rebind hands the name and every role under it to another account"
+                : $"{upn} is already bound to tenant {existing.TenantId}; rebind explicitly to move it to {tenantId}");
         if (objectId != null && existing.IsObjectIdPinned
             && !string.Equals(existing.ObjectId, objectId, StringComparison.OrdinalIgnoreCase))
             throw new IdentityBindingConflictException(
@@ -272,6 +316,9 @@ public class AdminIdentityBindingService
         _cache.Remove(CacheKey(upn));
         _logger.LogInformation("[IdentityBinding] Released the binding of {Upn}: its last cross-tenant role was removed", upn);
     }
+
+    /// <summary>What a log line says in place of an object id nobody stated: the first sign-in from the bound tenant pins it.</summary>
+    private const string UnpinnedInLogs = "(not pinned yet)";
 
     /// <summary>A leftover younger than this is left alone: it may be a grant or a removal still in flight.</summary>
     internal static readonly TimeSpan LeftoverMinAge = TimeSpan.FromHours(1);

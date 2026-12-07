@@ -1,3 +1,5 @@
+using System.Globalization;
+using System.Security.Claims;
 using AutopilotMonitor.Functions.Security;
 using AutopilotMonitor.Functions.Services;
 using AutopilotMonitor.Shared.DataAccess;
@@ -79,11 +81,11 @@ public class AdminIdentityBindingServiceTests
 
     private static readonly DateTime PinnedAt = new(2026, 11, 20, 9, 0, 0, DateTimeKind.Utc);
 
-    private static AdminIdentityBinding Binding(string tenantId, string objectId = "") =>
-        new() { Upn = Upn, TenantId = tenantId, ObjectId = objectId, ObjectIdPinnedAt = objectId.Length > 0 ? PinnedAt : null, WrittenAt = Written };
+    private static AdminIdentityBinding Binding(string tenantId, string objectId = "", string upn = Upn) =>
+        new() { Upn = upn, TenantId = tenantId, ObjectId = objectId, ObjectIdPinnedAt = objectId.Length > 0 ? PinnedAt : null, WrittenAt = Written };
 
     /// <summary>A caller with a token fetched after the binding was written.</summary>
-    private static AdminIdentity Caller(string tenantId = HomeTenant, string oid = Oid) => new(Upn, tenantId, oid) { IssuedAtUtc = FreshIat };
+    private static AdminIdentity Caller(string tenantId = HomeTenant, string oid = Oid) => new(Upn, tenantId, oid) { Token = TokenIdentity.Member(FreshIat) };
 
     private static void VerifyNoPin(Mock<IAdminRepository> repo)
     {
@@ -124,7 +126,8 @@ public class AdminIdentityBindingServiceTests
     public async Task ForeignTenant_AgainstUnpinnedBinding_DoesNotPin()
     {
         // Unpinned binding + foreign-tenant token: tenant mismatch is checked BEFORE the pin, so the
-        // attacker cannot "claim" the object-id slot of an admin who has not signed in yet.
+        // attacker cannot "claim" the object-id slot of an admin who has not signed in yet. That also keeps out a
+        // guest of another tenant whose token carries no sign of a guest at all.
         var (svc, repo) = Build(Binding(HomeTenant));
         Assert.False(await svc.IsBoundAsync(Caller(tenantId: ForeignTenant)));
         VerifyNoPin(repo);
@@ -176,6 +179,22 @@ public class AdminIdentityBindingServiceTests
     }
 
     [Fact]
+    public async Task PinResult_MovedToAnotherTenant_IsNotBound_EvenWithTheCallersObjectId()
+    {
+        // This instance still holds the binding as unpinned in the caller's tenant. An operator has meanwhile bound the
+        // name to another tenant, stating an object id that happens to be the caller's. The stored row decides, its
+        // tenant first: the caller signed in from a tenant the binding no longer lives in.
+        var logger = new Mock<ILogger<AdminIdentityBindingService>>();
+        var (svc, repo) = Build(Binding(HomeTenant), logger: logger.Object);
+        repo.Setup(r => r.TryPinOnSignInAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<DateTime>()))
+            .ReturnsAsync(Binding(ForeignTenant, Oid));
+
+        Assert.Equal(IdentityBindingCheck.NotBound, await svc.CheckAsync(Caller()));
+        VerifyWarned(logger, $"TENANT MISMATCH for {Upn}: token tid={HomeTenant} bound tid={ForeignTenant}", Times.Once());
+        VerifyWarned(logger, "Pinned object id", Times.Never());
+    }
+
+    [Fact]
     public async Task PinResult_Null_MeansBindingVanished_IsNotBound()
     {
         // Binding removed between the cached read and the pin (operator DELETE racing the sign-in).
@@ -216,7 +235,7 @@ public class AdminIdentityBindingServiceTests
         // holder still has a valid token for the name. It is older than the grant's write, so it gets nothing.
         var stored = Binding(HomeTenant);
         var (svc, repo) = Build(stored);
-        var previousHolder = Caller(oid: OtherOid) with { IssuedAtUtc = Written.UtcDateTime.AddMinutes(-30) };
+        var previousHolder = Caller(oid: OtherOid) with { Token = TokenIdentity.Member(Written.UtcDateTime.AddMinutes(-30)) };
 
         Assert.Equal(IdentityBindingCheck.AwaitsFreshToken, await svc.CheckAsync(previousHolder));
         Assert.False(await svc.IsBoundAsync(previousHolder));
@@ -241,7 +260,7 @@ public class AdminIdentityBindingServiceTests
     {
         var (svc, _) = Build(Binding(HomeTenant));
 
-        Assert.Equal(expected, await svc.CheckAsync(Caller() with { IssuedAtUtc = Written.UtcDateTime.AddSeconds(iatSecondsAfterWrite) }));
+        Assert.Equal(expected, await svc.CheckAsync(Caller() with { Token = TokenIdentity.Member(Written.UtcDateTime.AddSeconds(iatSecondsAfterWrite)) }));
     }
 
     [Fact]
@@ -265,13 +284,16 @@ public class AdminIdentityBindingServiceTests
     {
         // Rebuilt from stored data (an overview, a quota owner): without an iat nothing shows it is the current holder.
         var stored = Binding(HomeTenant);
-        var (svc, repo) = Build(stored);
+        var logger = new Mock<ILogger<AdminIdentityBindingService>>();
+        var (svc, repo) = Build(stored, logger: logger.Object);
         var fromStorage = AdminIdentity.Create(Upn, HomeTenant, Oid)!;
 
         Assert.Equal(IdentityBindingCheck.NotBound, await svc.CheckAsync(fromStorage));
         Assert.False(await svc.AwaitsFreshTokenAsync(fromStorage));
         Assert.False(stored.IsObjectIdPinned);
         VerifyNoPin(repo);
+        // Nobody signed in, so there is nothing to report: no stale token, no external account.
+        VerifyWarned(logger, string.Empty, Times.Never());
 
         Assert.True(await Build(Binding(HomeTenant, Oid)).Svc.IsBoundAsync(fromStorage));
     }
@@ -283,7 +305,7 @@ public class AdminIdentityBindingServiceTests
         const string appKey = "app:44444444-0000-0000-0000-000000000001";
         var stored = new AdminIdentityBinding { Upn = appKey, TenantId = HomeTenant, ObjectId = "", WrittenAt = Written };
         var (svc, repo) = Build(stored);
-        var app = new AdminIdentity(appKey, HomeTenant, Oid) { IssuedAtUtc = Written.UtcDateTime.AddDays(-1) };
+        var app = new AdminIdentity(appKey, HomeTenant, Oid) { Token = TokenIdentity.Member(Written.UtcDateTime.AddDays(-1)) };
 
         Assert.False(await svc.AwaitsFreshTokenAsync(app));
         Assert.Equal(IdentityBindingCheck.Bound, await svc.CheckAsync(app));
@@ -296,13 +318,13 @@ public class AdminIdentityBindingServiceTests
     {
         var old = Written.UtcDateTime.AddMinutes(-30);
 
-        Assert.True(await Build(Binding(HomeTenant)).Svc.AwaitsFreshTokenAsync(Caller() with { IssuedAtUtc = old }));
+        Assert.True(await Build(Binding(HomeTenant)).Svc.AwaitsFreshTokenAsync(Caller() with { Token = TokenIdentity.Member(old) }));
 
         Assert.False(await Build(Binding(HomeTenant)).Svc.AwaitsFreshTokenAsync(Caller()));
-        Assert.False(await Build(Binding(HomeTenant, Oid)).Svc.AwaitsFreshTokenAsync(Caller() with { IssuedAtUtc = old }));
-        Assert.False(await Build(Binding(ForeignTenant)).Svc.AwaitsFreshTokenAsync(Caller() with { IssuedAtUtc = old }));
-        Assert.False(await Build(stored: null).Svc.AwaitsFreshTokenAsync(Caller() with { IssuedAtUtc = old }));
-        Assert.False(await Build(Binding(HomeTenant)).Svc.AwaitsFreshTokenAsync(Caller() with { IssuedAtUtc = null }));
+        Assert.False(await Build(Binding(HomeTenant, Oid)).Svc.AwaitsFreshTokenAsync(Caller() with { Token = TokenIdentity.Member(old) }));
+        Assert.False(await Build(Binding(ForeignTenant)).Svc.AwaitsFreshTokenAsync(Caller() with { Token = TokenIdentity.Member(old) }));
+        Assert.False(await Build(stored: null).Svc.AwaitsFreshTokenAsync(Caller() with { Token = TokenIdentity.Member(old) }));
+        Assert.False(await Build(Binding(HomeTenant)).Svc.AwaitsFreshTokenAsync(Caller() with { Token = TokenIdentity.Member(null) }));
         Assert.False(await Build(Binding(HomeTenant)).Svc.AwaitsFreshTokenAsync(null));
     }
 
@@ -311,13 +333,13 @@ public class AdminIdentityBindingServiceTests
     {
         var logger = new Mock<ILogger<AdminIdentityBindingService>>();
         var (svc, _) = Build(Binding(HomeTenant), logger: logger.Object);
-        var caller = Caller() with { IssuedAtUtc = Written.UtcDateTime.AddMinutes(-30) };
+        var caller = Caller() with { Token = TokenIdentity.Member(Written.UtcDateTime.AddMinutes(-30)) };
 
         for (var i = 0; i < 3; i++)
             Assert.Equal(IdentityBindingCheck.AwaitsFreshToken, await svc.CheckAsync(caller));
 
         VerifyStaleTokenLogged(logger, Times.Once());
-        Assert.Equal(TimeSpan.FromMinutes(15), AdminIdentityBindingService.StaleTokenLogWindow);
+        Assert.Equal(TimeSpan.FromMinutes(15), AdminIdentityBindingService.RefusedPinLogWindow);
     }
 
     [Fact]
@@ -327,7 +349,7 @@ public class AdminIdentityBindingServiceTests
         // would report its old token.
         var logger = new Mock<ILogger<AdminIdentityBindingService>>();
         var (svc, _) = Build(Binding(HomeTenant), logger: logger.Object);
-        var caller = Caller() with { IssuedAtUtc = Written.UtcDateTime.AddMinutes(-30) };
+        var caller = Caller() with { Token = TokenIdentity.Member(Written.UtcDateTime.AddMinutes(-30)) };
 
         Assert.True(await svc.AwaitsFreshTokenAsync(caller));
         Assert.True(await svc.AwaitsFreshTokenAsync(caller));
@@ -365,9 +387,153 @@ public class AdminIdentityBindingServiceTests
     }
 
     private static void VerifyStaleTokenLogged(Mock<ILogger<AdminIdentityBindingService>> logger, Times times)
+        => VerifyWarned(logger, "STALE TOKEN", times);
+
+    /// <summary>Warnings whose text contains <paramref name="text"/>; the empty text counts every Warning.</summary>
+    private static void VerifyWarned(Mock<ILogger<AdminIdentityBindingService>> logger, string text, Times times)
         => logger.Verify(l => l.Log(LogLevel.Warning, It.IsAny<EventId>(),
-            It.Is<It.IsAnyType>((state, _) => state != null && state.ToString()!.Contains("STALE TOKEN")),
+            It.Is<It.IsAnyType>((state, _) => state != null && state.ToString()!.Contains(text)),
             It.IsAny<Exception?>(), It.IsAny<Func<It.IsAnyType, Exception?, string>>()), times);
+
+    // ── The first pin is for a member of the bound tenant ─────────────────────────
+
+    /// <summary>The name Entra gives a guest in the tenant it is a guest of, as its token carries it.</summary>
+    private const string GuestUpn = "Admin_partner.example#EXT#@vendor.example";
+
+    /// <summary>
+    /// Tokens that do not show a member of their tenant: the name presented, and the claim that says so (none: the name
+    /// itself does).
+    /// </summary>
+    public static TheoryData<string, string?, string?> ExternalTokens => new()
+    {
+        { Upn, "acct", "1" },                                                  // Entra's guest flag
+        { Upn, "idp", $"https://sts.windows.net/{ForeignTenant}/" },           // signed in by another Entra tenant
+        { Upn, "idp", "mail" },                                                // email one-time passcode
+        { Upn, "idp", "http://adfs.partner.example/adfs/services/trust" },     // a federated SAML or WS-Fed provider
+        { GuestUpn, null, null },                                              // a guest's name in the tenant it visits
+    };
+
+    /// <summary>The identity of a validated token, issued after the binding's last write.</summary>
+    private static AdminIdentity FromToken(string upn, string? claimType = null, string? claimValue = null, string oid = Oid,
+        string tenantId = HomeTenant)
+    {
+        var claims = new List<Claim>
+        {
+            new("tid", tenantId), new("oid", oid), new("upn", upn),
+            new("iat", new DateTimeOffset(FreshIat).ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture), ClaimValueTypes.Integer64),
+        };
+        if (claimType != null)
+            claims.Add(new Claim(claimType, claimValue!));
+        return AdminIdentity.FromPrincipal(new ClaimsPrincipal(new ClaimsIdentity(claims, "Bearer")))!;
+    }
+
+    [Theory]
+    [MemberData(nameof(ExternalTokens))]
+    public async Task UnpinnedBinding_AnAccountItsTokenDoesNotShowAsAMember_NeitherPinsNorBinds(string upn, string? claimType, string? claimValue)
+    {
+        // A grant without an object id leaves the binding waiting in the tenant Microsoft Entra names for the name's
+        // domain. A guest of that tenant, or an account another identity provider signed in, presents the name with a
+        // token issued after the grant. It is not the member the name was granted to, so it takes nothing.
+        var external = FromToken(upn, claimType, claimValue);
+        var stored = Binding(HomeTenant, upn: external.Upn);
+        var logger = new Mock<ILogger<AdminIdentityBindingService>>();
+        var (svc, repo) = Build(stored, logger: logger.Object);
+
+        Assert.True(external.MayBeExternal);
+        for (var i = 0; i < 3; i++)
+            Assert.Equal(IdentityBindingCheck.NotBound, await svc.CheckAsync(external));
+        Assert.False(await svc.IsBoundAsync(external));
+        // A newer token would change nothing, so auth/me and auth/mcp never ask for one.
+        Assert.False(await svc.AwaitsFreshTokenAsync(external));
+        Assert.False(stored.IsObjectIdPinned);
+        VerifyNoPin(repo);
+        VerifyWarned(logger, "EXTERNAL IDENTITY", Times.Once());
+        // The log names the sign that decided, so a member whose token only looks external is told apart from a guest.
+        VerifyWarned(logger, $"does not show a member of that tenant ({ExpectedSignal(claimType, claimValue)})", Times.Once());
+    }
+
+    /// <summary>The signal the log names for one of <see cref="ExternalTokens"/>.</summary>
+    private static string ExpectedSignal(string? claimType, string? claimValue) => claimType switch
+    {
+        "acct" => "acct=1",
+        "idp" => "idp=" + claimValue,
+        _ => "#EXT#",
+    };
+
+    [Fact]
+    public async Task UnpinnedBinding_AfterAnExternalAccountWasRefused_TheMemberOfTheNameStillPins()
+    {
+        var stored = Binding(HomeTenant);
+        var (svc, repo) = Build(stored);
+        var guest = FromToken(Upn, "acct", "1");
+
+        Assert.Equal(IdentityBindingCheck.NotBound, await svc.CheckAsync(guest));
+        Assert.Equal(IdentityBindingCheck.Bound, await svc.CheckAsync(Caller(oid: OtherOid)));
+
+        Assert.Equal(OtherOid, stored.ObjectId);
+        repo.Verify(r => r.TryPinOnSignInAsync(Upn, HomeTenant, OtherOid, FreshIat), Times.Once);
+        // From then on the guest is simply another account under the name.
+        Assert.Equal(IdentityBindingCheck.NotBound, await svc.CheckAsync(guest));
+    }
+
+    [Theory]
+    [MemberData(nameof(ExternalTokens))]
+    public async Task ABindingAnOperatorPinnedToTheObjectId_BindsAnExternalAccount(string upn, string? claimType, string? claimValue)
+    {
+        // The one way such an account gets a cross-tenant role: an operator stated its tenant and its object id.
+        var external = FromToken(upn, claimType, claimValue);
+        var logger = new Mock<ILogger<AdminIdentityBindingService>>();
+        var (svc, repo) = Build(Binding(HomeTenant, Oid, external.Upn), logger: logger.Object);
+
+        Assert.Equal(IdentityBindingCheck.Bound, await svc.CheckAsync(external));
+        // Another external account of the tenant under the name is another account, as it is for members.
+        Assert.Equal(IdentityBindingCheck.NotBound, await svc.CheckAsync(FromToken(upn, claimType, claimValue, OtherOid)));
+        VerifyNoPin(repo);
+        VerifyWarned(logger, "EXTERNAL IDENTITY", Times.Never());
+    }
+
+    [Fact]
+    public async Task UnpinnedBinding_AnExternalAccountWithATokenFromBeforeTheGrant_IsNotAskedForANewerOne()
+    {
+        // Both reasons apply. A newer token would not help, so the answer is the plain refusal and the log names the
+        // reason that stays.
+        var logger = new Mock<ILogger<AdminIdentityBindingService>>();
+        var (svc, repo) = Build(Binding(HomeTenant), logger: logger.Object);
+        var external = Caller() with { Token = TokenIdentity.External(Written.UtcDateTime.AddMinutes(-30)) };
+
+        Assert.Equal(IdentityBindingCheck.NotBound, await svc.CheckAsync(external));
+        Assert.False(await svc.AwaitsFreshTokenAsync(external));
+        VerifyNoPin(repo);
+        VerifyWarned(logger, "EXTERNAL IDENTITY", Times.Once());
+        VerifyStaleTokenLogged(logger, Times.Never());
+    }
+
+    [Fact]
+    public async Task EachExternalAccount_IsLoggedOncePerWindow()
+    {
+        var logger = new Mock<ILogger<AdminIdentityBindingService>>();
+        var (svc, _) = Build(Binding(HomeTenant), logger: logger.Object);
+
+        foreach (var oid in new[] { Oid, OtherOid, Oid, OtherOid })
+            Assert.Equal(IdentityBindingCheck.NotBound, await svc.CheckAsync(FromToken(Upn, "acct", "1", oid)));
+
+        VerifyWarned(logger, "EXTERNAL IDENTITY", Times.Exactly(2));
+    }
+
+    [Fact]
+    public async Task AGuestWhoseTokenShowsNoSign_SignedInToAnotherTenant_GetsNothingFromTheBindingInTheNamesTenant()
+    {
+        // The binding lives where Microsoft Entra says the name's domain belongs. A token from any other tenant never
+        // matches it, whatever the token says or leaves out about its account.
+        var stored = Binding(HomeTenant);
+        var (svc, repo) = Build(stored);
+        var guest = FromToken(Upn, tenantId: ForeignTenant);
+
+        Assert.False(guest.MayBeExternal);
+        Assert.Equal(IdentityBindingCheck.NotBound, await svc.CheckAsync(guest));
+        Assert.False(stored.IsObjectIdPinned);
+        VerifyNoPin(repo);
+    }
 
     // ── Grant-time binding (EnsureBoundAsync) ─────────────────────────────────────
 
@@ -439,6 +605,51 @@ public class AdminIdentityBindingServiceTests
         await Assert.ThrowsAsync<IdentityBindingConflictException>(
             () => svc.EnsureBoundAsync(Upn, ForeignTenant, null, "ga@vendor.example"));
         repo.Verify(r => r.UpsertIdentityBindingAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<string>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task Ensure_DifferentTenant_OnAPinnedBinding_NamesThePinInsteadOfAskingForARebind()
+    {
+        // An operator bound this account by tenant id and object id, outside the tenant of the name's domain. A later
+        // grant with the name alone resolves to the domain's tenant, and its refusal must not read like "rebind it".
+        var (svc, _) = Build(Binding(HomeTenant, Oid));
+
+        var conflict = await Assert.ThrowsAsync<IdentityBindingConflictException>(
+            () => svc.EnsureBoundAsync(Upn, ForeignTenant, null, "ga@vendor.example"));
+
+        Assert.Equal(
+            $"{Upn} is bound to the account with object id {Oid} in tenant {HomeTenant}, not to tenant {ForeignTenant}. "
+            + "To grant to that account, state its tenant id and object id; a rebind hands the name and every role under it to another account",
+            conflict.Message);
+    }
+
+    [Fact]
+    public async Task Ensure_DifferentTenant_OnAnUnpinnedBinding_AsksForARebind()
+    {
+        // Nobody has signed in under the name yet, so there is no account a rebind would take anything from.
+        var (svc, _) = Build(Binding(HomeTenant));
+
+        var conflict = await Assert.ThrowsAsync<IdentityBindingConflictException>(
+            () => svc.EnsureBoundAsync(Upn, ForeignTenant, null, "ga@vendor.example"));
+
+        Assert.Equal($"{Upn} is already bound to tenant {HomeTenant}; rebind explicitly to move it to {ForeignTenant}", conflict.Message);
+    }
+
+    [Theory]
+    [InlineData(null, "(not pinned yet)")]
+    [InlineData(Oid, Oid)]
+    public async Task Ensure_ANewBinding_IsLoggedWithItsTenantItsPinAndWhoCausedIt(string? objectId, string pin)
+    {
+        // The one trail every grant shares: an MCP user grant, for one, writes nothing else that reaches the logs.
+        var logger = new Mock<ILogger<AdminIdentityBindingService>>();
+        var (svc, _) = Build(stored: null, logger: logger.Object);
+
+        await svc.EnsureBoundAsync(Upn, HomeTenant, objectId, "ga@vendor.example");
+        // A second grant under the name keeps the binding: nothing new to report.
+        await svc.EnsureBoundAsync(Upn, HomeTenant, objectId, "ga@vendor.example");
+
+        VerifyWarned(logger, $"NEW BINDING for {Upn}: tenant {HomeTenant}, object id {pin}, by ga@vendor.example", Times.Once());
+        VerifyWarned(logger, "NEW BINDING", Times.Once());
     }
 
     [Fact]

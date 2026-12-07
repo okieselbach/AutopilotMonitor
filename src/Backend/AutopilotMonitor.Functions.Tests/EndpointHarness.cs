@@ -64,11 +64,14 @@ internal static class EndpointHarness
     }
 
     /// <summary>The <c>code</c> of an error envelope; null when the body carries none.</summary>
-    public static string? ErrorCode(HttpResponseData response)
+    public static string? ErrorCode(HttpResponseData response) => Text(response, "code");
+
+    /// <summary>A top-level text member of the response body; null when the body carries none of that name.</summary>
+    public static string? Text(HttpResponseData response, string member)
     {
         response.Body.Position = 0;
         using var doc = JsonDocument.Parse(response.Body);
-        return doc.RootElement.TryGetProperty("code", out var code) ? code.GetString() : null;
+        return doc.RootElement.TryGetProperty(member, out var value) ? value.GetString() : null;
     }
 
     private sealed class FakeResponse : HttpResponseData

@@ -658,24 +658,27 @@ namespace AutopilotMonitor.Functions.Services
         /// <summary>
         /// An account's role rows followed its UPN change (D-456), or would have in a dry run.
         /// <paramref name="summary"/> lists the rows per table, the target rows that won and the rows
-        /// that vanished during the move. Recorded against the account's home tenant.
+        /// that vanished during the move. <paramref name="nothingFollowed"/> says why every row stayed
+        /// under the previous UPN, when none moved. Recorded against the account's home tenant.
         /// </summary>
         public Task RecordPrincipalRenamedAsync(string tenantId, string objectId, string previousUpn, string upn,
-            bool dryRun, bool warning, object summary, bool heldBackOnly = false)
+            bool dryRun, bool warning, object summary, string? nothingFollowed = null)
             => WriteAsync(OpsEventCategory.Security, OpsEventTypes.PrincipalRenamed,
                 warning ? OpsEventSeverity.Warning : OpsEventSeverity.Info,
                 dryRun
                     ? $"UPN change detected (dry run, nothing moved): {previousUpn} -> {upn}"
-                    : heldBackOnly
-                        ? $"UPN change detected, nothing followed: the rows under {previousUpn} were granted or changed after the account last held them; they stay for an operator ({upn})"
+                    : nothingFollowed != null
+                        ? $"UPN change detected, nothing followed: {nothingFollowed} ({upn})"
                         : $"UPN change followed: {previousUpn} -> {upn}",
                 tenantId, upn,
                 new { tid = tenantId, oid = objectId, previousUpn, upn, dryRun, summary });
 
         /// <summary>
-        /// A UPN change was not followed (D-456): the new UPN belongs to another identity, a binding
-        /// changed during the move, or a row could not be re-created after its old copy was deleted
-        /// (<paramref name="details"/> then carries the row for a manual restore).
+        /// A UPN change was not followed (D-456): the new UPN belongs to another identity, Microsoft
+        /// Entra assigns the previous or the new name to another tenant, the new UPN's unpinned binding
+        /// would get its first pin from an account its token does not show to be a member of the tenant,
+        /// a binding changed during the move, or a row could not be re-created after its old copy was
+        /// deleted (<paramref name="details"/> then carries the row for a manual restore).
         /// </summary>
         public Task RecordPrincipalRenameRefusedAsync(string tenantId, string objectId, string previousUpn, string upn,
             string reason, object? details)
@@ -687,18 +690,22 @@ namespace AutopilotMonitor.Functions.Services
         /// <summary>
         /// A Global Admin granted, changed or removed a platform role on Global Users (D-461). Warning, every time: the
         /// only trail of platform role changes, which never reach a customer's audit log. Recorded against the person's
-        /// home tenant (the tenant of the identity binding), the acting Global Admin as user.
+        /// home tenant (the tenant of the identity binding), the acting Global Admin as user. The message names that
+        /// tenant: the role resolves for an account of it and of no other, whatever the name suggests.
         /// </summary>
         public virtual Task RecordPlatformRoleChangedAsync(PlatformRoleChange change, string by)
-            => WriteAsync(OpsEventCategory.Security, OpsEventTypes.PlatformRoleChanged, OpsEventSeverity.Warning,
+        {
+            var bound = change.HomeTenantId == null ? "without an identity binding" : $"bound to tenant {change.HomeTenantId}";
+            return WriteAsync(OpsEventCategory.Security, OpsEventTypes.PlatformRoleChanged, OpsEventSeverity.Warning,
                 change switch
                 {
-                    { PreviousRole: null } => $"Platform role granted: {change.Upn} is now {change.Role} (by {by})",
-                    { Role: null } => $"Platform role removed: {change.Upn} was {change.PreviousRole} (by {by})",
-                    _ => $"Platform role changed: {change.Upn} {change.PreviousRole} -> {change.Role} (by {by})",
+                    { PreviousRole: null } => $"Platform role granted: {change.Upn} is now {change.Role}, {bound} (by {by})",
+                    { Role: null } => $"Platform role removed: {change.Upn} was {change.PreviousRole}, {bound} (by {by})",
+                    _ => $"Platform role changed: {change.Upn} {change.PreviousRole} -> {change.Role}, {bound} (by {by})",
                 },
                 change.HomeTenantId, by,
                 new { upn = change.Upn, previousRole = change.PreviousRole, role = change.Role, by, homeTenantId = change.HomeTenantId });
+        }
 
         /// <summary>
         /// A member entry is pinned to another account than the one signing in under its UPN (D-456).

@@ -19,6 +19,9 @@ namespace AutopilotMonitor.Functions.Security
         /// <summary>Entra knows no tenant with the requested id or domain.</summary>
         public const string TenantNotFoundCode = "AADSTS90002";
 
+        /// <summary>The tenant in the request is no name Entra can look up: neither an id nor a valid domain.</summary>
+        public const string TenantNameInvalidCode = "AADSTS900023";
+
         /// <summary>
         /// Not a refusal in Entra's words but the same lockout: a token without any application role,
         /// which Graph refuses on every call. Typically a removed enterprise application that a user's
@@ -41,6 +44,12 @@ namespace AutopilotMonitor.Functions.Security
 
         public bool IsTenantNotFound =>
             string.Equals(ErrorCode, TenantNotFoundCode, StringComparison.OrdinalIgnoreCase);
+
+        public bool IsTenantNameInvalid =>
+            string.Equals(ErrorCode, TenantNameInvalidCode, StringComparison.OrdinalIgnoreCase);
+
+        /// <summary>The status and, when Entra sent one, its code: the reason a reader of the answer logs.</summary>
+        public string Summary => ErrorCode is { } code ? $"HTTP {StatusCode} {code}" : $"HTTP {StatusCode}";
 
         /// <summary>Reads the code and the description from an Entra error body; a body that is not JSON keeps only the status.</summary>
         public static EntraTokenRejection Parse(int statusCode, string? body)

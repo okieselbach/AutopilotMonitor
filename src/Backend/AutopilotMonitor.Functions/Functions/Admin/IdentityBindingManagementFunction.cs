@@ -18,7 +18,9 @@ namespace AutopilotMonitor.Functions.Functions.Admin;
 /// (D-458): a binding lives exactly as long as its roles. This surface is the explicit, audited path for the two
 /// legitimate changes of an existing binding: re-homing a UPN in another tenant, and re-pinning the object id after the
 /// UPN was re-assigned to a new account (PUT without objectId clears the pin so the next sign-in from the bound tenant
-/// re-pins). Replacing a binding cuts the live streams signed in under the previous one.
+/// re-pins). A person's binding without an object id only goes to the tenant Microsoft Entra names for the name's
+/// domain (<see cref="AdminIdentityResolver.HomeTenantAsync"/>). Replacing a binding cuts the live streams signed in
+/// under the previous one.
 ///
 /// Reads are GlobalReadOrAdmin; the mutation is GlobalAdminOnly (route catalog). Audited under the binding's
 /// HOME tenant with entity <c>AdminIdentityBinding</c>.
@@ -27,6 +29,7 @@ public class IdentityBindingManagementFunction
 {
     private readonly ILogger<IdentityBindingManagementFunction> _logger;
     private readonly AdminIdentityBindingService _bindings;
+    private readonly AdminIdentityResolver _identityResolver;
     private readonly IMaintenanceRepository _maintenanceRepo;
     private readonly LiveStreamRevoker _streams;
 
@@ -35,11 +38,13 @@ public class IdentityBindingManagementFunction
     public IdentityBindingManagementFunction(
         ILogger<IdentityBindingManagementFunction> logger,
         AdminIdentityBindingService bindings,
+        AdminIdentityResolver identityResolver,
         IMaintenanceRepository maintenanceRepo,
         LiveStreamRevoker streams)
     {
         _logger = logger;
         _bindings = bindings;
+        _identityResolver = identityResolver;
         _maintenanceRepo = maintenanceRepo;
         _streams = streams;
     }
@@ -59,7 +64,10 @@ public class IdentityBindingManagementFunction
     /// <summary>
     /// PUT /api/global/identity-bindings/{upn} — REPLACE an existing binding; 404 when the UPN has none (a grant creates
     /// it). GlobalAdminOnly. Body: { "homeTenantId": "&lt;GUID&gt;", "objectId": "&lt;GUID, optional&gt;" }. Omitting
-    /// objectId clears any pinned object id (re-pinned on the next sign-in from the home tenant).
+    /// objectId clears any pinned object id (re-pinned on the next sign-in from the home tenant); the tenant must then
+    /// be the one Microsoft Entra names for the name's domain: 409 when it names another or none, 502 when it does not
+    /// answer. 400 when the stored object id is sent along with another tenant. The route value is the stored key as
+    /// it is, so a key from before the name check stays manageable (D-461).
     /// </summary>
     [Function("PutIdentityBinding")]
     [Authorize]
@@ -82,7 +90,13 @@ public class IdentityBindingManagementFunction
         if (previous == null)
             return await req.NotFoundAsync("This UPN has no identity binding; granting it a role creates one");
 
-        var binding = await _bindings.RebindAsync(upn, body!.HomeTenantId!, body.ObjectId, currentUpn ?? "");
+        if (IdentityBindingRules.MovesStoredAccount(previous, body.HomeTenantId, body.ObjectId))
+            return await Bad(req, IdentityBindingRules.StoredAccountInOtherTenantMessage);
+        var resolution = await _identityResolver.HomeTenantAsync(upn, body.HomeTenantId, body.ObjectId);
+        if (!resolution.Binds(out var identity, out var refusal))
+            return await IdentityBindingRules.RefusedAsync(req, upn, refusal);
+
+        var binding = await _bindings.RebindAsync(upn, identity.TenantId, identity.ObjectId, currentUpn ?? "");
 
         var details = new Dictionary<string, string>
         {
@@ -111,26 +125,46 @@ public class IdentityBindingManagementFunction
     }
 }
 
-/// <summary>The shared validator/resolver for the binding fields every grant carries (<see cref="IdentityBindingRequest"/> is the Shared body DTO).</summary>
+/// <summary>
+/// The shared validation of the binding fields every grant carries (<see cref="IdentityBindingRequest"/> is the Shared
+/// body DTO) and the one answer to a grant or rebind <see cref="AdminIdentityResolver"/> refused.
+/// </summary>
 public static class IdentityBindingRules
 {
     /// <summary>
-    /// The identity a grant binds: the operator-supplied home tenant when present, otherwise the resolver's. Returns null
-    /// when neither yields a home tenant — the endpoint answers 422 <see cref="HomeTenantUnresolvedCode"/> and the UI
-    /// offers a tenant picker. Only an operator-supplied object id may pin. The newest sign-in under the UPN from the home
-    /// tenant, possibly a previous holder of the name, travels as a hint that can refuse but never pin (D-458), whichever
-    /// way the home tenant was found.
+    /// Writes why nothing was bound: 409 when Microsoft Entra assigns the name's domain to another tenant than the
+    /// stated one or to none, 502 when it gave no answer. These routes are Global Admin only, so the text names
+    /// the tenants.
     /// </summary>
-    public static async Task<GrantIdentity?> ResolveForGrantAsync(
-        AdminIdentityResolver resolver, string upn, string? homeTenantId, string? objectId)
+    public static Task<HttpResponseData> RefusedAsync(HttpRequestData req, string key, HomeTenantRefusal refusal)
     {
-        objectId = string.IsNullOrWhiteSpace(objectId) ? null : objectId;
-        if (!string.IsNullOrWhiteSpace(homeTenantId))
-            return new GrantIdentity(homeTenantId, objectId, await resolver.SignInHintAsync(upn, homeTenantId));
-
-        var resolved = await resolver.ResolveAsync(upn);
-        return resolved == null ? null : new GrantIdentity(resolved.TenantId, objectId, resolved.SignIn);
+        var (status, code, message) = Refusal(key, refusal);
+        return req.ErrorAsync(status, code, message);
     }
+
+    internal static (HttpStatusCode Status, string Code, string Message) Refusal(string key, HomeTenantRefusal refusal)
+        => refusal.Reason switch
+        {
+            HomeTenantRefusalReason.OtherTenant => (HttpStatusCode.Conflict, Constants.ApiErrorCodes.Conflict,
+                $"Microsoft Entra assigns the domain of {key} to tenant {refusal.EntraTenantId}, not to {refusal.StatedTenantId}. A name is bound in the tenant its domain belongs to; an account of another tenant needs its tenant id together with its object id."),
+            HomeTenantRefusalReason.NoTenant => (HttpStatusCode.Conflict, Constants.ApiErrorCodes.Conflict,
+                $"Microsoft Entra knows no tenant for the domain of {key}, so the name cannot be bound. Check the spelling of the domain."),
+            _ => (HttpStatusCode.BadGateway, Constants.ApiErrorCodes.UpstreamError,
+                $"Microsoft Entra did not answer which tenant {key} belongs to, so nothing was changed. Try again in a moment."),
+        };
+
+    /// <summary>
+    /// True when a rebind names another tenant together with the object id the binding is pinned to. That id names
+    /// the account in the previous tenant; sent along it would pass as an account stated in full and skip the
+    /// question to Entra.
+    /// </summary>
+    public static bool MovesStoredAccount(AdminIdentityBinding previous, string? homeTenantId, string? objectId)
+        => previous.IsObjectIdPinned
+           && AdminIdentityResolver.CanonicalId(objectId) == AdminIdentityResolver.CanonicalId(previous.ObjectId)
+           && AdminIdentityResolver.CanonicalId(homeTenantId) != AdminIdentityResolver.CanonicalId(previous.TenantId);
+
+    public const string StoredAccountInOtherTenantMessage =
+        "The object id belongs to the account in the tenant this name is bound to now. To move the binding to another tenant, leave the object id empty or state the object id of the account in that tenant.";
 
     /// <summary>Returns the 400 message, or null when the fields are valid (home tenant = GUID required; object id = GUID or absent).</summary>
     public static string? Validate(string? homeTenantId, string? objectId)
@@ -141,8 +175,8 @@ public static class IdentityBindingRules
     }
 
     /// <summary>
-    /// Grant-time variant: the home tenant MAY be absent (the backend resolves it from sign-in history or the
-    /// UPN domain — see <see cref="AdminIdentityResolver"/>); when supplied it must be a GUID, as must the object id.
+    /// Grant-time variant: the home tenant MAY be absent (it is then the tenant Microsoft Entra names for the name's
+    /// domain, see <see cref="AdminIdentityResolver"/>); when supplied it must be a GUID, as must the object id.
     /// </summary>
     public static string? ValidateOptional(string? homeTenantId, string? objectId)
     {
@@ -152,15 +186,4 @@ public static class IdentityBindingRules
             return "objectId must be a GUID (the person's Entra object id) when supplied";
         return null;
     }
-
-    /// <summary>Error code the grant endpoints return (HTTP 422) when the home tenant could not be resolved automatically.</summary>
-    public const string HomeTenantUnresolvedCode = AutopilotMonitor.Shared.Constants.ApiErrorCodes.HomeTenantUnresolved;
-    public const string HomeTenantUnresolvedMessage =
-        "The person's home tenant could not be resolved automatically (no previous sign-in, and the UPN domain does not belong to an onboarded tenant). Select the tenant they sign in from.";
 }
-
-/// <summary>
-/// The identity a grant binds (D-458): the home tenant, the object id the operator supplied (the only one that may pin),
-/// and the newest sign-in under the UPN (a hint that can refuse a grant, never pin).
-/// </summary>
-public sealed record GrantIdentity(string TenantId, string? ObjectId, SignInHint? SignIn);

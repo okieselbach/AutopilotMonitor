@@ -26,7 +26,13 @@ namespace AutopilotMonitor.Functions.Services.PrincipalRename;
 /// evidence existed. Anything else, such as a role granted, changed or enabled again under the old name after the account
 /// left it, stays under the previous UPN untouched, and so does the binding guarding it.</item>
 /// <item>A new UPN that belongs to another identity, or holds cross-tenant rows a new binding would unlock, refuses the
-/// move before anything is written (Critical ops event, no hint to the caller).</item>
+/// move before anything is written (Critical ops event, no hint to the caller). So does a new UPN whose binding nobody
+/// pinned yet when the caller's token does not show a member of the tenant: taking that pin is a first sign-in under
+/// the name, and it is for a member (<see cref="AdminIdentityBindingService.CheckAsync"/>).</item>
+/// <item>A binding follows a name change only inside one tenant: Microsoft Entra has to assign the previous and the new
+/// name to the account's tenant (<see cref="IEntraDomainOwnerLookup"/>). A name of another tenant refuses the move; a
+/// name Entra knows no tenant for leaves the cross-tenant rows under the previous UPN for an operator. The member row is
+/// the tenant's own and moves regardless.</item>
 /// <item>Raw copies keep every column. A row whose previous and new key share a partition moves in one conditional
 /// transaction; the others are deleted first (If-Match) and then re-created. A revoke between read and write therefore
 /// always wins, and two concurrent runs never both land. The previous binding goes last, so an interrupted move resumes
@@ -66,6 +72,16 @@ public sealed class PrincipalRenameService : IPrincipalRenameService
     /// </summary>
     internal static readonly DateTimeOffset EvidenceRequiredSince = new(2026, 12, 2, 0, 0, 0, TimeSpan.Zero);
 
+    /// <summary>
+    /// How long this instance remembers what Microsoft Entra said about the two names of a UPN change, per account and
+    /// name pair. The move runs before the rate limit and looks again with every new token, so the token must not
+    /// decide how often Entra is asked.
+    /// </summary>
+    internal static readonly TimeSpan NameCheckWindow = TimeSpan.FromMinutes(5);
+
+    /// <summary>The same for a check Entra did not answer: the attempt after this one asks again.</summary>
+    internal static readonly TimeSpan NameCheckFailureWindow = TimeSpan.FromMinutes(1);
+
     /// <summary>Attempts per row that changes between read and write.</summary>
     internal const int MaxAttempts = 3;
 
@@ -82,6 +98,7 @@ public sealed class PrincipalRenameService : IPrincipalRenameService
     private readonly LiveStreamRevoker _streams;
     private readonly DelegatedSlotService _slots;
     private readonly MemberObjectIdPin _pin;
+    private readonly IEntraDomainOwnerLookup _domainOwners;
     private readonly IMemoryCache _cache;
     private readonly ILogger<PrincipalRenameService> _logger;
     private readonly TimeProvider _time;
@@ -100,9 +117,10 @@ public sealed class PrincipalRenameService : IPrincipalRenameService
         LiveStreamRevoker streams,
         DelegatedSlotService slots,
         MemberObjectIdPin pin,
+        IEntraDomainOwnerLookup domainOwners,
         IMemoryCache cache,
         ILogger<PrincipalRenameService> logger)
-        : this(configuration, store, admins, push, audit, ops, streams, slots, pin, cache, logger, TimeProvider.System, EvidenceRequiredSince)
+        : this(configuration, store, admins, push, audit, ops, streams, slots, pin, domainOwners, cache, logger, TimeProvider.System, EvidenceRequiredSince)
     {
     }
 
@@ -117,6 +135,7 @@ public sealed class PrincipalRenameService : IPrincipalRenameService
         LiveStreamRevoker streams,
         DelegatedSlotService slots,
         MemberObjectIdPin pin,
+        IEntraDomainOwnerLookup domainOwners,
         IMemoryCache cache,
         ILogger<PrincipalRenameService> logger,
         TimeProvider time,
@@ -130,6 +149,7 @@ public sealed class PrincipalRenameService : IPrincipalRenameService
         _streams = streams;
         _slots = slots;
         _pin = pin;
+        _domainOwners = domainOwners;
         _cache = cache;
         _logger = logger;
         _time = time;
@@ -330,7 +350,21 @@ public sealed class PrincipalRenameService : IPrincipalRenameService
         if (cross != null && !cross.A.Any && !dryRun)
             await ReleaseBindingAsync(move, bindingA!);
 
+        // A binding follows a name change only inside one tenant, so Microsoft Entra is asked about both names before
+        // the new UPN's binding is looked at and before anything is written. The member row is the tenant's own.
         var bindingMoves = crossMoving.Count > 0;
+        if (bindingMoves)
+        {
+            var names = await CheckNamesAsync(caller, previousUpn);
+            if (names.Elsewhere is { } elsewhere)
+                return await RefuseAsync(move, elsewhere.Reason, elsewhere.Facts, throttle: true, dryRun);
+            if (!names.BothInTenant)
+            {
+                move.HoldBackWithoutTenant(names.WithoutTenant, crossMoving.Select(moving => Label(moving.Table, moving.Row)));
+                crossMoving.Clear();
+                bindingMoves = false;
+            }
+        }
         if (!bindingMoves && !memberMoves)
             return await ReportHeldAsync(move, dryRun);
 
@@ -340,8 +374,11 @@ public sealed class PrincipalRenameService : IPrincipalRenameService
         if (bindingN != null && !AdmitsCaller(bindingN, caller))
             return await RefuseAsync(move, "TargetBoundToOtherIdentity", BindingFacts(bindingN), throttle: true, dryRun);
 
-        // An unpinned binding of the new UPN takes the account's pin only from a token issued after its last write, as at
-        // a first sign-in (D-462): an older token may be one its previous holder still has. Nothing moves yet.
+        // Claiming an unpinned binding of the new UPN is a first sign-in under that name, with the rules of one: never
+        // by an account its token does not show to be a member of the tenant, and only with a token issued after the
+        // binding's last write (D-462), because an older token may be one its previous holder still has. Nothing moves yet.
+        if (bindingMoves && bindingN != null && ExternalCallerWouldPin(bindingN, caller))
+            return await RefuseAsync(move, ExternalClaimReason, ExternalClaimFacts(bindingN, caller), throttle: true, dryRun);
         if (bindingMoves && bindingN != null && !TokenMayClaim(bindingN, caller.IssuedAtUtc))
             return AwaitFreshToken(move);
 
@@ -364,6 +401,31 @@ public sealed class PrincipalRenameService : IPrincipalRenameService
             PrincipalCacheKeys.Forget(_cache, caller.TenantId, caller.Upn);
             _slots.Invalidate(caller.TenantId);
         }
+    }
+
+    /// <summary>
+    /// What Microsoft Entra says about the previous and the new name, remembered per account and name pair. Names in one
+    /// domain are one question. Without an answer nothing can be decided, and since the lookup never throws, this does:
+    /// the request goes on with the roles as stored and a later attempt asks again.
+    /// </summary>
+    private async Task<NameCheck> CheckNamesAsync(AdminIdentity caller, string previousUpn)
+    {
+        var key = $"principal-rename-names:{caller.TenantId}:{caller.ObjectId}:{previousUpn}:{caller.Upn}";
+        if (!_cache.TryGetValue<NameCheck>(key, out var check) || check == null)
+        {
+            var target = _domainOwners.LookupAsync(caller.Upn);
+            var previous = EntraDomainOwnerLookup.DomainOf(previousUpn) is { } domain && domain == EntraDomainOwnerLookup.DomainOf(caller.Upn)
+                ? target
+                : _domainOwners.LookupAsync(previousUpn);
+            check = new NameCheck(caller.TenantId, caller.Upn, await target, previousUpn, await previous);
+            _cache.Set(key, check, check.Unanswered ? NameCheckFailureWindow : NameCheckWindow);
+        }
+
+        // A name Entra assigns to another tenant settles it, whatever the other question came to.
+        if (check.Unanswered && check.Elsewhere == null)
+            throw new InvalidOperationException(
+                $"Microsoft Entra did not answer which tenant the names of the UPN change {previousUpn} -> {caller.Upn} belong to.");
+        return check;
     }
 
     /// <summary>
@@ -444,10 +506,10 @@ public sealed class PrincipalRenameService : IPrincipalRenameService
         if (move.Held.Count == 0
             || !FirstInWindow($"principal-rename-held:{move.Caller.TenantId}:{move.Caller.ObjectId}:{move.PreviousUpn}", HeldReportWindow))
             return;
-        _logger.LogWarning("[PrincipalRename] {PreviousUpn} -> {Upn} in tenant {TenantId}: rows held back for an operator: {Held}",
-            move.PreviousUpn, move.Upn, move.Caller.TenantId, string.Join(",", move.Held));
+        _logger.LogWarning("[PrincipalRename] {PreviousUpn} -> {Upn} in tenant {TenantId}: rows held back for an operator: {Held}; names Microsoft Entra knows no tenant for: {WithoutTenant}",
+            move.PreviousUpn, move.Upn, move.Caller.TenantId, string.Join(",", move.Held), string.Join(",", move.WithoutTenant));
         await _ops.RecordPrincipalRenamedAsync(move.Caller.TenantId, move.Caller.ObjectId, move.PreviousUpn, move.Upn,
-            dryRun, warning: true, move.Summary(), heldBackOnly: true);
+            dryRun, warning: true, move.Summary(), nothingFollowed: move.WhyNothingFollowed());
     }
 
     /// <summary>Steps 1 to 9 of the move; nothing before this point has written anything but a leftover binding's release.</summary>
@@ -460,10 +522,13 @@ public sealed class PrincipalRenameService : IPrincipalRenameService
         if (bindingMoves)
         {
             var claim = await ClaimBindingAsync(move, bindingA!, bindingN);
-            if (claim == BindingClaim.OtherIdentity)
-                return await RefuseAsync(move, "TargetBoundToOtherIdentity",
-                    BindingFacts(await _store.GetAsync(RenameTable.IdentityBindings, AdminIdentityBindingEntity.Partition, caller.Upn)),
-                    throttle: true);
+            if (claim is BindingClaim.OtherIdentity or BindingClaim.ExternalIdentity)
+            {
+                var claimed = await _store.GetAsync(RenameTable.IdentityBindings, AdminIdentityBindingEntity.Partition, caller.Upn);
+                return claim == BindingClaim.OtherIdentity
+                    ? await RefuseAsync(move, "TargetBoundToOtherIdentity", BindingFacts(claimed), throttle: true)
+                    : await RefuseAsync(move, ExternalClaimReason, ExternalClaimFacts(claimed, caller), throttle: true);
+            }
             if (claim == BindingClaim.AwaitsFreshToken)
                 return AwaitFreshToken(move);
         }
@@ -533,13 +598,17 @@ public sealed class PrincipalRenameService : IPrincipalRenameService
         return move.Outcome(status);
     }
 
-    private enum BindingClaim { Claimed, OtherIdentity, AwaitsFreshToken }
+    private enum BindingClaim { Claimed, OtherIdentity, ExternalIdentity, AwaitsFreshToken }
+
+    /// <summary>The refusal of an account that may be external to its tenant and would pin the new UPN's unpinned binding.</summary>
+    private const string ExternalClaimReason = "TargetUnpinnedForExternalIdentity";
 
     /// <summary>
     /// Step 1: the new UPN gets the previous binding (a raw copy, stamped for the brake), or its existing binding is
     /// claimed (pinned if unpinned, stamped). <see cref="BindingClaim.OtherIdentity"/> when, read again after a race, it
-    /// belongs to another identity; <see cref="BindingClaim.AwaitsFreshToken"/> when it is unpinned and was written after
-    /// the caller's token (D-462). Nothing is written in either case.
+    /// belongs to another identity; <see cref="BindingClaim.ExternalIdentity"/> when it is unpinned and the caller's token
+    /// does not show a member of the tenant; <see cref="BindingClaim.AwaitsFreshToken"/> when it is unpinned and was
+    /// written after the caller's token (D-462). Nothing is written in any of these cases.
     /// </summary>
     private async Task<BindingClaim> ClaimBindingAsync(AliasMove move, TableEntity bindingA, TableEntity? bindingN)
     {
@@ -561,6 +630,8 @@ public sealed class PrincipalRenameService : IPrincipalRenameService
             {
                 if (!AdmitsCaller(bindingN, move.Caller))
                     return BindingClaim.OtherIdentity;
+                if (ExternalCallerWouldPin(bindingN, move.Caller))
+                    return BindingClaim.ExternalIdentity;
                 if (!TokenMayClaim(bindingN, move.IssuedAtUtc))
                     return BindingClaim.AwaitsFreshToken;
                 if (await _store.MergeAsync(RenameTable.IdentityBindings, Claim(bindingN, move)) == RowWriteResult.Done)
@@ -875,6 +946,7 @@ public sealed class PrincipalRenameService : IPrincipalRenameService
                     targetWins,
                     keptForOtherAccount = kept,
                     heldBack = move.Held,
+                    withoutTenant = move.WithoutTenant,
                     predatesEvidence = move.PredatesEvidence,
                     pushDevices,
                     lockWouldFall = move.LockFell,
@@ -966,7 +1038,7 @@ public sealed class PrincipalRenameService : IPrincipalRenameService
     private static TableEntity Claim(TableEntity row, AliasMove move)
     {
         var claim = RenameRows.Patch(row);
-        if (string.IsNullOrEmpty(RenameRows.Text(row, RenameRows.ObjectId)))
+        if (!IsPinned(row))
         {
             claim[RenameRows.ObjectId] = move.Caller.ObjectId;
             claim[RenameRows.ObjectIdPinnedDate] = move.Now;
@@ -985,7 +1057,17 @@ public sealed class PrincipalRenameService : IPrincipalRenameService
     /// unpinned one only when the token was issued after its last write (D-462).
     /// </summary>
     private static bool TokenMayClaim(TableEntity binding, DateTime? issuedAtUtc)
-        => !string.IsNullOrEmpty(RenameRows.Text(binding, RenameRows.ObjectId)) || TokenFreshness.IssuedAfter(issuedAtUtc, binding.Timestamp);
+        => IsPinned(binding) || TokenFreshness.IssuedAfter(issuedAtUtc, binding.Timestamp);
+
+    /// <summary>
+    /// Whether claiming the new UPN's binding would hand its first pin to an account its token does not show to be a
+    /// member of the tenant. That pin is for a member, here as at a first sign-in
+    /// (<see cref="AdminIdentityBindingService.CheckAsync"/>).
+    /// </summary>
+    private static bool ExternalCallerWouldPin(TableEntity binding, AdminIdentity caller)
+        => caller.MayBeExternal && !IsPinned(binding);
+
+    private static bool IsPinned(TableEntity row) => !string.IsNullOrEmpty(RenameRows.Text(row, RenameRows.ObjectId));
 
     /// <summary>When a binding was created or last rebound (its BoundDate column), UTC; null when it carries none.</summary>
     private static DateTime? BoundSince(TableEntity binding) => RenameRows.Utc(binding, RenameRows.BoundDate);
@@ -1027,8 +1109,50 @@ public sealed class PrincipalRenameService : IPrincipalRenameService
         {
             exists = true,
             homeTenantId = RenameRows.Text(binding, RenameRows.TenantId),
-            pinned = !string.IsNullOrEmpty(RenameRows.Text(binding, RenameRows.ObjectId)),
+            pinned = IsPinned(binding),
         };
+
+    /// <summary>
+    /// The facts of a refused claim by an account that may be external: the binding, and what in the caller's token said
+    /// so (<see cref="TokenFacts.ExternalSignal"/>), the way the Warning <c>[IdentityBinding] EXTERNAL IDENTITY</c> names it.
+    /// </summary>
+    private static object ExternalClaimFacts(TableEntity? binding, AdminIdentity caller) => new
+    {
+        binding = BindingFacts(binding),
+        externalSignal = caller.Token?.ExternalSignal,
+    };
+
+    /// <summary>
+    /// What Microsoft Entra says about the new and the previous name of a UPN change, for the tenant the account lives
+    /// in. An answer nobody filled in is no answer, so it never reads as "both in the tenant".
+    /// </summary>
+    private sealed record NameCheck(string TenantId, string Upn, EntraDomainOwner Target, string PreviousUpn, EntraDomainOwner Previous)
+    {
+        /// <summary>Entra assigns both names to the account's tenant: the only case in which a binding follows.</summary>
+        public bool BothInTenant => Target.Names(TenantId) && Previous.Names(TenantId);
+
+        public bool Unanswered => Target.Answer == EntraDomainOwnerAnswer.NoAnswer || Previous.Answer == EntraDomainOwnerAnswer.NoAnswer;
+
+        /// <summary>The refusal when Entra assigns a name to another tenant, the new name first; null when it does not.</summary>
+        public (string Reason, object Facts)? Elsewhere
+            => IsElsewhere(Target) ? ("TargetNameInOtherTenant", new { name = Upn, entraTenantId = Target.TenantId })
+                : IsElsewhere(Previous) ? ("PreviousNameInOtherTenant", new { name = PreviousUpn, entraTenantId = Previous.TenantId })
+                : null;
+
+        /// <summary>The names Entra knows no tenant for.</summary>
+        public IEnumerable<string> WithoutTenant
+        {
+            get
+            {
+                if (Target.Answer == EntraDomainOwnerAnswer.NoTenant)
+                    yield return Upn;
+                if (Previous.Answer == EntraDomainOwnerAnswer.NoTenant)
+                    yield return PreviousUpn;
+            }
+        }
+
+        private bool IsElsewhere(EntraDomainOwner owner) => owner.Answer == EntraDomainOwnerAnswer.Tenant && !owner.Names(TenantId);
+    }
 
     /// <summary>The cross-tenant rows of one UPN.</summary>
     private sealed record UpnRows(
@@ -1123,6 +1247,9 @@ public sealed class PrincipalRenameService : IPrincipalRenameService
         /// <summary>Rows that move only because they were last written before evidence existed (D-458).</summary>
         public List<string> PredatesEvidence { get; } = new();
 
+        /// <summary>The names of the change Microsoft Entra knows no tenant for; with one, no cross-tenant row follows.</summary>
+        public List<string> WithoutTenant { get; } = new();
+
         public int PushDevices { get; set; }
         /// <summary>The new UPN's binding as step 1 inserted it; null when the new UPN had one already.</summary>
         public TableEntity? CreatedBinding { get; set; }
@@ -1152,6 +1279,25 @@ public sealed class PrincipalRenameService : IPrincipalRenameService
             CrossTenantRowsLeft |= crossTenant;
         }
 
+        /// <summary>
+        /// Entra knows no tenant for <paramref name="names"/>: the cross-tenant rows that would have moved stay for an
+        /// operator, and none of them counts as moved by the evidence cut-off.
+        /// </summary>
+        public void HoldBackWithoutTenant(IEnumerable<string> names, IEnumerable<string> crossTenantRows)
+        {
+            WithoutTenant.AddRange(names);
+            foreach (var label in crossTenantRows)
+            {
+                PredatesEvidence.Remove(label);
+                HoldBack(label, crossTenant: true);
+            }
+        }
+
+        /// <summary>Why the rows under the previous UPN stay, for the report an operator reads when nothing moved.</summary>
+        public string WhyNothingFollowed() => WithoutTenant.Count > 0
+            ? $"Microsoft Entra knows no tenant for {string.Join(" and ", WithoutTenant)}; the rows under {PreviousUpn} stay for an operator"
+            : $"the rows under {PreviousUpn} were granted or changed after the account last held them; they stay for an operator";
+
         public object Summary() => new
         {
             moved = Moved,
@@ -1160,6 +1306,7 @@ public sealed class PrincipalRenameService : IPrincipalRenameService
             keptForOtherAccount = Kept,
             left = Left,
             heldBack = Held,
+            withoutTenant = WithoutTenant,
             predatesEvidence = PredatesEvidence,
             pushDevices = PushDevices,
             lockFell = LockFell,

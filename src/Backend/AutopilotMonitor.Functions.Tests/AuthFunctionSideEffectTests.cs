@@ -49,6 +49,8 @@ public class AuthFunctionSideEffectTests
     private readonly StubAdminIdentityBindingService _bindings = new(bound: true);
     /// <summary>Microsoft's answer for the tenant's region; by default none (a timeout).</summary>
     private readonly Mock<IEntraTenantRegionLookup> _regionLookup = new();
+    /// <summary>Microsoft's answer for the tenant a name's domain belongs to: the new reader's domain is its home tenant's.</summary>
+    private readonly StubEntraDomainOwnerLookup _entra = new StubEntraDomainOwnerLookup().Owns("contoso.com", NewReaderHomeTenant);
     /// <summary>Builds the function; null arguments fall back to the class mocks.</summary>
     private readonly Func<PushOwnerSignInService?, TenantAdminsService?, PreviewWhitelistService?, AuthFunction> _buildSut;
     private readonly AuthFunction _sut;
@@ -126,8 +128,7 @@ public class AuthFunctionSideEffectTests
             new AutopilotMonitor.Functions.Security.EntraAppRegistry(
                 new Microsoft.Extensions.Configuration.ConfigurationBuilder().Build(),
                 Mock.Of<ILogger<AutopilotMonitor.Functions.Security.EntraAppRegistry>>()),
-            new Mock<AdminIdentityResolver>(
-                _metricsRepoMock.Object, _tenantConfigMock.Object, Mock.Of<ILogger<AdminIdentityResolver>>()) { CallBase = false }.Object,
+            _entra.Resolver(),
             new LiveStreamRevoker(_signalR, bindings, Mock.Of<ILogger<LiveStreamRevoker>>()),
             adminConfigService.Object,
             _offboardingRepo,
@@ -247,6 +248,97 @@ public class AuthFunctionSideEffectTests
         Assert.Equal(HttpStatusCode.Created, response.StatusCode);
         Assert.Contains((NewReaderUpn, NewReaderHomeTenant, (string?)null), _bindings.Bindings);
         VerifyPlatformRoleEvent(new PlatformRoleChange(NewReaderUpn, PreviousRole: null, Constants.GlobalRoles.GlobalReader, NewReaderHomeTenant));
+    }
+
+    // ── The home tenant of a grant is the one Microsoft Entra names for the name's domain ──
+
+    private const string OtherTenant = "99999999-9999-9999-9999-999999999999";
+    private const string NewReaderObjectId = "aaaaaaaa-8888-8888-8888-aaaaaaaaaaaa";
+
+    private void RepositoryAcceptsTheNewReader()
+        => Mock.Get(_adminRepo)
+            .Setup(r => r.AddGlobalAdminAsync(NewReaderUpn, Operator, Constants.GlobalRoles.GlobalReader))
+            .ReturnsAsync(true);
+
+    private void AssertNothingWasGranted()
+    {
+        Assert.Empty(_bindings.Bindings);
+        Mock.Get(_adminRepo).Verify(r => r.AddGlobalAdminAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>()), Times.Never);
+        VerifyNoPlatformRoleEvent();
+    }
+
+    [Fact]
+    public async Task AddGlobalAdmin_WithTheNameAlone_BindsInTheTenantEntraNamesAndAnswersWithIt()
+    {
+        RepositoryAcceptsTheNewReader();
+        var (req, ctx) = BuildAuthenticatedRequest(Operator, body: new { upn = NewReaderUpn });
+
+        var response = await _sut.AddGlobalAdmin(req, ctx);
+
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+        Assert.Equal(NewReaderHomeTenant, EndpointHarness.Text(response, "homeTenantId"));
+        Assert.Contains((NewReaderUpn, NewReaderHomeTenant, (string?)null), _bindings.Bindings);
+        VerifyPlatformRoleEvent(new PlatformRoleChange(NewReaderUpn, PreviousRole: null, Constants.GlobalRoles.GlobalReader, NewReaderHomeTenant));
+    }
+
+    [Fact]
+    public async Task AddGlobalAdmin_WithATenantEntraDoesNotNameForTheDomain_Is409NamingBothTenants()
+    {
+        RepositoryAcceptsTheNewReader();
+        var (req, ctx) = BuildAuthenticatedRequest(Operator, body: new { upn = NewReaderUpn, homeTenantId = OtherTenant });
+
+        var response = await _sut.AddGlobalAdmin(req, ctx);
+
+        Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
+        Assert.Equal(Constants.ApiErrorCodes.Conflict, EndpointHarness.ErrorCode(response));
+        var error = EndpointHarness.Text(response, "error")!;
+        Assert.Contains(OtherTenant, error);
+        Assert.Contains(NewReaderHomeTenant, error);
+        AssertNothingWasGranted();
+    }
+
+    [Fact]
+    public async Task AddGlobalAdmin_ForADomainEntraKnowsNoTenantFor_Is409()
+    {
+        RepositoryAcceptsTheNewReader();
+        var (req, ctx) = BuildAuthenticatedRequest(Operator, body: new { upn = "reader@contso.example" });
+
+        var response = await _sut.AddGlobalAdmin(req, ctx);
+
+        Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
+        Assert.Contains("knows no tenant", EndpointHarness.Text(response, "error"));
+        AssertNothingWasGranted();
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData(NewReaderHomeTenant)]
+    public async Task AddGlobalAdmin_WhileEntraDoesNotAnswer_Is502AndGrantsNothing(string? homeTenantId)
+    {
+        RepositoryAcceptsTheNewReader();
+        _entra.Unanswered("contoso.com");
+        var (req, ctx) = BuildAuthenticatedRequest(Operator, body: new { upn = NewReaderUpn, homeTenantId });
+
+        var response = await _sut.AddGlobalAdmin(req, ctx);
+
+        Assert.Equal(HttpStatusCode.BadGateway, response.StatusCode);
+        Assert.Equal(Constants.ApiErrorCodes.UpstreamError, EndpointHarness.ErrorCode(response));
+        AssertNothingWasGranted();
+    }
+
+    [Fact]
+    public async Task AddGlobalAdmin_WithTenantAndObjectId_BindsThatAccountWithoutAskingEntra()
+    {
+        RepositoryAcceptsTheNewReader();
+        var (req, ctx) = BuildAuthenticatedRequest(Operator,
+            body: new { upn = NewReaderUpn, homeTenantId = OtherTenant, objectId = NewReaderObjectId });
+
+        var response = await _sut.AddGlobalAdmin(req, ctx);
+
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+        Assert.Equal(OtherTenant, EndpointHarness.Text(response, "homeTenantId"));
+        Assert.Contains((NewReaderUpn, OtherTenant, (string?)NewReaderObjectId), _bindings.Bindings);
+        Assert.Empty(_entra.Asked);
     }
 
     [Fact]
