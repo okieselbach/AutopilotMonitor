@@ -18,7 +18,7 @@ import { GraphAccessBanner } from "./components/GraphAccessBanner";
 import { AddOnPermissionBanner } from "./components/AddOnPermissionBanner";
 import { SessionTable } from "./components/SessionTable";
 import { TenantFilterBar } from "./components/TenantFilterBar";
-import { OptOutScopeNote } from "./components/OptOutScopeNote";
+import { OptOutScopeChip } from "./components/OptOutScopeChip";
 import { DeleteConfirmModal, BlockConfirmModal } from "./components/ConfirmationModals";
 import TipOfTheDay from "./components/TipOfTheDay";
 import { useAdminMode } from "@/hooks/useAdminMode";
@@ -176,11 +176,9 @@ function HomeContent() {
       rawTenantList, user?.delegatedTenantIds, user?.tenantId, upnDomain(user?.upn), !!user?.role);
   }, [rawTenantList, isDelegated, hasGlobalScope, user?.delegatedTenantIds, user?.tenantId, user?.upn, user?.role]);
   // Platform scope (GA/Reader) leaves these tenants' sessions out (backend, DPA purpose 4); a delegated
-  // caller's view is never filtered, so it gets no note.
-  const optedOutTenantIds = useMemo(
-    () => new Set(hasGlobalScope && crossTenant
-      ? rawTenantList.filter((t) => t.detectionImprovementOptOut).map((t) => t.tenantId.toLowerCase())
-      : []),
+  // caller's view is never filtered, so it gets no chip.
+  const optedOutTenants = useMemo(
+    () => (hasGlobalScope && crossTenant ? rawTenantList.filter((t) => t.detectionImprovementOptOut) : []),
     [rawTenantList, hasGlobalScope, crossTenant],
   );
   // Single tenantId -> domain source for the table's Tenant column AND the search box, so a
@@ -406,22 +404,26 @@ function HomeContent() {
     }
   };
 
-  const submitTenantIdFilter = () => {
-    // A typed domain name only became a tenant ID when a suggestion was picked; resolve it
-    // here too so Enter/Filter on a typed domain scopes the same way. The box is updated to
-    // the resolved ID (same as a picked suggestion), and the fetch takes the resolved value
-    // explicitly -- the live filter ref would still hold the pre-resolution text.
-    const resolved = resolveTenantFilterInput(tenantIdFilter, tenantList);
-    setTenantIdFilter(resolved);
-    setSubmittedTenantIdFilter(resolved);
-    refetchWith(resolved);
+  // The fetch takes the value explicitly -- the live filter ref would still hold the previous text.
+  const scopeToTenant = (value: string) => {
+    setTenantIdFilter(value);
+    setSubmittedTenantIdFilter(value);
+    refetchWith(value);
   };
+
+  // A typed domain name only became a tenant ID when a suggestion was picked; resolve it here too so
+  // Enter/Filter on a typed domain scopes the same way, with the box showing the resolved ID.
+  const submitTenantIdFilter = () => scopeToTenant(resolveTenantFilterInput(tenantIdFilter, tenantList));
 
   const clearTenantIdFilter = () => {
     setTenantIdFilter("");
     setSubmittedTenantIdFilter("");
     refetchWith("");
   };
+
+  const optOutScope = (
+    <OptOutScopeChip optedOutTenants={optedOutTenants} appliedTenantId={submittedTenantIdFilter} onShowTenant={scopeToTenant} />
+  );
 
   return (
     <ProtectedRoute>
@@ -606,14 +608,13 @@ function HomeContent() {
 
           <TipOfTheDay />
 
-          <OptOutScopeNote optedOutTenantIds={optedOutTenantIds} appliedTenantId={submittedTenantIdFilter} />
-
           {/* Zero sessions in a cross-tenant view: keep the tenant filter on screen so a
               GA/MSP admin drilling through tenants can clear it or type the next tenant
               without leaving the page (the SessionTable — which normally hosts this bar —
               is not rendered when the filtered fetch came back empty). */}
           {!loading && sessions.length === 0 && crossTenant && (
             <div className="mt-4 bg-white shadow rounded-lg p-6">
+              <div className="mb-3 flex empty:hidden">{optOutScope}</div>
               <TenantFilterBar
                 tenantIdFilter={tenantIdFilter}
                 onChange={applyTenantIdFilter}
@@ -715,6 +716,7 @@ function HomeContent() {
                   ? (s) => sessionUrl(s.sessionId, { tenantId: s.tenantId || undefined })
                   : undefined
               }
+              headingAddon={optOutScope}
             />
           )}
         </div>
