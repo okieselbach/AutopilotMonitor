@@ -357,7 +357,9 @@ public class RuleSubmissionServiceTests
     [Fact]
     public async Task Detail_returns_the_typed_rule_suggested_id_and_repo_file()
     {
-        var (service, _) = Build(PendingRow(), globalAnalyzeIds: new[] { "ANALYZE-NET-001" });
+        // A global id above every built-in network rule: the suggestion follows it, whatever the
+        // embedded catalog holds.
+        var (service, _) = Build(PendingRow(), globalAnalyzeIds: new[] { "ANALYZE-NET-050" });
 
         var detail = await service.GetDetailAsync("a1b2c3d4e5f6");
 
@@ -366,8 +368,8 @@ public class RuleSubmissionServiceTests
         Assert.Null(detail.GatherRule);
         Assert.Equal("ANALYZE-CUSTOM-003", detail.AnalyzeRule!.RuleId);
         Assert.False(detail.AnalyzeRule.IsBuiltIn);
-        Assert.Equal("ANALYZE-NET-002", detail.SuggestedPublishedRuleId);
-        Assert.Equal("rules/analyze/ANALYZE-NET-002.json", detail.RepoFile!.Path);
+        Assert.Equal("ANALYZE-NET-051", detail.SuggestedPublishedRuleId);
+        Assert.Equal("rules/analyze/ANALYZE-NET-051.json", detail.RepoFile!.Path);
     }
 
     // ── submit ──────────────────────────────────────────────────────────────
