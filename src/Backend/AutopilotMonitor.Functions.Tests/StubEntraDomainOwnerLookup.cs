@@ -34,7 +34,8 @@ internal sealed class StubEntraDomainOwnerLookup : IEntraDomainOwnerLookup
 
     public Task<EntraDomainOwner> LookupAsync(string? upn)
     {
-        Asked.Add(upn);
+        lock (Asked)
+            Asked.Add(upn);
         var domain = EntraDomainOwnerLookup.DomainOf(upn);
         return Task.FromResult(domain != null && _answers.TryGetValue(domain, out var owner)
             ? owner

@@ -158,27 +158,6 @@ public class GraphTokenServiceTests
         Assert.Equal(TimeSpan.FromSeconds(seconds), entry.AbsoluteExpirationRelativeToNow);
     }
 
-    /// <summary>A memory cache that keeps every entry it creates, so a test can read the lifetime the service chose.</summary>
-    private sealed class RecordingMemoryCache : IMemoryCache
-    {
-        private readonly MemoryCache _inner = new(new MemoryCacheOptions());
-
-        public List<ICacheEntry> Entries { get; } = new();
-
-        public ICacheEntry CreateEntry(object key)
-        {
-            var entry = _inner.CreateEntry(key);
-            Entries.Add(entry);
-            return entry;
-        }
-
-        public bool TryGetValue(object key, out object? value) => _inner.TryGetValue(key, out value);
-
-        public void Remove(object key) => _inner.Remove(key);
-
-        public void Dispose() => _inner.Dispose();
-    }
-
     [Fact]
     public async Task InvalidateTenant_forces_fresh_token_on_next_call()
     {

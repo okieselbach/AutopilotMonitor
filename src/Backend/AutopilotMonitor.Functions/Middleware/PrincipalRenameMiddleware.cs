@@ -18,8 +18,9 @@ namespace AutopilotMonitor.Functions.Middleware;
 /// to move, is braked or is refused costs no storage reads on its following requests (this step runs before the rate
 /// limit), while its next token looks again at once: a move that waits for a newer token (D-462) or a brake it outlives
 /// goes ahead on the first request that carries one. The cache only decides whether to look; the move itself always
-/// reads fresh. A failure never fails the request: it is logged, the roles resolve as stored, and the next attempt waits
-/// a minute.
+/// reads fresh. What Microsoft Entra said about the names of a change the service remembers itself, per account and
+/// name pair, so a new token never asks Entra again. A failure never fails the request: it is logged, the roles
+/// resolve as stored, and the next attempt waits a minute. No answer from Entra is such a failure.
 /// </para>
 /// </summary>
 public sealed class PrincipalRenameMiddleware : IFunctionsWorkerMiddleware

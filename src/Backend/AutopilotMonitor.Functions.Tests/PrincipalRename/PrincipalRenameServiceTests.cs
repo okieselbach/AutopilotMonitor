@@ -392,6 +392,247 @@ public class PrincipalRenameServiceTests
         Assert.Single(h.Events, e => e.EventType == OpsEventTypes.PrincipalRenameRefused);
     }
 
+    // ── A binding follows a name change only inside one tenant ───────────────
+
+    /// <summary>A name whose domain Microsoft Entra assigns to another tenant than the account's.</summary>
+    private const string Elsewhere = "adm.person@elsewhere.example";
+
+    /// <summary>A name whose domain Microsoft Entra knows no tenant for.</summary>
+    private const string Nowhere = "adm.person@nowhere.example";
+
+    private static readonly string[] CrossTenantRows = { "GlobalAdmins", "McpUsers", $"DelegatedAdmins:{ManagedTid}", $"TenantGroupAssignments:{Group}" };
+
+    private static string NameCheckKey(string previousUpn, string upn) => $"principal-rename-names:{Tid}:{Oid}:{previousUpn}:{upn}";
+
+    [Fact]
+    public async Task Entra_is_asked_about_the_previous_and_the_new_name_before_a_binding_moves()
+    {
+        await using var h = await Harness.CreateAsync(Azurite.Memory);
+        await SeedAccountAsync(h);
+
+        var outcome = await h.Service().FollowAsync(Caller());
+
+        Assert.Equal(RenameStatus.Moved, Assert.Single(outcome.Aliases).Status);
+        Assert.Equal(new[] { N, A }, h.Entra.Asked);
+    }
+
+    [Fact]
+    public async Task Two_names_in_one_domain_are_one_question()
+    {
+        const string renamed = "adm.renamed@old.example";
+        await using var h = await Harness.CreateAsync(Azurite.Memory);
+        await SeedAccountAsync(h);
+
+        var outcome = await h.Service().FollowAsync(Caller(renamed));
+
+        Assert.Equal(RenameStatus.Moved, Assert.Single(outcome.Aliases).Status);
+        Assert.Equal(new[] { renamed }, h.Entra.Asked);
+    }
+
+    [Fact]
+    public async Task A_member_row_without_a_binding_moves_without_asking_Entra()
+    {
+        // The member row is the tenant's own: no name of another tenant can gain anything through it.
+        await using var h = await Harness.CreateAsync(Azurite.Memory);
+        await SeedHeldAsync(h, RenameTable.TenantAdmins, Member(Tid, Nowhere, Oid));
+
+        var outcome = await h.Service().FollowAsync(Caller(Elsewhere));
+
+        Assert.Equal(RenameStatus.Moved, Assert.Single(outcome.Aliases).Status);
+        Assert.NotNull(await h.Fixture.GetAsync(RenameTable.TenantAdmins, Tid, Elsewhere));
+        Assert.Empty(h.Entra.Asked);
+    }
+
+    [Theory]
+    [InlineData(A, Elsewhere, "TargetNameInOtherTenant")]
+    [InlineData(Elsewhere, N, "PreviousNameInOtherTenant")]
+    public async Task A_name_of_another_tenant_refuses_the_move_without_writing(string previousUpn, string upn, string reason)
+    {
+        // The new name: an account whose sign-in name belongs to another organization. The previous name: an account an
+        // operator bound in full outside the tenant of its name, which its tenant then renamed into a name of its own.
+        await using var h = await Harness.CreateAsync(Azurite.Memory);
+        h.Entra.Owns("elsewhere.example", OtherTid);
+        await SeedAccountAsync(h, previousUpn);
+
+        var outcome = await h.Service().FollowAsync(Caller(upn));
+
+        var alias = Assert.Single(outcome.Aliases);
+        Assert.Equal((RenameStatus.Refused, reason), (alias.Status, alias.Reason));
+        Assert.Empty(h.Fixture.Store.Writes);
+        foreach (var (table, pk, rk) in AccountRows(previousUpn))
+            Assert.NotNull(await h.Fixture.GetAsync(table, pk, rk));
+        var refused = Assert.Single(h.Events, e => e.EventType == OpsEventTypes.PrincipalRenameRefused);
+        Assert.Equal(OpsEventSeverity.Critical, refused.Severity);
+        var details = Json(refused);
+        Assert.Equal(reason, details.GetProperty("reason").GetString());
+        Assert.Equal(Elsewhere, details.GetProperty("details").GetProperty("name").GetString());
+        Assert.Equal(OtherTid, details.GetProperty("details").GetProperty("entraTenantId").GetString());
+    }
+
+    [Fact]
+    public async Task A_name_of_another_tenant_refuses_even_while_the_other_name_gets_no_answer()
+    {
+        await using var h = await Harness.CreateAsync(Azurite.Memory);
+        h.Entra.Owns("elsewhere.example", OtherTid).Unanswered("old.example");
+        await SeedAccountAsync(h);
+
+        var outcome = await h.Service().FollowAsync(Caller(Elsewhere));
+
+        Assert.Equal((RenameStatus.Refused, "TargetNameInOtherTenant"), (outcome.Aliases[0].Status, outcome.Aliases[0].Reason));
+        Assert.Empty(h.Fixture.Store.Writes);
+    }
+
+    [Theory]
+    [InlineData(A, Nowhere)]
+    [InlineData(Nowhere, N)]
+    public async Task A_name_Entra_knows_no_tenant_for_leaves_the_cross_tenant_rows_for_an_operator(string previousUpn, string upn)
+    {
+        // A domain taken out of the tenant, or one Microsoft does not resolve yet: nothing says the name is the tenant's,
+        // so the binding stays where it is. The member row is the tenant's own and follows.
+        await using var h = await Harness.CreateAsync(Azurite.Memory);
+        await SeedAccountAsync(h, previousUpn);
+
+        var outcome = await h.Service().FollowAsync(Caller(upn));
+
+        Assert.Equal(RenameStatus.HeldBack, Assert.Single(outcome.Aliases).Status);
+        foreach (var (table, pk, rk) in AccountRows(previousUpn).Where(row => row.Table != RenameTable.TenantAdmins))
+            Assert.NotNull(await h.Fixture.GetAsync(table, pk, rk));
+        foreach (var (table, pk, rk) in AccountRows(upn).Where(row => row.Table != RenameTable.TenantAdmins))
+            Assert.Null(await h.Fixture.GetAsync(table, pk, rk));
+        Assert.Null(await h.Fixture.GetAsync(RenameTable.TenantAdmins, Tid, previousUpn));
+        Assert.NotNull(await h.Fixture.GetAsync(RenameTable.TenantAdmins, Tid, upn));
+
+        Assert.DoesNotContain(h.Events, e => e.EventType == OpsEventTypes.PrincipalRenameRefused);
+        var report = Assert.Single(h.Events, e => e.EventType == OpsEventTypes.PrincipalRenamed);
+        Assert.Equal(OpsEventSeverity.Warning, report.Severity);
+        var summary = Json(report).GetProperty("summary");
+        Assert.Equal(CrossTenantRows, Strings(summary.GetProperty("heldBack")));
+        Assert.Equal(new[] { Nowhere }, Strings(summary.GetProperty("withoutTenant")));
+        Assert.Equal(new[] { "TenantAdmins" }, Strings(summary.GetProperty("moved")));
+    }
+
+    [Fact]
+    public async Task Rows_left_without_a_tenant_for_the_name_are_reported_once_a_day_and_never_as_critical()
+    {
+        await using var h = await Harness.CreateAsync(Azurite.Memory);
+        await h.Fixture.SeedAsync(RenameTable.IdentityBindings, Binding(Nowhere, Tid, Oid));
+        await SeedHeldAsync(h, RenameTable.GlobalAdmins, GlobalAdmin(Nowhere));
+        var service = h.Service();
+
+        var first = await service.FollowAsync(Caller());
+        var second = await service.FollowAsync(CallerIssued(FreshToken.AddMinutes(1)));
+
+        Assert.Equal(RenameStatus.HeldBack, Assert.Single(first.Aliases).Status);
+        Assert.Equal(RenameStatus.HeldBack, Assert.Single(second.Aliases).Status);
+        Assert.Empty(h.Fixture.Store.Writes);
+        var report = Assert.Single(h.Events);
+        Assert.Equal((OpsEventTypes.PrincipalRenamed, OpsEventSeverity.Warning), (report.EventType, report.Severity));
+        Assert.Equal(
+            $"UPN change detected, nothing followed: Microsoft Entra knows no tenant for {Nowhere}; the rows under {Nowhere} stay for an operator ({N})",
+            report.Message);
+        Assert.Equal(TimeSpan.FromDays(1), PrincipalRenameService.HeldReportWindow);
+    }
+
+    [Fact]
+    public async Task Rows_held_back_for_lack_of_evidence_keep_their_own_reason()
+    {
+        await using var h = await Harness.CreateAsync(Azurite.Memory);
+        await h.Fixture.SeedAsync(RenameTable.IdentityBindings, Binding(A, Tid, Oid));
+        await h.Fixture.SeedAsync(RenameTable.GlobalAdmins, GlobalAdmin(A));
+
+        var outcome = await h.Service().FollowAsync(Caller());
+
+        Assert.Equal(RenameStatus.HeldBack, Assert.Single(outcome.Aliases).Status);
+        Assert.Equal(
+            $"UPN change detected, nothing followed: the rows under {A} were granted or changed after the account last held them; they stay for an operator ({N})",
+            Assert.Single(h.Events).Message);
+        // Nothing would move, so nothing was asked.
+        Assert.Empty(h.Entra.Asked);
+    }
+
+    [Theory]
+    [InlineData("new.example")]
+    [InlineData("old.example")]
+    public async Task Without_an_answer_from_Entra_the_move_fails_writes_nothing_and_asks_again_only_after_a_minute(string unanswered)
+    {
+        await using var h = await Harness.CreateAsync(Azurite.Memory);
+        h.Entra.Unanswered(unanswered);
+        await SeedAccountAsync(h);
+        var service = h.Service();
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => service.FollowAsync(Caller()));
+        // Entra answers again, but the account's next token comes within the minute.
+        h.Entra.Owns(unanswered, Tid);
+        var asked = h.Entra.Asked.Count;
+        await Assert.ThrowsAsync<InvalidOperationException>(() => service.FollowAsync(CallerIssued(FreshToken.AddMinutes(1))));
+
+        Assert.Equal(asked, h.Entra.Asked.Count);
+        Assert.Empty(h.Fixture.Store.Writes);
+        Assert.Empty(h.Events);
+        foreach (var (table, pk, rk) in AccountRows(A))
+            Assert.NotNull(await h.Fixture.GetAsync(table, pk, rk));
+        var remembered = Assert.Single(h.Cache.Entries, e => NameCheckKey(A, N).Equals(e.Key));
+        Assert.Equal(PrincipalRenameService.NameCheckFailureWindow, remembered.AbsoluteExpirationRelativeToNow);
+        Assert.Equal(TimeSpan.FromMinutes(1), PrincipalRenameService.NameCheckFailureWindow);
+    }
+
+    [Fact]
+    public async Task What_Entra_said_is_remembered_per_account_and_name_pair_whatever_the_token()
+    {
+        // The move runs before the rate limit and looks again with every new token: the token must not decide how
+        // often Entra is asked.
+        await using var h = await Harness.CreateAsync(Azurite.Memory);
+        await h.Fixture.SeedAsync(RenameTable.IdentityBindings, Binding(Nowhere, Tid, Oid));
+        await SeedHeldAsync(h, RenameTable.GlobalAdmins, GlobalAdmin(Nowhere));
+        var service = h.Service();
+
+        await service.FollowAsync(Caller());
+        await service.FollowAsync(CallerIssued(FreshToken.AddMinutes(1)));
+        await service.FollowAsync(CallerIssued(FreshToken.AddMinutes(2)));
+
+        Assert.Equal(new[] { N, Nowhere }, h.Entra.Asked);
+        var remembered = Assert.Single(h.Cache.Entries, e => NameCheckKey(Nowhere, N).Equals(e.Key));
+        Assert.Equal(PrincipalRenameService.NameCheckWindow, remembered.AbsoluteExpirationRelativeToNow);
+        Assert.Equal(TimeSpan.FromMinutes(5), PrincipalRenameService.NameCheckWindow);
+
+        // Another name of the same account is another question.
+        await service.FollowAsync(Caller("adm.renamed@new.example"));
+        Assert.Equal(4, h.Entra.Asked.Count);
+    }
+
+    [Fact]
+    public async Task A_dry_run_reports_a_name_of_another_tenant_as_the_refusal_it_would_be()
+    {
+        await using var h = await Harness.CreateAsync(Azurite.Memory, mode: "DryRun");
+        h.Entra.Owns("elsewhere.example", OtherTid);
+        await SeedAccountAsync(h);
+
+        var outcome = await h.Service().FollowAsync(Caller(Elsewhere));
+
+        Assert.Equal((RenameStatus.Refused, "TargetNameInOtherTenant"), (outcome.Aliases[0].Status, outcome.Aliases[0].Reason));
+        Assert.DoesNotContain(h.Events, e => e.EventType == OpsEventTypes.PrincipalRenameRefused);
+        var report = Assert.Single(h.Events, e => e.EventType == OpsEventTypes.PrincipalRenamed);
+        Assert.Equal(OpsEventSeverity.Warning, report.Severity);
+        Assert.Equal("TargetNameInOtherTenant", Json(report).GetProperty("summary").GetProperty("wouldRefuse").GetString());
+        Assert.Empty(h.Fixture.Store.Writes);
+    }
+
+    [Fact]
+    public async Task A_dry_run_reports_the_rows_a_name_without_a_tenant_would_leave_behind()
+    {
+        await using var h = await Harness.CreateAsync(Azurite.Memory, mode: "DryRun");
+        await SeedAccountAsync(h);
+
+        var outcome = await h.Service().FollowAsync(Caller(Nowhere));
+
+        Assert.Equal(RenameStatus.DryRun, Assert.Single(outcome.Aliases).Status);
+        Assert.Empty(h.Fixture.Store.Writes);
+        var summary = Json(Assert.Single(h.Events, e => e.EventType == OpsEventTypes.PrincipalRenamed)).GetProperty("summary");
+        Assert.Equal(new[] { "TenantAdmins" }, Strings(summary.GetProperty("wouldMove")));
+        Assert.Equal(CrossTenantRows, Strings(summary.GetProperty("heldBack")));
+        Assert.Equal(new[] { Nowhere }, Strings(summary.GetProperty("withoutTenant")));
+    }
+
     // ── Windows between read and write ───────────────────────────────────────
 
     [Theory, MemoryStore, AzuriteStore]
@@ -1499,8 +1740,12 @@ public class PrincipalRenameServiceTests
         public FakeSignalRNotificationService SignalR { get; } = new();
         public List<PushDevice> Devices { get; } = new();
         public Dictionary<string, List<string>> GroupTenants { get; } = new();
-        public MemoryCache Cache { get; } = new(new MemoryCacheOptions());
+        public RecordingMemoryCache Cache { get; } = new();
         public TestTimeProvider Clock { get; } = new(Start);
+
+        /// <summary>What Microsoft Entra answers for a name's domain: the domains of the test names belong to the account's tenant.</summary>
+        public StubEntraDomainOwnerLookup Entra { get; } = new StubEntraDomainOwnerLookup()
+            .Owns("old.example", Tid).Owns("older.example", Tid).Owns("new.example", Tid);
 
         /// <summary>A service as a fresh instance would build it; all of them share the store, the cache and the sinks.</summary>
         public PrincipalRenameService Service(IPrincipalRenameStore? store = null)
@@ -1541,7 +1786,7 @@ public class PrincipalRenameServiceTests
             var pin = new MemberObjectIdPin(_configuration, new Lazy<OpsEventService>(() => ops), Cache, NullLogger<MemberObjectIdPin>.Instance);
 
             return new PrincipalRenameService(_configuration, store ?? Fixture.Store, admins.Object, push.Object, audit.Object, ops, streams, slots,
-                pin, Cache, NullLogger<PrincipalRenameService>.Instance, Clock, _evidenceRequiredSince);
+                pin, Entra, Cache, NullLogger<PrincipalRenameService>.Instance, Clock, _evidenceRequiredSince);
         }
 
         private static PushDevice Copy(PushDevice d) => new()

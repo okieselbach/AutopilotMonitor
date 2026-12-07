@@ -658,23 +658,25 @@ namespace AutopilotMonitor.Functions.Services
         /// <summary>
         /// An account's role rows followed its UPN change (D-456), or would have in a dry run.
         /// <paramref name="summary"/> lists the rows per table, the target rows that won and the rows
-        /// that vanished during the move. Recorded against the account's home tenant.
+        /// that vanished during the move. <paramref name="nothingFollowed"/> says why every row stayed
+        /// under the previous UPN, when none moved. Recorded against the account's home tenant.
         /// </summary>
         public Task RecordPrincipalRenamedAsync(string tenantId, string objectId, string previousUpn, string upn,
-            bool dryRun, bool warning, object summary, bool heldBackOnly = false)
+            bool dryRun, bool warning, object summary, string? nothingFollowed = null)
             => WriteAsync(OpsEventCategory.Security, OpsEventTypes.PrincipalRenamed,
                 warning ? OpsEventSeverity.Warning : OpsEventSeverity.Info,
                 dryRun
                     ? $"UPN change detected (dry run, nothing moved): {previousUpn} -> {upn}"
-                    : heldBackOnly
-                        ? $"UPN change detected, nothing followed: the rows under {previousUpn} were granted or changed after the account last held them; they stay for an operator ({upn})"
+                    : nothingFollowed != null
+                        ? $"UPN change detected, nothing followed: {nothingFollowed} ({upn})"
                         : $"UPN change followed: {previousUpn} -> {upn}",
                 tenantId, upn,
                 new { tid = tenantId, oid = objectId, previousUpn, upn, dryRun, summary });
 
         /// <summary>
-        /// A UPN change was not followed (D-456): the new UPN belongs to another identity, a binding
-        /// changed during the move, or a row could not be re-created after its old copy was deleted
+        /// A UPN change was not followed (D-456): the new UPN belongs to another identity, Microsoft
+        /// Entra assigns the previous or the new name to another tenant, a binding changed during the
+        /// move, or a row could not be re-created after its old copy was deleted
         /// (<paramref name="details"/> then carries the row for a manual restore).
         /// </summary>
         public Task RecordPrincipalRenameRefusedAsync(string tenantId, string objectId, string previousUpn, string upn,
