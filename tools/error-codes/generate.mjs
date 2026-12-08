@@ -84,6 +84,7 @@ const URL = {
   intuneApps: "https://learn.microsoft.com/en-us/troubleshoot/mem/intune/app-management/app-install-error-codes",
   enrollErrors: "https://learn.microsoft.com/en-us/troubleshoot/mem/intune/device-enrollment/troubleshoot-windows-enrollment-errors",
   knownIssues: "https://learn.microsoft.com/en-us/autopilot/known-issues",
+  autopilotFaq: "https://learn.microsoft.com/en-us/autopilot/troubleshooting-faq",
   helloErrors: "https://learn.microsoft.com/en-us/windows/security/identity-protection/hello-for-business/hello-errors-during-pin-creation",
   mdmRegistration: "https://learn.microsoft.com/en-us/windows/win32/mdmreg/mdm-registration-constants",
   ntstatus: "https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-erref/596a1078-e883-4972-9bbc-49e60bebca55",
@@ -297,10 +298,10 @@ const PROSE_ENTRIES = [
     description: "TPM attestation failed because known vulnerabilities were detected in the TPM; update the TPM firmware from the PC manufacturer" },
   { key: "0xc1036501", category: "mdm-enrollment", page: URL.knownIssues,
     description: "The device cannot do an automatic MDM enrollment because there are multiple MDM configurations in Microsoft Entra ID" },
-  // Our analysis rule's wording, confidence medium. It wins over the MDM registration constants, which
-  // name the code MENROLL_E_USERLICENSE (license only; the device limit there is 0x80180013).
-  { key: "0x80180018", category: "mdm-enrollment", source: "rule:ANALYZE-ENRL-004", confidence: "medium",
-    description: "MDM enrollment refused for the user: missing Intune, EMS or Microsoft 365 license, or the device enrollment limit was exceeded" },
+  // The MDM registration constants define only the symbol and a license in a bad state; the Autopilot
+  // FAQ names the two causes admins meet, the enrolled-device count among them.
+  { key: "0x80180018", category: "mdm-enrollment", page: URL.autopilotFaq, symbol: "MENROLL_E_USERLICENSE",
+    description: "MDM enrollment refused for the user: the user's license is missing, incorrect or in a bad state, or the user has enrolled too many devices" },
 ];
 
 /** v1 entries that no primary source covers — kept, marked low. */
@@ -430,8 +431,9 @@ async function main() {
   // prose pages
   for (const e of PROSE_ENTRIES) {
     if (e.page) {
+      // Some pages write the code without "0x" (the Autopilot FAQ: "80180018").
       const html = (await fetchPage(e.page)).toLowerCase();
-      if (!html.includes(e.key.toLowerCase())) throw new Error(`prose: ${e.key} not found on ${e.page}`);
+      if (!html.includes(e.key.toLowerCase().slice(2))) throw new Error(`prose: ${e.key} not found on ${e.page}`);
     }
     queue("prose", e.key, { symbol: e.symbol, description: e.description, confidence: e.confidence ?? "high", source: e.source ?? msdoc(e.page), category: e.category });
   }
