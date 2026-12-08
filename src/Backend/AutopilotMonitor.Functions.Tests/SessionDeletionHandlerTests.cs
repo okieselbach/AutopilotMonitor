@@ -10,6 +10,7 @@ using AutopilotMonitor.Functions.Services.Deletion;
 using AutopilotMonitor.Shared;
 using AutopilotMonitor.Shared.DataAccess;
 using AutopilotMonitor.Shared.Models.Deletion;
+using AutopilotMonitor.Shared.Pagination;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 using Xunit;
@@ -68,6 +69,10 @@ public class SessionDeletionHandlerTests
         Assert.DoesNotContain(harness.AuditCalls, a => a.Action == "deletion_step_completed");
         Assert.DoesNotContain(harness.AuditCalls, a => a.Action == "deletion_step_failed");
         Assert.DoesNotContain(harness.AuditCalls, a => a.Action == "deletion_verification_failed");
+
+        // The existing-audit lookup belongs to the tombstone-gap resume only; a normal run
+        // never pays for it.
+        harness.VerifyCompletedAuditLookups(Times.Never());
     }
 
     [Fact]
@@ -464,16 +469,85 @@ public class SessionDeletionHandlerTests
     }
 
     [Fact]
-    public async Task Handler_throws_when_sessions_row_missing_at_pickup()
+    public async Task Handler_throws_when_sessions_row_missing_before_tombstone_started()
     {
+        // Without TombstoneStarted the row was not removed by this cascade: corruption or a
+        // stale envelope, so the handler refuses and the message ends in poison.
         var harness = new Harness();
         harness.SetHappyPath();
         harness.SetFullSessionManifest();
-        // Override Sessions read to return null.
-        harness.Storage.Setup(s => s.GetSessionRowAsync(TenantId, SessionId, It.IsAny<CancellationToken>()))
-            .ReturnsAsync((TableEntity?)null);
+        harness.SetSessionRowMissing();
 
         await Assert.ThrowsAsync<InvalidOperationException>(() => harness.Sut.HandleAsync(harness.Envelope));
+
+        Assert.DoesNotContain(harness.AuditCalls, a => a.Action == "deletion_completed");
+        Assert.Empty(harness.SignalR.SessionDeletedCalls);
+        Assert.Null(harness.ProgressFake.CompletedAt);
+        harness.Storage.Verify(s => s.DeleteByExactKeysInBatchesAsync(
+            It.IsAny<string>(), It.IsAny<IReadOnlyList<(string, string)>>(), It.IsAny<CancellationToken>()),
+            Times.Never);
+    }
+
+    [Fact]
+    public async Task Handler_finishes_completion_tail_when_previous_run_died_after_tombstone()
+    {
+        // The previous run deleted the Sessions row and died before stamping CompletedAt.
+        // The re-pickup finishes the tail instead of poisoning a finished deletion.
+        var harness = new Harness();
+        harness.SetHappyPath();
+        var manifest = harness.SetFullSessionManifest();
+        harness.SetTombstonedBeforeCompletedAt(manifest);
+        harness.SetCompletedAuditPages(new RawPage<AuditLogEntry>(Array.Empty<AuditLogEntry>(), null));
+
+        await harness.Sut.HandleAsync(harness.Envelope);
+
+        Assert.Single(harness.AuditCalls, a => a.Action == "deletion_completed");
+        Assert.Single(harness.SignalR.SessionDeletedCalls);
+        Assert.NotNull(harness.ProgressFake.CompletedAt);
+        Assert.Contains(18, harness.ProgressFake.CompletedSteps);
+
+        // Nothing before the tombstone runs again, and no state CAS on a row that is gone.
+        harness.Storage.Verify(s => s.DeleteByExactKeysInBatchesAsync(
+            Constants.TableNames.Events, It.IsAny<IReadOnlyList<(string, string)>>(), It.IsAny<CancellationToken>()),
+            Times.Never);
+        harness.Storage.Verify(s => s.DecrementSoftwareInventoryEntryAsync(
+            It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()),
+            Times.Never);
+        harness.Verifier.Verify(v => v.VerifyAsync(It.IsAny<DeletionManifest>(), It.IsAny<CancellationToken>()), Times.Never);
+        harness.Storage.Verify(s => s.CasSetSessionDeletionStateAsync(
+            It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
+            It.IsAny<string?>(), It.IsAny<CancellationToken>()),
+            Times.Never);
+
+        // The lookup is bounded by the manifest's creation and filtered to this session's
+        // deletion_completed rows.
+        harness.Maintenance.Verify(m => m.GetAuditLogsPageAsync(
+            TenantId, manifest.CreatedAt, null, It.IsAny<int>(), null, false,
+            It.Is<AuditLogQueryFilters?>(f => f != null && f.Action == "deletion_completed" && f.EntityId == SessionId)),
+            Times.Once);
+    }
+
+    [Fact]
+    public async Task Handler_does_not_repeat_deletion_completed_audit_written_before_the_run_died()
+    {
+        // The previous run wrote deletion_completed and died before CompletedAt. The lookup
+        // follows the continuation until it finds that row, so the audit stays single.
+        var harness = new Harness();
+        harness.SetHappyPath();
+        var manifest = harness.SetFullSessionManifest();
+        harness.SetTombstonedBeforeCompletedAt(manifest);
+        harness.SetCompletedAuditPages(
+            new RawPage<AuditLogEntry>(Array.Empty<AuditLogEntry>(), "next-page"),
+            new RawPage<AuditLogEntry>(new[] { new AuditLogEntry { Action = "deletion_completed", EntityId = SessionId } }, null));
+
+        await harness.Sut.HandleAsync(harness.Envelope);
+
+        Assert.DoesNotContain(harness.AuditCalls, a => a.Action == "deletion_completed");
+        Assert.Single(harness.SignalR.SessionDeletedCalls);
+        Assert.NotNull(harness.ProgressFake.CompletedAt);
+        harness.Maintenance.Verify(m => m.GetAuditLogsPageAsync(
+            TenantId, manifest.CreatedAt, null, It.IsAny<int>(), "next-page", false, It.IsAny<AuditLogQueryFilters?>()),
+            Times.Once);
     }
 
     [Fact]
@@ -653,6 +727,7 @@ public class SessionDeletionHandlerTests
                     ProgressFake.RestoreReIncrementsApplied = p.RestoreReIncrementsApplied == null
                         ? null : new HashSet<string>(p.RestoreReIncrementsApplied, StringComparer.Ordinal);
                     ProgressFake.TombstoneStarted = p.TombstoneStarted;
+                    ProgressFake.DiagnosticsBlobDeleteDone = p.DiagnosticsBlobDeleteDone;
                     // PR-B Codex F4: propagate the new last-failure fields so tests can verify
                     // the handler persists them before throwing on step / verification failures.
                     ProgressFake.LastFailureType = p.LastFailureType;
@@ -666,6 +741,41 @@ public class SessionDeletionHandlerTests
             Verifier.Setup(v => v.VerifyAsync(It.IsAny<DeletionManifest>(), It.IsAny<CancellationToken>()))
                 .ReturnsAsync(new CascadeVerificationResult(true, new List<CascadeResidualKey>()));
         }
+
+        public void SetSessionRowMissing()
+            => Storage.Setup(s => s.GetSessionRowAsync(TenantId, SessionId, It.IsAny<CancellationToken>()))
+                .ReturnsAsync((TableEntity?)null);
+
+        /// <summary>
+        /// The state a run leaves when it dies after the tombstone and before CompletedAt: every
+        /// non-final step done, verification and diagnostics done, TombstoneStarted set, and the
+        /// Sessions row gone.
+        /// </summary>
+        public void SetTombstonedBeforeCompletedAt(DeletionManifest manifest)
+        {
+            SetSessionRowMissing();
+            ProgressFake.CompletedSteps = new HashSet<int>(
+                manifest.Steps.Where(s => s.Class != DeletionStepClass.Final).Select(s => s.Order));
+            ProgressFake.VerificationDone = true;
+            ProgressFake.DiagnosticsBlobDeleteDone = true;
+            ProgressFake.TombstoneStarted = true;
+        }
+
+        /// <summary>Pages the existing-audit lookup returns, in call order.</summary>
+        public void SetCompletedAuditPages(params RawPage<AuditLogEntry>[] pages)
+        {
+            var remaining = new Queue<RawPage<AuditLogEntry>>(pages);
+            Maintenance.Setup(m => m.GetAuditLogsPageAsync(
+                    It.IsAny<string>(), It.IsAny<DateTime?>(), It.IsAny<DateTime?>(), It.IsAny<int>(),
+                    It.IsAny<string?>(), It.IsAny<bool>(), It.IsAny<AuditLogQueryFilters?>()))
+                .ReturnsAsync(() => remaining.Dequeue());
+        }
+
+        public void VerifyCompletedAuditLookups(Times times)
+            => Maintenance.Verify(m => m.GetAuditLogsPageAsync(
+                    It.IsAny<string>(), It.IsAny<DateTime?>(), It.IsAny<DateTime?>(), It.IsAny<int>(),
+                    It.IsAny<string?>(), It.IsAny<bool>(), It.IsAny<AuditLogQueryFilters?>()),
+                times);
 
         // PR4c F6: Handler uses DownloadDeletionManifestWithShaAsync; return a stable sha hex
         // string that matches the harness's progress.SnapshotSha256 so the binding check passes.
@@ -794,6 +904,8 @@ public class SessionDeletionHandlerTests
             CompletedSteps = new HashSet<int>(source.CompletedSteps),
             VerificationDone = source.VerificationDone,
             CompletedAt = source.CompletedAt,
+            DiagnosticsBlobDeleteDone = source.DiagnosticsBlobDeleteDone,
+            TombstoneStarted = source.TombstoneStarted,
         };
     }
 

@@ -63,9 +63,10 @@ namespace AutopilotMonitor.Shared.Models.Deletion
         /// <summary>
         /// PR4c F2: Set to <c>true</c> by the cascade worker <b>before</b> issuing the first
         /// FINAL-step row delete. Closes the "tombstone gap": if the worker dies between
-        /// deleting the Sessions row and writing <see cref="CompletedAt"/>, restore can still
-        /// dispatch into full-restore mode by reading this flag (otherwise
-        /// <c>sessions=null + completedAt=null</c> looks like corruption and restore rejects).
+        /// deleting the Sessions row and writing <see cref="CompletedAt"/>, the next pickup
+        /// finishes the completion tail and restore can still dispatch into full-restore mode
+        /// by reading this flag (otherwise <c>sessions=null + completedAt=null</c> looks like
+        /// corruption: the worker poisons and restore rejects).
         /// Default <c>false</c> for back-compat — PR1-PR4 progress blobs without this field
         /// deserialize cleanly to <c>false</c>, preserving the existing "corrupt-state" reject
         /// behaviour for genuine bugs (Sessions row removed outside the cascade).

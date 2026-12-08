@@ -21,7 +21,9 @@ namespace AutopilotMonitor.Functions.Services.Deletion
     ///   <item>Download snapshot + progress; refuse on hash mismatch or already-completed.</item>
     ///   <item>Inspect Sessions row state (Plan §16 R13): <c>Queued</c> → CAS to <c>Running</c>;
     ///       <c>Running</c> with matching ManifestId → resume (no CAS); anything else with
-    ///       matching ManifestId → poison; mismatched ManifestId → poison.</item>
+    ///       matching ManifestId → poison; mismatched ManifestId → poison. A missing row after
+    ///       <see cref="DeletionProgress.TombstoneStarted"/> is this cascade's own tombstone:
+    ///       resume and finish the completion tail (the same rule the restore dispatch applies).</item>
     ///   <item>Iterate manifest steps in order, skipping those already in
     ///       <see cref="DeletionProgress.CompletedSteps"/>. Dispatch by
     ///       <see cref="DeletionStep.Class"/>; AGGREGATE runs the per-key decrement;
@@ -42,6 +44,8 @@ namespace AutopilotMonitor.Functions.Services.Deletion
         // §12-Q10: 10 attempts OR 60s wall-clock, whichever first → throw so the worker poisons.
         internal const int ProgressCasMaxAttempts = 10;
         internal static readonly TimeSpan ProgressCasMaxWallClock = TimeSpan.FromSeconds(60);
+
+        private const string CompletedAuditAction = "deletion_completed";
 
         // Verification-failure sample cap moved to DeletionProgressConstants so the
         // log line, the persisted progress-blob field, and the downstream OpsEvent all
@@ -123,7 +127,8 @@ namespace AutopilotMonitor.Functions.Services.Deletion
 
             // (3) Inspect Sessions row and dispatch on state. Plan §16 R13 — Queued → CAS Running;
             //     Running w/ matching ManifestId → resume; anything else → poison.
-            await AcquireOrResumeRunningStateAsync(tenantId, sessionId, manifestId, cancellationToken);
+            var rowGoneAfterTombstone = await AcquireOrResumeRunningStateAsync(
+                tenantId, sessionId, manifestId, progress.TombstoneStarted, cancellationToken);
 
             // (4) Per-step execution loop. Iterate by Order; skip those already complete; defer FINAL.
             foreach (var step in manifest.Steps.OrderBy(s => s.Order))
@@ -313,14 +318,28 @@ namespace AutopilotMonitor.Functions.Services.Deletion
             // (LogAuditEntryAsync returns false on failure, NotifySessionDeletedAsync
             // catches everything internally) so reordering does not change end-to-end
             // failure semantics, only the observability window.
-            await _maintenanceRepo.LogAuditEntryAsync(
-                tenantId,
-                action: "deletion_completed",
-                entityType: "Session",
-                entityId: sessionId,
-                performedBy: FormatCompletedPerformer(manifest.CreatedBy),
-                details: BuildCompletedDetails(manifestId, manifest, sw.ElapsedMilliseconds))
-                .ConfigureAwait(false);
+            //
+            // A pickup that found the row already tombstoned may follow a run that wrote the
+            // audit and died before CompletedAt: write deletion_completed only if it is missing.
+            var auditAlreadyPresent = rowGoneAfterTombstone
+                && await CompletedAuditExistsAsync(tenantId, sessionId, manifest.CreatedAt).ConfigureAwait(false);
+            if (rowGoneAfterTombstone)
+            {
+                _logger.LogWarning(
+                    "SessionDeletionHandler resumed the completion tail after the tombstone: tenant={TenantId} session={SessionId} manifestId={ManifestId} auditAlreadyPresent={AuditAlreadyPresent}",
+                    tenantId, sessionId, manifestId, auditAlreadyPresent);
+            }
+            if (!auditAlreadyPresent)
+            {
+                await _maintenanceRepo.LogAuditEntryAsync(
+                    tenantId,
+                    action: CompletedAuditAction,
+                    entityType: "Session",
+                    entityId: sessionId,
+                    performedBy: FormatCompletedPerformer(manifest.CreatedBy),
+                    details: BuildCompletedDetails(manifestId, manifest, sw.ElapsedMilliseconds))
+                    .ConfigureAwait(false);
+            }
 
             await _signalR.NotifySessionDeletedAsync(tenantId, sessionId);
 
@@ -341,13 +360,25 @@ namespace AutopilotMonitor.Functions.Services.Deletion
 
         // ============================================================ State-machine entry ====
 
-        private async Task AcquireOrResumeRunningStateAsync(string tenantId, string sessionId, string manifestId, CancellationToken ct)
+        /// <summary>
+        /// Returns <c>true</c> when the Sessions row is already gone because this cascade's
+        /// tombstone removed it (<paramref name="tombstoneStarted"/>): the previous run died
+        /// between the tombstone and <see cref="DeletionProgress.CompletedAt"/>, so the caller
+        /// finishes the completion tail instead of poisoning a finished deletion.
+        /// </summary>
+        private async Task<bool> AcquireOrResumeRunningStateAsync(
+            string tenantId, string sessionId, string manifestId, bool tombstoneStarted, CancellationToken ct)
         {
             // Read the Sessions row to determine current state. The reader interface is implemented
             // by TableStorageService (PR1) and 404-returns-null is the documented contract.
             var sessionRow = await ((ISessionDeletionInventoryReader)_storage).GetSessionRowAsync(tenantId, sessionId, ct);
             if (sessionRow == null)
             {
+                // TombstoneStarted is persisted only after every step, the verification and the
+                // diagnostics-blob delete, and the tombstone marker blocks a re-created row, so
+                // a missing row here can only be this cascade's own tombstone.
+                if (tombstoneStarted) return true;
+
                 throw new InvalidOperationException(
                     $"Sessions row missing at worker pickup — corruption or stale envelope. " +
                     $"tenant={tenantId} session={sessionId} manifestId={manifestId}");
@@ -375,14 +406,14 @@ namespace AutopilotMonitor.Functions.Services.Deletion
                         ct);
                     if (cas.Outcome == TableStorageService.SessionDeletionStateCasOutcome.Updated)
                     {
-                        return;
+                        return false;
                     }
                     if (cas.Outcome == TableStorageService.SessionDeletionStateCasOutcome.WrongState
                         && cas.CurrentState == SessionDeletionState.Running
                         && string.Equals(cas.CurrentManifestId, manifestId, StringComparison.Ordinal))
                     {
                         // Concurrent worker already CAS'd to Running — resume directly.
-                        return;
+                        return false;
                     }
                     throw new InvalidOperationException(
                         $"Failed to CAS Queued→Running: tenant={tenantId} session={sessionId} manifestId={manifestId} " +
@@ -392,7 +423,7 @@ namespace AutopilotMonitor.Functions.Services.Deletion
                     // Idempotent re-pickup — no CAS write (Running → Running is not a valid
                     // transition; skip the CAS guard entirely, the manifestId match above is the
                     // sufficient correctness check).
-                    return;
+                    return false;
 
                 case SessionDeletionState.Poisoned:
                     throw new InvalidOperationException(
@@ -404,6 +435,28 @@ namespace AutopilotMonitor.Functions.Services.Deletion
                         $"Unexpected DeletionState '{currentState}' on Sessions row with matching ManifestId. " +
                         $"tenant={tenantId} session={sessionId} manifestId={manifestId}");
             }
+        }
+
+        /// <summary>
+        /// Whether a <c>deletion_completed</c> row for this session exists since the manifest was
+        /// created. The lower bound keeps the scan to this cascade's window and excludes a
+        /// completed delete of the same session before a restore. A read failure propagates so
+        /// the message retries instead of writing a duplicate.
+        /// </summary>
+        private async Task<bool> CompletedAuditExistsAsync(string tenantId, string sessionId, DateTime manifestCreatedAt)
+        {
+            var filters = new AuditLogQueryFilters { Action = CompletedAuditAction, EntityId = sessionId };
+            string? continuation = null;
+            do
+            {
+                var page = await _maintenanceRepo.GetAuditLogsPageAsync(
+                    tenantId, dateFrom: manifestCreatedAt, dateTo: null, pageSize: 1, continuation,
+                    excludeDeletions: false, filters: filters).ConfigureAwait(false);
+                if (page.Items.Count > 0) return true;
+                continuation = page.NextRawToken;
+            }
+            while (!string.IsNullOrEmpty(continuation));
+            return false;
         }
 
         // ============================================================ Step execution ====
