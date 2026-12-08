@@ -284,6 +284,7 @@ public class McpUserFunction
             Upn = result.Upn,
             AccessGrant = result.AccessGrant,
             Reason = result.Reason,
+            DenialCode = result.DenialCode,
             IsGlobalAdmin = result.IsGlobalAdmin ? true : null,
             GlobalRole = string.IsNullOrEmpty(result.GlobalRole) ? null : result.GlobalRole,
             DelegatedTenantIds = result.DelegatedTenantIds is { Count: > 0 } ? result.DelegatedTenantIds : null,

@@ -373,6 +373,14 @@ export const API_ERROR_CODES = [
 ] as const;
 export type ApiErrorCode = (typeof API_ERROR_CODES)[number];
 
+/** The agent's app failure types, app_install_failed DataJson.failureType (C# Constants.AppFailureTypes). */
+export const APP_FAILURE_TYPES = [
+  "esp_apps_timeout",
+  "esp_apps_detection_failure",
+  "esp_apps_install_failure",
+] as const;
+export type AppFailureType = (typeof APP_FAILURE_TYPES)[number];
+
 /** Lifecycle stages of the tenant activity, in their test order (C# TenantActivityStages). */
 export const TENANT_ACTIVITY_STAGES = [
   "neverEnrolled",

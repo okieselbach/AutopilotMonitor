@@ -41,7 +41,7 @@ namespace AutopilotMonitor.Shared.Models
         /// <summary>
         /// Family the code belongs to (<c>msi</c>, <c>win32</c>, <c>com</c>, <c>appx</c>, <c>windows-update</c>,
         /// <c>cbs</c>, <c>intune-win32</c>, <c>intune-mobile</c>, <c>mdm-enrollment</c>, <c>autopilot</c>,
-        /// <c>entra-join</c>, <c>delivery-optimization</c>). Deliberately a string, not an enum: a value
+        /// <c>entra-join</c>, <c>delivery-optimization</c>, <c>ntstatus</c>). Deliberately a string, not an enum: a value
         /// outside the set must never turn the lazily cached catalog load into a permanent exception.
         /// </summary>
         [JsonPropertyName("category")]

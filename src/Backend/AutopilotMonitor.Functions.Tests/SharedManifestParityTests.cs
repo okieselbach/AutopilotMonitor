@@ -150,6 +150,11 @@ public sealed class SharedManifestParityTests
                 .Concat(ConstStrings(typeof(Constants.DelegatedSlots)))
                 .Concat(ConstStrings(typeof(Constants.BackupErrorCodes)))
                 .ToArray(),
+            // The agent's app failure types (app_install_failed DataJson.failureType); the HRESULT constant
+            // that shares the class is not one. The MCP's lookup_error_code explains each.
+            ["appFailureTypes"] = ConstStrings(typeof(Constants.AppFailureTypes))
+                .Where(v => v != Constants.AppFailureTypes.DetectionFailureHResult)
+                .ToArray(),
             ["tenantRoles"] = ConstStrings(typeof(Constants.TenantRoles)),
             ["globalRoles"] = ConstStrings(typeof(Constants.GlobalRoles)),
             ["delegatedRoles"] = ConstStrings(typeof(Constants.DelegatedRoles)),

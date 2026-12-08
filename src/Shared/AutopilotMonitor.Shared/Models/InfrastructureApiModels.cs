@@ -215,6 +215,12 @@ namespace AutopilotMonitor.Shared.Models
         public string AccessGrant { get; set; } = default!;
         public string Reason { get; set; } = default!;
 
+        /// <summary>
+        /// Which deny branch answered (<c>Constants.McpAccessDenials</c>), for the MCP server's log line; omitted
+        /// when allowed. <see cref="Reason"/> stays the text the user reads.
+        /// </summary>
+        public string? DenialCode { get; set; }
+
         /// <summary>Back-compat / write-tier hint for the MCP access-guard; true or omitted, never false.</summary>
         public bool? IsGlobalAdmin { get; set; }
 

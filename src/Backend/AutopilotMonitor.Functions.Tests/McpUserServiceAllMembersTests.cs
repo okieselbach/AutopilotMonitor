@@ -103,6 +103,15 @@ public class McpUserServiceAllMembersTests
     }
 
     [Fact]
+    public async Task ATokenWithoutACompleteIdentity_IsDenied()
+    {
+        var result = await _sut.IsAllowedAsync(null);
+
+        Assert.False(result.IsAllowed);
+        Assert.Equal(Constants.McpAccessDenials.MissingIdentity, result.DenialCode);
+    }
+
+    [Fact]
     public async Task AuthenticatedWithoutRole_IsDenied()
     {
         // The Progress Portal end-user: a valid token from an onboarded tenant, no TenantAdmins row, no claim.
@@ -110,6 +119,7 @@ public class McpUserServiceAllMembersTests
 
         Assert.False(result.IsAllowed);
         Assert.Contains("no role in its organization's tenant", result.Reason);
+        Assert.Equal(Constants.McpAccessDenials.NoTenantRole, result.DenialCode);
         Assert.Equal(new[] { (HomeTenant, Upn) }, _memberRoles.Lookups);
     }
 
@@ -125,6 +135,7 @@ public class McpUserServiceAllMembersTests
         Assert.Equal(
             "User not enabled for MCP usage (your organization is not set up in Autopilot Monitor yet — get started at https://www.autopilotmonitor.com)",
             result.Reason);
+        Assert.Equal(Constants.McpAccessDenials.OrganizationNotSetUp, result.DenialCode);
     }
 
     [Fact]
@@ -149,6 +160,7 @@ public class McpUserServiceAllMembersTests
 
         Assert.False(result.IsAllowed);
         Assert.Equal(McpUserService.MemberEntryOfPreviousAccountMessage, result.Reason);
+        Assert.Equal(Constants.McpAccessDenials.MemberEntryOfPreviousAccount, result.DenialCode);
     }
 
     [Fact]
@@ -281,5 +293,6 @@ public class McpUserServiceAllMembersTests
 
         Assert.False(result.IsAllowed);
         Assert.Contains("disabled on the MCP whitelist", result.Reason);
+        Assert.Equal(Constants.McpAccessDenials.AccountDisabled, result.DenialCode);
     }
 }

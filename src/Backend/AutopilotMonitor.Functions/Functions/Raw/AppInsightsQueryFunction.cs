@@ -105,7 +105,8 @@ namespace AutopilotMonitor.Functions.Functions.Raw
                         UpstreamCode = errorCode,
                         StatusCode = (int)upstreamStatus,
                         Source = source.Name,
-                        Hint = UpstreamHint(upstreamStatus, errorCode, source.Name),
+                        Hint = UpstreamHint(upstreamStatus, errorCode, source.Name,
+                            LogQueryExecutor.ReservedWordUsedAsName(responseText, body.Query)),
                         // Everything the store said, so nothing the CLI would print is lost.
                         Upstream = Cap(responseText, UpstreamErrorCap),
                     });
@@ -153,12 +154,14 @@ namespace AutopilotMonitor.Functions.Functions.Raw
             return code >= 400 && code < 500 ? HttpStatusCode.BadRequest : HttpStatusCode.BadGateway;
         }
 
-        internal static string? UpstreamHint(HttpStatusCode upstream, string? errorCode, string sourceName)
+        internal static string? UpstreamHint(HttpStatusCode upstream, string? errorCode, string sourceName, string? reservedWord = null)
         {
             if ((int)upstream is 401 or 403)
                 return $"The backend's managed identity has no read access to the '{sourceName}' store (Monitoring Reader on the App Insights component / Log Analytics Reader on the workspace). Role propagation can take minutes after a grant.";
             return errorCode switch
             {
+                "SyntaxError" when reservedWord != null =>
+                    $"'{reservedWord}' is a reserved word in KQL and cannot name a column as is: write ['{reservedWord}'] (e.g. extend ['{reservedWord}'] = ...) or pick another name.",
                 "SyntaxError" => "The KQL query has a syntax error. Check operators, pipe stages, and string quoting. Example: traces | where message contains 'error' | take 50",
                 "SemanticError" => $"The KQL query references an unknown table or column for source '{sourceName}'. Run '<table> | getschema' to list columns.",
                 _ => null,

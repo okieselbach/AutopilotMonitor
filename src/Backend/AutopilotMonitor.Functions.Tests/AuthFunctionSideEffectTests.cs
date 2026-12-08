@@ -1377,7 +1377,7 @@ public class AuthFunctionSideEffectTests
             .ReturnsAsync((TableMemberState.NotPresent, null, false, false));
         _mcpUserMock
             .Setup(x => x.IsAllowedAsync(It.IsAny<AdminIdentity?>(), It.IsAny<IReadOnlyList<string>?>()))
-            .ReturnsAsync(McpAccessCheckResult.Denied("not allowed"));
+            .ReturnsAsync(McpAccessCheckResult.Denied(Constants.McpAccessDenials.NoTenantRole, "not allowed"));
         _metricsRepoMock.Setup(x => x.GetUserWhatsNewSeenAsync(TenantId, Upn)).ReturnsAsync(new UserWhatsNewSeen());
     }
 
@@ -1614,7 +1614,7 @@ public class AuthFunctionSideEffectTests
         _previewMock.Setup(x => x.IsApprovedAsync(ViewedTenantId)).ReturnsAsync(true);
         _mcpUserMock
             .Setup(x => x.IsAllowedAsync(It.IsAny<AdminIdentity?>(), It.IsAny<IReadOnlyList<string>?>()))
-            .ReturnsAsync(McpAccessCheckResult.Denied("not allowed"));
+            .ReturnsAsync(McpAccessCheckResult.Denied(Constants.McpAccessDenials.NoTenantRole, "not allowed"));
         var seen = new DateTime(2026, 11, 1, 0, 0, 0, DateTimeKind.Utc);
         _metricsRepoMock.Setup(x => x.GetUserWhatsNewSeenAsync(TenantId, Upn)).ReturnsAsync(new UserWhatsNewSeen(platformUtc: seen));
         var (req, ctx) = BuildRequest(SignedIn(external: false), ViewingAs(Constants.TenantRoles.Viewer));
@@ -1659,7 +1659,7 @@ public class AuthFunctionSideEffectTests
         _previewMock.Setup(x => x.IsApprovedAsync(ViewedTenantId)).ReturnsAsync(false);
         _mcpUserMock
             .Setup(x => x.IsAllowedAsync(It.IsAny<AdminIdentity?>(), It.IsAny<IReadOnlyList<string>?>()))
-            .ReturnsAsync(McpAccessCheckResult.Denied("not allowed"));
+            .ReturnsAsync(McpAccessCheckResult.Denied(Constants.McpAccessDenials.NoTenantRole, "not allowed"));
         _metricsRepoMock.Setup(x => x.GetUserWhatsNewSeenAsync(TenantId, Upn)).ReturnsAsync(new UserWhatsNewSeen());
         var (req, ctx) = BuildRequest(SignedIn(external: false), ViewingAs(Constants.TenantRoles.Admin));
 

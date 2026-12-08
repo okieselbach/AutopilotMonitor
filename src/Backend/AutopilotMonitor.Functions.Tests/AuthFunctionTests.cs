@@ -20,7 +20,7 @@ public class AuthFunctionTests
     private static TenantConfiguration DefaultConfig() => TenantConfiguration.CreateDefault(TenantId);
 
     private static McpAccessCheckResult McpAllowed() => McpAccessCheckResult.Allowed(Upn, "test-grant");
-    private static McpAccessCheckResult McpDenied() => McpAccessCheckResult.Denied("not allowed");
+    private static McpAccessCheckResult McpDenied() => McpAccessCheckResult.Denied(Constants.McpAccessDenials.NoTenantRole, "not allowed");
 
     private static MemberRoleInfo AdminRole() => new() { Role = Constants.TenantRoles.Admin, CanManageBootstrapTokens = true };
     private static MemberRoleInfo OperatorRole() => new() { Role = Constants.TenantRoles.Operator, CanManageBootstrapTokens = false };

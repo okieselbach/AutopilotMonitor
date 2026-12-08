@@ -29,7 +29,7 @@ const DEST = path.join(WEB_ROOT, "lib", "generated", "error-codes.json");
 const SCHEMA_VERSION = 2;
 const CATEGORIES = [
   "msi", "win32", "com", "appx", "windows-update", "cbs", "intune-win32", "intune-mobile",
-  "mdm-enrollment", "autopilot", "entra-join", "delivery-optimization",
+  "mdm-enrollment", "autopilot", "entra-join", "delivery-optimization", "ntstatus",
 ];
 const CONFIDENCES = ["high", "medium", "low"];
 const KEY_PATTERN = /^(0x[0-9a-f]{8}|\d+)$/;

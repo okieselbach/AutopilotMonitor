@@ -875,6 +875,11 @@ export const SHARED_MANIFEST = {
     "MaintenanceLeaseLost",
     "JobIdCollision"
   ],
+  "appFailureTypes": [
+    "esp_apps_timeout",
+    "esp_apps_detection_failure",
+    "esp_apps_install_failure"
+  ],
   "tenantRoles": [
     "Admin",
     "Operator",

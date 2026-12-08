@@ -114,6 +114,8 @@ const MCP_VOCABULARIES = [
     doc: "Telemetry stores behind the operator KQL proxy — query_backend_logs `source` (C# LogQuerySources)." },
   { section: "apiErrorCodes", constName: "API_ERROR_CODES", typeName: "ApiErrorCode",
     doc: "Every machine-readable `code` an error envelope can carry (C# Constants.ApiErrorCodes + DelegationCodes + DelegatedSlots)." },
+  { section: "appFailureTypes", constName: "APP_FAILURE_TYPES", typeName: "AppFailureType",
+    doc: "The agent's app failure types, app_install_failed DataJson.failureType (C# Constants.AppFailureTypes)." },
   { section: "tenantActivityStages", constName: "TENANT_ACTIVITY_STAGES", typeName: "TenantActivityStage",
     doc: "Lifecycle stages of the tenant activity, in their test order (C# TenantActivityStages)." },
   // kind "map": a section of string lists keyed by name, emitted as a record of arrays.

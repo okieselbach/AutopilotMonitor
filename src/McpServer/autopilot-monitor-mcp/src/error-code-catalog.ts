@@ -10,11 +10,13 @@
  *
  * Resolution mirrors the C# `ErrorCodeCatalog`: direct key, hex normalisation, signed-decimal
  * HRESULT, then the HRESULT_FROM_WIN32 derivation (`0x80070643` → `1603`, reported as
- * `derivedFromWin32`). Symbols and enforcement-state names resolve through their own indexes.
+ * `derivedFromWin32`). Symbols and enforcement-state names resolve through their own indexes,
+ * and Autopilot Monitor's own app failure types (`esp_apps_timeout`) get their meaning here.
  */
 import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { APP_FAILURE_TYPES, type AppFailureType } from './generated/wire-vocabularies.generated.js';
 import type { SearchDocument } from './search-provider.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -112,6 +114,13 @@ export interface EnforcementStateHit {
   enforcementState: EnforcementStateEntry;
 }
 
+/** One of Autopilot Monitor's own app failure types: a classification by the agent, not a Windows code. */
+export interface AppFailureTypeHit {
+  found: true;
+  input: string;
+  appFailureType: { name: AppFailureType; description: string };
+}
+
 export interface ErrorCodeMiss {
   found: false;
   input: string;
@@ -119,7 +128,27 @@ export interface ErrorCodeMiss {
   note: string;
 }
 
-export type ErrorCodeLookupResult = ErrorCodeHit | EnforcementStateHit | ErrorCodeMiss;
+export type ErrorCodeLookupResult = ErrorCodeHit | EnforcementStateHit | AppFailureTypeHit | ErrorCodeMiss;
+
+/**
+ * The agent writes these into app_install_failed (`failureType`) when the Enrollment Status Page ends the
+ * apps phase, and assistants copy them from a session into this lookup. Keyed by the generated vocabulary,
+ * so a failure type added in C# fails the build until it is explained here.
+ */
+const APP_FAILURE_TYPE_DESCRIPTIONS: Record<AppFailureType, string> = {
+  esp_apps_timeout:
+    'Autopilot Monitor failure type, not a Windows error code: the Enrollment Status Page failed the apps phase ' +
+    'while this app was still installing and reported no error code for it, so whether the install would have ' +
+    'succeeded is unknown (the portal shows the app as likely stuck)',
+  esp_apps_detection_failure:
+    'Autopilot Monitor failure type, not a Windows error code: the Enrollment Status Page failed the apps phase ' +
+    'with 0x87D1041C while this app was installing: the installer ran, but the Intune detection rule did not find ' +
+    'the app afterwards',
+  esp_apps_install_failure:
+    'Autopilot Monitor failure type, not a Windows error code: the Enrollment Status Page failed the apps phase ' +
+    'with an error code other than 0x87D1041C while this app was installing; look up that error code for the cause',
+};
+const appFailureTypes = new Map<string, AppFailureType>(APP_FAILURE_TYPES.map((t) => [t, t]));
 
 const hexKey = (n: number): string => '0x' + (n >>> 0).toString(16).padStart(8, '0');
 const signed32 = (n: number): number => (n >>> 0) | 0;
@@ -147,8 +176,9 @@ function hit(input: string, catalog: ErrorCodeCatalog, key: string, derivedFromW
 
 /**
  * Resolve one code: hex (`0x87D30067`, `87d30067`), signed or unsigned decimal
- * (`-2016214937`, `1603`), a symbol (`ERROR_INSTALL_FAILURE`, `UnzipError`) or an IME
- * enforcement-state name or number (`NotAttemptedDependencyWithFailure`, `6001`).
+ * (`-2016214937`, `1603`), a symbol (`ERROR_INSTALL_FAILURE`, `UnzipError`), an IME
+ * enforcement-state name or number (`NotAttemptedDependencyWithFailure`, `6001`) or an app
+ * failure type of the agent (`esp_apps_timeout`).
  */
 export function lookupErrorCode(rawInput: string, catalog: ErrorCodeCatalog = getErrorCodeCatalog()): ErrorCodeLookupResult {
   const input = String(rawInput ?? '').trim();
@@ -161,6 +191,10 @@ export function lookupErrorCode(rawInput: string, catalog: ErrorCodeCatalog = ge
     if (symbolKey) return hit(input, catalog, symbolKey);
     const state = catalog.statesByName.get(lowered);
     if (state) return { found: true, input, enforcementState: state };
+    const failureType = appFailureTypes.get(lowered);
+    if (failureType) {
+      return { found: true, input, appFailureType: { name: failureType, description: APP_FAILURE_TYPE_DESCRIPTIONS[failureType] } };
+    }
     return { found: false, input, note: 'No catalog entry carries this symbol or enforcement-state name.' };
   }
 

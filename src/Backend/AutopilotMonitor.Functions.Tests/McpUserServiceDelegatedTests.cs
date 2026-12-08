@@ -114,6 +114,7 @@ public class McpUserServiceDelegatedTests
         var result = await _sut.IsAllowedAsync(TokenIdentity.Of(DelegatedUpn, TenantA, Oid));
 
         Assert.False(result.IsAllowed);
+        Assert.Equal(Constants.McpAccessDenials.McpDisabled, result.DenialCode);
     }
 
     [Fact]

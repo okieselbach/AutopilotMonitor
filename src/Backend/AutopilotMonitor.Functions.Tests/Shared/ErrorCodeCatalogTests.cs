@@ -22,7 +22,7 @@ public sealed class ErrorCodeCatalogTests
     private static readonly HashSet<string> Categories = new()
     {
         "msi", "win32", "com", "appx", "windows-update", "cbs", "intune-win32", "intune-mobile",
-        "mdm-enrollment", "autopilot", "entra-join", "delivery-optimization",
+        "mdm-enrollment", "autopilot", "entra-join", "delivery-optimization", "ntstatus",
     };
 
     [Fact]

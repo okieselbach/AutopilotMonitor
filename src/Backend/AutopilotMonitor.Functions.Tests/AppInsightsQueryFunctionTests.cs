@@ -63,6 +63,45 @@ public class AppInsightsQueryFunctionTests
         Assert.Null(AppInsightsQueryFunction.UpstreamHint(System.Net.HttpStatusCode.InternalServerError, "InternalError", "backend"));
     }
 
+    // ── A reserved word used as a column name. Bodies as the App Insights query API returned them. ──
+    private static string ParseError(string token, int line, int pos) =>
+        "{\"error\":{\"message\":\"The request had some invalid properties\",\"code\":\"BadArgumentError\",\"correlationId\":\"00000000-0000-0000-0000-000000000000\","
+        + "\"innererror\":{\"code\":\"SyntaxError\",\"message\":\"A recognition error occurred in the query.\","
+        + $"\"innererror\":{{\"code\":\"SYN0002\",\"message\":\"Query could not be parsed at '{token}' on line [{line},{pos}]\",\"line\":{line},\"pos\":{pos},\"token\":\"{token}\"}}}}}}}}";
+
+    [Theory]
+    [InlineData("print kind = 1", "kind", 1, 7)]
+    [InlineData("print x = 1\n| extend   kind=2", "kind", 2, 12)]
+    [InlineData("print x = 1\r\n| extend   kind=2", "kind", 2, 12)]
+    [InlineData("pageViews | where timestamp > ago(1d) | extend p = tostring(parse_url(url).Path) | where p !startswith '/admin' | summarize views=count(), users=dcount(user_Id) by p | top 25 by users desc", "views", 1, 125)]
+    public void A_parse_error_at_a_word_used_as_a_column_name_names_the_word(string query, string token, int line, int pos)
+    {
+        var word = LogQueryExecutor.ReservedWordUsedAsName(ParseError(token, line, pos), query);
+
+        Assert.Equal(token, word);
+        var hint = AppInsightsQueryFunction.UpstreamHint(System.Net.HttpStatusCode.BadRequest, "SyntaxError", "backend", word)!;
+        Assert.Contains($"'{token}' is a reserved word", hint);
+        Assert.Contains($"['{token}']", hint);
+    }
+
+    [Fact]
+    public void Other_parse_errors_keep_the_general_hint()
+    {
+        // A misspelled operator: the parser stops at a word that is not being assigned.
+        Assert.Null(LogQueryExecutor.ReservedWordUsedAsName(ParseError("wher", 1, 15), "print x = 1 | wher x > 0"));
+        // A comparison is not an assignment.
+        Assert.Null(LogQueryExecutor.ReservedWordUsedAsName(ParseError("kind", 1, 21), "print x = 1 | where kind == 'a'"));
+        // The position must point at the token, or nothing is claimed.
+        Assert.Null(LogQueryExecutor.ReservedWordUsedAsName(ParseError("kind", 1, 3), "print kind = 1"));
+        Assert.Null(LogQueryExecutor.ReservedWordUsedAsName(ParseError("kind", 4, 1), "print kind = 1"));
+        // A semantic error carries no token; neither does a body that is not JSON.
+        const string semantic = "{\"error\":{\"message\":\"The request had some invalid properties\",\"code\":\"BadArgumentError\",\"innererror\":{\"code\":\"SemanticError\",\"message\":\"A semantic error occurred.\",\"innererror\":{\"code\":\"SEM0100\",\"message\":\"'where' operator: Failed to resolve column or scalar expression named 'kind'\"}}}}";
+        Assert.Null(LogQueryExecutor.ReservedWordUsedAsName(semantic, "print x = 1 | where kind == 'a'"));
+        Assert.Null(LogQueryExecutor.ReservedWordUsedAsName("upstream timeout", "print kind = 1"));
+
+        Assert.StartsWith("The KQL query has a syntax error", AppInsightsQueryFunction.UpstreamHint(System.Net.HttpStatusCode.BadRequest, "SyntaxError", "backend", null)!);
+    }
+
     // ── Kusto body → typed tables; cells forwarded as the JSON the store produced ──
     [Fact]
     public void Kusto_body_is_parsed_cell_for_cell_and_complete_results_carry_no_partial()

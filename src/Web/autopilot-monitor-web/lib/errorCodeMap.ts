@@ -24,7 +24,7 @@ export type ErrorCodeConfidence = "high" | "medium" | "low";
 
 export const ERROR_CODE_CATEGORIES = [
   "msi", "win32", "com", "appx", "windows-update", "cbs", "intune-win32", "intune-mobile",
-  "mdm-enrollment", "autopilot", "entra-join", "delivery-optimization",
+  "mdm-enrollment", "autopilot", "entra-join", "delivery-optimization", "ntstatus",
 ] as const;
 export type ErrorCodeCategory = (typeof ERROR_CODE_CATEGORIES)[number];
 

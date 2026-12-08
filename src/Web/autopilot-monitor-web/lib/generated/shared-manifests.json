@@ -871,6 +871,11 @@
     "MaintenanceLeaseLost",
     "JobIdCollision"
   ],
+  "appFailureTypes": [
+    "esp_apps_timeout",
+    "esp_apps_detection_failure",
+    "esp_apps_install_failure"
+  ],
   "tenantRoles": [
     "Admin",
     "Operator",
@@ -6157,6 +6162,15 @@
             "kind": "primitive",
             "name": "string"
           }
+        },
+        {
+          "name": "denialCode",
+          "type": {
+            "kind": "primitive",
+            "name": "string"
+          },
+          "optional": true,
+          "doc": "Which deny branch answered (Constants.McpAccessDenials), for the MCP server's log line; omitted when allowed. Reason stays the text the user reads."
         },
         {
           "name": "isGlobalAdmin",

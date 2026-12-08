@@ -650,6 +650,23 @@ namespace AutopilotMonitor.Shared
         }
 
         /// <summary>
+        /// Machine-readable <c>denialCode</c> of a denied MCP access check (<c>CheckMcpAccessResponse</c>), one per
+        /// deny branch of the check. The MCP server writes it into its <c>[mcp-auth] 403</c> log line, where the
+        /// operator's telemetry queries group on it — keep the values stable.
+        /// </summary>
+        public static class McpAccessDenials
+        {
+            public const string MissingIdentity = "missing-identity";
+            public const string AccountDisabled = "account-disabled";
+            public const string McpDisabled = "mcp-disabled";
+            public const string OrganizationMcpDisabled = "org-mcp-disabled";
+            public const string NotWhitelisted = "not-whitelisted";
+            public const string MemberEntryOfPreviousAccount = "member-entry-of-previous-account";
+            public const string OrganizationNotSetUp = "org-not-set-up";
+            public const string NoTenantRole = "no-tenant-role";
+        }
+
+        /// <summary>
         /// API endpoint paths used by the agent
         /// </summary>
         public static class ApiEndpoints

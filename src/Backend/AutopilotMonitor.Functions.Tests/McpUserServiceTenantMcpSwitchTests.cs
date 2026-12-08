@@ -76,6 +76,7 @@ public class McpUserServiceTenantMcpSwitchTests
 
         Assert.False(result.IsAllowed);
         Assert.Equal("No AI access by customer request", result.Reason);
+        Assert.Equal(Constants.McpAccessDenials.OrganizationMcpDisabled, result.DenialCode);
     }
 
     [Fact]

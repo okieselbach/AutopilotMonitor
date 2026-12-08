@@ -176,6 +176,55 @@ namespace AutopilotMonitor.Functions.Services
             return (message, code);
         }
 
+        /// <summary>
+        /// The word a parse error stopped at, when the query uses it there as a bare column name (<c>kind = …</c>):
+        /// KQL reserves words such as <c>kind</c> and <c>views</c> in that position, and the store only says it could
+        /// not parse. Read from the innermost <c>innererror</c> (<c>token</c>, 1-based <c>line</c> and <c>pos</c>);
+        /// null for every other error.
+        /// </summary>
+        internal static string? ReservedWordUsedAsName(string body, string query)
+        {
+            try
+            {
+                using var doc = JsonDocument.Parse(body);
+                if (!doc.RootElement.TryGetProperty("error", out var node) || node.ValueKind != JsonValueKind.Object)
+                    return null;
+                while (node.TryGetProperty("innererror", out var inner) && inner.ValueKind == JsonValueKind.Object)
+                    node = inner;
+
+                if (!node.TryGetProperty("token", out var tokenEl) || tokenEl.ValueKind != JsonValueKind.String
+                    || !node.TryGetProperty("line", out var lineEl) || !lineEl.TryGetInt32(out var line)
+                    || !node.TryGetProperty("pos", out var posEl) || !posEl.TryGetInt32(out var pos))
+                    return null;
+                var token = tokenEl.GetString();
+                if (string.IsNullOrEmpty(token) || !IsBareWord(token))
+                    return null;
+
+                var lines = query.Split('\n');
+                if (line < 1 || line > lines.Length) return null;
+                var text = lines[line - 1].TrimEnd('\r');
+                var start = pos - 1;
+                if (start < 0 || start + token.Length > text.Length
+                    || string.CompareOrdinal(text, start, token, 0, token.Length) != 0)
+                    return null;
+
+                var rest = text.AsSpan(start + token.Length).TrimStart();
+                return rest.Length > 0 && rest[0] == '=' && (rest.Length == 1 || rest[1] != '=') ? token : null;
+            }
+            catch (JsonException)
+            {
+                return null;
+            }
+        }
+
+        private static bool IsBareWord(string s)
+        {
+            if (!(char.IsAsciiLetter(s[0]) || s[0] == '_')) return false;
+            foreach (var c in s)
+                if (!(char.IsAsciiLetterOrDigit(c) || c == '_')) return false;
+            return true;
+        }
+
         /// <summary>Kusto REST request body — both App Insights and Log Analytics accept exactly this.</summary>
         private sealed record KustoQuery(
             [property: JsonPropertyName("query")] string Query,

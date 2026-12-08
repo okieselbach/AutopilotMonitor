@@ -94,6 +94,8 @@ interface AccessCacheEntry {
   // The backend refused the TOKEN itself (401) — cached like a deny so a replayed bad token costs
   // one backend call per TTL, but answered 401 + challenge, never "not enabled".
   unauthenticated?: boolean;
+  // Which deny branch answered; cached so a cached 403 logs the same code as the first one.
+  denialCode?: string;
   expiresAt: number;
 }
 
@@ -104,6 +106,11 @@ interface AccessCacheEntry {
 // bypass the backend signature check for any local-only MCP operation
 // (tools/list, resources/list, etc.).
 const accessCache = new Map<string, AccessCacheEntry>();
+
+/** A backend code as one log token (letters, digits, `_`, `-`); anything else is dropped. */
+function logToken(value: unknown): string | undefined {
+  return typeof value === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(value) ? value : undefined;
+}
 
 interface AccessCheckResult {
   allowed: boolean;
@@ -128,6 +135,9 @@ interface AccessCheckResult {
   // only the former should be surfaced to the user as "you are not enabled —
   // ask to be whitelisted"; an infra error is not the user's fault.
   infraError: boolean;
+  // The backend's code for a genuine denial (C# Constants.McpAccessDenials, or the error envelope's
+  // `code` when a gate answered before the handler), for the 403 log line only; the user reads `reason`.
+  denialCode?: string;
   // Set when the per-source-IP pre-auth budget was exhausted on a cache-miss:
   // the middleware maps this to 429 (not 403), since it is throttling, not a
   // verdict. Never set on a cache hit (a hit consumes no pre-auth budget).
@@ -176,6 +186,7 @@ async function checkAccess(upn: string, token: string, clientIp: string): Promis
       delegatedRole: cached.delegatedRole,
       tenantRole: cached.tenantRole,
       unauthenticated: cached.unauthenticated,
+      denialCode: cached.denialCode,
       // Only genuine backend verdicts are ever cached (infra errors return early
       // below without caching), so a cache hit is never an infra error.
       infraError: false,
@@ -228,7 +239,7 @@ async function checkAccess(upn: string, token: string, clientIp: string): Promis
     const parsed = JSON.parse(text) as CheckMcpAccessResponse | ApiErrorResponse;
     const data: CheckMcpAccessResponse = 'allowed' in parsed
       ? parsed
-      : { allowed: false, upn, accessGrant: '', reason: parsed.error };
+      : { allowed: false, upn, accessGrant: '', reason: parsed.error, denialCode: parsed.code };
     // Normalize defensively: accept only a non-empty array of strings, lowercased. Anything else
     // (missing, wrong type, empty) collapses to undefined → the caller is treated as non-delegated.
     const delegatedTenantIds = Array.isArray(data.delegatedTenantIds)
@@ -242,6 +253,7 @@ async function checkAccess(upn: string, token: string, clientIp: string): Promis
       delegatedTenantIds: delegatedTenantIds && delegatedTenantIds.length > 0 ? delegatedTenantIds : undefined,
       delegatedRole: data.delegatedRole,
       tenantRole: typeof data.tenantRole === 'string' && data.tenantRole ? data.tenantRole : undefined,
+      denialCode: data.allowed ? undefined : logToken(data.denialCode),
       // The backend reached a verdict — a deny here is a genuine authorization
       // decision (e.g. not whitelisted), not an infrastructure problem.
       infraError: false,
@@ -259,6 +271,7 @@ async function checkAccess(upn: string, token: string, clientIp: string): Promis
       delegatedTenantIds: result.delegatedTenantIds,
       delegatedRole: result.delegatedRole,
       tenantRole: result.tenantRole,
+      denialCode: result.denialCode,
       expiresAt: Date.now() + ACCESS_CACHE_TTL_MS,
     }, MAX_ACCESS_CACHE_ENTRIES);
     return result;
@@ -503,7 +516,7 @@ export function accessGuard(req: Request, res: Response, next: NextFunction): vo
           res.status(403).json({ error: 'MCP access check unavailable', reason: result.reason });
           return;
         }
-        console.error(`[mcp-auth] 403 not-whitelisted (method=${rpcMethod}, upn=${upn})`);
+        console.error(`[mcp-auth] 403 not-whitelisted (method=${rpcMethod}, upn=${upn}, denial=${result.denialCode ?? 'unknown'})`);
         // Genuine authorization denial. The backend's reason names the cause AND the remedy
         // (not on the whitelist → ask the MCP server administrator; no role in the tenant → ask a
         // Tenant Admin; the organization switched MCP off → the operator's recorded reason), so it

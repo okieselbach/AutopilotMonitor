@@ -90,7 +90,7 @@ public class McpUserService
         // The principal key (a person's UPN, or app:<client-id> for an application principal) with the token's tid
         // and oid. A token that yields no complete identity carries none we could grant anything to.
         if (identity == null)
-            return McpAccessCheckResult.Denied("Missing principal identity (no upn / preferred_username or app id, tenant id or object id in the token)");
+            return McpAccessCheckResult.Denied(Constants.McpAccessDenials.MissingIdentity, "Missing principal identity (no upn / preferred_username or app id, tenant id or object id in the token)");
 
         var upn = identity.Upn;
         var homeTenantId = identity.TenantId;
@@ -130,7 +130,7 @@ public class McpUserService
         // A MISSING row is NOT a kill-switch: most callers (delegated admins, AllMembers users) have no
         // McpUsers row at all and must still be granted by their policy branch below.
         if (whitelistState == McpWhitelistState.Disabled)
-            return McpAccessCheckResult.Denied("User not enabled for MCP usage (account is disabled on the MCP whitelist)");
+            return McpAccessCheckResult.Denied(Constants.McpAccessDenials.AccountDisabled, "User not enabled for MCP usage (account is disabled on the MCP whitelist)");
 
         var config = await _adminConfigService.GetConfigurationAsync();
         if (!Enum.TryParse<McpAccessPolicy>(config.McpAccessPolicy, out var policy))
@@ -138,7 +138,7 @@ public class McpUserService
 
         // Disabled blocks everyone — platform roles and delegated admins alike.
         if (policy == McpAccessPolicy.Disabled)
-            return McpAccessCheckResult.Denied("MCP access is disabled");
+            return McpAccessCheckResult.Denied(Constants.McpAccessDenials.McpDisabled, "MCP access is disabled");
 
         // The explicit grants below hold under BOTH remaining policies; AllMembers only ADDS the tenant-role
         // path at the end. Same order everywhere so the reported AccessGrant is policy-independent.
@@ -164,7 +164,7 @@ public class McpUserService
         // clear message on connect instead of a 403 per tool call from the per-request gate.
         var (homeConfig, _) = await _tenantConfigService.TryGetConfigurationAsync(homeTenantId);
         if (homeConfig.McpDisabled)
-            return McpAccessCheckResult.Denied(McpDisabledMessage(homeConfig));
+            return McpAccessCheckResult.Denied(Constants.McpAccessDenials.OrganizationMcpDisabled, McpDisabledMessage(homeConfig));
 
         // A delegated (MSP) admin with an active scope is granted MCP access automatically — "delegated =
         // scoped global", and they are already curated via the Delegated Admins UI, so a separate enabled
@@ -186,7 +186,7 @@ public class McpUserService
             // Surfaced verbatim to the end user by the MCP server's access guard. Keep it
             // self-explanatory, advice included, so a denied colleague understands they simply need
             // to be whitelisted, rather than reading it as an auth failure.
-            return McpAccessCheckResult.Denied(Constants.PrincipalKeys.IsApplication(upn)
+            return McpAccessCheckResult.Denied(Constants.McpAccessDenials.NotWhitelisted, Constants.PrincipalKeys.IsApplication(upn)
                 ? "Service principal not enabled for MCP usage (the application is not on the MCP whitelist — ask the MCP server administrator to enable it)"
                 : "User not enabled for MCP usage (account is not on the MCP whitelist — ask the MCP server administrator to whitelist your account)");
 
@@ -199,7 +199,7 @@ public class McpUserService
         if (member.Role != null)
             return McpAccessCheckResult.Allowed(upn, "AllMembers", false, null, delegatedTenantIds, delegatedRole, member.Role.Role);
         if (member.BoundToOtherAccount)
-            return McpAccessCheckResult.Denied(MemberEntryOfPreviousAccountMessage);
+            return McpAccessCheckResult.Denied(Constants.McpAccessDenials.MemberEntryOfPreviousAccount, MemberEntryOfPreviousAccountMessage);
 
         // No tenant row: the organization has no Tenant Admin who could add the caller, so the reason names
         // the way in instead. The strict read, not the flag of the switch read above: that one reports a
@@ -207,11 +207,11 @@ public class McpUserService
         // an organization that is set up. An existing row is cached by the read above, so only a caller
         // without a tenant costs this one point read.
         if (await _tenantConfigService.GetConfigurationIfExistsAsync(homeTenantId) == null)
-            return McpAccessCheckResult.Denied(Constants.PrincipalKeys.IsApplication(upn)
+            return McpAccessCheckResult.Denied(Constants.McpAccessDenials.OrganizationNotSetUp, Constants.PrincipalKeys.IsApplication(upn)
                 ? $"Service principal not enabled for MCP usage (the application's organization is not set up in Autopilot Monitor yet — get started at {Constants.WebsiteBaseUrl})"
                 : $"User not enabled for MCP usage (your organization is not set up in Autopilot Monitor yet — get started at {Constants.WebsiteBaseUrl})");
 
-        return McpAccessCheckResult.Denied(Constants.PrincipalKeys.IsApplication(upn)
+        return McpAccessCheckResult.Denied(Constants.McpAccessDenials.NoTenantRole, Constants.PrincipalKeys.IsApplication(upn)
             ? "Service principal not enabled for MCP usage (the application is not a member of its tenant — ask a Tenant Admin to add it under Members as a service principal)"
             : "User not enabled for MCP usage (account has no role in its organization's tenant — ask a Tenant Admin to add you)");
     }
@@ -446,9 +446,13 @@ public class McpAccessCheckResult
         TenantRole = tenantRole
     };
 
-    public static McpAccessCheckResult Denied(string reason) => new()
+    /// <summary>Which deny branch answered (<see cref="Constants.McpAccessDenials"/>); null when allowed.</summary>
+    public string? DenialCode { get; init; }
+
+    public static McpAccessCheckResult Denied(string denialCode, string reason) => new()
     {
         IsAllowed = false,
+        DenialCode = denialCode,
         Reason = reason
     };
 

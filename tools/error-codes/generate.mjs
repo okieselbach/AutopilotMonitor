@@ -65,7 +65,7 @@ const IME_SOURCE = `ime:${ime.imeVersion}`;
 
 export const CATEGORIES = [
   "msi", "win32", "com", "appx", "windows-update", "cbs", "intune-win32", "intune-mobile",
-  "mdm-enrollment", "autopilot", "entra-join", "delivery-optimization",
+  "mdm-enrollment", "autopilot", "entra-join", "delivery-optimization", "ntstatus",
 ];
 export const CONFIDENCES = ["high", "medium", "low"];
 export const SOURCE_PATTERN = /^(msdoc:https:\/\/learn\.microsoft\.com\/[^\s]+|ime:\d+(\.\d+)+|winerror\.h|rule:[A-Z]+-[A-Z]+-\d{3}|legacy-catalog-v1)$/;
@@ -85,6 +85,8 @@ const URL = {
   enrollErrors: "https://learn.microsoft.com/en-us/troubleshoot/mem/intune/device-enrollment/troubleshoot-windows-enrollment-errors",
   knownIssues: "https://learn.microsoft.com/en-us/autopilot/known-issues",
   helloErrors: "https://learn.microsoft.com/en-us/windows/security/identity-protection/hello-for-business/hello-errors-during-pin-creation",
+  mdmRegistration: "https://learn.microsoft.com/en-us/windows/win32/mdmreg/mdm-registration-constants",
+  ntstatus: "https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-erref/596a1078-e883-4972-9bbc-49e60bebca55",
   winhttp: "https://learn.microsoft.com/en-us/windows/win32/winhttp/error-messages",
   win32: (range) => `https://learn.microsoft.com/en-us/windows/win32/debug/system-error-codes--${range}-`,
 };
@@ -145,6 +147,16 @@ function parseTables(html) {
     [...t[0].matchAll(/<tr[\s\S]*?<\/tr>/gi)]
       .map((r) => [...r[0].matchAll(/<t[hd][^>]*>([\s\S]*?)<\/t[hd]>/gi)].map((c) => decode(c[1])))
       .filter((cells) => cells.length > 0));
+}
+
+/**
+ * The MDM registration constants page: a definition list of `<strong>SYMBOL</strong>`, then the hex
+ * value, then the text. Only the first paragraph of the text is taken (the "Windows 8.1" line and
+ * the version Note box are availability, not meaning). An entry outside the list does not match.
+ */
+function parseDefinitionListPage(html) {
+  const re = /<strong>([A-Z][A-Z0-9_]+)<\/strong><\/p>\s*<\/dt>\s*<dd>\s*<dl>\s*<dt>\s*<p>(0x[0-9A-Fa-f]{8})<\/p>\s*<\/dt>\s*<dt>\s*<p>([\s\S]*?)<\/p>/g;
+  return [...html.matchAll(re)].map((m) => ({ symbol: m[1], value: m[2], text: decode(m[3]) }));
 }
 
 /** h2/h3 headings and the table that follows each, in order (the "one table per code" pages). */
@@ -235,11 +247,17 @@ const MSI_DECIMAL = (n) => n === 0 || (n >= 1601 && n <= 1654) || n === 3010;
 
 /** Win32 codes that the field has shown as 0x8007xxxx HRESULTs (beyond what other families name). */
 const WIN32_FIELD_SEEN = [
-  1, 2, 3, 4, 5, 6, 8, 13, 14, 23, 32, 50, 53, 64, 67, 87, 112, 120, 122, 258, 314, 995, 1053, 1058, 1067,
+  1, 2, 3, 4, 5, 6, 8, 13, 14, 23, 32, 50, 53, 63, 64, 67, 87, 112, 120, 122, 258, 314, 995, 1053, 1058, 1067,
   1114, 1168, 1203, 1219, 1220, 1222, 1223, 1231, 1232, 1235, 1259, 1311, 1312, 1326, 1327, 1355, 1385,
   1392, 1450, 1460, 1717, 1722, 1726, 1780, 1784, 1789, 1908, 1909, 3017, 8239,
   12002, 12007, 12029, 12030, 12152, 12175, 14081, 14107,
 ];
+
+/**
+ * NTSTATUS values the field has shown, mostly as an installer's exit code (a process that crashes
+ * exits with its exception code). Each must be listed in the MS-ERREF NTSTATUS table.
+ */
+const NTSTATUS_FIELD_SEEN = ["0xc0000005"];
 
 /** HRESULTs that are not Win32-derived; text as in winerror.h. */
 const COM_ENTRIES = [
@@ -279,7 +297,8 @@ const PROSE_ENTRIES = [
     description: "TPM attestation failed because known vulnerabilities were detected in the TPM; update the TPM firmware from the PC manufacturer" },
   { key: "0xc1036501", category: "mdm-enrollment", page: URL.knownIssues,
     description: "The device cannot do an automatic MDM enrollment because there are multiple MDM configurations in Microsoft Entra ID" },
-  // Named only in our own analysis rule, no MS page found: confidence medium.
+  // Our analysis rule's wording, confidence medium. It wins over the MDM registration constants, which
+  // name the code MENROLL_E_USERLICENSE (license only; the device limit there is 0x80180013).
   { key: "0x80180018", category: "mdm-enrollment", source: "rule:ANALYZE-ENRL-004", confidence: "medium",
     description: "MDM enrollment refused for the user: missing Intune, EMS or Microsoft 365 license, or the device enrollment limit was exceeded" },
 ];
@@ -453,6 +472,41 @@ async function main() {
     // yielding fewer codes would look like a clean run.
     if (entraKeys < ENTRA_MIN_KEYS) {
       throw new Error(`entra-join: only ${entraKeys} 0x801c keys parsed from ${URL.helloErrors} (expected >= ${ENTRA_MIN_KEYS}) — the page shape changed`);
+    }
+  }
+
+  // mdm-enrollment — the MDM registration constants (MDMRegistration.h), the only MS page that names
+  // the whole 0x8018xxxx MENROLL_E_* family the enrollment client reports. Runs AFTER the prose
+  // entries, so the Autopilot-specific wording of the 0x8018 codes the enrollment-errors page explains
+  // keeps winning. Scope stays at 0x8018xxxx: the page's 0x8019xxxx MREGISTER_E_* twins share their
+  // facility with the HTTP_E_STATUS_* codes in COM_ENTRIES.
+  {
+    const MDM_MIN_KEYS = 35; // 41 on 2026-12-08; a drop means the page changed shape
+    let mdmKeys = 0;
+    for (const { symbol, value, text } of parseDefinitionListPage(await fetchPage(URL.mdmRegistration))) {
+      const key = normalizeHex(value);
+      if (!key.startsWith("0x8018")) continue;
+      queue("mdm-registration", key, { symbol, description: text, confidence: "high", source: msdoc(URL.mdmRegistration), category: "mdm-enrollment" });
+      mdmKeys += 1;
+    }
+    if (mdmKeys < MDM_MIN_KEYS) {
+      throw new Error(`mdm-registration: only ${mdmKeys} 0x8018 keys parsed from ${URL.mdmRegistration} (expected >= ${MDM_MIN_KEYS}) — the page shape changed`);
+    }
+  }
+
+  // ntstatus — the seeded codes from the MS-ERREF NTSTATUS table (first cell: value and symbol).
+  {
+    const rows = new Map();
+    for (const table of parseTables(await fetchPage(URL.ntstatus))) {
+      for (const [code, description] of table.slice(1)) {
+        const m = /^(0x[0-9A-Fa-f]{8}) ([A-Z][A-Z0-9_]+)$/.exec(code ?? "");
+        if (m && description) rows.set(normalizeHex(m[1]), { symbol: m[2], description });
+      }
+    }
+    for (const key of NTSTATUS_FIELD_SEEN) {
+      const row = rows.get(key);
+      if (!row) throw new Error(`ntstatus: no reference entry for ${key}`);
+      queue("ntstatus", key, { ...row, confidence: "high", source: msdoc(URL.ntstatus), category: "ntstatus" });
     }
   }
 

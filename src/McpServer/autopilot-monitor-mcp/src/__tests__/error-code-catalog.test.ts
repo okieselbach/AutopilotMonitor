@@ -99,6 +99,27 @@ describe('lookupErrorCode', () => {
     expect(byNumber.found && 'enforcementState' in byNumber && byNumber.enforcementState.name).toBe('NotAttemptedDependencyWithFailure');
   });
 
+  it('explains the app failure types the agent writes, in any case', () => {
+    for (const name of ['esp_apps_timeout', 'esp_apps_detection_failure', 'esp_apps_install_failure']) {
+      const r = lookupErrorCode(name.toUpperCase());
+      expect(r.found && 'appFailureType' in r && r.appFailureType.name).toBe(name);
+      expect(r.found && 'appFailureType' in r && r.appFailureType.description).toMatch(/^Autopilot Monitor failure type, not a Windows error code: /);
+    }
+    expect(lookupErrorCode('esp_apps_unknown').found).toBe(false);
+  });
+
+  it('resolves the codes assistants looked up without a hit (tool telemetry, 2026-11/12)', () => {
+    // Inputs as the zero-hit log recorded them; symbols as the Microsoft Learn source prints them.
+    const crash = lookupErrorCode('-1073741819');
+    expect(crash).toMatchObject({ found: true, key: '0xc0000005', symbol: 'STATUS_ACCESS_VIOLATION', category: 'ntstatus' });
+    expect(lookupErrorCode('0x8007003F')).toMatchObject({ found: true, symbol: 'ERROR_PRINT_CANCELLED', category: 'win32' });
+    expect(lookupErrorCode('0x80180005')).toMatchObject({ found: true, symbol: 'MENROLL_E_DEVICE_CONFIGMGRSERVER_ERROR', category: 'mdm-enrollment' });
+    // The enrollment-errors page keeps its Autopilot wording for the 0x8018 codes it explains.
+    const explained = lookupErrorCode('0x80180014');
+    expect(explained).toMatchObject({ found: true, category: 'mdm-enrollment' });
+    expect('description' in explained && explained.description).toMatch(/^Your organization does not support this version of Windows/);
+  });
+
   it('flags the IME MSI retry list', () => {
     const r = lookupErrorCode('0x80070005');
     expect(r.found && 'imeRetriesDuringEsp' in r && r.imeRetriesDuringEsp).toBe(true);

@@ -1,5 +1,6 @@
 using AutopilotMonitor.Functions.Middleware;
 using AutopilotMonitor.Functions.Services;
+using AutopilotMonitor.Shared;
 using AutopilotMonitor.Shared.DataAccess;
 using AutopilotMonitor.Shared.Models;
 
@@ -253,14 +254,16 @@ public class InfrastructureWireParityTests
     [Fact]
     public void CheckMcpAccessResponse_matches_the_denied_shape()
     {
-        // 403 body: same shape, allowed=false, no conditional keys. isGlobalAdmin must never
-        // appear as false — the DTO's null slot omits it exactly like the old dictionary did.
+        // 403 body: same shape, allowed=false, the deny branch's code after the reason, no conditional keys.
+        // isGlobalAdmin must never appear as false — the DTO's null slot omits it exactly like the old
+        // dictionary did.
         var payload = new Dictionary<string, object?>
         {
             ["allowed"] = false,
             ["upn"] = "user@contoso.com",
             ["accessGrant"] = "",
             ["reason"] = "not whitelisted",
+            ["denialCode"] = "not-whitelisted",
         };
 
         AssertParity(
@@ -271,6 +274,7 @@ public class InfrastructureWireParityTests
                 Upn = "user@contoso.com",
                 AccessGrant = "",
                 Reason = "not whitelisted",
+                DenialCode = Constants.McpAccessDenials.NotWhitelisted,
                 IsGlobalAdmin = null,
                 GlobalRole = null,
                 DelegatedTenantIds = null,

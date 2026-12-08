@@ -113,6 +113,7 @@ public class McpUserServiceIdentityBindingTests
 
         Assert.False(result.IsAllowed);
         Assert.Contains("not on the MCP whitelist", result.Reason);
+        Assert.Equal(Constants.McpAccessDenials.NotWhitelisted, result.DenialCode);
     }
 
     [Fact]

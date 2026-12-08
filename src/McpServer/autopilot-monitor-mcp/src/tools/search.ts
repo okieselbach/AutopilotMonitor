@@ -1385,10 +1385,10 @@ export function registerSearchTools(
       title: 'Look Up Error Code',
       description:
         'Explain ONE Windows / MSI / Windows Update / AppX / Intune error code from the shared error-code catalog ' +
-        '(the catalog the backend enriches events with). ' +
+        '(the one events are enriched with). ' +
         'Input: hex ("0x87D30067", "87d30067"), signed or unsigned decimal as the IME logs print it ("-2016214937"), ' +
-        'an MSI exit code ("1603"), a symbol ("ERROR_INSTALL_FAILURE", "WU_E_ALL_UPDATES_FAILED", "UnzipError") or an ' +
-        'IME app enforcement state by number or name ("6001", "NotAttemptedDependencyWithFailure"). ' +
+        'an MSI exit code ("1603"), a symbol ("ERROR_INSTALL_FAILURE", "UnzipError"), an IME enforcement ' +
+        'state by number or name ("6001", "NotAttemptedDependencyWithFailure") or a failureType ("esp_apps_timeout"). ' +
         'Returns normalised hex, signed decimal, symbol, category (family), meaning, confidence and source kind; ' +
         'a 0x8007xxxx value that resolves through its low word to an MSI exit code reports `derivedFromWin32`; ' +
         '`imeRetriesDuringEsp` marks the MSI return codes the IME retries automatically during the ESP. ' +

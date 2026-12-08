@@ -63,6 +63,12 @@ describe('lookup_error_code', () => {
     expect(state).toMatchObject({ found: true, enforcementState: { value: '6001', name: 'NotAttemptedDependencyWithFailure' } });
   });
 
+  it('explains an app failure type of the agent as found (no zero hit)', async () => {
+    const handler = registry(false).lookup_error_code.handler;
+    const r = json(await handler({ code: 'esp_apps_timeout' }, extra));
+    expect(r).toMatchObject({ found: true, appFailureType: { name: 'esp_apps_timeout' } });
+  });
+
   it('answers a structured miss rather than an error', async () => {
     const handler = registry(false).lookup_error_code.handler;
     const r = await handler({ code: '0xDEADBEEF' }, extra);

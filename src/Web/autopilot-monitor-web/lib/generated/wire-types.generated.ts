@@ -1087,6 +1087,8 @@ export interface CheckMcpAccessResponse {
   upn: string;
   accessGrant: string;
   reason: string;
+  /** Which deny branch answered (Constants.McpAccessDenials), for the MCP server's log line; omitted when allowed. Reason stays the text the user reads. */
+  denialCode?: string;
   /** Back-compat / write-tier hint for the MCP access-guard; true or omitted, never false. */
   isGlobalAdmin?: boolean;
   /** "GlobalAdmin" | "GlobalReader"; omitted without a platform role. */

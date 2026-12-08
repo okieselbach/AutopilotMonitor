@@ -256,6 +256,33 @@ describe('accessGuard — 403 (authorization + fail-closed)', () => {
     expect(body.reason).not.toBe('denied');
   });
 
+  it('logs the deny branch the backend names, from the cache too', async () => {
+    const logSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const fetchFn = stubBackend({ body: { allowed: false, reason: 'no role', denialCode: 'no-tenant-role' } });
+    const token = validToken(uniqueUpn());
+    await runGuard(mockReq(`Bearer ${token}`));
+    await runGuard(mockReq(`Bearer ${token}`));
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+    const lines = logSpy.mock.calls.map((c) => String(c[0])).filter((l) => l.startsWith('[mcp-auth] 403 not-whitelisted'));
+    expect(lines).toHaveLength(2);
+    for (const line of lines) expect(line).toMatch(/, denial=no-tenant-role\)$/);
+  });
+
+  it('logs the envelope code when a gate answered before the handler, and unknown without a usable code', async () => {
+    const logSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    stubBackend({ status: 403, body: { error: 'Your tenant has been suspended.', code: 'TenantSuspended', correlationId: 'c-1' } });
+    await runGuard(mockReq(`Bearer ${validToken(uniqueUpn())}`));
+    stubBackend({ body: { allowed: false, reason: 'denied', denialCode: 'no tenant role)\nforged' } });
+    await runGuard(mockReq(`Bearer ${validToken(uniqueUpn())}`));
+    stubBackend({ body: { allowed: false, reason: 'denied' } });
+    await runGuard(mockReq(`Bearer ${validToken(uniqueUpn())}`));
+    const denials = logSpy.mock.calls
+      .map((c) => String(c[0]))
+      .filter((l) => l.startsWith('[mcp-auth] 403 not-whitelisted'))
+      .map((l) => /denial=([^)]*)\)$/.exec(l)?.[1]);
+    expect(denials).toEqual(['TenantSuspended', 'unknown', 'unknown']);
+  });
+
   it('does NOT label an infrastructure failure as a whitelist problem', async () => {
     // A cold/unreachable backend must not tell the user they are "not enabled".
     stubBackend({ reject: true });
