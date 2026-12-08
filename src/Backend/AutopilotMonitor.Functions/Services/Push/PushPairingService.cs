@@ -667,8 +667,7 @@ public class PushPairingService
         return sb.Length == Constants.Push.CodeLength ? sb.ToString() : null;
     }
 
-    public static string HashCode(string code)
-        => System.Buffers.Text.Base64Url.EncodeToString(SHA256.HashData(Encoding.ASCII.GetBytes(code)));
+    public static string HashCode(string code) => SecretHash.Of(code);
 
     private static string HashSecret(byte[] secret)
         => System.Buffers.Text.Base64Url.EncodeToString(SHA256.HashData(secret));

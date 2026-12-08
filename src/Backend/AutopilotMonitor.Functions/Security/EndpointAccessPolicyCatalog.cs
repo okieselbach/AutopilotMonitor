@@ -243,6 +243,12 @@ public static class EndpointAccessPolicyCatalog
         new("GET",    "push/device",                EndpointPolicy.PublicAnonymous),
         new("PUT",    "push/device",                EndpointPolicy.PublicAnonymous),
         new("DELETE", "push/device",                EndpointPolicy.PublicAnonymous),
+        // E-mail updates, the links in the mails (plan email-updates-subscription): the 128-bit
+        // confirmation code (JSON body) or unsubscribe token (?t=, also the RFC 8058 one-click POST
+        // of mail clients) is the only authority; one identical 404 for every unusable link plus a
+        // per-IP throttle. POST only: link scanners fetch mail links with GET.
+        new("POST",   "notifications/email-updates/confirm",     EndpointPolicy.PublicAnonymous),
+        new("POST",   "notifications/email-updates/unsubscribe", EndpointPolicy.PublicAnonymous),
 
         // ── DeviceOrBootstrapAuth ───────────────────────────────────────
         new("POST",   "agent/register-session",    EndpointPolicy.DeviceOrBootstrapAuth),
@@ -781,6 +787,12 @@ public static class EndpointAccessPolicyCatalog
         // Dismiss endpoints stay TenantAdminOrGA: dismissal is currently tenant-shared (clearing for
         // one user clears for all). When per-user dismiss lands, dismiss can drop to MemberRead too.
         new("GET",    "notifications",                                   EndpointPolicy.MemberRead, TenantScoping.Jwt),
+        // E-mail updates (plan email-updates-subscription, V1): every portal user with a role subscribes
+        // for themselves; the subscription is keyed by home tenant + oid, so a Global Admin in view-as
+        // reads their own (GET), while subscribing and ending are writes and refused there.
+        new("GET",    "notifications/email-updates",                     EndpointPolicy.MemberRead, TenantScoping.Jwt),
+        new("PUT",    "notifications/email-updates",                     EndpointPolicy.MemberRead, TenantScoping.Jwt),
+        new("DELETE", "notifications/email-updates",                     EndpointPolicy.MemberRead, TenantScoping.Jwt),
         // Web Push pairing + devices, tenant scope (plan push-relay K5): Admin/Operator only (F10,
         // no Viewer); the function re-checks the TABLE role because a Global Admin passes this tier
         // by bypass without holding a tenant role. Watches: QueryParam like the annotations route.

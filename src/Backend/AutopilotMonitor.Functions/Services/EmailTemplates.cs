@@ -5,9 +5,11 @@ namespace AutopilotMonitor.Functions.Services;
 
 /// <summary>
 /// Templates for the product's transactional emails (sent via <see cref="EmailService"/>).
-/// Keep all email content here for easy maintenance.
+/// Keep all email content here for easy maintenance; the two mails of the e-mail updates are in
+/// <c>EmailTemplates.EmailUpdates.cs</c>. Every mail sits in the same <see cref="Frame"/>: one
+/// header, one card, one footer slot.
 /// </summary>
-public static class EmailTemplates
+public static partial class EmailTemplates
 {
     /// <summary>
     /// Welcome subject with the tenant's domain in place of <c>{domain}</c>: a concrete, calm subject
@@ -18,6 +20,90 @@ public static class EmailTemplates
 
     public static string PreviewApprovedSubjectFor(string? domainName)
         => PreviewApprovedSubject.Replace("{domain}", string.IsNullOrWhiteSpace(domainName) ? "your organization" : domainName.Trim());
+
+    // ── Frame ─────────────────────────────────────────────────────────────────
+
+    private const string Font = "-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
+
+    // Header: image-free. Base for every client: solid bgcolor band, text wordmark, brand mark
+    // drawn with CSS borders (trapezoid + a green wedge for the slanted right edge; must stay
+    // <div>s — Outlook paints transparent <td> borders white). Progressive enhancement where
+    // supported: ONE linear-gradient (hex colours, % stops — the only form Outlook web/iOS
+    // renders; multiple layers or rgba stops are dropped) forms the facets, and clip-path cuts
+    // the slanted bottom edge (Apple Mail only). No bgcolor inside the mark: Outlook dark mode
+    // inverts cell backgrounds but leaves border colours alone.
+    // Geometry is the approved reference (scratch header-render.html): facets
+    // light right of (40%,0)->(70%,100%), dark right of (55%,0)->(85%,100%) and left of
+    // (78%,0)->(100%,60%) — the last one is dropped for the single-gradient constraint.
+    // Change only against a side-by-side render.
+    private const string Header = @"
+        <tr>
+        <td bgcolor=""#33b161"" style=""background-color:#33b161; background-image:linear-gradient(39.8deg, #33b161 0%, #33b161 53.8%, #3cbb6a 53.8%, #3cbb6a 65.4%, #2ea85a 65.4%, #2ea85a 100%); clip-path:polygon(0 0, 100% 0, 100% 100%, 0 82%); padding:28px 32px 52px; line-height:0; font-size:0;"">
+          <table cellpadding=""0"" cellspacing=""0"" border=""0""><tr>
+            <td valign=""middle"" style=""padding:0 12px 0 0; line-height:0; font-size:0;"">
+              <!-- brand mark, 34x33, three non-overlapping rows (Outlook ignores negative margins and
+                   paints transparent td borders white, so: div triangles + one white td only) -->
+              <div style=""width:0; height:0; border-left:31px solid #ffffff; border-top:13px solid transparent; border-right:0; border-bottom:0; display:block; font-size:0; line-height:0;""></div>
+              <table cellpadding=""0"" cellspacing=""0"" border=""0"" style=""border-collapse:collapse;""><tr>
+                <td style=""padding:0; font-size:0; line-height:0;""><div style=""width:0; height:18px; border-left:31px solid #ffffff; border-top:0; border-right:0; border-bottom:0; display:block; font-size:0; line-height:0;""></div></td>
+                <td style=""padding:0; font-size:0; line-height:0;""><div style=""width:0; height:0; border-left:3px solid #ffffff; border-top:18px solid transparent; border-right:0; border-bottom:0; display:block; font-size:0; line-height:0;""></div></td>
+              </tr></table>
+              <div style=""width:0; height:0; border-right:34px solid #ffffff; border-bottom:2px solid transparent; border-left:0; border-top:0; display:block; font-size:0; line-height:0;""></div>
+            </td>
+            <td valign=""middle"" style=""color:#ffffff; font-size:22px; font-weight:600; letter-spacing:-0.2px; line-height:1; white-space:nowrap; font-family:-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;"">Autopilot Monitor</td>
+          </tr></table>
+        </td>
+        </tr>";
+
+    /// <summary>
+    /// The frame every product mail shares: grey canvas, a white card 600 px wide that narrows with
+    /// the screen, the green header, <paramref name="bodyHtml"/> and <paramref name="footerHtml"/>
+    /// (both HTML: the caller encodes what it inserts). Outlook on Windows ignores <c>max-width</c>,
+    /// so a conditional 600 px table holds the card there. <paramref name="preheader"/> is the
+    /// preview line an inbox shows after the subject; the mail itself hides it.
+    /// </summary>
+    internal static string Frame(string bodyHtml, string footerHtml, string? preheader = null)
+    {
+        var preview = string.IsNullOrWhiteSpace(preheader)
+            ? string.Empty
+            : $@"<div style=""display:none; max-height:0; overflow:hidden; mso-hide:all;"">{WebUtility.HtmlEncode(preheader)}</div>";
+
+        return $@"
+<!DOCTYPE html>
+<html>
+<head><meta charset=""utf-8""><meta name=""viewport"" content=""width=device-width, initial-scale=1""></head>
+<body style=""margin:0; padding:0; background-color:#f3f4f6; font-family:{Font};"">
+  {preview}
+  <table width=""100%"" cellpadding=""0"" cellspacing=""0"" style=""background-color:#f3f4f6; padding:32px 12px;"">
+    <tr><td align=""center"">
+      <!--[if mso]><table width=""600"" align=""center"" cellpadding=""0"" cellspacing=""0""><tr><td><![endif]-->
+      <table width=""600"" cellpadding=""0"" cellspacing=""0"" style=""width:100%; max-width:600px; background-color:#ffffff; border-radius:12px; overflow:hidden; box-shadow:0 4px 6px rgba(0,0,0,0.07);"">
+{Header}
+
+        <!-- Body -->
+        <tr>
+          <td style=""padding:32px 32px 36px;"">
+{bodyHtml}
+          </td>
+        </tr>
+
+        <!-- Footer -->
+        <tr>
+          <td style=""background-color:#f9fafb; padding:20px 32px; border-top:1px solid #e5e7eb;"">
+{footerHtml}
+          </td>
+        </tr>
+
+      </table>
+      <!--[if mso]></td></tr></table><![endif]-->
+    </td></tr>
+  </table>
+</body>
+</html>";
+    }
+
+    private const string ProductFooter =
+        @"<p style=""color:#9ca3af; font-size:12px; margin:0; text-align:center;"">&copy; 2026 Autopilot Monitor &middot; Powered by Azure and Microsoft Identity</p>";
 
     // ── Offboarding farewell email ────────────────────────────────────────────
     //
@@ -38,47 +124,7 @@ public static class EmailTemplates
     {
         var displayDomain = string.IsNullOrWhiteSpace(domainName) ? "your organization" : WebUtility.HtmlEncode(domainName);
 
-        return $@"
-<!DOCTYPE html>
-<html>
-<head><meta charset=""utf-8""></head>
-<body style=""margin:0; padding:0; background-color:#f3f4f6; font-family:-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;"">
-  <table width=""100%"" cellpadding=""0"" cellspacing=""0"" style=""background-color:#f3f4f6; padding:40px 20px;"">
-    <tr><td align=""center"">
-      <table width=""600"" cellpadding=""0"" cellspacing=""0"" style=""background-color:#ffffff; border-radius:12px; overflow:hidden; box-shadow:0 4px 6px rgba(0,0,0,0.07);"">
-
-        <!-- Header: image-free. Base for every client: solid bgcolor band, text wordmark, brand mark
-             drawn with CSS borders (trapezoid + a green wedge for the slanted right edge; must stay
-             <div>s — Outlook paints transparent <td> borders white). Progressive enhancement where
-             supported: ONE linear-gradient (hex colours, % stops — the only form Outlook web/iOS
-             renders; multiple layers or rgba stops are dropped) forms the facets, and clip-path cuts
-             the slanted bottom edge (Apple Mail only). No bgcolor inside the mark: Outlook dark mode
-             inverts cell backgrounds but leaves border colours alone.
-             Geometry is the approved reference (scratch header-render.html): facets
-             light right of (40%,0)->(70%,100%), dark right of (55%,0)->(85%,100%) and left of
-             (78%,0)->(100%,60%) — the last one is dropped for the single-gradient constraint.
-             Change only against a side-by-side render. -->
-        <tr>
-        <td bgcolor=""#33b161"" style=""background-color:#33b161; background-image:linear-gradient(39.8deg, #33b161 0%, #33b161 53.8%, #3cbb6a 53.8%, #3cbb6a 65.4%, #2ea85a 65.4%, #2ea85a 100%); clip-path:polygon(0 0, 100% 0, 100% 100%, 0 82%); padding:28px 32px 52px; line-height:0; font-size:0;"">
-          <table cellpadding=""0"" cellspacing=""0"" border=""0""><tr>
-            <td valign=""middle"" style=""padding:0 12px 0 0; line-height:0; font-size:0;"">
-              <!-- brand mark, 34x33, three non-overlapping rows (Outlook ignores negative margins and
-                   paints transparent td borders white, so: div triangles + one white td only) -->
-              <div style=""width:0; height:0; border-left:31px solid #ffffff; border-top:13px solid transparent; border-right:0; border-bottom:0; display:block; font-size:0; line-height:0;""></div>
-              <table cellpadding=""0"" cellspacing=""0"" border=""0"" style=""border-collapse:collapse;""><tr>
-                <td style=""padding:0; font-size:0; line-height:0;""><div style=""width:0; height:18px; border-left:31px solid #ffffff; border-top:0; border-right:0; border-bottom:0; display:block; font-size:0; line-height:0;""></div></td>
-                <td style=""padding:0; font-size:0; line-height:0;""><div style=""width:0; height:0; border-left:3px solid #ffffff; border-top:18px solid transparent; border-right:0; border-bottom:0; display:block; font-size:0; line-height:0;""></div></td>
-              </tr></table>
-              <div style=""width:0; height:0; border-right:34px solid #ffffff; border-bottom:2px solid transparent; border-left:0; border-top:0; display:block; font-size:0; line-height:0;""></div>
-            </td>
-            <td valign=""middle"" style=""color:#ffffff; font-size:22px; font-weight:600; letter-spacing:-0.2px; line-height:1; white-space:nowrap; font-family:-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;"">Autopilot Monitor</td>
-          </tr></table>
-        </td>
-        </tr>
-
-        <!-- Body -->
-        <tr>
-          <td style=""padding:40px;"">
+        return Frame($@"
             <h2 style=""color:#111827; margin:0 0 16px; font-size:20px;"">Sorry to see you go</h2>
 
             <p style=""color:#374151; font-size:15px; line-height:1.6; margin:0 0 16px;"">
@@ -109,24 +155,7 @@ public static class EmailTemplates
             <p style=""color:#6b7280; font-size:13px; line-height:1.6; margin:0;"">
               This is the last email you'll receive from us. This mailbox doesn't accept
               replies &ndash; please use the link above if you'd like to get in touch.
-            </p>
-          </td>
-        </tr>
-
-        <!-- Footer -->
-        <tr>
-          <td style=""background-color:#f9fafb; padding:20px 40px; border-top:1px solid #e5e7eb; text-align:center;"">
-            <p style=""color:#9ca3af; font-size:12px; margin:0;"">
-              &copy; 2026 Autopilot Monitor &middot; Powered by Azure and Microsoft Identity
-            </p>
-          </td>
-        </tr>
-
-      </table>
-    </td></tr>
-  </table>
-</body>
-</html>";
+            </p>", ProductFooter);
     }
 
     /// <summary>
@@ -136,47 +165,7 @@ public static class EmailTemplates
     {
         var displayDomain = string.IsNullOrWhiteSpace(domainName) ? "your organization" : WebUtility.HtmlEncode(domainName);
 
-        return $@"
-<!DOCTYPE html>
-<html>
-<head><meta charset=""utf-8""></head>
-<body style=""margin:0; padding:0; background-color:#f3f4f6; font-family:-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;"">
-  <table width=""100%"" cellpadding=""0"" cellspacing=""0"" style=""background-color:#f3f4f6; padding:40px 20px;"">
-    <tr><td align=""center"">
-      <table width=""600"" cellpadding=""0"" cellspacing=""0"" style=""background-color:#ffffff; border-radius:12px; overflow:hidden; box-shadow:0 4px 6px rgba(0,0,0,0.07);"">
-
-        <!-- Header: image-free. Base for every client: solid bgcolor band, text wordmark, brand mark
-             drawn with CSS borders (trapezoid + a green wedge for the slanted right edge; must stay
-             <div>s — Outlook paints transparent <td> borders white). Progressive enhancement where
-             supported: ONE linear-gradient (hex colours, % stops — the only form Outlook web/iOS
-             renders; multiple layers or rgba stops are dropped) forms the facets, and clip-path cuts
-             the slanted bottom edge (Apple Mail only). No bgcolor inside the mark: Outlook dark mode
-             inverts cell backgrounds but leaves border colours alone.
-             Geometry is the approved reference (scratch header-render.html): facets
-             light right of (40%,0)->(70%,100%), dark right of (55%,0)->(85%,100%) and left of
-             (78%,0)->(100%,60%) — the last one is dropped for the single-gradient constraint.
-             Change only against a side-by-side render. -->
-        <tr>
-        <td bgcolor=""#33b161"" style=""background-color:#33b161; background-image:linear-gradient(39.8deg, #33b161 0%, #33b161 53.8%, #3cbb6a 53.8%, #3cbb6a 65.4%, #2ea85a 65.4%, #2ea85a 100%); clip-path:polygon(0 0, 100% 0, 100% 100%, 0 82%); padding:28px 32px 52px; line-height:0; font-size:0;"">
-          <table cellpadding=""0"" cellspacing=""0"" border=""0""><tr>
-            <td valign=""middle"" style=""padding:0 12px 0 0; line-height:0; font-size:0;"">
-              <!-- brand mark, 34x33, three non-overlapping rows (Outlook ignores negative margins and
-                   paints transparent td borders white, so: div triangles + one white td only) -->
-              <div style=""width:0; height:0; border-left:31px solid #ffffff; border-top:13px solid transparent; border-right:0; border-bottom:0; display:block; font-size:0; line-height:0;""></div>
-              <table cellpadding=""0"" cellspacing=""0"" border=""0"" style=""border-collapse:collapse;""><tr>
-                <td style=""padding:0; font-size:0; line-height:0;""><div style=""width:0; height:18px; border-left:31px solid #ffffff; border-top:0; border-right:0; border-bottom:0; display:block; font-size:0; line-height:0;""></div></td>
-                <td style=""padding:0; font-size:0; line-height:0;""><div style=""width:0; height:0; border-left:3px solid #ffffff; border-top:18px solid transparent; border-right:0; border-bottom:0; display:block; font-size:0; line-height:0;""></div></td>
-              </tr></table>
-              <div style=""width:0; height:0; border-right:34px solid #ffffff; border-bottom:2px solid transparent; border-left:0; border-top:0; display:block; font-size:0; line-height:0;""></div>
-            </td>
-            <td valign=""middle"" style=""color:#ffffff; font-size:22px; font-weight:600; letter-spacing:-0.2px; line-height:1; white-space:nowrap; font-family:-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;"">Autopilot Monitor</td>
-          </tr></table>
-        </td>
-        </tr>
-
-        <!-- Body -->
-        <tr>
-          <td style=""padding:40px;"">
+        return Frame($@"
             <h2 style=""color:#111827; margin:0 0 16px; font-size:20px;"">Welcome to Autopilot Monitor</h2>
 
             <p style=""color:#374151; font-size:15px; line-height:1.6; margin:0 0 16px;"">
@@ -212,23 +201,6 @@ public static class EmailTemplates
 
             <p style=""color:#6b7280; font-size:14px; line-height:1.6; margin:0;"">
               Thank you for using Autopilot Monitor.
-            </p>
-          </td>
-        </tr>
-
-        <!-- Footer -->
-        <tr>
-          <td style=""background-color:#f9fafb; padding:20px 40px; border-top:1px solid #e5e7eb; text-align:center;"">
-            <p style=""color:#9ca3af; font-size:12px; margin:0;"">
-              &copy; 2026 Autopilot Monitor &middot; Powered by Azure and Microsoft Identity
-            </p>
-          </td>
-        </tr>
-
-      </table>
-    </td></tr>
-  </table>
-</body>
-</html>";
+            </p>", ProductFooter);
     }
 }

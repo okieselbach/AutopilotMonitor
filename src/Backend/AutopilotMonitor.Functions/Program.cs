@@ -550,6 +550,10 @@ builder.Services.AddHttpClient<AutopilotMonitor.Functions.Services.WhatsNew.IWha
     .ConfigureHttpClient(client => client.Timeout = TimeSpan.FromSeconds(15))
     .AddPolicyHandler((sp, _) => sp.GetRequiredService<ResiliencePolicies>().ExternalDataApi);
 builder.Services.AddTransient<AutopilotMonitor.Functions.Services.WhatsNew.WhatsNewNotificationService>();
+// E-mail updates (plan email-updates-subscription): the portal and link routes send the confirmation
+// mail through EmailService, a typed HttpClient, hence transient; the maintenance sweep needs no mail.
+builder.Services.AddTransient<AutopilotMonitor.Functions.Services.EmailUpdates.EmailUpdatesService>();
+builder.Services.AddSingleton<AutopilotMonitor.Functions.Services.EmailUpdates.EmailUpdatesMaintenance>();
 // Durable channel notifications from the agent hot paths (ingest terminal alerts, hardware
 // rejection): the producer enqueues channel ids + alert, Functions/Queue/NotificationDispatchQueueFunction
 // re-resolves the channels from the tenant config and sends. Handler is transient because the

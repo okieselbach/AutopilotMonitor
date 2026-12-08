@@ -74,12 +74,15 @@ public class TableLifecycleBucketTests
     /// Tables allowed in MORE than one offboarding bucket. BootstrapSessions has main rows
     /// under PK=tenantId AND CodeLookup rows under the discriminator PK. DelegationInvitations is
     /// two-sided by design: PK = the MANAGING tenant (exact-partition wipe when it offboards) and the
-    /// TenantId property = the MANAGED tenant (property wipe when that one offboards).
+    /// TenantId property = the MANAGED tenant (property wipe when that one offboards). EmailUpdateSubscriptions
+    /// has its subscription rows under PK=home tenant and its code and token lookup rows under the
+    /// discriminator PKs "confirm" and "unsub".
     /// </summary>
     private static readonly string[] AllowedMultiBucket =
     {
         Constants.TableNames.BootstrapSessions,
         Constants.TableNames.DelegationInvitations,
+        Constants.TableNames.EmailUpdateSubscriptions,
     };
 
     /// <summary>

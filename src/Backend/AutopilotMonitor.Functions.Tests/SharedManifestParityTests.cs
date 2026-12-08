@@ -180,6 +180,13 @@ public sealed class SharedManifestParityTests
             // Limits of feedback and reports (text lengths, the report body cap, the daily feedback cap):
             // the portal's counters and upload budget read the same numbers the backend enforces.
             ["submissionLimits"] = ConstInts(typeof(Constants.SubmissionLimits)),
+            // E-mail updates: the subscription states the portal's dialog renders, and the numbers its texts and
+            // the pages behind the mail links state ("the link works for 48 hours").
+            ["emailUpdates"] = new Dictionary<string, object?>
+            {
+                ["statuses"] = ConstStrings(typeof(Constants.EmailUpdates.Status)),
+                ["limits"] = ConstInts(typeof(Constants.EmailUpdates)),
+            },
             // Local Admin Analyzer allowed list: the built-in entries and the entry grammar. The portal's
             // Allowed Local Accounts card renders and checks against these; agent and backend use the class.
             ["localAdminAllowList"] = new Dictionary<string, object?>

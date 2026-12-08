@@ -44,6 +44,10 @@ public class NoStoreCacheMiddlewareTests
     // The operator's feedback queue: reply addresses, sign-in names, internal notes
     [InlineData("/api/feedback/all")]
     [InlineData("/api/global/feedback/0123456789ab")]
+    // E-mail updates: the subscriber's address in every answer
+    [InlineData("/api/notifications/email-updates")]
+    [InlineData("/api/notifications/email-updates/confirm")]
+    [InlineData("/api/notifications/email-updates/unsubscribe")]
     // Case-insensitive
     [InlineData("/API/Auth/Me")]
     [InlineData("/api/Bootstrap/Validate/abc")]

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
+using AutopilotMonitor.Functions.Services.EmailUpdates;
 using AutopilotMonitor.Functions.Services.Notifications;
 using AutopilotMonitor.Functions.Services.PrincipalRename;
 using AutopilotMonitor.Functions.Services.Push;
@@ -85,6 +86,7 @@ namespace AutopilotMonitor.Functions.Services.Maintenance
         MaintenanceService Maintenance,
         IMaintenanceRepository MaintenanceRepository,
         PushMaintenanceService Push,
+        EmailUpdatesMaintenance EmailUpdates,
         NotificationChannelHealthMaintenance ChannelHealth,
         GraphAccessRecheckMaintenance GraphAccessRecheck,
         TenantRegionMaintenance TenantRegion,

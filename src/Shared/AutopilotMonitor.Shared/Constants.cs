@@ -161,8 +161,59 @@ namespace AutopilotMonitor.Shared
         public static string PortalPushHistoryUrl(string entryId) =>
             $"{PortalBaseUrl}/push/#e/{System.Uri.EscapeDataString(entryId ?? string.Empty)}";
 
+        /// <summary>
+        /// The confirmation link of an e-mail updates subscription. The code travels in the fragment
+        /// (never reaches a server log or a Referer); the page posts it only on a click, so a link
+        /// scanner that fetches the URL confirms nothing.
+        /// </summary>
+        public static string PortalEmailUpdatesConfirmUrl(string code) =>
+            $"{PortalBaseUrl}/updates/confirm/#c={System.Uri.EscapeDataString(code ?? string.Empty)}";
+
+        /// <summary>The unsubscribe page of an e-mail updates subscription; the token travels in the fragment.</summary>
+        public static string PortalEmailUpdatesUnsubscribeUrl(string token) =>
+            $"{PortalBaseUrl}/updates/unsubscribe/#t={System.Uri.EscapeDataString(token ?? string.Empty)}";
+
+        /// <summary>"Manage subscription" in every update mail: the portal opens the E-mail updates dialog after sign-in.</summary>
+        public const string PortalEmailUpdatesManageUrl = PortalBaseUrl + "/dashboard?email-updates=1";
+
+        /// <summary>
+        /// The one-click unsubscribe target of the <c>List-Unsubscribe</c> header (RFC 8058): mail
+        /// clients POST to it directly, so it is the API host, and the token has to be in the URL.
+        /// </summary>
+        public static string ApiEmailUpdatesUnsubscribeUrl(string token) =>
+            $"{ApiBaseUrl}/api/notifications/email-updates/unsubscribe?t={System.Uri.EscapeDataString(token ?? string.Empty)}";
+
         /// <summary>Public marketing/product website.</summary>
         public const string WebsiteBaseUrl = "https://www.autopilotmonitor.com";
+
+        /// <summary>The privacy policy (a page of the website).</summary>
+        public const string PrivacyPolicyUrl = WebsiteBaseUrl + "/privacy";
+
+        /// <summary>The imprint of the provider, glueckkanja AG (as linked from the about, terms and privacy pages).</summary>
+        public const string ProviderImprintUrl = "https://www.glueckkanja.com/en/imprint";
+
+        /// <summary>
+        /// E-mail updates (plan email-updates-subscription): a portal user's personal subscription
+        /// to What's new and Service announcements, double opt-in. The numbers are customer-visible:
+        /// the portal, the confirmation mail and the public pages say "48 hours" and "three".
+        /// </summary>
+        public static class EmailUpdates
+        {
+            /// <summary>How long a confirmation link works; an unconfirmed request is deleted after it.</summary>
+            public const int ConfirmationHours = 48;
+
+            /// <summary>Confirmation mails one person may request per <see cref="ConfirmationWindowHours"/>.</summary>
+            public const int MaxConfirmationMails = 3;
+            public const int ConfirmationWindowHours = 24;
+
+            /// <summary>Subscription states as the portal reads them; "none" is the absence of a row.</summary>
+            public static class Status
+            {
+                public const string None = "none";
+                public const string Pending = "pending";
+                public const string Confirmed = "confirmed";
+            }
+        }
 
         /// <summary>
         /// Web Push channel (plan push-relay): the wire-visible shapes the receiver app and the
@@ -469,6 +520,15 @@ namespace AutopilotMonitor.Shared
             public const string PushChannelRequired = "PushChannelRequired";
             /// <summary>403: the caller holds no table-backed Admin/Operator (tenant) or GlobalAdmin (platform) role.</summary>
             public const string PushNotEligible = "PushNotEligible";
+
+            // ── E-mail updates subscription (Functions/Notifications) ──
+            /// <summary>
+            /// 404 on the anonymous confirm and unsubscribe routes: an unknown, expired, used or replaced
+            /// link and an ended subscription share this one answer.
+            /// </summary>
+            public const string EmailUpdatesLinkUnusable = "EmailUpdatesLinkUnusable";
+            /// <summary>429: this person asked for three confirmation mails within 24 hours; Retry-After says when the next may go.</summary>
+            public const string EmailUpdatesConfirmationLimit = "EmailUpdatesConfirmationLimit";
 
             /// <summary>413: an upload or download exceeds the configured size cap.</summary>
             public const string PayloadTooLarge = "PayloadTooLarge";
@@ -1811,6 +1871,21 @@ namespace AutopilotMonitor.Shared
             public const string PushPairingGrants = "PushPairingGrants";
             public const string PushSessionWatches = "PushSessionWatches";
 
+            // E-mail updates (plan email-updates-subscription). CredentialBearing: the main row holds a
+            // person's address and the plain unsubscribe token. Not in the critical-table backup:
+            // subscribing again is the recovery path.
+            //   PK = the person's HOME tenant (lowercase), RK = oid. One subscription: address,
+            //        topics, Pending/Confirmed, hashed confirmation code with its expiry, the
+            //        confirmation-mail counter of the last 24 hours, consent timestamps, and the
+            //        unsubscribe token of this address (a new address gets a new one). Ending a
+            //        subscription while the counter window is open leaves a rest row (status none,
+            //        counter only), so ending and subscribing again does not reset the limit.
+            //   PK = "confirm", RK = SHA-256(code)  } lookup rows of the anonymous routes, each with
+            //   PK = "unsub",   RK = SHA-256(token) } TenantId (lowercase) and Oid. Written before and
+            //        deleted after the main row, so an orphan only ever points at nothing; the
+            //        emailUpdates maintenance task removes orphans, lapsed requests and closed rests.
+            public const string EmailUpdateSubscriptions = "EmailUpdateSubscriptions";
+
             /// <summary>
             /// Returns all table names for initialization
             /// </summary>
@@ -1889,17 +1964,20 @@ namespace AutopilotMonitor.Shared
                 PushOwners,
                 PushPairingGrants,
                 PushSessionWatches,
+                EmailUpdateSubscriptions,
             };
 
             /// <summary>
-            /// Tables whose rows are credentials (push endpoints, key material, hashed secrets).
-            /// Denied on the raw table surface (GET global/raw/tables, MCP query_table) so a
-            /// Global Admin's AI assistant can never receive a send capability for someone's phone.
+            /// Tables whose rows are credentials (push endpoints, key material, hashed secrets,
+            /// unsubscribe tokens). Denied on the raw table surface (GET global/raw/tables, MCP
+            /// query_table) so a Global Admin's AI assistant can never receive a send capability for
+            /// someone's phone, nor a subscriber's address and the token that ends the subscription.
             /// </summary>
             public static readonly string[] CredentialBearing = new[]
             {
                 PushDevices,
                 PushPairingGrants,
+                EmailUpdateSubscriptions,
             };
         }
 

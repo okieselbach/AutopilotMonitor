@@ -80,6 +80,8 @@ public class MaintenanceTaskCatalogTests
         new object[] { N.RenameEvidence, MaintenanceCadence.EveryRun },
         // The PushDeviceInventory health marker expects the push retention every run.
         new object[] { N.PushRetention, MaintenanceCadence.EveryRun },
+        // The confirmation mail and the confirm page: an unconfirmed request "is deleted after 48 hours".
+        new object[] { N.EmailUpdates, MaintenanceCadence.EveryRun },
         // The public platform figures move in two-hour steps.
         new object[] { N.PlatformStats, MaintenanceCadence.EveryRun },
         // The health marker: a refused AI client reaches the operator with the next run.
@@ -118,7 +120,7 @@ public class MaintenanceTaskCatalogTests
     public void Binding_gives_every_catalog_task_a_body()
     {
         // The bodies only reach the services when they run, so the binding itself needs none.
-        var bound = MaintenanceTaskCatalog.Bind(new MaintenanceTaskServices(null!, null!, null!, null!, null!, null!, null!, null!, null!, null!));
+        var bound = MaintenanceTaskCatalog.Bind(new MaintenanceTaskServices(null!, null!, null!, null!, null!, null!, null!, null!, null!, null!, null!));
 
         Assert.Equal(MaintenanceTaskNames.All, bound.Tasks.Select(t => t.Name));
         Assert.All(bound.Tasks, t => Assert.Same(MaintenanceTaskCatalog.Find(t.Name), t.Definition));

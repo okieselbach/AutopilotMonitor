@@ -134,6 +134,14 @@ namespace AutopilotMonitor.Shared.Models.Notifications
         public bool NotifyOnWhatsNew { get; set; }
 
         /// <summary>
+        /// Receive service announcements: one message for each new entry on the docs' Service
+        /// Announcements page (incidents, maintenance, changes that may need action), sent by
+        /// <c>WhatsNewNotificationService</c>. Opt-in; the legacy synthesized channel never
+        /// receives them.
+        /// </summary>
+        public bool NotifyOnServiceAnnouncements { get; set; }
+
+        /// <summary>
         /// Parses <see cref="CustomHeadersJson"/> into request headers for the generic-webhook
         /// dispatcher. Empty unless <see cref="ProviderType"/> is GenericJson. Never throws.
         /// </summary>

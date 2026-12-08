@@ -15,16 +15,24 @@ namespace AutopilotMonitor.Shared.Models.WhatsNew
         /// <summary>Entry keys (<c>{channel}:{id}</c>) of the last processed payload.</summary>
         public HashSet<string> KnownEntryKeys { get; set; } = new(StringComparer.Ordinal);
 
+        /// <summary>
+        /// Channels the last processed payload carried. Entries of a channel missing here are
+        /// recorded, not announced: the first payload with a new channel, or with one that returns
+        /// after a web rollback, must not announce that channel's whole backlog. A row written before
+        /// this field existed reads as the two changelog channels, the only ones a payload had then.
+        /// </summary>
+        public HashSet<string> KnownChannels { get; set; } = new(StringComparer.Ordinal);
+
         /// <summary>Docs commit the last processed payload was generated from (diagnostics only).</summary>
         public string? LastDocsCommit { get; set; }
 
         /// <summary>When the state was last written.</summary>
         public DateTime? LastRunUtc { get; set; }
 
-        /// <summary>When a digest was last dispatched to tenant channels.</summary>
+        /// <summary>When a digest or a service announcement was last dispatched to tenant channels.</summary>
         public DateTime? LastNotifiedUtc { get; set; }
 
-        /// <summary>Number of entries announced in the last dispatched digest.</summary>
+        /// <summary>Changelog entries plus service announcements of that dispatch.</summary>
         public int LastNotifiedEntryCount { get; set; }
     }
 }

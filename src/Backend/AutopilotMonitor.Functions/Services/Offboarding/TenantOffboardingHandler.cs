@@ -112,6 +112,9 @@ namespace AutopilotMonitor.Functions.Services.Offboarding
             Constants.TableNames.PushDevices,
             Constants.TableNames.PushSessionWatches,
             Constants.TableNames.PushOwners,
+            // E-mail updates of the people homed in this tenant (PK=home tenant id). Their lookup rows
+            // go through the discriminator wipe below.
+            Constants.TableNames.EmailUpdateSubscriptions,
         };
 
         // Variant D — RowKey-anchored wipes for tables whose ROW key is the tenant id.
@@ -149,6 +152,9 @@ namespace AutopilotMonitor.Functions.Services.Offboarding
             (Constants.TableNames.SessionReports, "reports"),
             (Constants.TableNames.RuleSubmissions, "submissions"),
             (Constants.TableNames.McpClientRegistrations, "registrations"),
+            // E-mail updates: the code and token lookup rows (PK=kind, RK=hash) carry the subscription's tenant.
+            (Constants.TableNames.EmailUpdateSubscriptions, TableEmailUpdateSubscriptionRepository.ConfirmPartition),
+            (Constants.TableNames.EmailUpdateSubscriptions, TableEmailUpdateSubscriptionRepository.UnsubscribePartition),
         };
 
         // Plan §6.3.2 — Variant C (TenantId property only).

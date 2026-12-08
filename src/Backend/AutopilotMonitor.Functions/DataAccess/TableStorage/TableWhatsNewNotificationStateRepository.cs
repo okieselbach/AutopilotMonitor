@@ -26,6 +26,7 @@ namespace AutopilotMonitor.Functions.DataAccess.TableStorage
         internal const string RowKey = "state";
 
         private const string KnownEntryKeysProperty = "KnownEntryKeysJson";
+        private const string KnownChannelsProperty = "KnownChannelsJson";
         private const string LastDocsCommitProperty = "LastDocsCommit";
         private const string LastRunUtcProperty = "LastRunUtc";
         private const string LastNotifiedUtcProperty = "LastNotifiedUtc";
@@ -51,7 +52,7 @@ namespace AutopilotMonitor.Functions.DataAccess.TableStorage
                     return (null, null);
 
                 var entity = response.Value!;
-                return (MapFromEntity(entity), entity.ETag.ToString());
+                return (MapFromEntity(entity, _logger), entity.ETag.ToString());
             }
             catch (Exception ex)
             {
@@ -91,11 +92,12 @@ namespace AutopilotMonitor.Functions.DataAccess.TableStorage
             }
         }
 
-        private static TableEntity MapToEntity(WhatsNewNotificationState state)
+        internal static TableEntity MapToEntity(WhatsNewNotificationState state)
         {
             var entity = new TableEntity(PartitionKey, RowKey)
             {
                 [KnownEntryKeysProperty] = JsonSerializer.Serialize(state.KnownEntryKeys),
+                [KnownChannelsProperty] = JsonSerializer.Serialize(state.KnownChannels),
                 [LastNotifiedEntryCountProperty] = state.LastNotifiedEntryCount,
             };
 
@@ -109,40 +111,52 @@ namespace AutopilotMonitor.Functions.DataAccess.TableStorage
             return entity;
         }
 
-        private WhatsNewNotificationState MapFromEntity(TableEntity entity)
+        internal static WhatsNewNotificationState MapFromEntity(TableEntity entity, ILogger logger)
         {
-            var known = new HashSet<string>(StringComparer.Ordinal);
-            var json = entity.GetString(KnownEntryKeysProperty);
-            if (!string.IsNullOrWhiteSpace(json))
-            {
-                try
-                {
-                    var parsed = JsonSerializer.Deserialize<List<string>>(json!);
-                    if (parsed != null)
-                    {
-                        foreach (var key in parsed)
-                        {
-                            if (!string.IsNullOrWhiteSpace(key))
-                                known.Add(key);
-                        }
-                    }
-                }
-                catch (JsonException ex)
-                {
-                    // Treated as an empty watermark: the service then re-baselines silently
-                    // (empty known set + existing row = "first run" semantics), never re-announces.
-                    _logger.LogWarning(ex, "What's new notification state has malformed KnownEntryKeysJson — re-baselining");
-                }
-            }
+            // Malformed keys read as an empty watermark: the service then re-baselines silently
+            // (empty known set + existing row = "first run" semantics), never re-announces.
+            var known = ReadStringSet(entity, KnownEntryKeysProperty, logger, "re-baselining");
+
+            // A row from before KnownChannelsJson existed was written for a payload with exactly the
+            // changelog channels. Malformed channels read as none known: the next run records every
+            // channel without announcing, which drops the entries new in that one run but never
+            // repeats one (at-most-once, like a malformed watermark).
+            var channels = entity.GetString(KnownChannelsProperty) == null
+                ? new HashSet<string>(WhatsNewFeed.Channels, StringComparer.Ordinal)
+                : ReadStringSet(entity, KnownChannelsProperty, logger, "treating every channel as new");
 
             return new WhatsNewNotificationState
             {
                 KnownEntryKeys = known,
+                KnownChannels = channels,
                 LastDocsCommit = entity.GetString(LastDocsCommitProperty),
                 LastRunUtc = entity.GetDateTime(LastRunUtcProperty),
                 LastNotifiedUtc = entity.GetDateTime(LastNotifiedUtcProperty),
                 LastNotifiedEntryCount = entity.GetInt32(LastNotifiedEntryCountProperty) ?? 0,
             };
+        }
+
+        /// <summary>A JSON string array as a set; absent, blank or malformed (logged with its consequence) reads as empty.</summary>
+        private static HashSet<string> ReadStringSet(TableEntity entity, string property, ILogger logger, string consequence)
+        {
+            var set = new HashSet<string>(StringComparer.Ordinal);
+            var json = entity.GetString(property);
+            if (string.IsNullOrWhiteSpace(json))
+                return set;
+
+            try
+            {
+                foreach (var value in JsonSerializer.Deserialize<List<string>>(json!) ?? new List<string>())
+                {
+                    if (!string.IsNullOrWhiteSpace(value))
+                        set.Add(value);
+                }
+            }
+            catch (JsonException ex)
+            {
+                logger.LogWarning(ex, "What's new notification state has malformed {Property} — {Consequence}", property, consequence);
+            }
+            return set;
         }
     }
 }

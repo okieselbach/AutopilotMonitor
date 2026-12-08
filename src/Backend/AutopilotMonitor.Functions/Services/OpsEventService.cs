@@ -656,6 +656,17 @@ namespace AutopilotMonitor.Functions.Services
                 new { gate, limit, windowMinutes = (int)window.TotalMinutes, upn });
 
         /// <summary>
+        /// A portal user asked for more e-mail updates confirmation mails than the limit allows and got
+        /// 429. The caller raises it for the first refusal per instance and hour only. Recorded against
+        /// the person's home tenant; the address never leaves the subscription row.
+        /// </summary>
+        public virtual Task RecordEmailUpdatesConfirmationLimitedAsync(string tenantId, string upn, int limit, int windowHours)
+            => WriteAsync(OpsEventCategory.Security, OpsEventTypes.EmailUpdatesConfirmationLimited, OpsEventSeverity.Warning,
+                $"E-mail updates: {upn} asked for more than {limit} confirmation mails in {windowHours} hours and got 429; further refusals in the next hour stay in the Warning trace",
+                tenantId, upn,
+                new { limit, windowHours, upn });
+
+        /// <summary>
         /// An account's role rows followed its UPN change (D-456), or would have in a dry run.
         /// <paramref name="summary"/> lists the rows per table, the target rows that won and the rows
         /// that vanished during the move. <paramref name="nothingFollowed"/> says why every row stayed

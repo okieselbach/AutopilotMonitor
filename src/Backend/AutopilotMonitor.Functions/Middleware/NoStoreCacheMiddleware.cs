@@ -43,6 +43,7 @@ public class NoStoreCacheMiddleware : IFunctionsWorkerMiddleware
         "/api/global/distress-reports",
         "/api/global/session-reports",         // covers list; /download-url + /{id}/note via prefix
         "/api/feedback/all",                   // reply addresses, sign-in names and the operator's notes
+        "/api/notifications/email-updates",    // the caller's own update address; confirm/unsubscribe via prefix
         // Critical-table backup feature — manifest + job-status responses can carry
         // property values from AdminConfiguration / TenantConfiguration (SAS URLs,
         // webhook secrets, API keys) and must never be cached. Trigger endpoint also
@@ -64,6 +65,7 @@ public class NoStoreCacheMiddleware : IFunctionsWorkerMiddleware
         "/api/search/",              // /api/search/{quick,sessions,sessions-by-event,sessions-by-cve}
         "/api/push/",                // pairing codes, device tokens, device lists (Web Push channel)
         "/api/global/push/",         // the platform-scope twin
+        "/api/notifications/email-updates/", // confirm + unsubscribe: answer with the subscriber's address
         "/api/global/raw/",          // GA cross-tenant raw event/session/table surfaces
         "/api/global/search/",       // GA cross-tenant search results
         "/api/global/session-reports/", // /download-url (SAS) + /{reportId}/note

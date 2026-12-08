@@ -1991,6 +1991,44 @@ export interface EmailTemplateTestSendResponse {
   draft: boolean;
 }
 
+/** POST notifications/email-updates/confirm — the code from the confirmation link (anonymous). */
+export interface EmailUpdatesConfirmRequest {
+  code: string;
+}
+
+/** POST notifications/email-updates/confirm — what the confirmed subscription delivers, and where. */
+export interface EmailUpdatesConfirmResponse {
+  email: string;
+  whatsNew: boolean;
+  announcements: boolean;
+}
+
+/** GET · PUT · DELETE notifications/email-updates — the caller's own subscription to What's new and Service announcements by e-mail. */
+export interface EmailUpdatesStatusResponse {
+  /** none · pending (a confirmation link is out) · confirmed (updates go out). */
+  status: string;
+  /** The address updates go to, or the one waiting for confirmation; absent with status none. */
+  email?: string;
+  whatsNew: boolean;
+  announcements: boolean;
+  /** When the address was confirmed; present with status confirmed. */
+  confirmedUtc?: string;
+}
+
+/** PUT notifications/email-updates — subscribe, change topics or address, or send the confirmation again. A new address needs a new confirmation and stops updates to the old one; topics alone do not. */
+export interface EmailUpdatesSubscribeRequest {
+  email: string;
+  whatsNew: boolean;
+  announcements: boolean;
+  /** Send a new confirmation link for the pending address; the previous link stops working. */
+  resend: boolean;
+}
+
+/** POST notifications/email-updates/unsubscribe — the address that gets no more update e-mails. */
+export interface EmailUpdatesUnsubscribeResponse {
+  email: string;
+}
+
 /** Represents a single event during enrollment */
 export interface EnrollmentEvent {
   /** Unique identifier for this event */
