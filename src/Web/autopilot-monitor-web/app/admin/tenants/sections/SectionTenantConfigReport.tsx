@@ -163,6 +163,7 @@ interface ChannelView {
   notifyOnFailure?: boolean;
   notifyOnSlaEvents?: boolean;
   notifyOnWhatsNew?: boolean;
+  notifyOnServiceAnnouncements?: boolean;
 }
 
 /** Channel list when migrated, else the legacy single-webhook fields — mirrors TenantConfiguration.GetNotificationChannels. */
@@ -199,6 +200,7 @@ function ChannelRows({ config }: { config: TenantConfiguration }) {
                 <ConfigRow label="Notify On Failure" display={formatValue(ch.notifyOnFailure ?? false)} />
                 <ConfigRow label="Notify On SLA" display={formatValue(ch.notifyOnSlaEvents ?? false)} />
                 <ConfigRow label="Notify On What's New" display={formatValue(ch.notifyOnWhatsNew ?? false)} />
+                <ConfigRow label="Notify On Service Announcements" display={formatValue(ch.notifyOnServiceAnnouncements ?? false)} />
               </tbody>
             </table>
           </td>

@@ -13,6 +13,7 @@ import ScrollToTopButton from "../components/ScrollToTopButton";
 import FeedbackBubble from "../components/FeedbackBubble";
 import { WhatsNewPanelHost } from "../components/WhatsNewPanelHost";
 import { FeedbackDialogHost } from "../components/FeedbackDialogHost";
+import { EmailUpdatesDialogHost } from "../components/EmailUpdatesDialogHost";
 import { SetupGuideHost } from "../components/setup/SetupGuideHost";
 import { SidebarProvider } from "../contexts/SidebarContext";
 import { GlobalSidebar } from "../components/GlobalSidebar";
@@ -217,6 +218,7 @@ export default function RootLayout({
                         <FeedbackBubble />
                         <WhatsNewPanelHost />
                         <FeedbackDialogHost />
+                        <EmailUpdatesDialogHost />
                         <SetupGuideHost />
                       </SidebarProvider>
                     </TenantProvider>

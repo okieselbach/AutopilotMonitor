@@ -9,7 +9,7 @@ import { contextProperties, type TelemetryContext } from "./appInsights";
 import { readEntryAttribution, stampEntryAttribution } from "./entryAttribution";
 import { isOnPublicHost } from "./hostRouting";
 import { normalizeRoute, toWebVitalTelemetry } from "./webVitals";
-import { buildOwnOriginNonApiPatterns, shouldDropDependency, stripPageViewFragments } from "./webTelemetryExclusions";
+import { buildOwnOriginNonApiPatterns, scrubDependencyUrls, scrubPageViewUrls, shouldDropDependency } from "./webTelemetryExclusions";
 
 /**
  * The App Insights SDK and the Web Vitals reporter. Reached only through the dynamic import in
@@ -71,10 +71,11 @@ export function createAppInsights(connectionString: string, context: TelemetryCo
     envelope.data = Object.assign(envelope.data ?? {}, contextProperties(context));
   });
   // Page views and page-load timings copy location.href including the fragment; the push
-  // receiver's pairing code travels there (/push/pair/#p=<code>), so the fragment is cut off
-  // before the item leaves the browser. Returning nothing keeps the item.
+  // receiver's pairing code travels there (/push/pair/#p=<code>), so the fragment is cut off, and
+  // credential query values (the delegation invitation's ?token=) are redacted, before the item
+  // leaves the browser. Returning nothing keeps the item.
   appInsights.addTelemetryInitializer((envelope) => {
-    stripPageViewFragments(envelope);
+    scrubPageViewUrls(envelope);
   });
   // Public host: page views and custom events carry the channel this page load came in through.
   const entry = isOnPublicHost() ? readEntryAttribution() : null;
@@ -85,10 +86,13 @@ export function createAppInsights(connectionString: string, context: TelemetryCo
   }
 
   appInsights.loadAppInsights();
-  // Returning false drops the item (D-277); undefined keeps it.
-  appInsights.addDependencyInitializer((details) =>
-    shouldDropDependency(details.item, dependencyExclusions) ? false : undefined
-  );
+  // Returning false drops the item (D-277); undefined keeps it, after its credential query values
+  // (?token=, ?t=) are redacted the way the backend redacts its request rows.
+  appInsights.addDependencyInitializer((details) => {
+    if (shouldDropDependency(details.item, dependencyExclusions)) return false;
+    scrubDependencyUrls(details.item);
+    return undefined;
+  });
   // The page view of the document itself, on both hosts. The SDK tracks page views only for
   // history changes made after it is loaded (enableAutoRouteTracking), and Next.js writes the
   // initial replaceState in an insertion effect, before any effect can load the SDK — so without

@@ -683,6 +683,7 @@
     "McpServicePrincipalFirstSeen",
     "ReportUploadLimitReached",
     "RuleEvaluationLimitReached",
+    "EmailUpdatesConfirmationLimited",
     "PrincipalRenamed",
     "PrincipalRenameRefused",
     "PlatformRoleChanged",
@@ -758,6 +759,7 @@
     "aiClientRefusals",
     "platformStats",
     "pushRetention",
+    "emailUpdates",
     "channelHealth",
     "graphAccessRecheck",
     "tenantRegion",
@@ -820,6 +822,8 @@
     "DeviceNotFound",
     "PushChannelRequired",
     "PushNotEligible",
+    "EmailUpdatesLinkUnusable",
+    "EmailUpdatesConfirmationLimit",
     "PayloadTooLarge",
     "TelemetryItemsRejected",
     "SessionOwnerMismatch",
@@ -1335,6 +1339,18 @@
     "contactEmailMaxChars": 254,
     "reportRequestMaxBytes": 20971520,
     "generalFeedbackPerUserPerDay": 10
+  },
+  "emailUpdates": {
+    "statuses": [
+      "none",
+      "pending",
+      "confirmed"
+    ],
+    "limits": {
+      "confirmationHours": 48,
+      "maxConfirmationMails": 3,
+      "confirmationWindowHours": 24
+    }
   },
   "localAdminAllowList": {
     "roleSeparator": "|",
@@ -9887,6 +9903,140 @@
             "name": "boolean"
           },
           "doc": "True when an unsaved draft body was sent instead of the effective template."
+        }
+      ]
+    },
+    "EmailUpdatesConfirmRequest": {
+      "kind": "object",
+      "doc": "POST notifications/email-updates/confirm — the code from the confirmation link (anonymous).",
+      "fields": [
+        {
+          "name": "code",
+          "type": {
+            "kind": "primitive",
+            "name": "string"
+          }
+        }
+      ]
+    },
+    "EmailUpdatesConfirmResponse": {
+      "kind": "object",
+      "doc": "POST notifications/email-updates/confirm — what the confirmed subscription delivers, and where.",
+      "fields": [
+        {
+          "name": "email",
+          "type": {
+            "kind": "primitive",
+            "name": "string"
+          }
+        },
+        {
+          "name": "whatsNew",
+          "type": {
+            "kind": "primitive",
+            "name": "boolean"
+          }
+        },
+        {
+          "name": "announcements",
+          "type": {
+            "kind": "primitive",
+            "name": "boolean"
+          }
+        }
+      ]
+    },
+    "EmailUpdatesStatusResponse": {
+      "kind": "object",
+      "doc": "GET · PUT · DELETE notifications/email-updates — the caller's own subscription to What's new and Service announcements by e-mail.",
+      "fields": [
+        {
+          "name": "status",
+          "type": {
+            "kind": "primitive",
+            "name": "string"
+          },
+          "doc": "none · pending (a confirmation link is out) · confirmed (updates go out)."
+        },
+        {
+          "name": "email",
+          "type": {
+            "kind": "primitive",
+            "name": "string"
+          },
+          "optional": true,
+          "doc": "The address updates go to, or the one waiting for confirmation; absent with status none."
+        },
+        {
+          "name": "whatsNew",
+          "type": {
+            "kind": "primitive",
+            "name": "boolean"
+          }
+        },
+        {
+          "name": "announcements",
+          "type": {
+            "kind": "primitive",
+            "name": "boolean"
+          }
+        },
+        {
+          "name": "confirmedUtc",
+          "type": {
+            "kind": "primitive",
+            "name": "string"
+          },
+          "optional": true,
+          "doc": "When the address was confirmed; present with status confirmed."
+        }
+      ]
+    },
+    "EmailUpdatesSubscribeRequest": {
+      "kind": "object",
+      "doc": "PUT notifications/email-updates — subscribe, change topics or address, or send the confirmation again. A new address needs a new confirmation and stops updates to the old one; topics alone do not.",
+      "fields": [
+        {
+          "name": "email",
+          "type": {
+            "kind": "primitive",
+            "name": "string"
+          }
+        },
+        {
+          "name": "whatsNew",
+          "type": {
+            "kind": "primitive",
+            "name": "boolean"
+          }
+        },
+        {
+          "name": "announcements",
+          "type": {
+            "kind": "primitive",
+            "name": "boolean"
+          }
+        },
+        {
+          "name": "resend",
+          "type": {
+            "kind": "primitive",
+            "name": "boolean"
+          },
+          "doc": "Send a new confirmation link for the pending address; the previous link stops working."
+        }
+      ]
+    },
+    "EmailUpdatesUnsubscribeResponse": {
+      "kind": "object",
+      "doc": "POST notifications/email-updates/unsubscribe — the address that gets no more update e-mails.",
+      "fields": [
+        {
+          "name": "email",
+          "type": {
+            "kind": "primitive",
+            "name": "string"
+          }
         }
       ]
     },

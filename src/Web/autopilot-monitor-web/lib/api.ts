@@ -668,6 +668,16 @@ export const api = {
     tenantDismissAll: () => `${API_BASE_URL}/api/notifications/dismiss-all`,
   },
 
+  // ── E-mail updates ────────────────────────────────────────────────────────
+  // The caller's own subscription (GET · PUT · DELETE, MemberRead) and the two anonymous routes behind the
+  // links in the mails. The unsubscribe token rides in the query because mail clients' one-click POST
+  // carries it there too; web telemetry redacts it (lib/webTelemetryExclusions.ts).
+  emailUpdates: {
+    mine: () => `${API_BASE_URL}/api/notifications/email-updates`,
+    confirm: () => `${API_BASE_URL}/api/notifications/email-updates/confirm`,
+    unsubscribe: (token: string) => `${API_BASE_URL}/api/notifications/email-updates/unsubscribe${qs({ t: token })}`,
+  },
+
   // ── Audit ─────────────────────────────────────────────────────────────────
   audit: {
     logs: (opts?: { dateFrom?: string; dateTo?: string; pageSize?: number; continuation?: string; excludeDeletions?: boolean }) =>

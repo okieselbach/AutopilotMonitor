@@ -29,6 +29,9 @@ export const DOCS_URL = "https://docs.autopilotmonitor.com";
 /** Public marketing/product website (also feeds metadataBase/sitemap/robots). */
 export const SITE_URL = "https://www.autopilotmonitor.com";
 
+/** The imprint of the provider, glueckkanja AG (counterpart of Constants.ProviderImprintUrl). */
+export const IMPRINT_URL = "https://www.glueckkanja.com/en/imprint";
+
 /**
  * Absolute URL of a public page in the /page/ form the site serves: the static
  * export writes page/index.html (next.config trailingSlash: true) and SWA

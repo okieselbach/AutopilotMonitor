@@ -687,6 +687,7 @@ export const SHARED_MANIFEST = {
     "McpServicePrincipalFirstSeen",
     "ReportUploadLimitReached",
     "RuleEvaluationLimitReached",
+    "EmailUpdatesConfirmationLimited",
     "PrincipalRenamed",
     "PrincipalRenameRefused",
     "PlatformRoleChanged",
@@ -762,6 +763,7 @@ export const SHARED_MANIFEST = {
     "aiClientRefusals",
     "platformStats",
     "pushRetention",
+    "emailUpdates",
     "channelHealth",
     "graphAccessRecheck",
     "tenantRegion",
@@ -824,6 +826,8 @@ export const SHARED_MANIFEST = {
     "DeviceNotFound",
     "PushChannelRequired",
     "PushNotEligible",
+    "EmailUpdatesLinkUnusable",
+    "EmailUpdatesConfirmationLimit",
     "PayloadTooLarge",
     "TelemetryItemsRejected",
     "SessionOwnerMismatch",
@@ -1339,6 +1343,18 @@ export const SHARED_MANIFEST = {
     "contactEmailMaxChars": 254,
     "reportRequestMaxBytes": 20971520,
     "generalFeedbackPerUserPerDay": 10
+  },
+  "emailUpdates": {
+    "statuses": [
+      "none",
+      "pending",
+      "confirmed"
+    ],
+    "limits": {
+      "confirmationHours": 48,
+      "maxConfirmationMails": 3,
+      "confirmationWindowHours": 24
+    }
   },
   "localAdminAllowList": {
     "roleSeparator": "|",

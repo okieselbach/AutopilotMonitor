@@ -162,6 +162,9 @@ const OPS_EVENT_TYPES: Record<string, string[]> = {
     // details.gate) and a caller got 429. Warning, at most one per instance, gate and hour.
     // Legitimate use never fills a gate: this is load aimed at it.
     "RuleEvaluationLimitReached",
+    // A portal user asked for a fourth e-mail updates confirmation mail within 24 hours and got 429.
+    // Warning, at most one per instance and hour; repeated events point at someone mailing addresses they do not own.
+    "EmailUpdatesConfirmationLimited",
     // An account's UPN changed in Entra and its role rows followed it (or would have, in dry run).
     // Info; Warning when a platform role moved, a disabled entry lost to an existing one, or a repeat within 24 h.
     "PrincipalRenamed",

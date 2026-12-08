@@ -51,6 +51,7 @@ const ENROLLMENT_LABELS: Record<string, string> = {
   sla_resolved: "SLA resolved",
   analyze_rule_fired: "Rule findings",
   whats_new: "What's new",
+  service_announcement: "Service announcement",
   test: "Test",
 };
 

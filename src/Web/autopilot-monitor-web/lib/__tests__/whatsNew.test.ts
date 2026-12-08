@@ -72,6 +72,12 @@ describe("parseWhatsNewPayload", () => {
     expect(parseWhatsNewPayload({ ...valid, docsCommit: null })).not.toBeNull();
   });
 
+  it("ignores the announcements channel, which only the backend reads", () => {
+    const announcement = { id: "b", addedUtc: "2026-09-05T00:00:00.000Z", kind: "Change", title: "T", body: "B", link: "https://d/s#t" };
+    const withAnnouncements = { ...valid, channels: { ...valid.channels, announcements: { docsUrl: "https://d/s", entries: [announcement] } } };
+    expect(parseWhatsNewPayload(withAnnouncements)).not.toBeNull();
+  });
+
   it("rejects wrong schema versions, missing channels and bad entries", () => {
     expect(parseWhatsNewPayload({ ...valid, schemaVersion: 2 })).toBeNull();
     expect(parseWhatsNewPayload({ ...valid, channels: { platform: valid.channels.platform } })).toBeNull();

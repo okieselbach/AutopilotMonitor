@@ -31,7 +31,8 @@ import {
 import { formatDateTime, formatRelativeTime } from "@/lib/push/pushFormat";
 import { reportAppLoad, reportDeviceCheck, trackHistoryAction } from "@/lib/push/pushTelemetry";
 import { EntryActionSheet } from "./EntryActionSheet";
-import { useIsClient, useLocationHash } from "./pushEnvironment";
+import { useLocationHash } from "@/hooks/useLocationHash";
+import { useIsClient } from "./pushEnvironment";
 import { DANGER_CHIP, DEVICE_STATUS_CHIP, NEUTRAL_CHIP, NEW_CHIP, SEVERITY_ACCENT } from "./pushStyles";
 
 interface WorkerMessage {
@@ -59,7 +60,7 @@ const REFRESH_MIN_MS = 500;
 export default function PushHistoryPage() {
   const router = useRouter();
   const isClient = useIsClient();
-  const hash = useLocationHash();
+  const hash = useLocationHash() ?? "";
   const [entries, setEntries] = useState<HistoryEntry[] | null>(null);
   const [fresh, setFresh] = useState<ReadonlySet<string>>(() => new Set());
   const [device, setDevice] = useState<ReconcileResult | null>(null);

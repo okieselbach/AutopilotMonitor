@@ -19,7 +19,8 @@ namespace AutopilotMonitor.Functions.Services.Maintenance
     /// <para>
     /// Cadences some text outside the code relies on: <c>graphAccessRecheck</c> every run (customer docs: "about every
     /// 2 hours"), <c>identityLeftovers</c> and <c>renameEvidence</c> every run (D-458), <c>pushRetention</c> every run
-    /// (the <c>PushDeviceInventory</c> health marker), <c>platformStats</c> every run (the public figures move in
+    /// (the <c>PushDeviceInventory</c> health marker), <c>emailUpdates</c> every run (the confirmation mail: "the request is
+    /// deleted after 48 hours"), <c>platformStats</c> every run (the public figures move in
     /// two-hour steps), <c>ruleRegressionRadar</c> daily (the rules docs say "once a day").
     /// </para>
     /// </summary>
@@ -79,6 +80,9 @@ namespace AutopilotMonitor.Functions.Services.Maintenance
             new MaintenanceTaskDefinition(N.PushRetention, G.Integrations,
                 "Expires push pairings and devices past retention and pauses or resumes devices by their owner's sign-ins.",
                 MaintenanceCadence.EveryRun),
+            new MaintenanceTaskDefinition(N.EmailUpdates, G.Integrations,
+                "Deletes e-mail update requests nobody confirmed within 48 hours and what ended subscriptions leave behind.",
+                MaintenanceCadence.EveryRun),
             new MaintenanceTaskDefinition(N.ChannelHealth, G.Integrations,
                 "Deletes the health rows of notification channels that no longer exist.", MaintenanceCadence.EveryRun),
             new MaintenanceTaskDefinition(N.GraphAccessRecheck, G.Integrations,
@@ -130,6 +134,7 @@ namespace AutopilotMonitor.Functions.Services.Maintenance
                 [N.AiClientRefusals] = ctx => s.AiClientRefusals.RunAsync(ctx.Report),
                 [N.PlatformStats] = ctx => s.Maintenance.RecomputePlatformStatsAsync(ctx.Report),
                 [N.PushRetention] = ctx => s.Push.RunAsync(ctx.Report),
+                [N.EmailUpdates] = ctx => s.EmailUpdates.RunAsync(ctx.Report),
                 [N.ChannelHealth] = ctx => s.ChannelHealth.RunAsync(ctx.Report),
                 [N.GraphAccessRecheck] = ctx => s.GraphAccessRecheck.RunAsync(ctx.Report),
                 [N.TenantRegion] = ctx => s.TenantRegion.RunAsync(ctx.Report),

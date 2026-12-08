@@ -1,3 +1,4 @@
+using AutopilotMonitor.Functions.Helpers;
 using AutopilotMonitor.Shared;
 using System;
 using System.Collections.Generic;
@@ -617,6 +618,71 @@ namespace AutopilotMonitor.Functions.Services.Notifications
             if (agentCount > 0) parts.Add($"{agentCount} agent");
             var breakdown = parts.Count == 2 ? $" ({string.Join(", ", parts)})" : string.Empty;
             return $"{total} new update{(total == 1 ? "" : "s")}{breakdown} just went live in the portal.";
+        }
+
+        // ── Service announcement ──────────────────────────────────────────────
+
+        public const string ServiceAnnouncementEventType = "service_announcement";
+        private const int ServiceAnnouncementMaxTextLength = 600;
+
+        /// <summary>
+        /// Builds the message for ONE new entry of the docs' Service Announcements page, sent to
+        /// channels with <c>NotifyOnServiceAnnouncements</c>. The text is the entry's lead
+        /// paragraph, flattened to plain text like the What's new digest; the button opens the
+        /// whole entry, with <paramref name="pageUrl"/> as the fallback when the entry carries no
+        /// usable link. Severity follows the entry's type: Breaking and Known Issue warn,
+        /// Resolved reads as success, every other type informs.
+        /// </summary>
+        public static NotificationAlert BuildServiceAnnouncementAlert(WhatsNewFeedEntry entry, string? pageUrl)
+        {
+            if (entry == null) throw new ArgumentNullException(nameof(entry));
+
+            var kind = StripInlineMarkdown(entry.Kind);
+            var date = entry.AddedUtc.ToString("MMM d, yyyy", System.Globalization.CultureInfo.InvariantCulture);
+            var severity = ServiceAnnouncementSeverity(kind);
+
+            var alert = new NotificationAlert
+            {
+                EventType = ServiceAnnouncementEventType,
+                Title = $"📢 {StripInlineMarkdown(entry.Title)}",
+                Summary = kind.Length == 0 ? $"Service announcement · {date}" : $"Service announcement · {kind} · {date}",
+                Severity = severity,
+                ThemeColor = severity switch
+                {
+                    NotificationSeverity.Warning => "FFA500",
+                    NotificationSeverity.Success => "00B050",
+                    _ => "0078D4",
+                },
+            };
+
+            var lead = LeadParagraph(entry.Body);
+            if (lead.Length > 0)
+                alert.Sections.Add(new NotificationSection { Title = string.Empty, Text = Truncate(lead, ServiceAnnouncementMaxTextLength) });
+
+            var link = WebLink.IsHttps(entry.Link) ? entry.Link : pageUrl;
+            if (WebLink.IsHttps(link))
+                alert.Actions.Add(new NotificationAction { Type = "openUrl", Title = "Read the announcement", Url = link });
+
+            return alert;
+        }
+
+        private static NotificationSeverity ServiceAnnouncementSeverity(string kind)
+        {
+            if (kind.Equals("Breaking", StringComparison.OrdinalIgnoreCase) || kind.Equals("Known Issue", StringComparison.OrdinalIgnoreCase))
+                return NotificationSeverity.Warning;
+            return kind.Equals("Resolved", StringComparison.OrdinalIgnoreCase) ? NotificationSeverity.Success : NotificationSeverity.Info;
+        }
+
+        /// <summary>The first non-blank paragraph of a feed body, list items as bullets, flattened to plain text.</summary>
+        private static string LeadParagraph(string? body)
+        {
+            var first = (body ?? string.Empty)
+                .Replace("\r\n", "\n")
+                .Split(new[] { "\n\n" }, StringSplitOptions.None)
+                .FirstOrDefault(p => !string.IsNullOrWhiteSpace(p));
+            return first == null
+                ? string.Empty
+                : StripInlineMarkdown(System.Text.RegularExpressions.Regex.Replace(first, @"(?m)^\s*\* ", "• "));
         }
 
         /// <summary>

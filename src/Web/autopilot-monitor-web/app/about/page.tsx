@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { LandingNavbar } from "../../components/landing/LandingNavbar";
 import { SiteFooter } from "../../components/SiteFooter";
-import { DOCS_URL } from "@/lib/config";
+import { DOCS_URL, IMPRINT_URL } from "@/lib/config";
 import { ABOUT_FAQ } from "./faq";
 
 // FAQPage structured data mirrors the visible "Common Questions" section
@@ -268,8 +268,9 @@ export default function AboutPage() {
                 title: "Integrations",
                 items: [
                   "Microsoft Intune — agent deployment target",
-                  "Microsoft Teams, Slack, Discord & generic JSON webhooks — start, success, failure, hardware rejection and SLA alerts",
+                  "Microsoft Teams, Slack, Discord & generic JSON webhooks — start, success, failure, hardware rejection and SLA alerts, plus What's new and service announcements",
                   "Push notifications — end-to-end encrypted alerts and Notify me when done on paired phones and browsers",
+                  "E-mail updates — What's new and service announcements by e-mail for portal users who subscribe and confirm",
                   "Intune Management Extension (IME) log — event source for log pattern detection",
                   "WMI & Registry — extended data gather rules",
                   "Model Context Protocol (MCP) server — AI assistants query sessions, fleet metrics and diagnostics (read-only)",
@@ -308,7 +309,7 @@ export default function AboutPage() {
           </p>
           <p className="text-gray-700 leading-relaxed mb-4">
             The hosted service is operated by <strong>glueckkanja AG</strong> — see the{" "}
-            <a href="https://www.glueckkanja.com/en/imprint" target="_blank" rel="noopener noreferrer" className="text-[var(--lp-accent-ink)] hover:opacity-80 underline">Imprint</a> for company
+            <a href={IMPRINT_URL} target="_blank" rel="noopener noreferrer" className="text-[var(--lp-accent-ink)] hover:opacity-80 underline">Imprint</a> for company
             details and the <Link href="/terms" className="text-[var(--lp-accent-ink)] hover:opacity-80 underline">Terms of Use</Link>{" "}
             for what each plan does and does not commit to.
           </p>

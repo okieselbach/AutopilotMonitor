@@ -33,6 +33,14 @@ namespace AutopilotMonitor.Functions.Services;
 public sealed record EmailSendOutcome(bool Accepted, string? Status, string? ProviderId, string? RejectReason)
 {
     public static readonly EmailSendOutcome NotSent = new(false, null, null, null);
+
+    /// <summary>
+    /// The provider refuses the address itself, for good: it bounced hard, does not exist, its owner
+    /// reported an earlier mail as spam or unsubscribed at the provider. Sending again cannot succeed.
+    /// A soft bounce, a rule of the account or a failed call says nothing about the address.
+    /// </summary>
+    public bool AddressRefused => Status == "invalid"
+        || (Status == "rejected" && RejectReason is "hard-bounce" or "invalid" or "spam" or "unsub");
 }
 
 public class EmailService : IEmailService, IOffboardFarewellEmailSender

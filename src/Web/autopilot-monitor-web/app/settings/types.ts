@@ -26,6 +26,8 @@ export interface NotificationChannel {
   notifyOnSlaEvents?: boolean;
   /** Receive "What's new" product updates (one digest per batch of new changelog entries). */
   notifyOnWhatsNew?: boolean;
+  /** Receive service announcements (one message per new entry on the docs' Service Announcements page). */
+  notifyOnServiceAnnouncements?: boolean;
 }
 
 /** Backend cap (NotificationChannel.MaxChannelsPerTenant) — excess entries are ignored at parse time. */

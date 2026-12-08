@@ -2,8 +2,11 @@ import { describe, expect, it } from "vitest";
 import core from "../whats-new-core.js";
 
 const {
+  MAX_ANNOUNCEMENTS,
   parseChangelog,
   splitTitle,
+  parseAnnouncements,
+  gitbookAnchor,
   slugifyHeading,
   buildSummaryUrlMap,
   resolveLink,
@@ -38,6 +41,7 @@ const SUMMARY = [
   "## Troubleshooting & Support",
   "",
   "* [FAQ](troubleshooting/faq.md)",
+  "* [Service Announcements](troubleshooting/service-announcements.md)",
   "* [How to Purchase](troubleshooting-and-support/how-to-purchase/README.md)",
   "  * [Marketplace](troubleshooting-and-support/how-to-purchase/microsoft-marketplace.md)",
   "",
@@ -89,6 +93,37 @@ const AGENT_MD = [
   "* Diagnostics upload events now report how many files the package skipped",
   "* Keep-awake no longer releases early (see the [platform changelog](platform-changelog.md))",
 ].join("\n");
+
+// Two announcements, newest first like the page: addenda, a wrapped paragraph, a list with a
+// continuation line, both dash variants and the colon inside and outside the bold kind.
+const ANNOUNCEMENTS_MD = [
+  "---",
+  "type: Feature Guide",
+  "---",
+  "",
+  "# Service Announcements",
+  "",
+  "Intro with **bold** text.",
+  "",
+  "## 2026-09-05 — **Breaking:** Tool 2.1.x Drops a Feature — Act Now",
+  "",
+  "First paragraph, see [FAQ](faq.md) and [Concepts](../rules/analyze-rules/concepts.md#operators).",
+  "",
+  "**Update, later the same day.** An addendum that must not travel.",
+  "",
+  "**Update 2026-09-06.** A second addendum.",
+  "",
+  "## 2026-08-20 – **Known Issue**: Slow Uploads",
+  "",
+  "A paragraph wrapped",
+  "over two lines.",
+  "",
+  "* **First item** with a [link](https://example.com/x)",
+  "  continued on an indented line",
+  "* Second item",
+  "",
+  "No action needed.",
+].join("\r\n");
 
 function blameFor(lines: Record<number, number | null>): string {
   // Minimal --line-porcelain shape: header, author-time, tab-prefixed content.
@@ -209,6 +244,7 @@ describe("buildPayload", () => {
       platform: { markdown: PLATFORM_MD, blame: blameFor({ 14: 1757200000, 15: null, 17: 1757100000, 22: 1756000000, 26: 1755000000, 30: 1754000000 }) },
       agent: { markdown: AGENT_MD, blame: blameFor({ 7: 1757300000, 8: 1757250000 }) },
     },
+    announcementsMarkdown: ANNOUNCEMENTS_MD,
   });
 
   it("carries schema, commit and channel docs URLs", () => {
@@ -217,6 +253,7 @@ describe("buildPayload", () => {
     expect(payload.generatedUtc).toBe(now.toISOString());
     expect(payload.channels.platform.docsUrl).toBe("https://docs.example/changelog/platform-changelog");
     expect(payload.channels.agent.docsUrl).toBe("https://docs.example/changelog/agent-changelog");
+    expect(payload.channels.announcements.docsUrl).toBe("https://docs.example/troubleshooting-and-support/service-announcements");
   });
 
   const platformEntry = (title: string) => {
@@ -284,6 +321,7 @@ describe("entry order", () => {
       summary: SUMMARY,
       now,
       channels: { platform: { markdown, blame: blameFor(blame) }, agent: { markdown: AGENT_MD, blame: blameFor({ 7: 1757300000, 8: 1757250000 }) } },
+      announcementsMarkdown: ANNOUNCEMENTS_MD,
     }).channels.platform.entries;
 
   it("puts the newest bullet of a period first and keeps ties in authored order", () => {
@@ -309,11 +347,109 @@ describe("entry order", () => {
   });
 });
 
+describe("parseAnnouncements", () => {
+  it("skips frontmatter and intro and reads date, kind and title in file order", () => {
+    const blocks = parseAnnouncements(ANNOUNCEMENTS_MD);
+    expect(blocks.map(b => [b.date, b.kind, b.title])).toEqual([
+      ["2026-09-05", "Breaking", "Tool 2.1.x Drops a Feature — Act Now"],
+      ["2026-08-20", "Known Issue", "Slow Uploads"],
+    ]);
+  });
+
+  it("drops **Update addenda and keeps every other paragraph", () => {
+    const [breaking] = parseAnnouncements(ANNOUNCEMENTS_MD);
+    expect(breaking.paragraphs).toEqual([
+      "First paragraph, see [FAQ](faq.md) and [Concepts](../rules/analyze-rules/concepts.md#operators).",
+    ]);
+  });
+
+  it("joins wrapped lines and keeps one list item per line", () => {
+    const [, known] = parseAnnouncements(ANNOUNCEMENTS_MD);
+    expect(known.paragraphs).toEqual([
+      "A paragraph wrapped over two lines.",
+      "* **First item** with a [link](https://example.com/x) continued on an indented line\n* Second item",
+      "No action needed.",
+    ]);
+  });
+
+  it("refuses a heading off the authoring format and names its line", () => {
+    expect(() => parseAnnouncements("# Page\n\n## Archive\n\nText")).toThrow(/service-announcements\.md:3: .*## Archive/);
+    expect(() => parseAnnouncements("## 2026-02-30 — **Change:** No Such Day")).toThrow(/:1: /);
+    expect(() => parseAnnouncements("## 2026-09-01 — Change: Kind Not Bold")).toThrow(/:1: /);
+  });
+});
+
+describe("gitbookAnchor", () => {
+  it("keeps dots, folds every other run into one dash and prefixes a leading digit", () => {
+    expect(gitbookAnchor("2026-04-05 — **Breaking:** IME 1.101.x Removes Telemetry")).toBe(
+      "id-2026-04-05-breaking-ime-1.101.x-removes-telemetry",
+    );
+    expect(gitbookAnchor("Maintenance — Platform Unavailable, OS-Level `Fix`")).toBe(
+      "maintenance-platform-unavailable-os-level-fix",
+    );
+    expect(gitbookAnchor("Signing in: which account goes where")).toBe("signing-in-which-account-goes-where");
+  });
+});
+
+describe("announcements channel", () => {
+  const build = (announcementsMarkdown: string) =>
+    buildPayload({
+      docsUrl: "https://docs.example",
+      docsCommit: null,
+      summary: SUMMARY,
+      now: new Date("2026-09-08T10:00:00.000Z"),
+      channels: { platform: { markdown: PLATFORM_MD, blame: "" }, agent: { markdown: AGENT_MD, blame: "" } },
+      announcementsMarkdown,
+    }).channels.announcements.entries;
+  const PAGE = "https://docs.example/troubleshooting-and-support/service-announcements";
+
+  it("dates entries by their heading and links each to its anchor on the page", () => {
+    const [breaking, known] = build(ANNOUNCEMENTS_MD);
+    expect(breaking).toEqual({
+      id: stableId("2026-09-05|Tool 2.1.x Drops a Feature — Act Now"),
+      addedUtc: "2026-09-05T00:00:00.000Z",
+      kind: "Breaking",
+      title: "Tool 2.1.x Drops a Feature — Act Now",
+      body: "First paragraph, see [FAQ](https://docs.example/troubleshooting-and-support/faq) and [Concepts](https://docs.example/rules/analyze-rules/concepts#operators).",
+      link: `${PAGE}#id-2026-09-05-breaking-tool-2.1.x-drops-a-feature-act-now`,
+    });
+    expect(known.link).toBe(`${PAGE}#id-2026-08-20-known-issue-slow-uploads`);
+    expect(known.body).toBe(
+      "A paragraph wrapped over two lines.\n\n* **First item** with a [link](https://example.com/x) continued on an indented line\n* Second item\n\nNo action needed.",
+    );
+  });
+
+  it("keeps the id when the text changes or an addendum arrives, and changes it with the title", () => {
+    const [original] = build(ANNOUNCEMENTS_MD);
+    const edited = ANNOUNCEMENTS_MD.replace("First paragraph", "Corrected first paragraph") + "\r\n\r\n**Update, a week later.** More.";
+    const [sameAnnouncement] = build(edited);
+    expect(sameAnnouncement.id).toBe(original.id);
+    const [renamed] = build(ANNOUNCEMENTS_MD.replace("Act Now", "Act Today"));
+    expect(renamed.id).not.toBe(original.id);
+  });
+
+  it("orders by date, not by file position, and keeps the newest only", () => {
+    const blocks = Array.from({ length: MAX_ANNOUNCEMENTS + 2 }, (_, i) => {
+      const day = String(i + 1).padStart(2, "0");
+      return `## 2026-07-${day} — **Change:** Change ${day}\n\nBody ${day}.`;
+    });
+    const entries = build(blocks.join("\n\n"));
+    expect(entries).toHaveLength(MAX_ANNOUNCEMENTS);
+    expect(entries[0].title).toBe(`Change ${String(MAX_ANNOUNCEMENTS + 2).padStart(2, "0")}`);
+    expect(entries.map(e => e.addedUtc)).toEqual([...entries.map(e => e.addedUtc)].sort().reverse());
+    expect(entries.some(e => e.title === "Change 01" || e.title === "Change 02")).toBe(false);
+  });
+});
+
 describe("emptyPayload", () => {
   it("has the full shape with no entries", () => {
     const p = emptyPayload("https://docs.example");
     expect(p.channels.platform.entries).toEqual([]);
     expect(p.channels.agent.entries).toEqual([]);
+    expect(p.channels.announcements).toEqual({
+      docsUrl: "https://docs.example/troubleshooting-and-support/service-announcements",
+      entries: [],
+    });
     expect(p.channels.agent.docsUrl).toBe("https://docs.example/changelog/agent-changelog");
     expect(p.docsCommit).toBeNull();
   });

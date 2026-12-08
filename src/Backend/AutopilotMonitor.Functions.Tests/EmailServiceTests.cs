@@ -211,6 +211,49 @@ public sealed class EmailServiceTests
         Assert.DoesNotContain(logger.Entries, e => e.Level == LogLevel.Warning);
     }
 
+    /// <summary>
+    /// Only a verdict on the address itself counts as refused for good (the e-mail updates end the
+    /// subscription on it); a soft bounce, an account rule or a failed call says nothing about the address.
+    /// </summary>
+    [Theory]
+    [InlineData("rejected", "hard-bounce", true)]
+    [InlineData("rejected", "invalid", true)]
+    [InlineData("rejected", "spam", true)]
+    [InlineData("rejected", "unsub", true)]
+    [InlineData("invalid", null, true)]
+    [InlineData("rejected", "soft-bounce", false)]
+    [InlineData("rejected", "custom", false)]
+    [InlineData("rejected", "invalid-sender", false)]
+    [InlineData("rejected", "test-mode-limit", false)]
+    [InlineData("rejected", "unsigned", false)]
+    [InlineData("rejected", "rule", false)]
+    [InlineData("rejected", null, false)]
+    [InlineData("sent", null, false)]
+    [InlineData("queued", null, false)]
+    public async Task Only_a_verdict_on_the_address_counts_as_refused(string status, string? reason, bool refused)
+    {
+        var result = reason == null
+            ? $"[{{\"email\":\"ops@contoso.invalid\",\"status\":\"{status}\",\"_id\":\"abc\"}}]"
+            : $"[{{\"email\":\"ops@contoso.invalid\",\"status\":\"{status}\",\"reject_reason\":\"{reason}\",\"_id\":\"abc\"}}]";
+        var (sut, _, _) = Build(apiKey: "md-test-key", responder: _ => Json(HttpStatusCode.OK, result));
+
+        var outcome = await sut.SendMessageAsync("ops@contoso.invalid", "Subject", "<p>Body</p>", "updates");
+
+        Assert.Equal(refused, outcome.AddressRefused);
+        Assert.Equal(status, outcome.Status);
+    }
+
+    [Fact]
+    public async Task A_failed_call_refuses_no_address()
+    {
+        var (sut, _, _) = Build(apiKey: "md-test-key", responder: _ => Json(HttpStatusCode.InternalServerError, "{}"));
+
+        var outcome = await sut.SendMessageAsync("ops@contoso.invalid", "Subject", "<p>Body</p>", "updates");
+
+        Assert.False(outcome.Accepted);
+        Assert.False(outcome.AddressRefused);
+    }
+
     [Fact]
     public async Task MalformedProviderBody_DoesNotThrow_AndLogsWarning()
     {

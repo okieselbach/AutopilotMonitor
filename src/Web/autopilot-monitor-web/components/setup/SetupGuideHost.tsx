@@ -1,8 +1,9 @@
 "use client";
 
-import { Suspense, useEffect, useRef } from "react";
+import { Suspense } from "react";
 import { useSearchParams } from "next/navigation";
 import { useAuth } from "@/contexts/AuthContext";
+import { useDeepLink } from "@/hooks/useDeepLink";
 import { useContinueSetup } from "@/hooks/useSetupChecklist";
 import { parseSetupStep } from "@/lib/setupGuide";
 import { useSetupGuideDialog } from "@/lib/setupGuideStore";
@@ -29,27 +30,14 @@ export function SetupGuideHost() {
   );
 }
 
-/**
- * Opens the guide once each time the parameter arrives, not only on the first mount: a link
- * opened without a session goes through the sign-in and reaches the page again by a client-side
- * navigation, where this layout stays mounted. Admins only, like the help menu entry.
- */
+/** `?setup-guide=` opens the guide at that step (useDeepLink); admins only, like the help menu entry. */
 function SetupGuideDeepLink() {
   const requested = parseSetupStep(useSearchParams()?.get("setup-guide"));
   const { user, isAuthenticated, isLoading } = useAuth();
   const continueSetup = useContinueSetup();
   const allowed = isAuthenticated && !isLoading && !!(user?.isTenantAdmin || user?.isGlobalAdmin);
-  const handled = useRef(false);
 
-  useEffect(() => {
-    if (requested === null) {
-      handled.current = false;
-      return;
-    }
-    if (handled.current || !allowed) return;
-    handled.current = true;
-    continueSetup(requested, "deeplink");
-  }, [requested, allowed, continueSetup]);
+  useDeepLink(requested, allowed, step => continueSetup(step, "deeplink"));
 
   return null;
 }

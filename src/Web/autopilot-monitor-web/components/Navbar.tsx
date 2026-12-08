@@ -18,13 +18,16 @@ import { useAdminMode } from '@/hooks/useAdminMode';
 import { useEditionInfo } from '@/hooks/useEditionInfo';
 import { canUseAdminMode } from '@/lib/tenantScope';
 import GlobalSearch from './GlobalSearch';
-import { DOCS_URL } from "@/lib/config";
+import { DOCS_URL, IMPRINT_URL } from "@/lib/config";
 import { DOCS_PATHS } from "@/lib/docsPaths";
 import { useWhatsNew } from "@/hooks/useWhatsNew";
 import { WhatsNewCountBadge, WhatsNewIconBadge } from "./WhatsNewPanel";
 import { openFeedbackDialog } from "@/lib/feedbackDialogStore";
+import { openEmailUpdatesDialog } from "@/lib/emailUpdatesDialogStore";
+import { canUseEmailUpdates } from "@/lib/emailUpdates";
+import { MailIcon } from "./MailIcon";
 import { openSetupGuide } from "@/lib/setupGuideStore";
-import { isPushAppPath } from "@/lib/push/pushAppPath";
+import { hasOwnShell } from "@/lib/ownShellPages";
 
 export default function Navbar() {
   const { isAuthenticated, user, hasGlobalScope, logout } = useAuth();
@@ -79,8 +82,8 @@ export default function Navbar() {
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
 
-  // Don't render navbar on landing page (root route) or in the push receiver (its own shell)
-  if (pathname === '/' || isPushAppPath(pathname)) {
+  // Don't render navbar on landing page (root route) or on a page with its own shell (push receiver, e-mail links)
+  if (pathname === '/' || hasOwnShell(pathname)) {
     return null;
   }
 
@@ -151,6 +154,8 @@ export default function Navbar() {
   const canDismissTenant = isTenantAdmin || (user?.isGlobalAdmin ?? false);
   // The setup guide works on the own tenant's settings: tenant admins and Global Admins open it.
   const canOpenSetupGuide = isTenantAdmin || (user?.isGlobalAdmin ?? false);
+  // E-mail updates are the person's own subscription: everyone the MemberRead routes admit.
+  const canOpenEmailUpdates = canUseEmailUpdates(user);
 
   // Role-less members (no tenant role, no platform scope): show minimal navbar with only
   // Progress Portal. Viewers get the full navbar (read-only tier — they see everything,
@@ -554,6 +559,17 @@ export default function Navbar() {
                     <span>Service Announcements</span>
                   </a>
 
+                  {canOpenEmailUpdates && (
+                    <button
+                      type="button"
+                      className="w-full flex items-center gap-2.5 px-3 py-2 text-sm text-gray-700 hover:bg-gray-50 transition-colors"
+                      onClick={() => { setShowHelp(false); openEmailUpdatesDialog("help"); }}
+                    >
+                      <MailIcon className="w-4 h-4 text-gray-400" />
+                      <span>E-mail updates</span>
+                    </button>
+                  )}
+
                   <button
                     type="button"
                     className="w-full flex items-center gap-2.5 px-3 py-2 text-sm text-gray-700 hover:bg-gray-50 transition-colors"
@@ -590,7 +606,7 @@ export default function Navbar() {
                   </NavLink>
 
                   <a
-                    href="https://www.glueckkanja.com/en/imprint"
+                    href={IMPRINT_URL}
                     target="_blank"
                     rel="noopener noreferrer"
                     className="w-full flex items-center gap-2.5 px-3 py-2 text-sm text-gray-700 hover:bg-gray-50 transition-colors"
@@ -770,6 +786,12 @@ export default function Navbar() {
                         <svg className="w-4 h-4 text-gray-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M12 9v2m0 4h.01M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z" /></svg>
                         <span>Service Announcements</span>
                       </a>
+                      {canOpenEmailUpdates && (
+                        <button type="button" className="w-full flex items-center gap-2.5 px-3 py-2 text-sm text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-700 transition-colors" onClick={() => { setShowOverflow(false); setOverflowSubmenu(null); openEmailUpdatesDialog("overflow"); }}>
+                          <MailIcon className="w-4 h-4 text-gray-400" />
+                          <span>E-mail updates</span>
+                        </button>
+                      )}
                       <button type="button" className="w-full flex items-center gap-2.5 px-3 py-2 text-sm text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-700 transition-colors" onClick={() => { setShowOverflow(false); setOverflowSubmenu(null); openFeedbackDialog("overflow"); }}>
                         <svg className="w-4 h-4 text-gray-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M7 8h10M7 12h4m1 8l-4-4H5a2 2 0 01-2-2V6a2 2 0 012-2h14a2 2 0 012 2v8a2 2 0 01-2 2h-3l-4 4z" /></svg>
                         <span>Send feedback</span>
@@ -783,7 +805,7 @@ export default function Navbar() {
                         <svg className="w-4 h-4 text-gray-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" /></svg>
                         <span>Terms of Use</span>
                       </NavLink>
-                      <a href="https://www.glueckkanja.com/en/imprint" target="_blank" rel="noopener noreferrer" className="w-full flex items-center gap-2.5 px-3 py-2 text-sm text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-700 transition-colors" onClick={() => { setShowOverflow(false); setOverflowSubmenu(null); }}>
+                      <a href={IMPRINT_URL} target="_blank" rel="noopener noreferrer" className="w-full flex items-center gap-2.5 px-3 py-2 text-sm text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-700 transition-colors" onClick={() => { setShowOverflow(false); setOverflowSubmenu(null); }}>
                         <svg className="w-4 h-4 text-gray-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M19 21V5a2 2 0 00-2-2H7a2 2 0 00-2 2v16m14 0h2m-2 0h-5m-9 0H3m2 0h5M9 7h1m-1 4h1m4-4h1m-1 4h1m-5 10v-5a1 1 0 011-1h2a1 1 0 011 1v5m-4 0h4" /></svg>
                         <span>Imprint</span>
                       </a>

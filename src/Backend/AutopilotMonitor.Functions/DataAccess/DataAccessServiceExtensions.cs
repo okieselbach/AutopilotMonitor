@@ -68,6 +68,9 @@ namespace AutopilotMonitor.Functions.DataAccess
 
             // Web Push channel: paired devices, pairing grants, owner sign-in stamps, session watches.
             services.AddSingleton<IPushDeviceRepository, TablePushRepository>();
+
+            // E-mail updates: one subscription row per person plus the code and token lookup rows.
+            services.AddSingleton<IEmailUpdateSubscriptionRepository, TableEmailUpdateSubscriptionRepository>();
             return services;
         }
 

@@ -11,6 +11,11 @@
  * caller), the absolute docs URL of every relative link, and the order of the bullets
  * within a period.
  *
+ * The same payload carries a third channel, `announcements`: the newest blocks of the
+ * Service Announcements page (troubleshooting/service-announcements.md). The panel does
+ * not show it; the backend announces new entries to notification channels and e-mail
+ * subscribers. Its entries are dated by their heading, not by `git blame`.
+ *
  * Ordering: the changelogs are authored newest-first, but related bullets are grouped by
  * topic, so a new entry can end up below older ones in the file. The panel counts unseen
  * entries by date, so a reader could not find the bullet the counter meant. The payload
@@ -31,6 +36,15 @@ const CHANNEL_FILES = {
   agent: "changelog/agent-changelog.md",
 };
 
+/** One `## <YYYY-MM-DD> — **<Kind>:** <Title>` block per announcement, newest first. */
+const ANNOUNCEMENTS_FILE = "troubleshooting/service-announcements.md";
+/**
+ * Newest announcements in the payload. Every portal visitor downloads this file for the
+ * panel, which never shows announcements, so the window only has to cover what the
+ * backend's hourly run has not seen yet.
+ */
+const MAX_ANNOUNCEMENTS = 10;
+
 // ── Markdown ─────────────────────────────────────────────────
 
 /** CRLF/CR → LF. The docs repo is authored on Windows; `.` never matches `\r`. */
@@ -42,7 +56,10 @@ function normalizeNewlines(text) {
  * @typedef {{ text: string, line: number }} Bullet
  * @typedef {{ period: string, bullets: Bullet[] }} Block
  * @typedef {{ id: string, addedUtc: string, period: string, title: string | null, body: string, link: string | null }} Entry
+ * @typedef {{ id: string, addedUtc: string, kind: string, title: string, body: string, link: string }} Announcement
  * @typedef {{ docsUrl: string, entries: Entry[] }} ChannelData
+ * @typedef {{ docsUrl: string, entries: Announcement[] }} AnnouncementChannelData
+ * @typedef {{ date: string, kind: string, title: string, heading: string, paragraphs: string[] }} AnnouncementBlock
  */
 
 /**
@@ -107,6 +124,74 @@ function splitTitle(text) {
   return { title: null, body: text.trim() };
 }
 
+/**
+ * `## 2026-11-30 — **Change:** Title`. The dash may be an em dash, an en dash or a hyphen,
+ * and the colon may sit inside or right after the bold kind.
+ */
+const ANNOUNCEMENT_HEADING = /^##\s+(\d{4}-\d{2}-\d{2})\s+(?:—|–|-)\s+\*\*([^*:]+?)(?::\*\*|\*\*:)\s*(\S.*?)\s*$/;
+
+/** A paragraph like `**Update, later the same day.** …` is an addendum to its announcement. */
+const ADDENDUM = /^\*\*Update\b/;
+
+function isCalendarDate(date) {
+  const parsed = new Date(`${date}T00:00:00.000Z`);
+  return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === date;
+}
+
+/**
+ * Parses the Service Announcements page into blocks in file order. Everything before the
+ * first `## ` heading (frontmatter, intro) is skipped. Every `## ` heading must follow the
+ * authoring format: anything else throws and names the line, because an announcement this
+ * parser cannot read would never reach a channel or a subscriber, and nobody would notice.
+ *
+ * Inside a block, blank lines separate paragraphs and the lines of one paragraph are joined
+ * with a space; a list keeps one item per line (`* text`). Paragraphs that open with
+ * `**Update` are addenda to an announcement already sent and are left out: an addendum
+ * sends nothing new, and the announcement's link leads to it.
+ * @returns {AnnouncementBlock[]}
+ */
+function parseAnnouncements(markdown) {
+  const lines = normalizeNewlines(markdown).split("\n");
+  /** @type {AnnouncementBlock[]} */
+  const blocks = [];
+  /** @type {AnnouncementBlock | null} */
+  let current = null;
+  /** @type {string[]} lines of the paragraph being read; list items start with "* " */
+  let paragraph = [];
+
+  const flushParagraph = () => {
+    if (current && paragraph.length > 0 && !ADDENDUM.test(paragraph[0])) current.paragraphs.push(paragraph.join("\n"));
+    paragraph = [];
+  };
+
+  for (let i = 0; i < lines.length; i++) {
+    const raw = lines[i];
+    if (/^##\s/.test(raw)) {
+      flushParagraph();
+      const m = ANNOUNCEMENT_HEADING.exec(raw);
+      if (!m || !isCalendarDate(m[1])) {
+        throw new Error(`${ANNOUNCEMENTS_FILE}:${i + 1}: expected "## <YYYY-MM-DD> — **<Kind>:** <Title>", got: ${raw}`);
+      }
+      current = { date: m[1], kind: m[2].trim(), title: m[3], heading: raw.replace(/^##\s+/, "").trim(), paragraphs: [] };
+      blocks.push(current);
+      continue;
+    }
+    if (!current) continue;
+
+    const text = raw.trim();
+    if (!text) {
+      flushParagraph();
+      continue;
+    }
+    const item = /^[*-]\s+(.*)$/.exec(raw);
+    if (item) paragraph.push(`* ${item[1].trim()}`);
+    else if (paragraph.length > 0) paragraph[paragraph.length - 1] += ` ${text}`;
+    else paragraph.push(text);
+  }
+  flushParagraph();
+  return blocks;
+}
+
 // ── GitBook URL map ──────────────────────────────────────────
 
 /**
@@ -122,6 +207,22 @@ function slugifyHeading(heading) {
     .replace(/&/g, " and ")
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "");
+}
+
+/**
+ * The anchor GitBook gives a heading on a page: markdown markers dropped, lower case, every
+ * run of characters other than a–z, 0–9 and "." turned into one "-", and the prefix "id-"
+ * when the result would start with a digit. Checked against the published Service
+ * Announcements page on 2026-12-07: "2026-04-05 — **Breaking:** IME 1.101.x Removes …"
+ * is served as "#id-2026-04-05-breaking-ime-1.101.x-removes-…".
+ */
+function gitbookAnchor(headingMarkdown) {
+  const slug = headingMarkdown
+    .replace(/\*\*|`/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9.]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+  return /^\d/.test(slug) ? `id-${slug}` : slug;
 }
 
 function pageSlug(filePath) {
@@ -326,11 +427,32 @@ function buildChannelEntries(markdown, blameByLine, ctx, nowIso) {
 }
 
 /**
+ * The announcements channel's entries: newest first by heading date, at most
+ * MAX_ANNOUNCEMENTS. The id hashes date and title only, so a corrected sentence or an added
+ * `**Update` paragraph never makes an announcement look new; a changed title does.
+ * @returns {Announcement[]}
+ */
+function buildAnnouncementEntries(markdown, ctx, pageUrl) {
+  return parseAnnouncements(markdown)
+    .map(block => ({
+      id: stableId(`${block.date}|${block.title}`),
+      addedUtc: `${block.date}T00:00:00.000Z`,
+      kind: block.kind,
+      title: block.title,
+      body: block.paragraphs.map(p => rewriteLinks(p, ctx).text).join("\n\n"),
+      link: `${pageUrl}#${gitbookAnchor(block.heading)}`,
+    }))
+    .sort((a, b) => Date.parse(b.addedUtc) - Date.parse(a.addedUtc))
+    .slice(0, MAX_ANNOUNCEMENTS);
+}
+
+/**
  * @param input.docsUrl        e.g. "https://docs.autopilotmonitor.com"
  * @param input.docsCommit     short SHA of the docs checkout, or null
  * @param input.summary        SUMMARY.md text
  * @param input.channels       { platform: { markdown, blame }, agent: { markdown, blame } }
  *                             where `blame` is the raw `git blame --line-porcelain` output
+ * @param input.announcementsMarkdown  text of the Service Announcements page (ANNOUNCEMENTS_FILE)
  * @param input.now            Date used for generatedUtc and uncommitted bullets
  */
 function buildPayload(input) {
@@ -343,22 +465,29 @@ function buildPayload(input) {
     urlMap,
     folderSlugMap: buildFolderSlugMap(urlMap),
   };
+  const pageUrl = file => `${ctx.docsUrl}${urlMap.get(file) ?? "/" + file.replace(/\.md$/i, "")}`;
 
   /** @param {"platform" | "agent"} channel @returns {ChannelData} */
   const buildChannel = channel => {
     const source = input.channels[channel];
-    const file = CHANNEL_FILES[channel];
     return {
-      docsUrl: `${ctx.docsUrl}${urlMap.get(file) ?? "/" + file.replace(/\.md$/i, "")}`,
+      docsUrl: pageUrl(CHANNEL_FILES[channel]),
       entries: buildChannelEntries(source.markdown, parseBlamePorcelain(source.blame), ctx, nowIso),
     };
+  };
+
+  /** @returns {AnnouncementChannelData} */
+  const buildAnnouncements = () => {
+    const docsUrl = pageUrl(ANNOUNCEMENTS_FILE);
+    const fromDir = ANNOUNCEMENTS_FILE.slice(0, ANNOUNCEMENTS_FILE.lastIndexOf("/"));
+    return { docsUrl, entries: buildAnnouncementEntries(input.announcementsMarkdown, { ...ctx, fromDir }, docsUrl) };
   };
 
   return {
     schemaVersion: SCHEMA_VERSION,
     generatedUtc: nowIso,
     docsCommit: input.docsCommit ?? null,
-    channels: { platform: buildChannel("platform"), agent: buildChannel("agent") },
+    channels: { platform: buildChannel("platform"), agent: buildChannel("agent"), announcements: buildAnnouncements() },
   };
 }
 
@@ -372,6 +501,7 @@ function emptyPayload(docsUrl, now = new Date()) {
     channels: {
       platform: { docsUrl: `${base}/changelog/platform-changelog`, entries: [] },
       agent: { docsUrl: `${base}/changelog/agent-changelog`, entries: [] },
+      announcements: { docsUrl: `${base}/troubleshooting-and-support/service-announcements`, entries: [] },
     },
   };
 }
@@ -379,9 +509,13 @@ function emptyPayload(docsUrl, now = new Date()) {
 module.exports = {
   SCHEMA_VERSION,
   CHANNEL_FILES,
+  ANNOUNCEMENTS_FILE,
+  MAX_ANNOUNCEMENTS,
   normalizeNewlines,
   parseChangelog,
   splitTitle,
+  parseAnnouncements,
+  gitbookAnchor,
   slugifyHeading,
   buildSummaryUrlMap,
   resolveLink,

@@ -36,21 +36,8 @@ export function notifyEnvironmentChange(): void {
   for (const listener of [...listeners]) listener();
 }
 
-function subscribeHash(onStoreChange: () => void): () => void {
-  window.addEventListener("hashchange", onStoreChange);
-  listeners.add(onStoreChange);
-  return () => {
-    window.removeEventListener("hashchange", onStoreChange);
-    listeners.delete(onStoreChange);
-  };
-}
-
 export function useIsClient(): boolean {
   return useSyncExternalStore(noopSubscribe, () => true, () => false);
-}
-
-export function useLocationHash(): string {
-  return useSyncExternalStore(subscribeHash, () => window.location.hash, () => "");
 }
 
 export function useStandalone(): boolean {
