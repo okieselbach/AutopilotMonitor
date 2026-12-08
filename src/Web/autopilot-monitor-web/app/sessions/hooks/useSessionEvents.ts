@@ -6,6 +6,7 @@ import { createBurstScheduler, type BurstScheduler } from "@/lib/burstScheduler"
 import { extractContinuation, MAX_EAGER_PAGES } from "@/lib/paginationLink";
 import { isGuid } from "@/lib/inputValidation";
 import { isTerminalStatus } from "@/lib/sessionStatus";
+import { useDisconnectedFallbackPoll } from "@/hooks/useDisconnectedFallbackPoll";
 import { EnrollmentEvent, Session } from "@/types";
 import { type NotificationType, notifyApiError } from "@/contexts/NotificationContext";
 import type { GetSessionEventsResponse } from "@/lib/generated/wire-types.generated";
@@ -326,17 +327,11 @@ export function useSessionEvents({
   // Symmetric with the SignalR eventStream gate: once the session has reached a terminal
   // status, suppress the 30s refetch loop too — late agent perf/metrics snapshots would
   // otherwise still trigger refetches, defeating the SignalR-side gate.
-  useEffect(() => {
-    const effectiveTenantId = resolveEffectiveTenantId();
-    if (!sessionId || !effectiveTenantId || isConnected) return;
-    const interval = setInterval(() => {
-      if (document.visibilityState !== "visible") return;
-      if (isTerminalStatus(sessionRef.current?.status)) return;
-      fetchEvents();
-    }, 30_000);
-    return () => clearInterval(interval);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sessionId, sessionTenantId, isConnected]);
+  useDisconnectedFallbackPoll(isConnected, !!sessionId, () => {
+    if (!resolveEffectiveTenantId()) return;
+    if (isTerminalStatus(sessionRef.current?.status)) return;
+    fetchEvents();
+  });
 
   return { events, setEvents, fetchEvents, scheduleFetchEvents, isStreamingMore, initialWalkComplete };
 }

@@ -10,6 +10,7 @@ import { mergeSessionsById } from "@/lib/sessionSearchMerge";
 import { isHomeTenantTarget } from "@/lib/homeTenantScope";
 import { hasTenantReadScope } from "@/lib/tenantScope";
 import { useSignalRResync } from "@/contexts/SignalRContext";
+import { useDisconnectedFallbackPoll } from "@/hooks/useDisconnectedFallbackPoll";
 import { type NotificationType, notifyApiError } from "@/contexts/NotificationContext";
 import type { Session } from "../types";
 import type { SignalRMessageName } from "@/lib/signalrMessages";
@@ -501,6 +502,11 @@ export function useDashboardSessions({
 
   // Refetch after every connection gap: sessions pushed meanwhile were missed.
   useSignalRResync(() => {
+    if (hasInitialFetch.current) fetchSessions();
+  });
+
+  // Without a live connection the list re-reads every 30 s instead (page 1, like the resync).
+  useDisconnectedFallbackPoll(isConnected, true, () => {
     if (hasInitialFetch.current) fetchSessions();
   });
 

@@ -1,37 +1,20 @@
 "use client";
 
-import { useSyncExternalStore } from "react";
 import { DOCS_URL } from "@/lib/config";
 import { trackEvent } from "@/lib/appInsights";
 import { useWhatsNew } from "@/hooks/useWhatsNew";
 import { openFeedbackDialog } from "@/lib/feedbackDialogStore";
+import { createSessionDismissStore } from "@/lib/sessionDismissStore";
+import { DOCS_PATHS } from "@/lib/docsPaths";
 
-// Session-scoped dismissal: sessionStorage is per-tab, so the banner stays hidden
-// across reloads in this tab (service-desk monitor use case) but reappears in every
-// new tab — deliberately never a permanent opt-out. Module-level store in the
-// themeStore shape: a same-tab sessionStorage write fires no "storage" event, and
-// useSyncExternalStore keeps the statically prerendered markup hydration-safe.
-const DismissKey = "devBannerDismissed";
-const listeners = new Set<() => void>();
-
-const getSnapshot = (): boolean => sessionStorage.getItem(DismissKey) === "1";
-const getServerSnapshot = (): boolean => false;
-
-function subscribe(onStoreChange: () => void): () => void {
-  listeners.add(onStoreChange);
-  return () => listeners.delete(onStoreChange);
-}
-
-function dismiss(): void {
-  sessionStorage.setItem(DismissKey, "1");
-  for (const listener of [...listeners]) listener();
-}
+// Hidden across reloads in this tab (service-desk monitor use case), back in every new tab.
+const { useDismissed, dismiss } = createSessionDismissStore("devBannerDismissed");
 
 const linkClassName =
   "underline font-medium hover:text-green-600 dark:hover:text-blue-200";
 
 export function ActivelyDevelopedBanner() {
-  const dismissed = useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot);
+  const dismissed = useDismissed();
   const whatsNew = useWhatsNew();
   if (dismissed) return null;
 
@@ -58,7 +41,7 @@ export function ActivelyDevelopedBanner() {
         </button>{" "}
         or{" "}
         <a
-          href={`${DOCS_URL}/troubleshooting/service-announcements`}
+          href={`${DOCS_URL}${DOCS_PATHS.serviceAnnouncements}`}
           target="_blank"
           rel="noopener noreferrer"
           className={linkClassName}

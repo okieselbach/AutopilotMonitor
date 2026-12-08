@@ -2,6 +2,7 @@ import { LandingNavbar } from "../../components/landing/LandingNavbar";
 import { WhatsNewTile } from "../../components/landing/WhatsNewTile";
 import { SiteFooter } from "../../components/SiteFooter";
 import { DOCS_URL } from "@/lib/config";
+import { DOCS_PATHS } from "@/lib/docsPaths";
 
 const GITHUB_ISSUES = "https://github.com/okieselbach/AutopilotMonitor/issues";
 const LINKEDIN_PROFILE = "https://www.linkedin.com/in/oliver-kieselbach/";
@@ -19,12 +20,12 @@ const SELF_SERVICE_LINKS = [
   {
     label: "FAQ",
     description: "Answers to the most common questions.",
-    href: `${DOCS_URL}/troubleshooting/faq`,
+    href: `${DOCS_URL}${DOCS_PATHS.faq}`,
   },
   {
     label: "Service Announcements",
     description: "Known issues and current service status.",
-    href: `${DOCS_URL}/troubleshooting/service-announcements`,
+    href: `${DOCS_URL}${DOCS_PATHS.serviceAnnouncements}`,
   },
 ];
 

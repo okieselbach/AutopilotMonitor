@@ -55,6 +55,8 @@ export const DOCS_PATHS = {
   platformChangelog: "/changelog/platform-changelog",
   agentChangelog: "/changelog/agent-changelog",
   serviceAnnouncements: "/troubleshooting-and-support/service-announcements",
+  // Help page, About page
+  faq: "/troubleshooting-and-support/faq",
   // Dual app-registration window (sign-in banners, failed-sign-in screen)
   appRegistrationMigration: "/troubleshooting-and-support/app-registration-migration",
   appRegistrationMigrationAfter: "/troubleshooting-and-support/app-registration-migration#after-the-migration",
@@ -67,6 +69,8 @@ export const DOCS_PATHS = {
   // TLS inspection reported by devices (dashboard notice, Autopilot Validation list, setup checklist)
   tlsInspection: "/troubleshooting-and-support/tls-inspection-blocks-devices",
   networkEndpointsTlsInspection: "/reference/network-endpoints#tls-inspection",
+  // Live connection blocked by the browser's network (notice above every portal page, System Health card)
+  liveUpdates: "/troubleshooting-and-support/live-updates-dont-arrive",
   // Progress Portal access hint (members without a role)
   progressPortalOnly: "/troubleshooting-and-support/progress-portal-only",
   // Setup guide (dashboard checklist, guide dialog, empty-dashboard note)

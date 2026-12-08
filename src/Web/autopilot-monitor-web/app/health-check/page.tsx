@@ -13,6 +13,7 @@ import {
   visibleHealthChecks,
   visibleHealthDetails,
   resolveMcpCardState,
+  resolveLiveConnectionView,
   MCP_WARMING_POLL_MS,
   MCP_PROBE_TIMEOUT_MS,
 } from '@/lib/healthCheckView';
@@ -20,6 +21,8 @@ import { useLatest } from '@/hooks/useLatest';
 import type { DetailedHealthCheckResponse, HealthCheck, McpHealthCheckResponse } from '@/lib/generated/wire-types.generated';
 import { DocsLink } from "@/components/DocsLink";
 import { DOCS_PATHS } from "@/lib/docsPaths";
+import { DOCS_URL } from "@/lib/config";
+import { trackEvent } from "@/lib/appInsights";
 import { ApiError, fetchJson } from "@/lib/apiClient";
 import { notifyApiError } from "@/contexts/NotificationContext";
 
@@ -78,7 +81,7 @@ export default function HealthCheckPage() {
   const operatorView = useGlobalAdminUi();
   const showBuildDetails = operatorView;
   const { addNotification } = useNotifications();
-  const { connectionState, isConnected, joinedGroups, joinGroup } = useSignalR();
+  const { connectionState, isConnected, joinedGroups, joinGroup, startFailed, retrying, transport, retry } = useSignalR();
   const { tenantId } = useTenant();
   const [healthResult, setHealthResult] = useState<DetailedHealthCheckResponse | null>(null);
   const [loading, setLoading] = useState(false);
@@ -413,6 +416,7 @@ export default function HealthCheckPage() {
             const tenantGroup = `tenant-${tenantId}`;
             const hasTenantGroup = joinedGroups.includes(tenantGroup);
             const colors = getStatusColor(connStatus);
+            const liveView = resolveLiveConnectionView(startFailed, transport);
             return (
               <div className={`bg-white dark:bg-gray-800 rounded-lg shadow border-l-4 ${colors.accent}`}>
                 <div className="p-6">
@@ -457,12 +461,43 @@ export default function HealthCheckPage() {
                         <dd className="text-gray-900 dark:text-gray-100 font-mono">{getConnectionStateLabel(connectionState)}</dd>
                       </div>
                       <div className="flex justify-between text-xs">
+                        <dt className="font-medium text-gray-600 dark:text-gray-400">Transport</dt>
+                        <dd className="text-gray-900 dark:text-gray-100 font-mono">{liveView.transportLabel}</dd>
+                      </div>
+                      <div className="flex justify-between text-xs">
                         <dt className="font-medium text-gray-600 dark:text-gray-400">Tenant Group</dt>
                         <dd className={`font-mono ${hasTenantGroup ? 'text-green-700 dark:text-green-400' : 'text-gray-400'}`}>
                           {hasTenantGroup ? 'Joined' : 'Not joined'}
                         </dd>
                       </div>
                     </dl>
+                    {liveView.hint && (
+                      <p className="mt-3 text-xs text-gray-600 dark:text-gray-400">
+                        {liveView.hint}{" "}
+                        <a
+                          href={`${DOCS_URL}${DOCS_PATHS.liveUpdates}`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="font-medium text-green-700 hover:underline dark:text-green-400"
+                          onClick={() => trackEvent('live_updates_notice_clicked', { action: 'docs', source: 'health' })}
+                        >
+                          How to fix it
+                        </a>
+                      </p>
+                    )}
+                    {liveView.canRetry && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          trackEvent('live_updates_notice_clicked', { action: 'retry', source: 'health' });
+                          retry();
+                        }}
+                        disabled={retrying}
+                        className="mt-3 px-3 py-1.5 bg-green-600 text-white rounded text-xs font-medium hover:bg-green-700 disabled:opacity-50 transition-colors"
+                      >
+                        {retrying ? 'Trying again…' : 'Try again'}
+                      </button>
+                    )}
                     {isConnected && !hasTenantGroup && (
                       <button
                         onClick={testGroupJoin}
