@@ -131,6 +131,7 @@ namespace AutopilotMonitor.Functions.Services.Queueing
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
                 // Shutdown — leave the message visible for the next worker run.
+                LogHandlerInterrupted(msg, envelope);
                 throw;
             }
             catch (Exception ex)
@@ -161,6 +162,7 @@ namespace AutopilotMonitor.Functions.Services.Queueing
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
                 heartbeatCts.Cancel();
+                LogHandlerInterrupted(msg, envelope);
                 throw;
             }
             catch (Exception ex)
@@ -221,6 +223,13 @@ namespace AutopilotMonitor.Functions.Services.Queueing
                     WorkerName, msg.MessageId, msg.DequeueCount, detail);
             }
         }
+
+        // Warning, not Information: worker Information never reaches Application Insights, and
+        // an interrupted run is otherwise invisible until its retry fails or succeeds.
+        private void LogHandlerInterrupted(QueueMessage msg, TEnvelope envelope)
+            => Logger.LogWarning(
+                "{Worker}: handler interrupted by host shutdown (msg {Id}, dequeue {N}, {Detail}) — the message reappears after its visibility timeout",
+                WorkerName, msg.MessageId, msg.DequeueCount, DescribeForLog(envelope));
 
         private sealed class HeartbeatState
         {
