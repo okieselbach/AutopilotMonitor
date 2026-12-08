@@ -2,6 +2,7 @@ using System.Diagnostics;
 using Microsoft.ApplicationInsights;
 using Microsoft.ApplicationInsights.Channel;
 using Microsoft.ApplicationInsights.DataContracts;
+using Microsoft.AspNetCore.Http;
 using Microsoft.Azure.Functions.Worker;
 using Microsoft.Azure.Functions.Worker.Middleware;
 using AutopilotMonitor.Functions.Extensions;
@@ -42,10 +43,53 @@ public class RequestTelemetryMiddleware : IFunctionsWorkerMiddleware
         "/api/bootstrap/error",
     };
 
+    /// <summary>
+    /// Query parameters whose value is a credential: the download tickets and the e-mail updates
+    /// unsubscribe token (<c>t</c>), the delegation invitation (<c>token</c>), the Azure Monitor webhook
+    /// secret (<c>secret</c>). The request row keeps that one was sent, never its value: whoever reads
+    /// the telemetry (a Global Admin's AI assistant through query_backend_logs included) must not find
+    /// a download, accept, unsubscribe or alert-sending capability there. A route that takes a new
+    /// credential from the query adds its name here.
+    /// </summary>
+    internal static readonly HashSet<string> CredentialQueryParameters = new(StringComparer.OrdinalIgnoreCase) { "t", "token", "secret" };
+
+    internal const string RedactedValue = "redacted";
+
     public RequestTelemetryMiddleware(TelemetryClient telemetryClient)
     {
         _telemetryClient = telemetryClient;
     }
+
+    /// <summary>
+    /// The query string as the request row records it: every value of a <see cref="CredentialQueryParameters"/>
+    /// name replaced by <see cref="RedactedValue"/>, everything else as sent. Names are compared decoded, the way
+    /// the function reads them.
+    /// </summary>
+    internal static string RedactQuery(string? queryString)
+    {
+        if (string.IsNullOrEmpty(queryString) || queryString == "?")
+            return queryString ?? string.Empty;
+
+        var parts = queryString.TrimStart('?').Split('&');
+        for (var i = 0; i < parts.Length; i++)
+        {
+            var eq = parts[i].IndexOf('=');
+            if (eq < 0)
+                continue;
+            var name = parts[i][..eq];
+            if (CredentialQueryParameters.Contains(Uri.UnescapeDataString(name.Replace('+', ' '))))
+                parts[i] = $"{name}={RedactedValue}";
+        }
+        return "?" + string.Join("&", parts);
+    }
+
+    /// <summary>
+    /// The URL of the request row: scheme, host, path and the query through <see cref="RedactQuery"/>. The query
+    /// goes in escaped (<see cref="QueryString.ToUriComponent"/>), the way the row always recorded it: a raw '#'
+    /// stays %23 inside its value, as the function reads it, instead of starting a fragment the redaction skips.
+    /// </summary>
+    internal static string RecordedUrl(HttpRequest request)
+        => $"{request.Scheme}://{request.Host}{request.Path}{RedactQuery(request.QueryString.ToUriComponent())}";
 
     /// <summary>
     /// Tenant attribution for the request row, most trusted source first: the policy pipeline's
@@ -127,7 +171,7 @@ public class RequestTelemetryMiddleware : IFunctionsWorkerMiddleware
             var statusCode = caughtException != null ? 500 : httpContext.Response.StatusCode;
             var functionName = context.FunctionDefinition.Name;
             var method = httpContext.Request.Method;
-            var url = $"{httpContext.Request.Scheme}://{httpContext.Request.Host}{httpContext.Request.Path}{httpContext.Request.QueryString}";
+            var url = RecordedUrl(httpContext.Request);
 
             var requestTelemetry = new RequestTelemetry
             {

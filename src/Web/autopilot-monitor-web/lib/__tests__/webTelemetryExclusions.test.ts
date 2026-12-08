@@ -3,8 +3,10 @@ import {
   buildOwnOriginNonApiPatterns,
   isExcludedRequest,
   PAGE_VIEW_BASE_TYPES,
+  redactCredentialQuery,
+  scrubDependencyUrls,
+  scrubPageViewUrls,
   shouldDropDependency,
-  stripPageViewFragments,
   stripUrlFragment,
 } from "../webTelemetryExclusions";
 
@@ -88,22 +90,87 @@ describe("page-view fragment stripping (the pairing code never reaches pageViews
 
   it.each(PAGE_VIEW_BASE_TYPES.map((t) => [t]))("strips uri and refUri of a %s item in place", (baseType) => {
     const envelope = { baseType, baseData: { name: "Pair", uri: PAIR, refUri: `${PORTAL}/push/#e/abc`, duration: 12 } };
-    expect(stripPageViewFragments(envelope)).toBe(true);
+    expect(scrubPageViewUrls(envelope)).toBe(true);
     expect(envelope.baseData).toEqual({ name: "Pair", uri: `${PORTAL}/push/pair/`, refUri: `${PORTAL}/push/`, duration: 12 });
   });
 
   it("reports no change for a page view without a fragment and never touches other fields", () => {
     const envelope = { baseType: "PageviewData", baseData: { uri: `${PORTAL}/dashboard/`, name: "Dashboard#1" } };
-    expect(stripPageViewFragments(envelope)).toBe(false);
+    expect(scrubPageViewUrls(envelope)).toBe(false);
     expect(envelope.baseData).toEqual({ uri: `${PORTAL}/dashboard/`, name: "Dashboard#1" });
   });
 
   it("leaves other item kinds and malformed items alone", () => {
     const dependency = { baseType: "RemoteDependencyData", baseData: { uri: PAIR, target: PAIR } };
-    expect(stripPageViewFragments(dependency)).toBe(false);
+    expect(scrubPageViewUrls(dependency)).toBe(false);
     expect(dependency.baseData.uri).toBe(PAIR);
-    expect(stripPageViewFragments({ baseType: "PageviewData" })).toBe(false);
-    expect(stripPageViewFragments({ baseData: { uri: PAIR } })).toBe(false);
-    expect(stripPageViewFragments({ baseType: "PageviewData", baseData: { uri: 42, refUri: null } })).toBe(false);
+    expect(scrubPageViewUrls({ baseType: "PageviewData" })).toBe(false);
+    expect(scrubPageViewUrls({ baseData: { uri: PAIR } })).toBe(false);
+    expect(scrubPageViewUrls({ baseType: "PageviewData", baseData: { uri: 42, refUri: null } })).toBe(false);
+  });
+});
+
+describe("credential query values (the invitation token and the unsubscribe token never reach telemetry)", () => {
+  it.each([
+    [`${PORTAL}/delegations/accept/?token=eyJ.payload.sig`, `${PORTAL}/delegations/accept/?token=redacted`],
+    [`${API}/api/notifications/email-updates/unsubscribe?t=AbC123_-xyzAbC123_-xy`, `${API}/api/notifications/email-updates/unsubscribe?t=redacted`],
+    [`${API}/api/ops/alert-webhook?secret=s3cr3t`, `${API}/api/ops/alert-webhook?secret=redacted`],
+    // Names compare decoded and without case, the way the server reads them.
+    [`${API}/api/x?T=1&TOKEN=2&%74=3`, `${API}/api/x?T=redacted&TOKEN=redacted&%74=redacted`],
+    // Every occurrence; the other parameters and the fragment stay as written.
+    [`${API}/api/x?tenantId=abc&t=1&t=2&days=7#t=frag`, `${API}/api/x?tenantId=abc&t=redacted&t=redacted&days=7#t=frag`],
+    ["/api/delegations/accept?token=abc", "/api/delegations/accept?token=redacted"],
+    ["GET /api/delegations/accept?token=abc", "GET /api/delegations/accept?token=redacted"],
+    [`${API}/api/x?t=`, `${API}/api/x?t=redacted`],
+  ])("redacts %s", (url, expected) => {
+    expect(redactCredentialQuery(url)).toBe(expected);
+  });
+
+  it.each([
+    `${PORTAL}/sessions?tenantId=abc&days=7`,
+    `${PORTAL}/sessions?tt=1&at=2&tokens=3`,
+    `${PORTAL}/sessions?t`,
+    `${PORTAL}/sessions?a=1&&b=2`,
+    `${PORTAL}/push/pair/#p=7Q3MK9T2XH4?t=x`,
+    `${PORTAL}/dashboard/`,
+    `${API}/api/x?%E0%A4%A=1`,
+    "",
+  ])("leaves %s exactly as written", (url) => {
+    expect(redactCredentialQuery(url)).toBe(url);
+  });
+
+  it.each(PAGE_VIEW_BASE_TYPES.map((t) => [t]))("cuts the fragment and redacts the query of a %s item", (baseType) => {
+    const envelope = {
+      baseType,
+      baseData: { uri: `${PORTAL}/delegations/accept/?token=abc#x`, refUri: `${PORTAL}/settings/?token=def` },
+    };
+    expect(scrubPageViewUrls(envelope)).toBe(true);
+    expect(envelope.baseData).toEqual({
+      uri: `${PORTAL}/delegations/accept/?token=redacted`,
+      refUri: `${PORTAL}/settings/?token=redacted`,
+    });
+  });
+
+  it("redacts name, target and data of a kept dependency in place and nothing else", () => {
+    const item = {
+      name: "POST /api/notifications/email-updates/unsubscribe?t=abc",
+      target: `${API}/api/notifications/email-updates/unsubscribe?t=abc`,
+      data: `${API}/api/notifications/email-updates/unsubscribe?t=abc`,
+      duration: 12,
+    };
+    expect(scrubDependencyUrls(item)).toBe(true);
+    expect(item).toEqual({
+      name: "POST /api/notifications/email-updates/unsubscribe?t=redacted",
+      target: `${API}/api/notifications/email-updates/unsubscribe?t=redacted`,
+      data: `${API}/api/notifications/email-updates/unsubscribe?t=redacted`,
+      duration: 12,
+    });
+  });
+
+  it("reports no change for a dependency without credentials or without URL fields", () => {
+    const item = { name: "GET /api/sessions?days=7", target: `${API}/api/sessions?days=7` };
+    expect(scrubDependencyUrls(item)).toBe(false);
+    expect(item).toEqual({ name: "GET /api/sessions?days=7", target: `${API}/api/sessions?days=7` });
+    expect(scrubDependencyUrls({})).toBe(false);
   });
 });
