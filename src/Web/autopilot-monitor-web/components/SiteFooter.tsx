@@ -1,4 +1,4 @@
-import { DOCS_URL } from "@/lib/config";
+import { DOCS_URL, IMPRINT_URL } from "@/lib/config";
 import { GITHUB_REPO_URL } from "@/lib/githubStars";
 import { BrandMark } from "./BrandMark";
 import { GitHubIcon } from "./GitHubIcon";
@@ -35,7 +35,7 @@ const LINK_COLUMNS = [
     links: [
       { label: "Privacy Policy", href: "/privacy/", track: "privacy" },
       { label: "Terms of Use", href: "/terms/", track: "terms" },
-      { label: "Imprint", href: "https://www.glueckkanja.com/en/imprint", external: true, track: "imprint" },
+      { label: "Imprint", href: IMPRINT_URL, external: true, track: "imprint" },
     ],
   },
 ];

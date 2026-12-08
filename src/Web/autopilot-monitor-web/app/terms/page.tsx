@@ -1,6 +1,6 @@
 import { LandingNavbar } from "../../components/landing/LandingNavbar";
 import { SiteFooter } from "../../components/SiteFooter";
-import { DOCS_URL } from "@/lib/config";
+import { DOCS_URL, IMPRINT_URL } from "@/lib/config";
 
 const LAST_UPDATED = "30 November 2026";
 // Public GitBook path: the "Trust & Security" group publishes under trust-and-security/, not the repo folder trust/.
@@ -26,7 +26,7 @@ export default function TermsPage() {
           <p className="text-sm text-gray-500">Last updated: {LAST_UPDATED}</p>
           <p className="text-gray-700">
             Autopilot Monitor is provided by <strong>glueckkanja AG</strong>, a German company certified to ISO/IEC
-            27001 — see the <a href="https://www.glueckkanja.com/en/imprint" target="_blank" rel="noopener noreferrer" className="text-[var(--lp-accent-ink)] hover:opacity-80 underline">Imprint</a>.
+            27001 — see the <a href={IMPRINT_URL} target="_blank" rel="noopener noreferrer" className="text-[var(--lp-accent-ink)] hover:opacity-80 underline">Imprint</a>.
             Both plans run on the same service and the same infrastructure; the plan determines operating limits,
             support, and contractual commitments, not how the service works.
           </p>
@@ -220,7 +220,7 @@ export default function TermsPage() {
             <p><strong>Changes.</strong> These terms may be updated; the &quot;last updated&quot; date above reflects the current version, and material changes are announced through the service announcements in the portal. Continued use after a change constitutes acceptance.</p>
             <p><strong>Governing law.</strong> These terms are governed by German law. For the Pro plan, the governing-law and venue provisions of the written agreement apply.</p>
             <p><strong>Severability.</strong> If a provision is found unenforceable, the remaining provisions stay in effect.</p>
-            <p><strong>Contact.</strong> Company details are in the <a href="https://www.glueckkanja.com/en/imprint" target="_blank" rel="noopener noreferrer" className="text-[var(--lp-accent-ink)] hover:opacity-80 underline">Imprint</a>. For the project and the Community edition, reach the maintainer via <a href="https://www.linkedin.com/in/oliver-kieselbach" target="_blank" rel="noopener noreferrer" className="text-[var(--lp-accent-ink)] hover:opacity-80 underline">LinkedIn</a> or open a <a href="https://github.com/okieselbach/AutopilotMonitor/issues" target="_blank" rel="noopener noreferrer" className="text-[var(--lp-accent-ink)] hover:opacity-80 underline">GitHub issue</a>.</p>
+            <p><strong>Contact.</strong> Company details are in the <a href={IMPRINT_URL} target="_blank" rel="noopener noreferrer" className="text-[var(--lp-accent-ink)] hover:opacity-80 underline">Imprint</a>. For the project and the Community edition, reach the maintainer via <a href="https://www.linkedin.com/in/oliver-kieselbach" target="_blank" rel="noopener noreferrer" className="text-[var(--lp-accent-ink)] hover:opacity-80 underline">LinkedIn</a> or open a <a href="https://github.com/okieselbach/AutopilotMonitor/issues" target="_blank" rel="noopener noreferrer" className="text-[var(--lp-accent-ink)] hover:opacity-80 underline">GitHub issue</a>.</p>
           </div>
         </div>
       </main>

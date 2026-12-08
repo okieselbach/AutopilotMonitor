@@ -1,6 +1,6 @@
 "use client";
 
-import { Suspense, useEffect, useRef } from "react";
+import { Suspense } from "react";
 import { usePathname, useSearchParams } from "next/navigation";
 import { WhatsNewPanel } from "./WhatsNewPanel";
 import { useWhatsNewState, openWhatsNew } from "@/lib/whatsNewStore";
@@ -8,6 +8,7 @@ import { trackEvent } from "@/lib/appInsights";
 import { isPublicPath } from "@/lib/hostRouting";
 import { WHATS_NEW_CHANNELS, type WhatsNewChannel } from "@/lib/whatsNew";
 import { useAuth } from "@/contexts/AuthContext";
+import { useDeepLink } from "@/hooks/useDeepLink";
 
 /**
  * Mounts the What's new panel once, in the root layout, so the portal navbar, the landing
@@ -36,32 +37,16 @@ export function WhatsNewPanelHost() {
   );
 }
 
-/**
- * Opens the panel once each time `?whats-new=` arrives, not only on the first mount: a portal
- * link opened without a session goes through the sign-in, which lands on the origin root and
- * reaches the link again by a client-side navigation (AuthGate), where this layout stays
- * mounted. A protected page waits for the session, so the panel neither flashes before the
- * sign-in redirect nor counts the open twice.
- */
+/** `?whats-new=` on a public page opens at once; on the portal it waits for the session (useDeepLink). */
 function WhatsNewDeepLink({ onPublicPage }: { onPublicPage: boolean }) {
   const requested = useSearchParams()?.get("whats-new") ?? null;
   const { isAuthenticated, isLoading } = useAuth();
-  const ready = onPublicPage || (isAuthenticated && !isLoading);
-  const handled = useRef(false);
 
-  useEffect(() => {
-    if (requested === null) {
-      handled.current = false;
-      return;
-    }
-    if (handled.current || !ready) return;
-    handled.current = true;
-    const channel = (WHATS_NEW_CHANNELS as readonly string[]).includes(requested)
-      ? (requested as WhatsNewChannel)
-      : undefined;
+  useDeepLink(requested, onPublicPage || (isAuthenticated && !isLoading), value => {
+    const channel = (WHATS_NEW_CHANNELS as readonly string[]).includes(value) ? (value as WhatsNewChannel) : undefined;
     trackEvent("whats_new_opened", { source: "deeplink", channel: channel ?? "default" });
     openWhatsNew("deeplink", channel);
-  }, [requested, ready]);
+  });
 
   return null;
 }

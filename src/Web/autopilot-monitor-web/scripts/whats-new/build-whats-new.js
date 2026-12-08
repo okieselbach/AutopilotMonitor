@@ -5,7 +5,8 @@
  * Source of truth is the customer docs repo (autopilotmonitor-docs): the two changelog
  * markdown files plus SUMMARY.md for the GitBook URL shape. `git blame` on the checkout
  * dates every bullet, which is what makes "new since you last looked" possible without
- * any dates in the authoring format.
+ * any dates in the authoring format. The Service Announcements page rides along as the
+ * `announcements` channel for the backend; its headings carry their own dates.
  *
  * Docs checkout location, in order:
  *   1. WHATS_NEW_DOCS_DIR env  (deploy-web.yml checks the docs repo out and sets this)
@@ -97,6 +98,7 @@ function main() {
       platform: readChannel(docsDir, core.CHANNEL_FILES.platform),
       agent: readChannel(docsDir, core.CHANNEL_FILES.agent),
     },
+    announcementsMarkdown: fs.readFileSync(path.join(docsDir, core.ANNOUNCEMENTS_FILE), "utf-8"),
   });
 
   writePayload(payload, `docs @ ${docsCommit ?? "unknown"}`);

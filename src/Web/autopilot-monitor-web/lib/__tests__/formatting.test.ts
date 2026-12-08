@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { formatBytes, formatThroughput, formatDuration, formatPercent, formatUtcOffset, formatShortDateTime } from "../formatting";
+import { formatBytes, formatThroughput, formatDuration, formatPercent, formatUtcOffset, formatShortDateTime, formatCalendarDate } from "../formatting";
 
 describe("formatBytes", () => {
   it("returns the zero sentinel for 0 / negative / non-finite", () => {
@@ -72,5 +72,13 @@ describe("formatShortDateTime", () => {
     expect(text).toMatch(/\d{2}:\d{2}/);
     expect(text).not.toContain("2026");
     expect(text).not.toContain(":09");
+  });
+});
+
+describe("formatCalendarDate", () => {
+  it("writes a date the portal's English way, from a string or a Date", () => {
+    // Noon UTC is the same calendar day from UTC-11 to UTC+11, which covers every machine the tests run on.
+    expect(formatCalendarDate("2026-12-07T12:00:00Z")).toBe("Dec 7, 2026");
+    expect(formatCalendarDate(new Date(2026, 0, 31, 12))).toBe("Jan 31, 2026");
   });
 });

@@ -1,5 +1,5 @@
 /**
- * Canonical formatting helpers for bytes, throughput, durations, percentages and short timestamps.
+ * Canonical formatting helpers for bytes, throughput, durations, percentages, short timestamps and calendar dates.
  *
  * Before this module these were copy-pasted ~10x across pages/components with
  * subtle divergences (decimals, zero-handling, GB-vs-TB ceiling). Centralizing
@@ -80,4 +80,11 @@ export function formatShortDateTime(iso: string): string {
   } catch {
     return iso;
   }
+}
+
+const CALENDAR_DATE = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", year: "numeric" });
+
+/** A calendar date in the portal's English form ("Dec 7, 2026"), in the reader's time zone. */
+export function formatCalendarDate(value: string | Date): string {
+  return CALENDAR_DATE.format(typeof value === "string" ? new Date(value) : value);
 }

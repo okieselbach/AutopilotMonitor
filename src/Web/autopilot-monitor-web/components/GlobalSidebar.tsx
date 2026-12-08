@@ -12,7 +12,7 @@ import { deriveNavFlags, filterExpandableNavGroups, isNavGroupVisible } from "..
 import { useAdminMode } from "../hooks/useAdminMode";
 import { useMediaQuery } from "../hooks/useMediaQuery";
 import { DOCS_URL } from "@/lib/config";
-import { isPushAppPath } from "@/lib/push/pushAppPath";
+import { hasOwnShell } from "@/lib/ownShellPages";
 import { viewAsBarHeight } from "@/lib/viewAs";
 import { useUnsavedPages } from "@/lib/unsavedChanges";
 import { SetupGuideNavItem } from "@/components/setup/SetupGuideNavItem";
@@ -229,8 +229,8 @@ export function GlobalSidebar({ children }: { children: ReactNode }) {
     }
   }
 
-  // Landing page and the push receiver (its own shell): never show sidebar
-  if (pathname === "/" || isPushAppPath(pathname)) {
+  // Landing page and pages with their own shell (push receiver, e-mail links): never show sidebar
+  if (pathname === "/" || hasOwnShell(pathname)) {
     return <>{children}</>;
   }
 

@@ -3,12 +3,16 @@
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
+import { MailIcon } from "./MailIcon";
 import { ModalPortal } from "./ModalPortal";
 import { useAuth } from "@/contexts/AuthContext";
 import { useWhatsNew } from "@/hooks/useWhatsNew";
 import { useLatestVersions } from "@/lib/useLatestVersions";
 import { closeWhatsNew } from "@/lib/whatsNewStore";
+import { canUseEmailUpdates } from "@/lib/emailUpdates";
+import { openEmailUpdatesDialog } from "@/lib/emailUpdatesDialogStore";
 import { formatInlineMarkdown } from "@/lib/formatInlineMarkdown";
+import { formatCalendarDate } from "@/lib/formatting";
 import { isPublicPath } from "@/lib/hostRouting";
 import { route } from "@/lib/routes";
 import { trackEvent } from "@/lib/appInsights";
@@ -64,8 +68,6 @@ function ExternalIcon({ className }: { className?: string }) {
   );
 }
 
-const dateFormatter = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", year: "numeric" });
-
 const MARKDOWN_OPTIONS = { links: true, emphasis: true, linkClassName: "text-[var(--lp-accent-ink)] hover:underline" } as const;
 
 function EntryRow({ entry, isNew }: { entry: WhatsNewEntry; isNew: boolean }) {
@@ -73,7 +75,7 @@ function EntryRow({ entry, isNew }: { entry: WhatsNewEntry; isNew: boolean }) {
   return (
     <li className="py-4 border-b border-[var(--lp-line-soft)] last:border-b-0">
       <div className="flex items-center gap-2 text-xs text-[var(--lp-ink-faint)]">
-        <time dateTime={entry.addedUtc}>{dateFormatter.format(new Date(entry.addedUtc))}</time>
+        <time dateTime={entry.addedUtc}>{formatCalendarDate(entry.addedUtc)}</time>
         {isNew && (
           <span className="inline-flex items-center gap-1 rounded-full bg-[var(--lp-accent-soft)] px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-[var(--lp-accent-ink)]">
             New
@@ -165,6 +167,8 @@ export function WhatsNewPanel({ rootClassName }: { rootClassName?: string }) {
   // Only whoever can actually flip the channel toggle gets the "subscribe" link.
   const canConfigureNotifications =
     wn.tracksUnseen && (user?.isTenantAdmin === true || user?.isGlobalAdmin === true) && onPortal;
+  // The e-mail subscription is personal: every signed-in portal user the routes admit gets the link.
+  const canSubscribeByEmail = wn.tracksUnseen && onPortal && canUseEmailUpdates(user);
 
   const channel = wn.panelChannel;
   const entries = wn.entries(channel);
@@ -300,8 +304,23 @@ export function WhatsNewPanel({ rootClassName }: { rootClassName?: string }) {
                 <ExternalIcon className="w-4 h-4" />
               </a>
             )}
-            {canConfigureNotifications && (
+            {canSubscribeByEmail && (
               <p className="mt-3 text-center text-xs text-[var(--lp-ink-faint)]">
+                <button
+                  type="button"
+                  onClick={() => {
+                    closeWhatsNew();
+                    openEmailUpdatesDialog("whats_new");
+                  }}
+                  className="inline-flex items-center gap-1 font-medium text-[var(--lp-ink-soft)] hover:text-[var(--lp-accent-ink)] hover:underline"
+                >
+                  <MailIcon className="w-3.5 h-3.5" />
+                  Get these updates by e-mail
+                </button>
+              </p>
+            )}
+            {canConfigureNotifications && (
+              <p className={`${canSubscribeByEmail ? "mt-1.5" : "mt-3"} text-center text-xs text-[var(--lp-ink-faint)]`}>
                 <Link
                   href={NOTIFICATION_SETTINGS_HREF}
                   prefetch={false}

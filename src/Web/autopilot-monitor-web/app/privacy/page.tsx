@@ -1,8 +1,8 @@
 import { LandingNavbar } from "../../components/landing/LandingNavbar";
 import { SiteFooter } from "../../components/SiteFooter";
-import { DOCS_URL } from "@/lib/config";
+import { DOCS_URL, IMPRINT_URL } from "@/lib/config";
 
-const LAST_UPDATED = "1 December 2026";
+const LAST_UPDATED = "8 December 2026";
 // Public GitBook paths: the "Trust & Security" group publishes under trust-and-security/, not the repo folder trust/.
 const DOCS_SECURITY_FAQ = `${DOCS_URL}/trust-and-security/security-faq`;
 const DOCS_DATA_FLOWS = `${DOCS_URL}/trust-and-security/data-flows`;
@@ -51,13 +51,14 @@ export default function PrivacyPage() {
             how long it is retained, and when it is deleted.
           </p>
           <p className="text-gray-700">
-            For operating the service itself — administrator accounts, the audit trail of portal actions, and operational
-            telemetry — <strong>glueckkanja AG</strong> is the controller.
+            For operating the service itself — administrator accounts, the audit trail of portal actions, operational
+            telemetry, and the <a href="#email-updates" className="text-[var(--lp-accent-ink)] hover:opacity-80 underline">e-mail
+            updates</a> portal users subscribe to — <strong>glueckkanja AG</strong> is the controller.
           </p>
           <p className="text-gray-700">
             glueckkanja AG, a German company certified to ISO/IEC 27001, operates Autopilot Monitor for{" "}
             <strong>both plans</strong> — the same service, the same infrastructure, the same protection measures. Company
-            details are in the <a href="https://www.glueckkanja.com/en/imprint" target="_blank" rel="noopener noreferrer" className="text-[var(--lp-accent-ink)] hover:opacity-80 underline">Imprint</a>.
+            details are in the <a href={IMPRINT_URL} target="_blank" rel="noopener noreferrer" className="text-[var(--lp-accent-ink)] hover:opacity-80 underline">Imprint</a>.
             The project is maintained by Oliver Kieselbach, who acts in that role on behalf of glueckkanja AG and is the
             contact for the open-source project and the Community edition.
           </p>
@@ -88,6 +89,7 @@ export default function PrivacyPage() {
             <li>Audit records of administrative actions, including who performed them and when</li>
             <li>Content you choose to enter about a session — report comments and annotations (a verdict on the analysis plus notes) — stored with your tenant&apos;s data and attributed to the author</li>
             <li>If you pair a device for push notifications: its name, platform, push endpoint and encryption keys, the receiver app version, delivery times, and your user principal name and object ID — kept until the device is unpaired, and removed automatically when you stop signing in to the portal. The notification history stays on the device.</li>
+            <li>If you subscribe to <a href="#email-updates" className="text-[var(--lp-accent-ink)] hover:opacity-80 underline">e-mail updates</a>: the address you enter, the topics you choose, and when you asked and when you confirmed</li>
             <li>Operational request telemetry used to run and support the service</li>
             <li>A <strong>contact address</strong> and <strong>company name</strong> for your tenant, if provided</li>
           </ul>
@@ -161,7 +163,8 @@ export default function PrivacyPage() {
           <p className="text-gray-700">
             <strong>Microsoft Azure is the only place your data is stored.</strong> Mailchimp Transactional (Mandrill)
             delivers the welcome email when a tenant is activated and the farewell email after offboarding — it receives
-            an administrator&apos;s email address and the tenant domain, never enrollment telemetry; open and click
+            an administrator&apos;s email address and the tenant domain, never enrollment telemetry — and the e-mail
+            updates, for which it receives the subscriber&apos;s address and public product news only. Open and click
             tracking is disabled. Vulnerability reference data is read inbound from NVD, the CISA KEV
             catalog, MSRC, and the FIRST EPSS service; nothing about your environment is sent to them — the NVD
             and EPSS lookups carry only public identifiers from the shared reference cache: a product identifier
@@ -197,6 +200,21 @@ export default function PrivacyPage() {
             session&apos;s timeline. Viewers and Progress-Portal members cannot trigger it, and it does nothing on a
             tenant that has no upload destination configured.
           </p>
+
+          <h2 id="email-updates" className="text-lg font-semibold text-gray-900 mt-6 scroll-mt-20">E-mail Updates</h2>
+          <p className="text-gray-700">
+            Portal users with an Admin, Operator or Viewer role can subscribe under Help (?) → E-mail updates to get
+            What&apos;s new (new features and fixes) and service announcements (incidents, maintenance and changes that may
+            need action, including advance notice of changes to the data processing agreement) by email. glueckkanja AG is
+            the controller for these emails. The legal basis is <strong>your consent</strong> (Art. 6(1)(a) GDPR): nothing
+            is sent until you open the confirmation link we send to the address you enter and confirm.
+          </p>
+          <ul className="list-disc list-inside space-y-2 text-gray-700 ml-4">
+            <li><strong>What is stored</strong> — the address, the topics you choose, your Entra tenant ID and object ID, when you asked and when you confirmed (the record of your consent), and the token of your unsubscribe link. Until you confirm, the confirmation code is stored only as a hash.</li>
+            <li><strong>What the emails contain</strong> — public product news only: the same entries the documentation publishes. They never carry data from your tenant, its sessions or its devices.</li>
+            <li><strong>Withdrawing consent</strong> — at any time, through the unsubscribe link in every email, the unsubscribe button of your mail app where it shows one, or Help (?) → E-mail updates in the portal. The withdrawal does not affect the lawfulness of the emails sent before it.</li>
+            <li><strong>How long it is kept</strong> — until you unsubscribe, your organization offboards its tenant, or the mail provider permanently refuses the address, for example because the mailbox no longer exists. Losing your portal role does not end a subscription. A request nobody confirms is deleted after 48 hours. To prevent misuse, the number of confirmation emails sent to you in the last 24 hours outlives the subscription, without the address, until those 24 hours have passed.</li>
+          </ul>
 
           <h2 className="text-lg font-semibold text-gray-900 mt-6">How Long We Keep Data</h2>
           <p className="text-gray-700">
@@ -238,7 +256,9 @@ export default function PrivacyPage() {
           <h2 className="text-lg font-semibold text-gray-900 mt-6">Your Rights</h2>
           <p className="text-gray-700">
             Where the GDPR applies, you have the right to access, correction, deletion, restriction of processing,
-            portability, and to object to processing. We act on such requests within the statutory time limits. In
+            portability, and to object to processing. Consent you gave for the e-mail updates can be withdrawn at any time
+            in the portal or through the unsubscribe link of any of those emails. We act on such requests within the
+            statutory time limits. In
             practice most requests resolve immediately in the portal, because deletion of individual sessions, full tenant
             offboarding, and the retention period are all controls you hold yourself.
           </p>
@@ -257,7 +277,7 @@ export default function PrivacyPage() {
           <h2 className="text-lg font-semibold text-gray-900 mt-6">Contact</h2>
           <p className="text-gray-700">
             For privacy questions or a data subject request, contact glueckkanja AG using
-            the details in the <a href="https://www.glueckkanja.com/en/imprint" target="_blank" rel="noopener noreferrer" className="text-[var(--lp-accent-ink)] hover:opacity-80 underline">Imprint</a>.
+            the details in the <a href={IMPRINT_URL} target="_blank" rel="noopener noreferrer" className="text-[var(--lp-accent-ink)] hover:opacity-80 underline">Imprint</a>.
             For the open-source project and the Community edition you can also reach the maintainer via{" "}
             <a href="https://www.linkedin.com/in/oliver-kieselbach" target="_blank" rel="noopener noreferrer" className="text-[var(--lp-accent-ink)] hover:opacity-80 underline">LinkedIn</a>{" "}
             or open a{" "}
