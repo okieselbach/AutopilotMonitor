@@ -111,7 +111,7 @@ tmp/
 tmpclaude-*-cwd
 .claude/worktrees/
 
-# Claude skills and scripts are now in a private submodule (.claude/commands/)
+# Claude skills and scripts are now in a private submodule (.claude/skills/)
 # No individual file ignores needed — the submodule handles everything
 
 # Infra: tracked. The Bicep templates carry no credentials — every secret is a

@@ -2,7 +2,7 @@
 # public, Dependabot's NuGet updater); a clone with access sets
 # submodule.<name>.update = checkout once, or runs git submodule update --init --checkout.
 [submodule ".claude/commands"]
-	path = .claude/commands
+	path = .claude/skills
 	url = https://github.com/okieselbach/Autopilot-Monitor-dotclaude.git
 	update = none
 [submodule "docs"]

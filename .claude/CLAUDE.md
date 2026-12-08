@@ -11,7 +11,7 @@ Rules that apply to every change in this repository. Each project has its own CL
 | Decisions, including "we will not build X" | `internal/decisions.md` |
 | Plans, backlog, lessons | `internal/work/` |
 | Infrastructure and operator scripts (no credentials in scripts) | `infra/` (private submodule) |
-| Skills | `.claude/commands/` (private submodule) |
+| Skills | `.claude/skills/` (private submodule) |
 
 Before you change an area, read its decisions and concept docs: most of its constraints are not visible in the code.
 
@@ -24,7 +24,7 @@ Before you change an area, read its decisions and concept docs: most of its cons
 ## Hard rules
 
 - This repository is public: never put real customer domains, tenant names, tenant or device identifiers into code, tests, commits, comments or public docs.
-- Stage explicit file lists; never `git add -A` or a directory. Submodules (`internal/`, `infra/`, `.claude/commands/`): commit inside the submodule first, then bump the gitlink. Pushing is the user's call.
+- Stage explicit file lists; never `git add -A` or a directory. Submodules (`internal/`, `infra/`, `.claude/skills/`): commit inside the submodule first, then bump the gitlink. Pushing is the user's call.
 - The about, terms and privacy pages (`src/Web/autopilot-monitor-web/app/{about,terms,privacy}/`) state facts customers rely on: verify every claim against the code and update them in the same change as the fact they describe.
 
 ## Gates
