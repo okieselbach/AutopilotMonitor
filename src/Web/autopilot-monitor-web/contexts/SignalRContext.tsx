@@ -8,6 +8,8 @@ import type { SignalRMessageName } from '@/lib/signalrMessages';
 import { createGroupRegistry } from '@/lib/signalrGroupRegistry';
 import { createParkController, PARK_AFTER_HIDDEN_MS } from '@/lib/signalrPark';
 import { refusedJoinStatus } from '@/lib/signalrGroupAccess';
+import { classifyStartError } from '@/lib/signalrStartError';
+import { getTransportName, type SignalRTransport } from '@/lib/signalrTransport';
 import { viewAsHeaders } from '@/lib/viewAs';
 import { useLatest } from '@/hooks/useLatest';
 import { useAuth } from './AuthContext';
@@ -52,24 +54,21 @@ interface SignalRContextType {
   joinedGroups: string[];
   /** Counts the ends of connection gaps; consumers read it through useSignalRResync, never directly. */
   resyncEpoch: number;
+  /**
+   * True once a start gave up after its last retry (usually a network that blocks the live-update
+   * service), until a later start succeeds. Unlike !isConnected it is never set by a parked tab or
+   * a reconnect in progress.
+   */
+  startFailed: boolean;
+  /** True while a retry() started after a give-up is still trying. */
+  retrying: boolean;
+  /** The transport of the current connection; null while there is none. */
+  transport: SignalRTransport | null;
+  /** Starts over after a give-up: a fresh round of attempts. No-op unless startFailed. */
+  retry: () => void;
 }
 
 const SignalRContext = createContext<SignalRContextType | undefined>(undefined);
-
-// The negotiated transport is not exposed by the public API. Sniff the internal transport
-// object's fields instead of constructor.name, which production minification mangles;
-// property names survive because bundlers do not mangle them. Verified against
-// @microsoft/signalr 10.x internals.
-function getTransportName(conn: HubConnection): string {
-  const transport = (conn as unknown as {
-    connection?: { transport?: Record<string, unknown> };
-  }).connection?.transport;
-  if (!transport) return 'Unknown';
-  if ('_webSocketConstructor' in transport || '_webSocket' in transport) return 'WebSockets';
-  if ('_eventSource' in transport) return 'ServerSentEvents';
-  if ('_pollAbort' in transport) return 'LongPolling';
-  return 'Unknown';
-}
 
 export function SignalRProvider({ children }: { children: React.ReactNode }) {
   const { getAccessToken, isAuthenticated, user } = useAuth();
@@ -108,6 +107,14 @@ export function SignalRProvider({ children }: { children: React.ReactNode }) {
   const hasConnectedBeforeRef = useRef(false);
   const [resyncRequest, setResyncRequest] = useState(0);
   const [resyncEpoch, setResyncEpoch] = useState(0);
+  // The give-up state behind the live-updates notice (see SignalRContextType.startFailed).
+  const [startFailed, setStartFailed] = useState(false);
+  const [retrying, setRetrying] = useState(false);
+  const [transport, setTransport] = useState<SignalRTransport | null>(null);
+  // The effect-local start function, for retry(); null before the connection exists and after unmount.
+  const startConnectionRef = useRef<(() => Promise<void>) | null>(null);
+  // Marks the round of attempts a retry() began, so its outcome event says so (afterRetry).
+  const afterRetryRef = useRef(false);
   // Hub joins in flight per group (joinGroup and the reconnect rejoin), as never-rejecting promises.
   const pendingJoinsRef = useRef<Map<string, Promise<void>>>(new Map());
   const trackJoin = useCallback((groupName: string, join: Promise<unknown>) => {
@@ -221,6 +228,7 @@ export function SignalRProvider({ children }: { children: React.ReactNode }) {
     // Setup connection state change handlers
     newConnection.onclose((error) => {
       setConnectionState(HubConnectionState.Disconnected);
+      setTransport(null);
       // A park is reported as signalr_parked, so this event keeps meaning "the connection closed".
       if (!parkedRef.current) trackEvent("signalr_disconnected", { hasError: !!error });
       // Memberships and references die with the connection: every consumer hook releases on the
@@ -239,6 +247,8 @@ export function SignalRProvider({ children }: { children: React.ReactNode }) {
 
     newConnection.onreconnected(async (connectionId) => {
       setConnectionState(HubConnectionState.Connected);
+      const reconnectedTransport = getTransportName(newConnection);
+      setTransport(reconnectedTransport);
       retryCountRef.current = 0; // Reset retry count on successful reconnect
       const downtimeMs = disconnectStartedAtRef.current !== null
         ? Math.round(performance.now() - disconnectStartedAtRef.current)
@@ -296,7 +306,7 @@ export function SignalRProvider({ children }: { children: React.ReactNode }) {
       trackEvent("signalr_reconnected", {
         rejoinedGroups: rejoined,
         downtimeMs,
-        transport: getTransportName(newConnection),
+        transport: reconnectedTransport,
       });
       setResyncRequest((request) => request + 1);
     });
@@ -305,8 +315,12 @@ export function SignalRProvider({ children }: { children: React.ReactNode }) {
     const startConnection = async () => {
       try {
         await newConnection.start();
+        const startedTransport = getTransportName(newConnection);
         setConnectionState(HubConnectionState.Connected);
         setConnection(newConnection);
+        setTransport(startedTransport);
+        setStartFailed(false);
+        setRetrying(false);
         retryCountRef.current = 0;
         // A restart of a connection that was up before (accessRevoked, a resume) ends a gap. The
         // consumers rejoin from the Connected transition committed together with this request.
@@ -317,11 +331,12 @@ export function SignalRProvider({ children }: { children: React.ReactNode }) {
         // noise in dependency telemetry. A resume reports itself, so signalr_connected keeps
         // meaning "connection built".
         if (resumeParkedMsRef.current !== null) {
-          trackEvent("signalr_resumed", { parkedMs: resumeParkedMsRef.current, transport: getTransportName(newConnection) });
+          trackEvent("signalr_resumed", { parkedMs: resumeParkedMsRef.current, transport: startedTransport });
           resumeParkedMsRef.current = null;
         } else {
-          trackEvent("signalr_connected", { transport: getTransportName(newConnection) });
+          trackEvent("signalr_connected", { transport: startedTransport, afterRetry: afterRetryRef.current });
         }
+        afterRetryRef.current = false;
       } catch (error) {
         setConnectionState(HubConnectionState.Disconnected);
         // A park stopped this start; the resume starts over.
@@ -345,10 +360,14 @@ export function SignalRProvider({ children }: { children: React.ReactNode }) {
           retryTimeoutRef.current = setTimeout(startConnection, delay);
         } else {
           console.error('[SignalR] Max retries reached. Connection failed.');
-          trackEvent("signalr_connection_failed");
+          trackEvent("signalr_connection_failed", { stage: classifyStartError(error), afterRetry: afterRetryRef.current });
+          afterRetryRef.current = false;
+          setStartFailed(true);
+          setRetrying(false);
         }
       }
     };
+    startConnectionRef.current = startConnection;
 
     // Server push after an operator revoked this user's (delegated) access: restart the
     // connection. onclose clears the joined-group tracking, and every consumer hook re-joins on
@@ -415,6 +434,7 @@ export function SignalRProvider({ children }: { children: React.ReactNode }) {
 
     // Cleanup only when provider unmounts (app closes)
     return () => {
+      startConnectionRef.current = null;
       document.removeEventListener("visibilitychange", onVisibilityChange);
       parkController.dispose();
       // Clear any pending retry timeout to prevent reconnection after unmount
@@ -539,6 +559,24 @@ export function SignalRProvider({ children }: { children: React.ReactNode }) {
     return Promise.resolve();
   }, [groupRegistry]);
 
+  // A fresh round of attempts after a give-up (the live-updates notice and System Health offer it).
+  // Only from a settled Disconnected state: a second start() on a connecting hub throws, and a
+  // parked tab restarts by itself when it is visible again.
+  const retry = useCallback(() => {
+    const conn = connectionRef.current;
+    const start = startConnectionRef.current;
+    if (!startFailed || !conn || !start || parkedRef.current) return;
+    if (conn.state !== HubConnectionState.Disconnected) return;
+    if (retryTimeoutRef.current) {
+      clearTimeout(retryTimeoutRef.current);
+      retryTimeoutRef.current = null;
+    }
+    retryCountRef.current = 0;
+    afterRetryRef.current = true;
+    setRetrying(true);
+    void start();
+  }, [startFailed]);
+
   const connectionId = connection?.connectionId ?? null;
   const isConnected = connectionState === HubConnectionState.Connected;
   const value = useMemo<SignalRContextType>(() => ({
@@ -553,7 +591,11 @@ export function SignalRProvider({ children }: { children: React.ReactNode }) {
     isConnected,
     joinedGroups,
     resyncEpoch,
-  }), [connection, connectionState, connectionId, on, off, invoke, joinGroup, leaveGroup, isConnected, joinedGroups, resyncEpoch]);
+    startFailed,
+    retrying,
+    transport,
+    retry,
+  }), [connection, connectionState, connectionId, on, off, invoke, joinGroup, leaveGroup, isConnected, joinedGroups, resyncEpoch, startFailed, retrying, transport, retry]);
 
   return (
     <SignalRContext.Provider value={value}>

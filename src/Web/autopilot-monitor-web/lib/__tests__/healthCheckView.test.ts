@@ -5,6 +5,7 @@ import {
   visibleHealthChecks,
   visibleHealthDetails,
   resolveMcpCardState,
+  resolveLiveConnectionView,
   MCP_WARMING_MAX_ATTEMPTS,
   MCP_WARMING_POLL_MS,
 } from "../healthCheckView";
@@ -171,5 +172,32 @@ describe("resolveMcpCardState", () => {
     const s = resolveMcpCardState({ check, loading: false, attempts: 0 });
     expect(s.ratedStatus).toBe("unhealthy");
     expect(s.shouldPoll).toBe(false);
+  });
+});
+
+describe("resolveLiveConnectionView", () => {
+  it("shows WebSockets without a hint", () => {
+    expect(resolveLiveConnectionView(false, "WebSockets")).toEqual({ transportLabel: "WebSockets", hint: null, canRetry: false });
+  });
+
+  it("names the fallback transport and says WebSockets are blocked", () => {
+    for (const [transport, label] of [["LongPolling", "LongPolling"], ["ServerSentEvents", "Server-Sent Events"]] as const) {
+      const v = resolveLiveConnectionView(false, transport);
+      expect(v.transportLabel).toBe(label);
+      expect(v.hint).toContain("blocks WebSockets");
+      expect(v.canRetry).toBe(false);
+    }
+  });
+
+  it("offers Try again after a give-up, whatever transport was last seen", () => {
+    for (const transport of [null, "LongPolling"] as const) {
+      const v = resolveLiveConnectionView(true, transport);
+      expect(v).toEqual({ transportLabel: "—", hint: "This browser's network blocks the live-update service.", canRetry: true });
+    }
+  });
+
+  it("stays quiet while no connection exists yet and when the transport is unknown", () => {
+    expect(resolveLiveConnectionView(false, null)).toEqual({ transportLabel: "—", hint: null, canRetry: false });
+    expect(resolveLiveConnectionView(false, "Unknown").hint).toBeNull();
   });
 });

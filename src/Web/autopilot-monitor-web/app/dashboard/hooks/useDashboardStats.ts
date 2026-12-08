@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "@/lib/api";
 import { useLatest } from "@/hooks/useLatest";
 import { useSignalRResync } from "@/contexts/SignalRContext";
+import { useDisconnectedFallbackPoll } from "@/hooks/useDisconnectedFallbackPoll";
 import { asGuidOrUndefined } from "@/lib/inputValidation";
 import { boundTenantToDelegatedScope } from "@/lib/delegatedScope";
 import { isHomeTenantTarget } from "@/lib/homeTenantScope";
@@ -249,6 +250,11 @@ export function useDashboardStats({
 
   // Refetch after every connection gap: sessions pushed meanwhile were missed.
   useSignalRResync(() => {
+    if (!disabledRef.current) refresh();
+  });
+
+  // Without a live connection the counts re-read every 30 s instead.
+  useDisconnectedFallbackPoll(signalR.isConnected, !disabled, () => {
     if (!disabledRef.current) refresh();
   });
 

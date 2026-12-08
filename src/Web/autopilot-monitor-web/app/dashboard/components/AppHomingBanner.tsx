@@ -1,30 +1,15 @@
 "use client";
 
-import { useEffect, useSyncExternalStore } from "react";
+import { useEffect } from "react";
 import Link from "next/link";
 import { DOCS_URL } from "@/lib/config";
 import { DOCS_PATHS } from "@/lib/docsPaths";
 import { trackEvent } from "@/lib/appInsights";
+import { createSessionDismissStore } from "@/lib/sessionDismissStore";
 
-// Session-scoped dismissal (same shape as ActivelyDevelopedBanner): hidden across reloads in
-// this tab, back in every new tab — the switch is a one-time minute of admin work, so the
-// nudge stays persistent but never blocks anything. Module-level store because a same-tab
-// sessionStorage write fires no "storage" event.
-const DismissKey = "appHomingBannerDismissed";
-const listeners = new Set<() => void>();
-
-const getSnapshot = (): boolean => sessionStorage.getItem(DismissKey) === "1";
-const getServerSnapshot = (): boolean => false;
-
-function subscribe(onStoreChange: () => void): () => void {
-  listeners.add(onStoreChange);
-  return () => listeners.delete(onStoreChange);
-}
-
-function dismiss(): void {
-  sessionStorage.setItem(DismissKey, "1");
-  for (const listener of [...listeners]) listener();
-}
+// Hidden across reloads in this tab, back in every new tab: the switch is a one-time minute of
+// admin work, so the nudge stays persistent but never blocks anything.
+const { useDismissed, dismiss } = createSessionDismissStore("appHomingBannerDismissed");
 
 /**
  * Dashboard nudge of the dual app-reg migration, shown to tenant admins while the tenant still
@@ -35,7 +20,7 @@ function dismiss(): void {
  * links to it and to the docs.
  */
 export function AppHomingBanner() {
-  const dismissed = useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot);
+  const dismissed = useDismissed();
 
   useEffect(() => {
     if (!dismissed) trackEvent("app_homing_banner_shown");

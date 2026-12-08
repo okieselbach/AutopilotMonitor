@@ -2,6 +2,7 @@ import Link from "next/link";
 import { LandingNavbar } from "../../components/landing/LandingNavbar";
 import { SiteFooter } from "../../components/SiteFooter";
 import { DOCS_URL, IMPRINT_URL } from "@/lib/config";
+import { DOCS_PATHS } from "@/lib/docsPaths";
 import { ABOUT_FAQ } from "./faq";
 
 // FAQPage structured data mirrors the visible "Common Questions" section
@@ -354,7 +355,7 @@ export default function AboutPage() {
           <h2 className="text-xl font-bold text-gray-900 mb-2">Common Questions</h2>
           <p className="text-gray-600 mb-6 leading-relaxed">
             Short answers to what IT admins ask most often. The full FAQ lives in the{" "}
-            <a href={`${DOCS_URL}/troubleshooting/faq`} target="_blank" rel="noopener noreferrer" className="text-[var(--lp-accent-ink)] hover:opacity-80 underline">documentation</a>.
+            <a href={`${DOCS_URL}${DOCS_PATHS.faq}`} target="_blank" rel="noopener noreferrer" className="text-[var(--lp-accent-ink)] hover:opacity-80 underline">documentation</a>.
           </p>
           <div className="space-y-6">
             {ABOUT_FAQ.map((item) => (

@@ -1,4 +1,5 @@
 import type { HealthCheck } from "@/lib/generated/wire-types.generated";
+import type { SignalRTransport } from "@/lib/signalrTransport";
 
 /**
  * Presentation-side mirror of the server's operator-only rule for the detailed health report
@@ -146,4 +147,48 @@ export function visibleHealthDetails(
   if (!details || operatorView) return details;
   const kept = Object.entries(details).filter(([, v]) => !isUrlDetail(v));
   return kept.length > 0 ? Object.fromEntries(kept) : undefined;
+}
+
+// ── Live Updates card: transport, and the hint when the network is in the way ──
+
+const TRANSPORT_LABELS: Record<SignalRTransport, string> = {
+  WebSockets: "WebSockets",
+  ServerSentEvents: "Server-Sent Events",
+  LongPolling: "LongPolling",
+  Unknown: "Unknown",
+};
+
+export interface LiveConnectionView {
+  /** The Transport detail row; "—" while there is no connection. */
+  transportLabel: string;
+  /** A sentence about the browser's network, shown with the article link; null when nothing is in the way. */
+  hint: string | null;
+  /** Whether the card offers Try again: only after the first start gave up. */
+  canRetry: boolean;
+}
+
+/**
+ * The client tries WebSockets first, so a connection on a fallback transport means the browser's network
+ * refused WebSockets to the live-update service; a start that gave up means it refused the service as a whole.
+ * "Unknown" proves neither and stays without a hint.
+ */
+export function resolveLiveConnectionView(
+  startFailed: boolean,
+  transport: SignalRTransport | null,
+): LiveConnectionView {
+  if (startFailed) {
+    return {
+      transportLabel: "—",
+      hint: "This browser's network blocks the live-update service.",
+      canRetry: true,
+    };
+  }
+  if (transport === "ServerSentEvents" || transport === "LongPolling") {
+    return {
+      transportLabel: TRANSPORT_LABELS[transport],
+      hint: "This browser's network blocks WebSockets, so live updates take a slower fallback.",
+      canRetry: false,
+    };
+  }
+  return { transportLabel: transport ? TRANSPORT_LABELS[transport] : "—", hint: null, canRetry: false };
 }

@@ -22,6 +22,7 @@ import ChunkReloadRecovery from "../components/ChunkReloadRecovery";
 import { HostRoutingGuard } from "../components/HostRoutingGuard";
 import { LegacyPathRedirect } from "../components/LegacyPathRedirect";
 import { ViewAsBar } from "../components/ViewAsBar";
+import { LiveUpdatesNoticeHost } from "../components/LiveUpdatesNoticeHost";
 import { API_BASE_URL, DOCS_URL, SITE_URL, sitePageUrl } from "@/lib/config";
 import { AUTH_HINT_INLINE_SCRIPT } from "@/lib/authHint";
 
@@ -212,6 +213,7 @@ export default function RootLayout({
                         <ViewAsBar />
                         <Navbar />
                         <GlobalSidebar>
+                          <LiveUpdatesNoticeHost />
                           {children}
                         </GlobalSidebar>
                         <ScrollToTopButton />

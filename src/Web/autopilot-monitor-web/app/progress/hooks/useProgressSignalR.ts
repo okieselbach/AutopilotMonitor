@@ -4,6 +4,8 @@ import { useEffect, useRef } from "react";
 import { Session } from "@/types";
 import type { SignalRMessageName } from "@/lib/signalrMessages";
 import { useSignalRResync, type JoinGroupOptions } from "@/contexts/SignalRContext";
+import { useDisconnectedFallbackPoll } from "@/hooks/useDisconnectedFallbackPoll";
+import { isTerminalStatus } from "@/lib/sessionStatus";
 import type { NotificationType } from "@/contexts/NotificationContext";
 
 interface SignalRApi {
@@ -94,6 +96,11 @@ export function useProgressSignalR({
   // After every connection gap: a progress page left open across the end of an enrollment would
   // otherwise keep the last state it saw. No-op while no session is selected.
   useSignalRResync(scheduleFetchEvents);
+
+  // Without a live connection the selected session re-reads every 30 s until it has finished.
+  useDisconnectedFallbackPoll(isConnected, !!sessionId, () => {
+    if (!isTerminalStatus(sessionRef.current?.status)) scheduleFetchEvents();
+  });
 
   useEffect(() => {
     const scheduleRefetch = (source: string, sessionId: string) => {
