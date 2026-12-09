@@ -110,6 +110,11 @@ namespace AutopilotMonitor.Shared.DataAccess
         /// </summary>
         Task<List<UserSignInIdentity>> GetSignInIdentitiesByUpnAsync(string upn);
         /// <summary>
+        /// Every distinct sign-in name (lowercase) in a tenant's UserActivity login rows (one partition read, projected
+        /// to the name; the table keeps 90 days). Service principals are left out. Not fail-soft.
+        /// </summary>
+        Task<List<string>> GetSignInUpnsAsync(string tenantId);
+        /// <summary>
         /// Every portal visit of a person since <paramref name="sinceUtc"/>, from the UserActivity sign-in history
         /// (one cross-partition scan filtered on LoginAt; the table keeps 90 days). Service principals and rows
         /// without any identity are left out. Not fail-soft: the caller decides how to report a missing history.

@@ -36,11 +36,20 @@ internal sealed class StubEntraDomainOwnerLookup : IEntraDomainOwnerLookup
     {
         lock (Asked)
             Asked.Add(upn);
-        var domain = EntraDomainOwnerLookup.DomainOf(upn);
-        return Task.FromResult(domain != null && _answers.TryGetValue(domain, out var owner)
+        return Answer(EntraDomainOwnerLookup.DomainOf(upn));
+    }
+
+    public Task<EntraDomainOwner> LookupDomainAsync(string? domain)
+    {
+        lock (Asked)
+            Asked.Add(domain);
+        return Answer(EntraDomainOwnerLookup.DnsName(domain));
+    }
+
+    private Task<EntraDomainOwner> Answer(string? domain)
+        => Task.FromResult(domain != null && _answers.TryGetValue(domain, out var owner)
             ? owner
             : EntraDomainOwner.None("HTTP 400 AADSTS90002"));
-    }
 
     /// <summary>The real resolver over these answers, with the given sign-in history (none by default).</summary>
     public AdminIdentityResolver Resolver(IEnumerable<UserSignInIdentity>? signIns = null, ILogger<AdminIdentityResolver>? logger = null)

@@ -116,6 +116,51 @@ public class EntraDomainOwnerLookupTests
         Assert.Empty(http.Requests);
     }
 
+    // ---- A bare domain -------------------------------------------------------------------------
+
+    [Fact]
+    public async Task A_bare_domain_is_asked_as_it_is()
+    {
+        var (sut, http) = Build(HttpStatusCode.OK, TenantDocument);
+
+        var owner = await sut.LookupDomainAsync("Partner.Example");
+
+        Assert.True(owner.Names(TenantId));
+        Assert.Equal("https://login.microsoftonline.com/partner.example/v2.0/.well-known/openid-configuration", Assert.Single(http.Requests));
+    }
+
+    public static TheoryData<string?> DomainsThatAreNoDnsName() => new()
+    {
+        null,
+        "",
+        "common",
+        "organizations",
+        "consumers",
+        TenantId,
+        // A sign-in name is no domain.
+        Upn,
+        "partner.example/../common",
+        "partner.example?x=1",
+        "partner.example:443",
+        "partner.example\\common",
+        "pärtner.example",
+        "partner..example",
+        "partner.example.",
+        new string('a', 64) + ".example",
+    };
+
+    [Theory]
+    [MemberData(nameof(DomainsThatAreNoDnsName))]
+    public async Task A_bare_domain_that_is_no_DNS_name_has_no_tenant_and_never_leaves_the_process(string? domain)
+    {
+        var (sut, http) = Build(HttpStatusCode.OK, TenantDocument);
+
+        var owner = await sut.LookupDomainAsync(domain);
+
+        Assert.Equal(EntraDomainOwnerAnswer.NoTenant, owner.Answer);
+        Assert.Empty(http.Requests);
+    }
+
     // ---- No tenant -----------------------------------------------------------------------------
 
     // The shape Entra sends for a domain no tenant has verified (ids replaced).

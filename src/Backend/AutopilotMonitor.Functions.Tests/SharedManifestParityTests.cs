@@ -93,6 +93,9 @@ public sealed class SharedManifestParityTests
             // A session's block record (SessionSummary.BlockAction / BlockCause).
             ["deviceBlockActions"] = DeviceBlockActions.All,
             ["sessionBlockCauses"] = SessionBlockCauses.All,
+            // The tenant editor's domain list (TenantDomainItem.Sources / Entra).
+            ["tenantDomainSources"] = TenantDomainSources.All,
+            ["tenantDomainEntraAnswers"] = TenantDomainEntraAnswers.All,
             // Event sources whose rows never set a session's start; the portal's session duration applies them.
             ["sessionAnchorIneligibleSources"] = Constants.EventSources.SessionAnchorIneligible,
             // How an OOBE quality update ended (OsUpdateSpan.Outcome in the time attribution).

@@ -96,6 +96,9 @@ namespace AutopilotMonitor.Functions.DataAccess.TableStorage
         public Task<List<UserSignInIdentity>> GetSignInIdentitiesByUpnAsync(string upn)
             => _storage.GetSignInIdentitiesByUpnAsync(upn);
 
+        public Task<List<string>> GetSignInUpnsAsync(string tenantId)
+            => _storage.GetSignInUpnsAsync(tenantId);
+
         public Task<List<PortalVisit>> GetPortalVisitsSinceAsync(DateTime sinceUtc)
             => _storage.GetPortalVisitsSinceAsync(sinceUtc);
 

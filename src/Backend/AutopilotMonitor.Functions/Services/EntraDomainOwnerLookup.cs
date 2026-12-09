@@ -57,6 +57,12 @@ public interface IEntraDomainOwnerLookup
     /// error status or an unusable document come back as <see cref="EntraDomainOwnerAnswer.NoAnswer"/>.
     /// </summary>
     Task<EntraDomainOwner> LookupAsync(string? upn);
+
+    /// <summary>
+    /// The tenant Microsoft Entra names for <paramref name="domain"/> itself, with the rules and the answers of
+    /// <see cref="LookupAsync"/>.
+    /// </summary>
+    Task<EntraDomainOwner> LookupDomainAsync(string? domain);
 }
 
 /// <summary>
@@ -92,12 +98,19 @@ public sealed class EntraDomainOwnerLookup : IEntraDomainOwnerLookup
         _budget = budget;
     }
 
-    public async Task<EntraDomainOwner> LookupAsync(string? upn)
-    {
-        // The domain lands in the URL path: anything but a DNS name never leaves the process.
-        if (DomainOf(upn) is not { } domain)
-            return EntraDomainOwner.None("the name has no DNS domain");
+    public Task<EntraDomainOwner> LookupAsync(string? upn)
+        => DomainOf(upn) is { } domain
+            ? AskAsync(domain)
+            : Task.FromResult(EntraDomainOwner.None("the name has no DNS domain"));
 
+    public Task<EntraDomainOwner> LookupDomainAsync(string? domain)
+        => DnsName(domain) is { } name
+            ? AskAsync(name)
+            : Task.FromResult(EntraDomainOwner.None("the name is no DNS domain"));
+
+    // The domain lands in the URL path: only a name that passed DnsName gets here.
+    private async Task<EntraDomainOwner> AskAsync(string domain)
+    {
         using var budget = new CancellationTokenSource(_budget);
         var owner = await EntraDiscoveryDocument
             .ReadAsync(_httpClientFactory, domain, Read, EntraDomainOwner.Unanswered, budget.Token).ConfigureAwait(false);
@@ -108,10 +121,8 @@ public sealed class EntraDomainOwnerLookup : IEntraDomainOwnerLookup
     }
 
     /// <summary>
-    /// The lowercase domain of a sign-in name when it is a DNS name, else null: exactly one <c>@</c> with text
-    /// before it, then at least two labels of ASCII letters, digits and hyphens, each 1 to 63 characters, 253 in
-    /// all. The two-label rule also keeps <c>common</c>, <c>organizations</c>, <c>consumers</c> and a bare tenant
-    /// id out of the request path.
+    /// The lowercase domain of a sign-in name when it is a DNS name (<see cref="DnsName"/>), else null: exactly one
+    /// <c>@</c> with text before it.
     /// </summary>
     internal static string? DomainOf(string? upn)
     {
@@ -119,11 +130,17 @@ public sealed class EntraDomainOwnerLookup : IEntraDomainOwnerLookup
             return null;
 
         var at = upn.IndexOf('@');
-        if (at <= 0 || at != upn.LastIndexOf('@'))
-            return null;
+        return at > 0 && at == upn.LastIndexOf('@') ? DnsName(upn[(at + 1)..]) : null;
+    }
 
-        var domain = upn[(at + 1)..];
-        if (domain.Length > MaxDomainLength)
+    /// <summary>
+    /// <paramref name="domain"/> lowercase when it is a DNS name, else null: at least two labels of ASCII letters,
+    /// digits and hyphens, each 1 to 63 characters, 253 in all. The two-label rule also keeps <c>common</c>,
+    /// <c>organizations</c>, <c>consumers</c> and a bare tenant id out of the request path.
+    /// </summary>
+    internal static string? DnsName(string? domain)
+    {
+        if (domain == null || domain.Length > MaxDomainLength)
             return null;
 
         var labels = domain.Split('.');

@@ -1649,6 +1649,26 @@ namespace AutopilotMonitor.Functions.Services
         /// <summary>The columns <see cref="GetPortalVisitsSinceAsync"/> reads of a UserActivity row.</summary>
         internal static readonly string[] PortalVisitColumns = { "PartitionKey", "Upn", "ObjectId", "LoginAt" };
 
+        /// <summary>
+        /// Every distinct sign-in name in a tenant's UserActivity partition — see IMetricsRepository. The partition key
+        /// is the token's tid, lowercase.
+        /// </summary>
+        public async Task<List<string>> GetSignInUpnsAsync(string tenantId)
+        {
+            SecurityValidator.EnsureValidGuid(tenantId, nameof(tenantId));
+
+            var tableClient = _tableServiceClient.GetTableClient(Constants.TableNames.UserActivity);
+            var upns = new HashSet<string>(StringComparer.Ordinal);
+            await foreach (var row in tableClient.QueryAsync<TableEntity>(
+                filter: $"PartitionKey eq '{tenantId.ToLowerInvariant()}'", select: new[] { "Upn" }).ConfigureAwait(false))
+            {
+                var upn = row.GetString("Upn")?.Trim().ToLowerInvariant();
+                if (!string.IsNullOrEmpty(upn) && !Constants.PrincipalKeys.IsApplication(upn))
+                    upns.Add(upn);
+            }
+            return upns.ToList();
+        }
+
         /// <summary>The person behind a sign-in row: its object id, else its UPN, lower-cased; null without either.</summary>
         internal static string? PortalPersonKey(string? objectId, string? upn)
         {

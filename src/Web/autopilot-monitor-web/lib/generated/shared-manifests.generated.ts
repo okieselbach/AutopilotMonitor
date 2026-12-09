@@ -535,6 +535,17 @@ export const SHARED_MANIFEST = {
     "event_limit",
     "operator"
   ],
+  "tenantDomainSources": [
+    "sign_up",
+    "portal_user",
+    "autopilot_profile"
+  ],
+  "tenantDomainEntraAnswers": [
+    "this_tenant",
+    "other_tenant",
+    "no_tenant",
+    "no_answer"
+  ],
   "sessionAnchorIneligibleSources": [
     "SystemTimelineWatcher",
     "WindowsUpdateWatcher",

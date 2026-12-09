@@ -399,6 +399,13 @@ namespace AutopilotMonitor.Shared.DataAccess
         Task UpsertEventTypeIndexBatchAsync(string tenantId, string sessionId, IEnumerable<EnrollmentEvent> events);
         Task UpsertDeviceSnapshotAsync(string tenantId, string sessionId, IEnumerable<EnrollmentEvent> events);
         /// <summary>
+        /// The distinct tenant domains of the Autopilot profiles in a tenant's DeviceSnapshot records (one partition
+        /// read, projected to the profile column), reading at most <paramref name="maxRecords"/> records.
+        /// <c>Capped</c> is true when records were left unread. Not fail-soft.
+        /// </summary>
+        Task<(IReadOnlyList<string> Domains, int RecordsRead, bool Capped)> GetAutopilotProfileTenantDomainsAsync(
+            string tenantId, int maxRecords, CancellationToken ct = default);
+        /// <summary>
         /// Brings a session's CveIndex rows in line with its report's findings; the findings of the
         /// report it replaces tell which rows exist. Never throws.
         /// </summary>

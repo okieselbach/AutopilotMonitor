@@ -6224,6 +6224,27 @@ export interface TenantDeletionManifestSessionNode {
   manifests: TenantDeletionManifestItem[];
 }
 
+/** One domain of TenantDomainsResponse. */
+export interface TenantDomainItem {
+  /** The domain, lowercase. */
+  domain: string;
+  /** Where it was seen (TenantDomainSources), in that vocabulary's order. */
+  sources: string[];
+  /** Entra's answer for it (TenantDomainEntraAnswers). */
+  entra: string;
+}
+
+/** Response of GET global/tenants/{tenantId}/domains: the domains the platform's own data shows for a tenant, each checked against Microsoft Entra. Never the tenant's complete list: a domain nobody signed in with and no device reported is missing. */
+export interface TenantDomainsResponse {
+  tenantId: string;
+  /** Domains Entra does not deny to this tenant first, the onmicrosoft.com ones at their top, then the rest alphabetically; domains Entra names another tenant or no tenant for come last. */
+  domains: TenantDomainItem[];
+  /** Device records (one per session) whose Autopilot profile was read. */
+  deviceRecordsRead: number;
+  /** True when the read stopped at its limit, so a domain only older devices reported can be missing. */
+  deviceRecordsCapped: boolean;
+}
+
 /** Read-time entitlement surface of the resolved edition. */
 export interface TenantFeatureEntitlements {
   retentionCapDays: number;

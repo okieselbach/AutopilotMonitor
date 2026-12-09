@@ -280,6 +280,8 @@ builder.Services.AddSingleton<PreviewWhitelistService>();
 // Global Admin approve endpoint and the tenant auto-approve queue worker.
 builder.Services.AddSingleton<TenantApprovalService>();
 builder.Services.AddSingleton<TenantAdminsService>();
+// The tenant editor's on-demand domain list (sign-up, sign-ins, Autopilot profiles, each asked of Entra).
+builder.Services.AddSingleton<TenantDomainListService>();
 // Member rows pinned to the account that first signed in under them (D-456); MemberObjectIdPin__Enforce=false = shadow.
 builder.Services.AddSingleton<AutopilotMonitor.Functions.Security.MemberObjectIdPin>();
 // A UPN change follows the account (D-456); PrincipalRename__Mode (Off/DryRun/On) and PrincipalRename__Tenants (canary).

@@ -1146,4 +1146,44 @@ public class TypedContractCompletionWireParityTests
                 EarliestProcessingAt = initiated.AddMinutes(6),
             });
     }
+
+    // ── global/tenants/{tenantId}/domains ───────────────────────────────────────────────
+
+    [Fact]
+    public void TenantDomainsResponse_pins_the_list_shape()
+    {
+        AssertWireIdentical(
+            new
+            {
+                tenantId = "11111111-1111-1111-1111-111111111111",
+                domains = new[]
+                {
+                    new { domain = "contoso.onmicrosoft.com", sources = new[] { "portal_user", "autopilot_profile" }, entra = "this_tenant" },
+                    new { domain = "contoso.com", sources = new[] { "sign_up" }, entra = "no_answer" },
+                },
+                deviceRecordsRead = 2000,
+                deviceRecordsCapped = true,
+            },
+            new TenantDomainsResponse
+            {
+                TenantId = "11111111-1111-1111-1111-111111111111",
+                Domains = new[]
+                {
+                    new TenantDomainItem
+                    {
+                        Domain = "contoso.onmicrosoft.com",
+                        Sources = new[] { TenantDomainSources.PortalUser, TenantDomainSources.AutopilotProfile },
+                        Entra = TenantDomainEntraAnswers.ThisTenant,
+                    },
+                    new TenantDomainItem
+                    {
+                        Domain = "contoso.com",
+                        Sources = new[] { TenantDomainSources.SignUp },
+                        Entra = TenantDomainEntraAnswers.NoAnswer,
+                    },
+                },
+                DeviceRecordsRead = 2000,
+                DeviceRecordsCapped = true,
+            });
+    }
 }

@@ -294,6 +294,10 @@ namespace AutopilotMonitor.Functions.DataAccess.TableStorage
         public Task UpsertDeviceSnapshotAsync(string tenantId, string sessionId, IEnumerable<EnrollmentEvent> events)
             => _storage.UpsertDeviceSnapshotAsync(tenantId, sessionId, events);
 
+        public Task<(IReadOnlyList<string> Domains, int RecordsRead, bool Capped)> GetAutopilotProfileTenantDomainsAsync(
+            string tenantId, int maxRecords, CancellationToken ct = default)
+            => _storage.GetAutopilotProfileTenantDomainsAsync(tenantId, maxRecords, ct);
+
         public Task ReplaceCveIndexEntriesAsync(
             string tenantId, string sessionId,
             List<Dictionary<string, object>>? findings,

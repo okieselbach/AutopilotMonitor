@@ -252,6 +252,9 @@ export const api = {
       `${API_BASE_URL}/api/global/tenants/${encodeURIComponent(tenantId)}/offboarding`,
     offboardingRetry: (tenantId: string) =>
       `${API_BASE_URL}/api/global/tenants/${encodeURIComponent(tenantId)}/offboarding/retry`,
+    // Domains the platform has seen for a tenant, each checked against Entra (tenant editor, /api/global/*).
+    domains: (tenantId: string) =>
+      `${API_BASE_URL}/api/global/tenants/${encodeURIComponent(tenantId)}/domains`,
   },
 
   // ── Devices ───────────────────────────────────────────────────────────────

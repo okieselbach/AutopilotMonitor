@@ -211,6 +211,33 @@ namespace AutopilotMonitor.Functions.Services
             }
         }
 
+        /// <summary>
+        /// The tenant domains of the Autopilot profiles in a tenant's DeviceSnapshot partition — see ISessionRepository.
+        /// The partition key is the tenant id the agent request carried, lowercase.
+        /// </summary>
+        public async Task<(IReadOnlyList<string> Domains, int RecordsRead, bool Capped)> GetAutopilotProfileTenantDomainsAsync(
+            string tenantId, int maxRecords, CancellationToken ct = default)
+        {
+            SecurityValidator.EnsureValidGuid(tenantId, nameof(tenantId));
+            if (maxRecords < 1) throw new ArgumentOutOfRangeException(nameof(maxRecords));
+
+            const string column = "Props_" + Constants.EventTypes.AutopilotProfile;
+            var tableClient = _tableServiceClient.GetTableClient(Constants.TableNames.DeviceSnapshot);
+            var domains = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var read = 0;
+            await foreach (var row in tableClient.QueryAsync<TableEntity>(
+                filter: $"PartitionKey eq '{tenantId.ToLowerInvariant()}'", select: new[] { column }, cancellationToken: ct)
+                .ConfigureAwait(false))
+            {
+                if (read == maxRecords)
+                    return (domains.ToList(), read, true);
+                read++;
+                if (AutopilotProfileTenantDomain.Read(row.GetString(column)) is { } domain)
+                    domains.Add(domain);
+            }
+            return (domains.ToList(), read, false);
+        }
+
         internal static bool? DetectHasSSD(Dictionary<string, object> data)
         {
             try

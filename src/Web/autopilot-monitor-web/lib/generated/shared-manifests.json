@@ -531,6 +531,17 @@
     "event_limit",
     "operator"
   ],
+  "tenantDomainSources": [
+    "sign_up",
+    "portal_user",
+    "autopilot_profile"
+  ],
+  "tenantDomainEntraAnswers": [
+    "this_tenant",
+    "other_tenant",
+    "no_tenant",
+    "no_answer"
+  ],
   "sessionAnchorIneligibleSources": [
     "SystemTimelineWatcher",
     "WindowsUpdateWatcher",
@@ -28419,6 +28430,79 @@
               "name": "TenantDeletionManifestItem"
             }
           }
+        }
+      ]
+    },
+    "TenantDomainItem": {
+      "kind": "object",
+      "doc": "One domain of TenantDomainsResponse.",
+      "fields": [
+        {
+          "name": "domain",
+          "type": {
+            "kind": "primitive",
+            "name": "string"
+          },
+          "doc": "The domain, lowercase."
+        },
+        {
+          "name": "sources",
+          "type": {
+            "kind": "array",
+            "element": {
+              "kind": "primitive",
+              "name": "string"
+            }
+          },
+          "doc": "Where it was seen (TenantDomainSources), in that vocabulary's order."
+        },
+        {
+          "name": "entra",
+          "type": {
+            "kind": "primitive",
+            "name": "string"
+          },
+          "doc": "Entra's answer for it (TenantDomainEntraAnswers)."
+        }
+      ]
+    },
+    "TenantDomainsResponse": {
+      "kind": "object",
+      "doc": "Response of GET global/tenants/{tenantId}/domains: the domains the platform's own data shows for a tenant, each checked against Microsoft Entra. Never the tenant's complete list: a domain nobody signed in with and no device reported is missing.",
+      "fields": [
+        {
+          "name": "tenantId",
+          "type": {
+            "kind": "primitive",
+            "name": "string"
+          }
+        },
+        {
+          "name": "domains",
+          "type": {
+            "kind": "array",
+            "element": {
+              "kind": "ref",
+              "name": "TenantDomainItem"
+            }
+          },
+          "doc": "Domains Entra does not deny to this tenant first, the onmicrosoft.com ones at their top, then the rest alphabetically; domains Entra names another tenant or no tenant for come last."
+        },
+        {
+          "name": "deviceRecordsRead",
+          "type": {
+            "kind": "primitive",
+            "name": "number"
+          },
+          "doc": "Device records (one per session) whose Autopilot profile was read."
+        },
+        {
+          "name": "deviceRecordsCapped",
+          "type": {
+            "kind": "primitive",
+            "name": "boolean"
+          },
+          "doc": "True when the read stopped at its limit, so a domain only older devices reported can be missing."
         }
       ]
     },

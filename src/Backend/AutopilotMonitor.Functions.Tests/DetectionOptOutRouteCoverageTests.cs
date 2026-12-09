@@ -91,6 +91,7 @@ public class DetectionOptOutRouteCoverageTests
         ["GET global/sessions/{sessionId}/deletion-manifest"] = Targeted,
         ["GET global/tenants/{tenantId}/deletion-manifests"] = Targeted,
         ["GET global/tenants/{tenantId}/offboarding"] = Targeted,
+        ["GET global/tenants/{tenantId}/domains"] = Targeted,
         ["GET global/metrics/sla"] = Targeted,
         ["GET vulnerability/software-inventory"] = Targeted,
         ["GET config/{tenantId}/backups"] = Targeted,

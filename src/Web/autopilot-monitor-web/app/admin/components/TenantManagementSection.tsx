@@ -30,6 +30,7 @@ import { tenantEditorPatch } from "./tenantEditorFields";
 import { AdminNotifications } from "../AdminNotifications";
 import { TenantAdminSection } from "./TenantAdminSection";
 import { IdentityBindingsSection } from "./IdentityBindingsSection";
+import { TenantDomainsSection } from "./TenantDomainsSection";
 import { AppHomingConfirmDialog } from "./AppHomingConfirmDialog";
 import { OffboardTenantConfirmDialog } from "./OffboardTenantConfirmDialog";
 import { useCanMutatePlatform } from "@/hooks/useCanMutatePlatform";
@@ -879,6 +880,13 @@ function TenantManagementSectionInner({
               </div>
 
               <div className="p-6 space-y-6">
+                {/* Domain names on demand (support cases ask for the onmicrosoft.com domain) */}
+                <TenantDomainsSection
+                  key={editingTenant.tenantId}
+                  tenantId={editingTenant.tenantId}
+                  getAccessToken={getAccessToken}
+                />
+
                 {/* Plan & Trial (own save path — PATCH plan endpoint; the modal's generic Save
                     never sends these fields) */}
                 <div className="bg-purple-50 border border-purple-200 rounded-lg p-4">

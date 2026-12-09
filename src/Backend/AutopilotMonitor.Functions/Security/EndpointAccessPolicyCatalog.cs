@@ -518,6 +518,8 @@ public static class EndpointAccessPolicyCatalog
         // retry, never delegated (an MSP manages active tenants, not the platform's offboarding).
         new("GET",    "global/tenants/{tenantId}/offboarding",        EndpointPolicy.GlobalReadOrAdmin, TenantScoping.RouteParam, excludeDelegated: true),
         new("POST",   "global/tenants/{tenantId}/offboarding/retry",  EndpointPolicy.GlobalAdminOnly,   TenantScoping.RouteParam, excludeDelegated: true),
+        // The tenant editor's domain list (sign-up, sign-in and Autopilot profile domains, each asked of Entra): GA + Reader, never delegated.
+        new("GET",    "global/tenants/{tenantId}/domains",            EndpointPolicy.GlobalReadOrAdmin, TenantScoping.RouteParam, excludeDelegated: true),
         new("GET",    "global/session-deletions",                    EndpointPolicy.GlobalReadOrAdmin),
         // Manual maintenance-run trigger (GC sweeps + retention fanout) — mutating, GA only.
         new("POST",   "global/session-deletions/maintenance/trigger", EndpointPolicy.GlobalAdminOnly),
