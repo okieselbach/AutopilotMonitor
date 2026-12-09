@@ -8,6 +8,7 @@ import { API_BASE_URL, PORTAL_URL, SITE_URL } from "@/lib/config";
 import { contextProperties, type TelemetryContext } from "./appInsights";
 import { readEntryAttribution, stampEntryAttribution } from "./entryAttribution";
 import { isOnPublicHost } from "./hostRouting";
+import { browserLoadVisibility, stampLoadVisibility } from "./loadVisibility";
 import { normalizeRoute, toWebVitalTelemetry } from "./webVitals";
 import { buildOwnOriginNonApiPatterns, scrubDependencyUrls, scrubPageViewUrls, shouldDropDependency } from "./webTelemetryExclusions";
 
@@ -44,6 +45,7 @@ function apiHost(): string | null {
 }
 
 export function createAppInsights(connectionString: string, context: TelemetryContext): ApplicationInsights {
+  const hiddenBeforeLoad = browserLoadVisibility();
   const host = apiHost();
   const dependencyExclusions = buildOwnOriginNonApiPatterns([window.location.origin, SITE_URL, PORTAL_URL]);
   const appInsights = new ApplicationInsights({
@@ -76,6 +78,11 @@ export function createAppInsights(connectionString: string, context: TelemetryCo
   // leaves the browser. Returning nothing keeps the item.
   appInsights.addTelemetryInitializer((envelope) => {
     scrubPageViewUrls(envelope);
+  });
+  // The page-load timing row says whether the tab was hidden during the load: a background or
+  // restored tab reaches `load` late without anyone waiting, and the page-load alert skips it.
+  appInsights.addTelemetryInitializer((envelope) => {
+    stampLoadVisibility(envelope, hiddenBeforeLoad);
   });
   // Public host: page views and custom events carry the channel this page load came in through.
   const entry = isOnPublicHost() ? readEntryAttribution() : null;
