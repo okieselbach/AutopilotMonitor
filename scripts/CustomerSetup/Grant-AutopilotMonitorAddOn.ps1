@@ -14,6 +14,11 @@
     The script is idempotent: re-running skips permissions that are already granted and
     reports the final state. Use -VerifyOnly to inspect without making changes.
 
+    Use -WhatIf to preview a run: the script signs in and reads the current grants like a real
+    run, then lists every permission it would grant or revoke, without changing anything.
+    -VerifyOnly only lists the current grants; -WhatIf also shows what the given Features or
+    Permissions would change.
+
 .PARAMETER ClientId
     Application (client) ID of the Autopilot Monitor multi-tenant app. Copy this from the
     Autopilot Monitor admin UI ("Settings -> Optional Graph capabilities") or from your
@@ -63,6 +68,10 @@
 .EXAMPLE
     # Grant every optional capability in one run:
     .\Grant-AutopilotMonitorAddOn.ps1 -ClientId "<your-client-id>" -Features All
+
+.EXAMPLE
+    # Preview what a grant would change, without changing anything:
+    .\Grant-AutopilotMonitorAddOn.ps1 -ClientId "<your-client-id>" -Features All -WhatIf
 
 .EXAMPLE
     # Verify current state only, no changes:
@@ -174,7 +183,8 @@ function Get-GraphFailure {
 # ---- Pre-flight: module ----
 if (-not (Get-Module -ListAvailable -Name Microsoft.Graph.Authentication)) {
     Write-Host "[Setup] Microsoft.Graph.Authentication not installed. Installing for current user..." -ForegroundColor Yellow
-    Install-Module Microsoft.Graph.Authentication -Scope CurrentUser -Force -AllowClobber
+    # -WhatIf on the script would reach Install-Module too and leave the preview without the module.
+    Install-Module Microsoft.Graph.Authentication -Scope CurrentUser -Force -AllowClobber -WhatIf:$false
 }
 Import-Module Microsoft.Graph.Authentication -ErrorAction Stop
 
@@ -221,7 +231,8 @@ Write-Host "[Auth] Granted scopes: $($ctx.Scopes -join ', ')"
 # and its effective rights follow the signed-in user's directory role.
 if (-not $identityConnected -and -not ($ctx.Scopes -contains 'AppRoleAssignment.ReadWrite.All')) {
     Write-Warning "Scope 'AppRoleAssignment.ReadWrite.All' was NOT granted. The signed-in user likely lacks the required role (Global Administrator or Privileged Role Administrator)."
-    if (-not $VerifyOnly) { return }
+    # The read-only modes go on: they change nothing, so the missing scope does not stop them.
+    if (-not $VerifyOnly -and -not $WhatIfPreference) { return }
 }
 
 # ---- 1. Find Autopilot Monitor SP in the current tenant ----
@@ -291,7 +302,11 @@ if ($VerifyOnly) {
 # ---- 4. Grant or Revoke ----
 Write-Host ""
 $action = if ($Revoke) { 'Revoke' } else { 'Grant' }
-Write-Host "[4/4] $action mode - processing $($Permissions.Count) permission(s)..." -ForegroundColor Cyan
+$modeNote = if ($WhatIfPreference) { ' (WhatIf: nothing is changed)' } else { '' }
+Write-Host "[4/4] $action mode$modeNote - processing $($Permissions.Count) permission(s)..." -ForegroundColor Cyan
+
+# ShouldProcess is false under -WhatIf and when the admin answers No to -Confirm; both get a summary row.
+$notProcessedStatus = if ($WhatIfPreference) { "Would$action" } else { 'Skipped' }
 
 $results = @()
 $graphForbidden = $false
@@ -306,6 +321,8 @@ foreach ($permName in $Permissions) {
         continue
     }
 
+    $target = "Microsoft Graph application permission '$permName' for service principal '$($sp.displayName)' ($($sp.id))"
+
     if ($Revoke) {
         if (-not $existingMap.ContainsKey($appRole.id)) {
             Write-Host "  [SKIP]  '$permName' - not currently granted" -ForegroundColor Gray
@@ -314,7 +331,7 @@ foreach ($permName in $Permissions) {
         }
         $assignmentId = $existingMap[$appRole.id].AssignmentId
         $revokeUri = "https://graph.microsoft.com/v1.0/servicePrincipals/$($sp.id)/appRoleAssignments/$assignmentId"
-        if ($PSCmdlet.ShouldProcess("$permName on SP $($sp.id)", "Revoke")) {
+        if ($PSCmdlet.ShouldProcess($target, "Revoke")) {
             try {
                 Invoke-MgGraphRequest -Method DELETE -Uri $revokeUri | Out-Null
                 Write-Host "  [DONE]  '$permName' revoked" -ForegroundColor Green
@@ -326,6 +343,9 @@ foreach ($permName in $Permissions) {
                 Write-Warning "  [FAIL]  '$permName' revoke failed: $($failure.Text)"
                 $results += [pscustomobject]@{ Permission = $permName; Status = 'Failed' }
             }
+        }
+        else {
+            $results += [pscustomobject]@{ Permission = $permName; Status = $notProcessedStatus }
         }
         continue
     }
@@ -343,7 +363,7 @@ foreach ($permName in $Permissions) {
     } | ConvertTo-Json
     $grantUri = "https://graph.microsoft.com/v1.0/servicePrincipals/$($sp.id)/appRoleAssignments"
 
-    if ($PSCmdlet.ShouldProcess("$permName on SP $($sp.id)", "Grant")) {
+    if ($PSCmdlet.ShouldProcess($target, "Grant")) {
         try {
             Invoke-MgGraphRequest -Method POST -Uri $grantUri -Body $body -ContentType 'application/json' | Out-Null
             Write-Host "  [DONE]  '$permName' granted" -ForegroundColor Green
@@ -356,6 +376,9 @@ foreach ($permName in $Permissions) {
             $results += [pscustomobject]@{ Permission = $permName; Status = 'Failed' }
         }
     }
+    else {
+        $results += [pscustomobject]@{ Permission = $permName; Status = $notProcessedStatus }
+    }
 }
 
 Write-Host ""
@@ -365,7 +388,12 @@ if ($graphForbidden) {
     Write-Warning "Microsoft Graph refused the change (403): the signed-in account may not manage Microsoft Graph application permissions. Sign in as Global Administrator or Privileged Role Administrator (with PIM, activate the role first) and run the script again."
 }
 Write-Host ""
-Write-Host "Note: token-cached backends may need up to ~1h to see the new permission set." -ForegroundColor Yellow
-Write-Host "      Use 'Refresh permission status' in the admin UI to apply changes immediately." -ForegroundColor Yellow
+if ($WhatIfPreference) {
+    Write-Host "WhatIf mode - no changes made. Run the same command without -WhatIf to apply them." -ForegroundColor Yellow
+}
+else {
+    Write-Host "Note: token-cached backends may need up to ~1h to see the new permission set." -ForegroundColor Yellow
+    Write-Host "      Use 'Refresh permission status' in the admin UI to apply changes immediately." -ForegroundColor Yellow
+}
 
 Disconnect-MgGraph -ErrorAction SilentlyContinue | Out-Null

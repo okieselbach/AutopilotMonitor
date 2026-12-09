@@ -291,6 +291,8 @@ function OptionalGraphCapabilities() {
               direct download
             </a>
             ), the second runs it. It is idempotent — re-running it skips permissions that are already granted.
+            To see what it would change first, add <span className="font-mono">-WhatIf</span>{" "}at the end:
+            the script then lists each change and makes none.
           </p>
 
           <pre className="bg-gray-900 text-gray-100 text-xs font-mono p-3 rounded overflow-x-auto">
