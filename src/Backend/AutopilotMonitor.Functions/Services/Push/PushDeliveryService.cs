@@ -1,10 +1,10 @@
 using System.Collections.Concurrent;
-using System.Text;
 using AutopilotMonitor.Functions.Services.Notifications;
 using AutopilotMonitor.Push;
 using AutopilotMonitor.Shared;
 using AutopilotMonitor.Shared.DataAccess;
 using AutopilotMonitor.Shared.Models.Notifications;
+using AutopilotMonitor.Shared.Security;
 using Microsoft.ApplicationInsights;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Logging;
@@ -68,9 +68,10 @@ public class PushDeliveryService : IPushChannelSender, IPushDeviceRevoker
         _cache = cache;
         _logger = logger;
         _telemetry = telemetry;
-        // Topic HMAC key (K21): the platform's pagination signing key, any bytes do; absent ⇒ no Topic.
-        var key = Environment.GetEnvironmentVariable("PaginationTokenSigningKey");
-        _topicKey = string.IsNullOrEmpty(key) ? null : Encoding.UTF8.GetBytes(key);
+        // Topic HMAC key (K21): the platform signing key; without a usable key alerts go out without a Topic.
+        _topicKey = PlatformSigningKey.TryRead("push Topic", out var keyProblem);
+        if (_topicKey == null)
+            _logger.LogWarning("Push alerts go out without a Topic: {KeyProblem}", keyProblem);
     }
 
     // ── IPushChannelSender ───────────────────────────────────────────────────

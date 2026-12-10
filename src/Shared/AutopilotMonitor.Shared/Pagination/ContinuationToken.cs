@@ -7,6 +7,7 @@ using System.Text;
 using System.Threading;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using AutopilotMonitor.Shared.Security;
 
 namespace AutopilotMonitor.Shared.Pagination
 {
@@ -39,8 +40,8 @@ namespace AutopilotMonitor.Shared.Pagination
     /// </para>
     /// <para>
     /// Signing key sourced from the <c>PaginationTokenSigningKey</c>
-    /// environment variable (base64-encoded random bytes, ≥32 bytes
-    /// recommended). Tests may inject a key via
+    /// environment variable through <see cref="PlatformSigningKey"/>
+    /// (base64-encoded random bytes, at least 32). Tests may inject a key via
     /// <see cref="SetSigningKeyForTesting"/>. Key rotation invalidates
     /// in-flight tokens; callers receive a clean rejection and restart
     /// pagination from page 1 — acceptable given the 24h TTL.
@@ -50,8 +51,6 @@ namespace AutopilotMonitor.Shared.Pagination
     {
         /// <summary>Default 24h token expiry — see plan §"Open questions" 3.</summary>
         public static readonly TimeSpan DefaultTtl = TimeSpan.FromHours(24);
-
-        private const string SigningKeyEnvVar = "PaginationTokenSigningKey";
 
         private static readonly JsonSerializerOptions JsonOpts = new JsonSerializerOptions
         {
@@ -88,20 +87,7 @@ namespace AutopilotMonitor.Shared.Pagination
             var test = _testOverrideKey;
             if (test != null) return test;
 
-            var raw = Environment.GetEnvironmentVariable(SigningKeyEnvVar);
-            if (string.IsNullOrEmpty(raw))
-                throw new InvalidOperationException(
-                    $"{SigningKeyEnvVar} environment variable is required for ContinuationToken HMAC signing. " +
-                    "Set it to a base64-encoded random 32-byte key.");
-            try
-            {
-                return Convert.FromBase64String(raw);
-            }
-            catch (FormatException ex)
-            {
-                throw new InvalidOperationException(
-                    $"{SigningKeyEnvVar} is not valid base64.", ex);
-            }
+            return PlatformSigningKey.Read(nameof(ContinuationToken));
         }
 
         /// <summary>

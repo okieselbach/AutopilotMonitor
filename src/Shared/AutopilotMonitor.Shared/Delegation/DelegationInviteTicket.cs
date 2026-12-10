@@ -2,6 +2,7 @@ using System;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using AutopilotMonitor.Shared.Security;
 
 namespace AutopilotMonitor.Shared.Delegation
 {
@@ -21,7 +22,7 @@ namespace AutopilotMonitor.Shared.Delegation
     /// Mirrors <see cref="Diagnostics.DiagnosticsDownloadTicket"/>: tamper ⇒ HMAC fails; a fixed purpose tag
     /// gives domain separation from every other token signed with the shared key; the TTL
     /// (<see cref="DefaultTtl"/>, 7 days — the row's ExpiresDate is the authoritative expiry) bounds a
-    /// leaked link. Reuses the provisioned <c>PaginationTokenSigningKey</c>.
+    /// leaked link. Reuses the provisioned <c>PaginationTokenSigningKey</c> through <see cref="PlatformSigningKey"/>.
     /// </para>
     /// </remarks>
     public static class DelegationInviteTicket
@@ -30,7 +31,6 @@ namespace AutopilotMonitor.Shared.Delegation
         public static readonly TimeSpan DefaultTtl = TimeSpan.FromDays(7);
 
         private const string Purpose = "msp-invite-v1";
-        private const string SigningKeyEnvVar = "PaginationTokenSigningKey";
 
         private static readonly JsonSerializerOptions JsonOpts = new JsonSerializerOptions
         {
@@ -47,19 +47,7 @@ namespace AutopilotMonitor.Shared.Delegation
             var test = _testOverrideKey;
             if (test != null) return test;
 
-            var raw = Environment.GetEnvironmentVariable(SigningKeyEnvVar);
-            if (string.IsNullOrEmpty(raw))
-                throw new InvalidOperationException(
-                    $"{SigningKeyEnvVar} environment variable is required for DelegationInviteTicket HMAC signing. " +
-                    "Set it to a base64-encoded random 32-byte key.");
-            try
-            {
-                return Convert.FromBase64String(raw);
-            }
-            catch (FormatException ex)
-            {
-                throw new InvalidOperationException($"{SigningKeyEnvVar} is not valid base64.", ex);
-            }
+            return PlatformSigningKey.Read(nameof(DelegationInviteTicket));
         }
 
         /// <summary>Encodes a signed ticket binding the inviting home tenant and the invitation row id.</summary>

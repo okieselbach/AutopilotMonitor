@@ -2,6 +2,7 @@ using System;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using AutopilotMonitor.Shared.Security;
 
 namespace AutopilotMonitor.Shared.Diagnostics
 {
@@ -31,8 +32,9 @@ namespace AutopilotMonitor.Shared.Diagnostics
     /// </list>
     /// </para>
     /// <para>
-    /// Reuses the already-provisioned <c>PaginationTokenSigningKey</c> env var (no new secret to
-    /// deploy). Tests inject a key via <see cref="SetSigningKeyForTesting"/>.
+    /// Reuses the already-provisioned <c>PaginationTokenSigningKey</c> env var through
+    /// <see cref="PlatformSigningKey"/> (no new secret to deploy). Tests inject a key via
+    /// <see cref="SetSigningKeyForTesting"/>.
     /// </para>
     /// </remarks>
     public static class DiagnosticsDownloadTicket
@@ -48,8 +50,6 @@ namespace AutopilotMonitor.Shared.Diagnostics
         public const string DiagnosticsPurpose = "diag-dl-v1";
         /// <summary>Purpose of a ticket for the operator <c>session-reports</c> container (report ZIPs, preserved diag copies).</summary>
         public const string SessionReportPurpose = "report-dl-v1";
-
-        private const string SigningKeyEnvVar = "PaginationTokenSigningKey";
 
         private static readonly JsonSerializerOptions JsonOpts = new JsonSerializerOptions
         {
@@ -69,19 +69,7 @@ namespace AutopilotMonitor.Shared.Diagnostics
             var test = _testOverrideKey;
             if (test != null) return test;
 
-            var raw = Environment.GetEnvironmentVariable(SigningKeyEnvVar);
-            if (string.IsNullOrEmpty(raw))
-                throw new InvalidOperationException(
-                    $"{SigningKeyEnvVar} environment variable is required for DiagnosticsDownloadTicket HMAC signing. " +
-                    "Set it to a base64-encoded random 32-byte key.");
-            try
-            {
-                return Convert.FromBase64String(raw);
-            }
-            catch (FormatException ex)
-            {
-                throw new InvalidOperationException($"{SigningKeyEnvVar} is not valid base64.", ex);
-            }
+            return PlatformSigningKey.Read(nameof(DiagnosticsDownloadTicket));
         }
 
         /// <summary>
