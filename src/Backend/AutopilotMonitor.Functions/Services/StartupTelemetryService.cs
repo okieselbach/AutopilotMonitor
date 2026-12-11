@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using AutopilotMonitor.Functions.Helpers;
 using Microsoft.ApplicationInsights;
 using Microsoft.ApplicationInsights.DataContracts;
 using Microsoft.Extensions.Hosting;
@@ -39,7 +40,8 @@ public sealed class StartupClock
 /// placeholder lifetime), plus <c>BackendTableInitMs</c> for the table initialization slice
 /// (see TableStorageService.InitializeTablesAsync / schema sentinel).
 /// Metrics are not subject to adaptive sampling and reach App Insights regardless of the
-/// worker log level, unlike Information traces.
+/// worker log level, unlike Information traces. Both carry the process shape (<c>role</c>,
+/// <c>queuePollingWorkers</c>): the one place that shows which app runs the queue polling workers.
 /// Query: <c>customMetrics | where name == "BackendStartupMs" | project timestamp, value, customDimensions</c>.
 /// </summary>
 public sealed class StartupTelemetryService : IHostedService
@@ -52,6 +54,7 @@ public sealed class StartupTelemetryService : IHostedService
     private readonly TableStorageService _tableStorage;
     private readonly BackendBuildInfo _buildInfo;
     private readonly StartupClock _clock;
+    private readonly BackendProcessShape _shape;
     private readonly ILogger<StartupTelemetryService> _logger;
 
     public StartupTelemetryService(
@@ -60,6 +63,7 @@ public sealed class StartupTelemetryService : IHostedService
         TableStorageService tableStorage,
         BackendBuildInfo buildInfo,
         StartupClock clock,
+        BackendProcessShape shape,
         ILogger<StartupTelemetryService> logger)
     {
         _lifetime = lifetime;
@@ -67,6 +71,7 @@ public sealed class StartupTelemetryService : IHostedService
         _tableStorage = tableStorage;
         _buildInfo = buildInfo;
         _clock = clock;
+        _shape = shape;
         _logger = logger;
     }
 
@@ -92,7 +97,9 @@ public sealed class StartupTelemetryService : IHostedService
                 ["version"] = _buildInfo.Version,
                 ["commit"] = _buildInfo.CommitHash,
                 ["tableInitFullPass"] = init.FullPassRan.ToString(),
-                ["instance"] = Environment.MachineName
+                ["instance"] = Environment.MachineName,
+                ["role"] = _shape.Role.Name(),
+                ["queuePollingWorkers"] = _shape.QueuePollingWorkers.ToString(System.Globalization.CultureInfo.InvariantCulture)
             };
 
             _telemetry.TrackMetric(new MetricTelemetry(StartupMetricName, Math.Round(startupMs)).WithProperties(props));

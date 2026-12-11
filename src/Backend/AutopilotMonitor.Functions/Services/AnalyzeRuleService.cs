@@ -1,4 +1,5 @@
 using System.Text.RegularExpressions;
+using AutopilotMonitor.Functions.Helpers;
 using AutopilotMonitor.Functions.Services.Caching;
 using AutopilotMonitor.Shared.DataAccess;
 using AutopilotMonitor.Shared.Models;
@@ -39,6 +40,14 @@ namespace AutopilotMonitor.Functions.Services
         private readonly ILogger<AnalyzeRuleService> _logger;
         private bool _seeded = false;
         private readonly BackendBuildInfo? _buildInfo;
+
+        /// <summary>
+        /// What this app does. Only the app that does the background work reconciles the embedded
+        /// catalogue with the table (<see cref="BackendRoleSetting.DoesBackgroundWork"/>): two apps on
+        /// different builds would keep rewriting and sunsetting each other's rules. A property, so a
+        /// test sets it without the process-wide setting.
+        /// </summary>
+        internal BackendRole Role { get; init; } = BackendRoleSetting.Current;
 
         // Cached set of currently-shipped built-in rule IDs from
         // <see cref="BuiltInAnalyzeRules.GetAll"/>. Used by the runtime sunset filter
@@ -586,7 +595,7 @@ namespace AutopilotMonitor.Functions.Services
         /// </summary>
         private async Task EnsureBuiltInRulesSeededAsync()
         {
-            if (_seeded) return;
+            if (_seeded || !Role.DoesBackgroundWork()) return;
 
             var existingRules = await _ruleRepo.GetAnalyzeRulesAsync("global");
             var builtInRules = BuiltInAnalyzeRules.GetAll();

@@ -1,3 +1,4 @@
+using AutopilotMonitor.Functions.Helpers;
 using AutopilotMonitor.Shared.DataAccess;
 using AutopilotMonitor.Shared.Models;
 using Microsoft.Extensions.Logging;
@@ -19,6 +20,14 @@ namespace AutopilotMonitor.Functions.Services
         private volatile bool _seeded = false;
         private readonly BackendBuildInfo? _buildInfo;
         private readonly SemaphoreSlim _seedGate = new(1, 1);
+
+        /// <summary>
+        /// What this app does. Only the app that does the background work reconciles the embedded
+        /// catalogue with the table (<see cref="BackendRoleSetting.DoesBackgroundWork"/>): two apps on
+        /// different builds would keep rewriting and sunsetting each other's rules. A property, so a
+        /// test sets it without the process-wide setting.
+        /// </summary>
+        internal BackendRole Role { get; init; } = BackendRoleSetting.Current;
 
         // Cached set of currently-shipped built-in gather rule IDs from
         // <see cref="BuiltInGatherRules.GetAll"/>. Used by the runtime sunset filter in
@@ -367,7 +376,7 @@ namespace AutopilotMonitor.Functions.Services
         /// </summary>
         private async Task EnsureBuiltInRulesSeededAsync()
         {
-            if (_seeded) return;
+            if (_seeded || !Role.DoesBackgroundWork()) return;
 
             await _seedGate.WaitAsync();
             try

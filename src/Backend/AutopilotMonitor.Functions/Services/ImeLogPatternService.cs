@@ -1,3 +1,4 @@
+using AutopilotMonitor.Functions.Helpers;
 using AutopilotMonitor.Shared.DataAccess;
 using AutopilotMonitor.Shared.Models;
 using Microsoft.Extensions.Logging;
@@ -16,6 +17,14 @@ namespace AutopilotMonitor.Functions.Services
         private volatile bool _seeded = false;
         private readonly SemaphoreSlim _seedGate = new(1, 1);
         private readonly BackendBuildInfo? _buildInfo;
+
+        /// <summary>
+        /// What this app does. Only the app that does the background work reconciles the embedded
+        /// catalogue with the table (<see cref="BackendRoleSetting.DoesBackgroundWork"/>): two apps on
+        /// different builds would keep rewriting and sunsetting each other's rules. A property, so a
+        /// test sets it without the process-wide setting.
+        /// </summary>
+        internal BackendRole Role { get; init; } = BackendRoleSetting.Current;
 
         public ImeLogPatternService(IRuleRepository ruleRepo, ILogger<ImeLogPatternService> logger, BackendBuildInfo? buildInfo = null)
         {
@@ -179,7 +188,7 @@ namespace AutopilotMonitor.Functions.Services
         /// </summary>
         private async Task EnsureBuiltInPatternsSeededAsync()
         {
-            if (_seeded) return;
+            if (_seeded || !Role.DoesBackgroundWork()) return;
 
             await _seedGate.WaitAsync();
             try

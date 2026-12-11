@@ -190,6 +190,20 @@ public sealed class EndpointPolicyEntry
     /// <summary>True when this entry's tier admits any valid token regardless of role.</summary>
     public bool IsRolelessTier => Policy is EndpointPolicy.AuthenticatedUser or EndpointPolicy.AuthenticatedUserWithRole;
 
+    /// <summary><see cref="SecurityValidator.BootstrapRoutePrefix"/> as a route template prefix (<c>bootstrap/</c>).</summary>
+    private static readonly string BootstrapTemplatePrefix = SecurityValidator.BootstrapRoutePrefix["/api/".Length..];
+
+    /// <summary>
+    /// True for a device route that a TLS client certificate authenticates: the
+    /// <see cref="EndpointPolicy.DeviceOrBootstrapAuth"/> tier outside <c>bootstrap/</c>, where the
+    /// bootstrap token is the only credential. An app whose platform verifies no client certificate
+    /// (<see cref="Helpers.BackendRole.Portal"/>) refuses these routes: there the certificate would be
+    /// header bytes anyone can copy.
+    /// </summary>
+    public bool AuthenticatesByClientCertificate
+        => Policy == EndpointPolicy.DeviceOrBootstrapAuth
+            && !RouteTemplate.StartsWith(BootstrapTemplatePrefix, StringComparison.OrdinalIgnoreCase);
+
     /// <summary>
     /// Converts a route template like "sessions/{sessionId}/events" into a regex
     /// that matches actual paths like "sessions/abc-123/events".

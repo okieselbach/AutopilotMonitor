@@ -45,6 +45,15 @@ public class PolicyEnforcementMiddleware : IFunctionsWorkerMiddleware
     /// <summary>Longest header value that lands in a denial record; anything beyond is caller noise.</summary>
     private const int MaxDenialHeaderLength = 64;
 
+    /// <summary>Log reason of a certificate route refused by the app that serves none (421).</summary>
+    internal const string DeviceRouteOnPortalRoleReason = "DeviceRouteOnPortalRole";
+
+    /// <summary>
+    /// What this app serves. A property, so a test decides one instance as the portal app without the
+    /// process-wide setting.
+    /// </summary>
+    internal BackendRole Role { get; init; } = BackendRoleSetting.Current;
+
     public PolicyEnforcementMiddleware(
         ILogger<PolicyEnforcementMiddleware> logger,
         GlobalAdminService globalAdminService,
@@ -252,6 +261,15 @@ public class PolicyEnforcementMiddleware : IFunctionsWorkerMiddleware
             _logger.LogError("[PolicyEnforcement] BLOCKED unregistered route: {Method} {Path} — not in catalog (fail-closed)",
                 logMethod, logPath);
             return PolicyResult.Deny((int)HttpStatusCode.Forbidden, "Forbidden", "Access denied.", "anonymous", "N/A", "Unregistered");
+        }
+
+        // The app whose platform verifies no client certificate never serves the routes a certificate
+        // authenticates. Refused before any credential is looked at, so a bootstrap token sent to one
+        // of these routes is refused as well.
+        if (catalogEntry.AuthenticatesByClientCertificate && !Role.ServesCertificateRoutes())
+        {
+            return PolicyResult.Deny((int)HttpStatusCode.MisdirectedRequest, Constants.ApiErrorCodes.Forbidden,
+                BackendRoleSetting.DeviceRouteRefusedMessage, "anonymous", "N/A", DeviceRouteOnPortalRoleReason, catalogEntry.Policy);
         }
 
         // View as tenant: admitted first, then decided by the same evaluators over an emulated member of the

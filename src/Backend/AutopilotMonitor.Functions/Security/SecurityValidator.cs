@@ -4,6 +4,7 @@ using System.Linq;
 using System.Net;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
+using AutopilotMonitor.Functions.Helpers;
 using AutopilotMonitor.Functions.Services;
 using AutopilotMonitor.Shared;
 using AutopilotMonitor.Shared.Models;
@@ -80,6 +81,12 @@ namespace AutopilotMonitor.Functions.Security
         private readonly BootstrapSessionService? _bootstrapSessionService;
         private readonly IGraphAccessHealthRecorder? _accessHealth;
         private readonly ILogger _logger;
+
+        /// <summary>
+        /// What this app serves. A property, so a test validates as the portal app without the
+        /// process-wide setting.
+        /// </summary>
+        internal BackendRole Role { get; init; } = BackendRoleSetting.Current;
 
         public SecurityValidator(
             TenantConfigurationService configService,
@@ -185,6 +192,22 @@ namespace AutopilotMonitor.Functions.Security
         private async Task<SecurityValidationResult> ValidateRequestAsync(
             HttpRequestData req, string tenantId, string? sessionId, bool selfReportedCloudPc, bool configConfirmed)
         {
+            // The app whose platform verifies no client certificate accepts the bootstrap token only, and
+            // only on the bootstrap routes. The policy middleware refuses the certificate routes first;
+            // this is the second line, for a route catalogued in the wrong tier. It runs before the
+            // tenant lookup and every credential, so the answer says nothing about either.
+            if (!Role.ServesCertificateRoutes() && !IsBootstrapRoute(req))
+            {
+                _logger.LogWarning("Rejected device request: this app serves no certificate routes (role {Role})", Role.Name());
+                return new SecurityValidationResult
+                {
+                    IsValid = false,
+                    StatusCode = HttpStatusCode.MisdirectedRequest,
+                    Code = Constants.ApiErrorCodes.Forbidden,
+                    ErrorMessage = BackendRoleSetting.DeviceRouteRefusedMessage
+                };
+            }
+
             // 0. Verify tenant is known and not suspended (cheapest gate — runs before cert/rate/hardware)
             var (config, tenantExists) = await _configService.TryGetConfigurationAsync(tenantId);
 

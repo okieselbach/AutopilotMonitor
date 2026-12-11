@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
+using AutopilotMonitor.Functions.Helpers;
 using AutopilotMonitor.Functions.Services;
 using AutopilotMonitor.Shared;
 using Azure;
@@ -63,7 +64,8 @@ namespace AutopilotMonitor.Functions.Tests
             await storage.InitializeTablesAsync();
 
             var lifetime = new Lifetime();
-            var sut = new StartupTelemetryService(lifetime, telemetry, storage, new BackendBuildInfo(), clock, NullLogger<StartupTelemetryService>.Instance);
+            var sut = new StartupTelemetryService(lifetime, telemetry, storage, new BackendBuildInfo(), clock,
+                new BackendProcessShape(BackendRole.Portal, 0), NullLogger<StartupTelemetryService>.Instance);
             await sut.StartAsync(CancellationToken.None);
             Assert.Empty(channel.Items);
 
@@ -77,6 +79,10 @@ namespace AutopilotMonitor.Functions.Tests
             Assert.True(tableInit.Sum >= 0);
             Assert.Equal("True", startup.Properties["tableInitFullPass"]);
             Assert.False(string.IsNullOrEmpty(startup.Properties["version"]));
+            // The process shape: which app this is and how many queue polling workers it registered.
+            Assert.Equal("portal", startup.Properties["role"]);
+            Assert.Equal("0", startup.Properties["queuePollingWorkers"]);
+            Assert.Equal("portal", tableInit.Properties["role"]);
             Assert.True(startup.Sum >= tableInit.Sum);
         }
     }

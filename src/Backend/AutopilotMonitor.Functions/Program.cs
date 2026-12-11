@@ -21,12 +21,18 @@ using Microsoft.Identity.Web;
 // First statement on purpose: BackendStartupMs measures from here (see StartupClock).
 var startupClock = StartupClock.StartNow();
 
+// Read before anything is registered: an unknown BackendRole value throws here, so a typo stops the
+// app instead of quietly serving everything.
+var backendRole = BackendRoleSetting.Current;
+
 var builder = FunctionsApplication.CreateBuilder(args);
 
 builder.ConfigureFunctionsWebApplication();
 
 // Register middleware pipeline (Azure Functions .NET 8 isolated worker pattern)
 // Order matters: request telemetry (wraps all) → correlation ID → global exception handler → JWT authentication (401) → policy enforcement (403)
+// First of all: a timer or queue trigger that runs in an app without background work never reaches the rest.
+builder.UseMiddleware<BackgroundWorkGuardMiddleware>();
 builder.UseMiddleware<RequestTelemetryMiddleware>();
 builder.UseMiddleware<CorrelationIdMiddleware>();
 builder.UseMiddleware<TimingAllowOriginMiddleware>();
@@ -196,7 +202,12 @@ builder.Services.AddSingleton<AutopilotMonitor.Functions.Services.Deletion.Sessi
 // this the session-deletion queue would back up.
 builder.Services.AddSingleton<AutopilotMonitor.Functions.Services.Deletion.CascadeVerificationService>();
 builder.Services.AddSingleton<AutopilotMonitor.Functions.Services.Deletion.SessionDeletionHandler>();
-builder.Services.AddHostedService<AutopilotMonitor.Functions.Services.Deletion.SessionDeletionWorker>();
+// The queue polling workers (session deletion, deletion maintenance trigger, tenant offboarding, manual
+// table backup) are registered here in one call, by role: an app without background work runs none of
+// them. The producers below and above stay registered in every role.
+var queuePollingWorkers = AutopilotMonitor.Functions.Services.Queueing.QueuePollingWorkerRegistration
+    .AddQueuePollingWorkers(builder.Services, backendRole);
+builder.Services.AddSingleton(new BackendProcessShape(backendRole, queuePollingWorkers));
 
 // PR6: cascade-delete maintenance subsystem — dedicated 12h timer with watchdog OpsEvents,
 // retention fanout (V2 + legacy), manifest-blob TTL sweep, stale-Preparing GC, and stranded-
@@ -211,8 +222,6 @@ builder.Services.AddSingleton<
     AutopilotMonitor.Functions.Services.Deletion.ISessionDeletionMaintenanceTriggerProducer,
     AutopilotMonitor.Functions.Services.Deletion.AzureQueueSessionDeletionMaintenanceTriggerProducer>();
 builder.Services.AddSingleton<AutopilotMonitor.Functions.Functions.Maintenance.SessionDeletionMaintenanceFunction>();
-builder.Services.AddHostedService<
-    AutopilotMonitor.Functions.Services.Deletion.SessionDeletionMaintenanceQueueWorker>();
 
 // Tenant-offboarding cascade worker (Plan Rev 9). Consumes per-tenant envelopes off
 // `tenant-offboarding`, drives the §3 Phase 2 sequence (cascade enqueue → drain → SafeWipe →
@@ -230,7 +239,6 @@ builder.Services.AddSingleton<
     AutopilotMonitor.Functions.Services.Offboarding.ITenantOffboardingEnqueuer,
     AutopilotMonitor.Functions.Services.Offboarding.AzureQueueTenantOffboardingEnqueuer>();
 builder.Services.AddSingleton<AutopilotMonitor.Functions.Services.Offboarding.TenantOffboardingHandler>();
-builder.Services.AddHostedService<AutopilotMonitor.Functions.Services.Offboarding.TenantOffboardingWorker>();
 // OffboardingMarkerCleanupFunction is TimerTrigger — auto-registered via the Functions host;
 // no AddHostedService call needed. DI for its dependencies comes from the singletons above.
 
@@ -439,9 +447,8 @@ builder.Services.AddSingleton<
     AutopilotMonitor.Functions.Services.Backup.Queue.AzureQueueCriticalTableBackupProducer>();
 // Worker = self-managed BackgroundService, not QueueTrigger: the lease/CAS state machine
 // (Running→Completed under lease, Failed only on poison-move) is a per-message lifecycle the
-// host cannot express. See QueuePollingWorkerBase for the two-class rule.
-builder.Services.AddHostedService<
-    AutopilotMonitor.Functions.Services.Backup.Queue.CriticalTableBackupQueueWorker>();
+// host cannot express. See QueuePollingWorkerBase for the two-class rule. Registered with the other
+// queue polling workers (AddQueuePollingWorkers).
 // PR2: single-row restore. Both validators are pure / I/O-only; the restore
 // service is stateless (lease lifecycle is owned per-call). Singleton is safe.
 builder.Services.AddSingleton<AutopilotMonitor.Functions.Services.Backup.RestoreTablePreflightValidator>();
