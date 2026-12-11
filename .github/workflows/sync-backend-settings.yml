@@ -1,0 +1,56 @@
+name: Sync backend settings
+
+# Backend settings are maintained at the agent API. This copies them, and the CORS list, to the
+# portal API without a deploy; every backend deploy does the same before it rolls out a build.
+on:
+  workflow_dispatch:
+    inputs:
+      force:
+        description: 'Let the agent API win over values that were set by hand at the portal API'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+# One run at a time, shared with the backend deploy: both write the portal API's settings.
+concurrency:
+  group: backend-production
+  cancel-in-progress: false
+
+env:
+  AGENT_FUNCTION_APP: autopilotmonitor-api-eu
+  PORTAL_FUNCTION_APP: autopilotmonitor-portal-api-eu
+
+jobs:
+  # Runs only this repository's script. The deploy identity trusts the `production`
+  # environment, which admits main only.
+  sync:
+    name: Copy settings to the portal API
+    runs-on: ubuntu-latest
+    environment: production
+    permissions:
+      contents: read
+      id-token: write   # OIDC federated login (secret-less)
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Login to Azure (OIDC)
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      # Without a build there is no list of functions: the switch-off entries of the background
+      # functions stay as the last deploy left them.
+      - name: Sync portal API settings
+        shell: pwsh
+        env:
+          FORCE: ${{ inputs.force }}
+        run: |
+          ./.github/scripts/Sync-PortalAppState.ps1 -SourceApp $env:AGENT_FUNCTION_APP -TargetApp $env:PORTAL_FUNCTION_APP `
+            -Force:($env:FORCE -eq 'true')
