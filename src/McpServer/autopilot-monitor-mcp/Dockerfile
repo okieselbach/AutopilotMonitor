@@ -18,15 +18,15 @@ COPY rules/analyze/ ./rules/analyze/
 COPY rules/gather/ ./rules/gather/
 COPY rules/ime-log-patterns/ ./rules/ime-log-patterns/
 
-# Published customer documentation (autopilotmonitor-docs) — a SEPARATE public
-# repo that the deploy workflow checks out into ./mcp-docs of the build context.
-# Same byte-identical requirement as the rules above.
+# Published customer documentation (autopilotmonitor-docs) — a SEPARATE repo,
+# not public, that the deploy workflow checks out into ./mcp-docs of the build
+# context. Same byte-identical requirement as the rules above.
 #
 # This COPY is deliberately strict: if the workflow's docs checkout is ever
 # removed, the build must fail loudly rather than quietly ship an image whose
 # search_docs tool simply does not exist. For a local `docker build`, clone the
-# bundle first:
-#   git clone --depth 1 https://github.com/autopilotmonitor/autopilotmonitor-docs mcp-docs
+# bundle first (needs read access to that repo):
+#   git clone --depth 1 git@github.com:autopilotmonitor/autopilotmonitor-docs.git mcp-docs
 COPY mcp-docs/ ./docs/
 
 # Commit SHA of that docs checkout. Surfaced on /health so a running server can be

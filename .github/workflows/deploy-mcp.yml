@@ -39,18 +39,33 @@ jobs:
         shell: pwsh
         run: ./.github/scripts/Get-Endpoints.ps1 -ExportToGitHubEnv
 
-      # The published customer documentation lives in its own PUBLIC repo and is
-      # baked into the image as the search_docs corpus (see the Dockerfile). No
-      # token is needed. Checking it out here rather than vendoring it keeps the
-      # docs single-sourced — but it also means EDITING THE DOCS DOES NOT UPDATE A
-      # RUNNING SERVER; this workflow must be re-run (IMAGE_TAG is per run so the
-      # re-run actually rolls a new revision). /health reports the SHA captured
-      # below so that staleness is checkable.
+      # The published customer documentation lives in its own repo and is baked into
+      # the image as the search_docs corpus (see the Dockerfile). Checking it out here
+      # rather than vendoring it keeps the docs single-sourced — but it also means
+      # EDITING THE DOCS DOES NOT UPDATE A RUNNING SERVER; this workflow must be re-run
+      # (IMAGE_TAG is per run so the re-run actually rolls a new revision). /health
+      # reports the SHA captured below so that staleness is checkable.
+      #
+      # That repo is not public: a GitHub App installed on it alone mints a token for
+      # this job, limited to reading its contents and revoked when the job ends.
+      # persist-credentials: false keeps the token out of mcp-docs/.git, which the
+      # build context carries into `docker build`.
+      - name: Mint docs read token
+        id: docs-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.DOCS_APP_CLIENT_ID }}
+          private-key: ${{ secrets.DOCS_APP_PRIVATE_KEY }}
+          owner: autopilotmonitor
+          repositories: autopilotmonitor-docs
+          permission-contents: read
+
       - name: Check out documentation bundle
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           repository: autopilotmonitor/autopilotmonitor-docs
+          token: ${{ steps.docs-token.outputs.token }}
           path: mcp-docs
 
       - name: Resolve docs commit

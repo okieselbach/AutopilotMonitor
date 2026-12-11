@@ -267,8 +267,9 @@ app.use(createOAuthRouter());
 // repo and is baked in at image build time, so editing the docs does NOT update a
 // running server — only a redeploy does. Reporting the bundle's commit and chunk
 // count turns "did we remember to redeploy?" into a diff against
-// `git rev-parse HEAD` in autopilotmonitor-docs. Both values are public
-// (the bundle is a public repo published at docs.autopilotmonitor.com).
+// `git rev-parse HEAD` in autopilotmonitor-docs. Neither value reveals anything:
+// the commit is an opaque SHA, and the content is the site published at
+// docs.autopilotmonitor.com.
 app.get('/health', (_req, res) => {
   res.json({
     status: 'healthy',
