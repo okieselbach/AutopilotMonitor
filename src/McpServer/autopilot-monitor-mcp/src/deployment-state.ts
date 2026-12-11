@@ -2,8 +2,10 @@
  * Deployment state of the four components in one call — the data half of the operator's
  * "is what I pushed actually live?" question. Every source is public/anonymous:
  *
- *   backend  live  GET {API}/api/health              → { version, commitHash, buildUtc }
+ *   backend  live  GET {AGENT_API}/api/health        → { version, commitHash, buildUtc }
+ *            live  GET {PORTAL_API}/api/health       → the same, from the second Function App
  *   backend  manifest versions/backend.json          → { component, version, commit, buildUtc, deployedUtc, runId }
+ *            (one manifest: both apps run the same build, each is held against it on its own)
  *   mcp      live  in-process build info (this process IS the live deployment)
  *   mcp      manifest versions/mcp.json              → … + docsCommit
  *   web      live  GET {PORTAL}/version.json         → { component, commit, buildUtc }
@@ -18,7 +20,7 @@
  * comparison cannot see. The local-git half (HEAD vs live) stays in the backend-version skill:
  * this server has no checkout.
  */
-import { API_BASE_URL, PORTAL_BASE_URL, VERSIONS_BASE_URL, AGENT_DOWNLOAD_BASE_URL } from './config.js';
+import { AGENT_API_BASE_URL, PORTAL_API_BASE_URL, PORTAL_BASE_URL, VERSIONS_BASE_URL, AGENT_DOWNLOAD_BASE_URL } from './config.js';
 import { SERVER_VERSION, BUILD_COMMIT, BUILD_UTC, DOCS_COMMIT } from './build-info.js';
 
 export type Drift = 'in-sync' | 'drifted' | 'unknown' | 'not-applicable';
@@ -43,7 +45,10 @@ export interface ComponentState {
 
 export interface DeploymentState {
   checkedAt: string;
-  backend: ComponentState;
+  /** The Function App that serves devices and runs the background work. */
+  backendAgentApi: ComponentState;
+  /** The Function App that serves the portal and this server. Same build, same manifest. */
+  backendPortalApi: ComponentState;
   mcp: ComponentState;
   web: ComponentState;
   agent: ComponentState;
@@ -58,7 +63,8 @@ const FETCH_TIMEOUT_MS = 10_000;
 
 /** Ordered like the deploy chain: backend → web → mcp, agent last. */
 export const DEPLOYMENT_SOURCES = {
-  backendLive: `${API_BASE_URL}/api/health`,
+  backendAgentLive: `${AGENT_API_BASE_URL}/api/health`,
+  backendPortalLive: `${PORTAL_API_BASE_URL}/api/health`,
   backendManifest: `${VERSIONS_BASE_URL}/backend.json`,
   webLive: `${PORTAL_BASE_URL}/version.json`,
   webManifest: `${VERSIONS_BASE_URL}/web.json`,
@@ -102,7 +108,11 @@ export function toStamp(raw: Record<string, unknown> | null): VersionStamp | nul
  * endpoint) is not-applicable; anything else is unknown with a note that says which half is
  * missing — never a silent in-sync.
  */
-export function assessDrift(live: VersionStamp | null, manifest: VersionStamp | null, opts: { liveApplicable: boolean }): { drift: Drift; note?: string } {
+export function assessDrift(
+  live: VersionStamp | null,
+  manifest: VersionStamp | null,
+  opts: { liveApplicable: boolean; otherDriftCause?: string },
+): { drift: Drift; note?: string } {
   if (!opts.liveApplicable) return { drift: 'not-applicable', note: 'no live endpoint (runs on devices); the manifest is the release pointer' };
   if (!manifest) return { drift: 'unknown', note: 'manifest unavailable (404 = never deployed since manifests exist)' };
   if (!live) return { drift: 'unknown', note: 'live endpoint unavailable' };
@@ -111,7 +121,9 @@ export function assessDrift(live: VersionStamp | null, manifest: VersionStamp | 
   if (live.commit === manifest.commit) return { drift: 'in-sync' };
   return {
     drift: 'drifted',
-    note: `live commit ${live.commit} ≠ manifest commit ${manifest.commit}: the running instance changed after the verified deploy (rollback, stale revision, failed restart)`,
+    note:
+      `live commit ${live.commit} ≠ manifest commit ${manifest.commit}: the running instance changed after the verified deploy ` +
+      `(rollback, stale revision, failed restart)${opts.otherDriftCause ? `, or ${opts.otherDriftCause}` : ''}`,
   };
 }
 
@@ -136,7 +148,8 @@ export async function collectDeploymentState(fetchImpl: FetchLike = fetch): Prom
     else partialErrors[key] = r.reason instanceof Error ? r.reason.message : String(r.reason);
   });
 
-  const backendLive = toStamp(got.backendLive ?? null);
+  const backendAgentLive = toStamp(got.backendAgentLive ?? null);
+  const backendPortalLive = toStamp(got.backendPortalLive ?? null);
   const backendManifest = toStamp(got.backendManifest ?? null);
   const webLive = toStamp(got.webLive ?? null);
   const webManifest = toStamp(got.webManifest ?? null);
@@ -144,12 +157,14 @@ export async function collectDeploymentState(fetchImpl: FetchLike = fetch): Prom
   const agentManifest = toStamp(got.agentManifest ?? null);
   const mcpLive = mcpLiveStamp();
 
-  const component = (live: VersionStamp | null, manifest: VersionStamp | null, liveApplicable = true): ComponentState =>
-    ({ live, manifest, ...assessDrift(live, manifest, { liveApplicable }) });
+  const component = (live: VersionStamp | null, manifest: VersionStamp | null, liveApplicable = true, otherDriftCause?: string): ComponentState =>
+    ({ live, manifest, ...assessDrift(live, manifest, { liveApplicable, otherDriftCause }) });
 
   const state: DeploymentState = {
     checkedAt: new Date().toISOString(),
-    backend: component(backendLive, backendManifest),
+    backendAgentApi: component(backendAgentLive, backendManifest),
+    // The manifest is written when the agent API serves the build; a deploy can leave this app out.
+    backendPortalApi: component(backendPortalLive, backendManifest, true, 'the last backend deploy left the portal API on its previous build (agent_only)'),
     web: component(webLive, webManifest),
     mcp: component(mcpLive, mcpManifest),
     agent: component(null, agentManifest, false),

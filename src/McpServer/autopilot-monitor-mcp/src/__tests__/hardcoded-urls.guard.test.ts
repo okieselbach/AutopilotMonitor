@@ -17,6 +17,7 @@ const ENFORCED_HOSTS = [
   'download.autopilotmonitor.com',
   'mcp.autopilotmonitor.com',
   'autopilotmonitor-api-eu.azurewebsites.net',
+  'api.autopilotmonitor.com',
   'autopilotmonitor.blob.core.windows.net',
   'autopilotmonitoreu.blob.core.windows.net',
   'graph.microsoft.com',

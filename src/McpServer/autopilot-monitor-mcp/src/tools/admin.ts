@@ -1430,21 +1430,22 @@ export function registerAdminTools(server: McpServer, ga: boolean, strictGa: boo
   );
 
   // Tool 18a: get_deployment_state — platform scope; every source is a public endpoint, the
-  // tool only saves the operator six fetches and the drift arithmetic.
+  // tool only saves the operator seven fetches and the drift arithmetic.
   if (ga) server.registerTool(
     'get_deployment_state',
     {
       title: 'Get Deployment State',
       description:
-        'What is live vs. what CI verified as deployed, for all four components in one call: backend ' +
-        '(/api/health vs versions/backend.json), web (portal /version.json vs versions/web.json), mcp (this ' +
+        'Live vs. CI-verified deploy state of all four components: backend (two apps, one build ' +
+        'and manifest: backendAgentApi, backendPortalApi; each /api/health vs versions/backend.json), ' +
+        'web (portal /version.json vs versions/web.json), mcp (this ' +
         'server\'s own build vs versions/mcp.json) and agent (release manifest only — it runs on devices). ' +
-        'A manifest is written by the deploy workflow only AFTER the live endpoint answered with exactly that ' +
+        'A deploy writes its manifest only AFTER the live endpoint answered with that exact ' +
         'version + commit, so drift="drifted" means the running instance changed after a verified deploy ' +
         '(rollback, stale revision, failed restart) — the case a live-vs-git comparison cannot see. ' +
-        'drift="unknown" carries a note saying which half is missing; a manifest 404 means "never deployed since ' +
-        'manifests exist", not an outage. Failed fetches are listed under partialErrors. Commits are 7-char short ' +
-        'SHAs; compare them against your local git HEAD yourself (git merge-base --is-ancestor <commit> HEAD).',
+        'drift="unknown" carries a note naming the missing half; a manifest 404 means "never deployed since ' +
+        'manifests exist", not an outage. Failed fetches appear under partialErrors. Commits are 7-char ' +
+        'SHAs; compare them with your local git HEAD yourself (git merge-base --is-ancestor <commit> HEAD).',
       inputSchema: {},
       annotations: READ_ONLY,
     },

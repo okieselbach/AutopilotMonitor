@@ -11,7 +11,19 @@
  */
 import type { Request } from 'express';
 
-const DEFAULT_API_BASE_URL = 'https://autopilotmonitor-api-eu.azurewebsites.net';
+/**
+ * The backend runs as two Function Apps from one build. The agent API serves devices and runs
+ * every timer and queue trigger; get_deployment_state reads its live build.
+ */
+export const AGENT_API_BASE_URL = 'https://autopilotmonitor-api-eu.azurewebsites.net';
+
+/**
+ * The portal API serves everything that needs no device certificate: the portal and this
+ * server. It is the backend this server calls unless AUTOPILOT_API_URL says otherwise.
+ */
+export const PORTAL_API_BASE_URL = 'https://api.autopilotmonitor.com';
+
+const DEFAULT_API_BASE_URL = PORTAL_API_BASE_URL;
 
 function resolveApiBaseUrl(): string {
   const fromEnv = process.env.AUTOPILOT_API_URL?.trim();

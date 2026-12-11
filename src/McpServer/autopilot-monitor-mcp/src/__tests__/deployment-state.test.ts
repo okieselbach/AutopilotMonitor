@@ -2,7 +2,8 @@
  * get_deployment_state: the drift arithmetic and the fetch fan-out. fetch is stubbed per URL so
  * every branch is reachable without the network: in-sync, drifted (live ≠ manifest), a manifest
  * 404 (unknown + partialErrors, never a silent in-sync), the backend's `commitHash` spelling,
- * the agent's not-applicable verdict and the MCP's in-process live stamp.
+ * the two backend apps held against one manifest, the agent's not-applicable verdict and the
+ * MCP's in-process live stamp.
  */
 import { describe, it, expect, vi } from 'vitest';
 import { assessDrift, collectDeploymentState, toStamp, DEPLOYMENT_SOURCES, mcpLiveStamp } from '../deployment-state.js';
@@ -21,8 +22,11 @@ function stubFetch(bodies: Partial<Record<keyof typeof DEPLOYMENT_SOURCES, Body>
   });
 }
 
+const BACKEND_BUILD = { status: 'healthy', version: '1.5.1200', commitHash: 'abc1234', buildUtc: '2026-09-04T10:00:00Z' };
+
 const ALL_IN_SYNC = {
-  backendLive: { status: 'healthy', version: '1.5.1200', commitHash: 'abc1234', buildUtc: '2026-09-04T10:00:00Z' },
+  backendAgentLive: BACKEND_BUILD,
+  backendPortalLive: BACKEND_BUILD,
   backendManifest: { component: 'backend', version: '1.5.1200', commit: 'abc1234', buildUtc: '2026-09-04T10:00:00Z', deployedUtc: '2026-09-04T10:05:00Z', runId: '1' },
   webLive: { component: 'web', commit: 'def5678', buildUtc: '2026-09-04T09:00:00Z' },
   webManifest: { component: 'web', commit: 'def5678', deployedUtc: '2026-09-04T09:05:00Z', runId: '2' },
@@ -59,13 +63,15 @@ describe('assessDrift', () => {
 });
 
 describe('collectDeploymentState', () => {
-  it('fetches all six sources in parallel and reports every component', async () => {
+  it('fetches all seven sources in parallel and reports every component', async () => {
     const fetchMock = stubFetch(ALL_IN_SYNC);
 
     const state = await collectDeploymentState(fetchMock as never);
 
-    expect(fetchMock).toHaveBeenCalledTimes(6);
-    expect(state.backend).toMatchObject({ drift: 'in-sync', live: { version: '1.5.1200', commit: 'abc1234' }, manifest: { commit: 'abc1234', runId: '1' } });
+    expect(fetchMock).toHaveBeenCalledTimes(7);
+    for (const app of [state.backendAgentApi, state.backendPortalApi]) {
+      expect(app).toMatchObject({ drift: 'in-sync', live: { version: '1.5.1200', commit: 'abc1234' }, manifest: { commit: 'abc1234', runId: '1' } });
+    }
     expect(state.web).toMatchObject({ drift: 'in-sync', live: { commit: 'def5678' }, manifest: { commit: 'def5678' } });
     expect(state.agent).toMatchObject({ drift: 'not-applicable', live: null, manifest: { version: '2.4.900', sha256: 'ff', bootstrapVersion: '2.1' } });
     // The MCP's live half is this process (a test run has no BUILD_COMMIT → unknown → never in-sync).
@@ -79,11 +85,28 @@ describe('collectDeploymentState', () => {
   it('reports drift when the live commit differs from the verified manifest', async () => {
     const state = await collectDeploymentState(stubFetch({
       ...ALL_IN_SYNC,
-      backendLive: { version: '1.5.1199', commitHash: 'old0000', buildUtc: 'x' },
+      backendAgentLive: { version: '1.5.1199', commitHash: 'old0000', buildUtc: 'x' },
     }) as never);
 
-    expect(state.backend.drift).toBe('drifted');
-    expect(state.backend.note).toContain('old0000 ≠ manifest commit abc1234');
+    expect(state.backendAgentApi.drift).toBe('drifted');
+    expect(state.backendAgentApi.note).toContain('old0000 ≠ manifest commit abc1234');
+    expect(state.backendAgentApi.note).not.toContain('agent_only');
+    // The other app is judged on its own live build.
+    expect(state.backendPortalApi.drift).toBe('in-sync');
+  });
+
+  it('each backend app reads its own host, and a portal API left behind names the deploy that skips it', async () => {
+    expect(new URL(DEPLOYMENT_SOURCES.backendAgentLive).host).not.toBe(new URL(DEPLOYMENT_SOURCES.backendPortalLive).host);
+
+    const state = await collectDeploymentState(stubFetch({
+      ...ALL_IN_SYNC,
+      backendPortalLive: { version: '1.5.1199', commitHash: 'old0000', buildUtc: 'x' },
+    }) as never);
+
+    expect(state.backendAgentApi.drift).toBe('in-sync');
+    expect(state.backendPortalApi.drift).toBe('drifted');
+    expect(state.backendPortalApi.note).toContain('old0000 ≠ manifest commit abc1234');
+    expect(state.backendPortalApi.note).toContain('agent_only');
   });
 
   it('a manifest 404 lands in partialErrors and as unknown, and never hides the other components', async () => {
@@ -92,7 +115,7 @@ describe('collectDeploymentState', () => {
     expect(state.web).toMatchObject({ drift: 'unknown', manifest: null, live: { commit: 'def5678' } });
     expect(state.web.note).toContain('404');
     expect(state.partialErrors).toEqual({ webManifest: 'HTTP 404' });
-    expect(state.backend.drift).toBe('in-sync');
+    expect(state.backendAgentApi.drift).toBe('in-sync');
   });
 
   it('an unreachable live endpoint is unknown with the failure listed', async () => {
@@ -101,8 +124,9 @@ describe('collectDeploymentState', () => {
 
     const state = await collectDeploymentState(fetchMock as never);
 
-    expect(state.backend.drift).toBe('unknown');
-    expect(state.backend.live).toBeNull();
-    expect(state.partialErrors?.backendLive).toBe('fetch failed');
+    expect(state.backendAgentApi.drift).toBe('unknown');
+    expect(state.backendAgentApi.live).toBeNull();
+    expect(state.partialErrors?.backendAgentLive).toBe('fetch failed');
+    expect(state.backendPortalApi.drift).toBe('in-sync');
   });
 });
