@@ -17,7 +17,8 @@ env:
   # and silently created no revision (2026-08-28).
   IMAGE_TAG: ${{ github.sha }}-${{ github.run_number }}
   PACKAGE_JSON: src/McpServer/autopilot-monitor-mcp/package.json
-  # Hosts (MCP, versions container) come from .github/scripts/Get-Endpoints.ps1.
+  # Hosts (MCP, versions container, the backend this server calls) come from
+  # .github/scripts/Get-Endpoints.ps1.
 
 jobs:
   # One job on purpose, unlike the other deploys: all third-party code (npm ci, the build, the
@@ -119,12 +120,16 @@ jobs:
             .
           docker push "$ACR_NAME.azurecr.io/$CONTAINER_APP_NAME" --all-tags
 
+      # The call that rolls out the image also sets the backend address, from the registry: one
+      # revision carries both, and the address this server calls can never differ from the one
+      # Get-Endpoints.ps1 names. --set-env-vars changes the named variable and keeps the others.
       - name: Deploy to Container App
         run: |
           az containerapp update \
             --name "$CONTAINER_APP_NAME" \
             --resource-group "$RESOURCE_GROUP" \
-            --image "$ACR_NAME.azurecr.io/$CONTAINER_APP_NAME:$IMAGE_TAG"
+            --image "$ACR_NAME.azurecr.io/$CONTAINER_APP_NAME:$IMAGE_TAG" \
+            --set-env-vars "AUTOPILOT_API_URL=$PORTAL_API_BASE_URL"
 
       # `az containerapp update` returns once the revision is provisioned, not once
       # it serves traffic — and with minReplicas=0 the first request also pays a cold
