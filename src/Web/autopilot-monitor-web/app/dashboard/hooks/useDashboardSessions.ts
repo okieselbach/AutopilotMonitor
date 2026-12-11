@@ -283,7 +283,7 @@ export function useDashboardSessions({
       addNotification(
         "error",
         "Backend Not Reachable",
-        "Unable to connect to the backend API. Please ensure the backend server is running.",
+        "The portal can't reach the Autopilot Monitor API.",
         "backend-unreachable",
       );
       return null;

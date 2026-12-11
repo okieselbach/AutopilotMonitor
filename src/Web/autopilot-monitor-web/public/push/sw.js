@@ -295,6 +295,8 @@ self.addEventListener("pushsubscriptionchange", (event) => {
 async function repairSubscription(event) {
   const meta = await readMeta();
   const token = meta[META_KEYS.deviceToken];
+  // The API origin stored at pairing (lib/push/pushClient.ts). A device paired before the portal API
+  // got its own host keeps the earlier origin, so the page's CSP names both under connect-src.
   const apiBaseUrl = meta[META_KEYS.apiBaseUrl];
   if (!token || !apiBaseUrl) return "not paired";
   const plan = planSubscriptionKeys(meta, await fetchDeviceStatus(apiBaseUrl, token));

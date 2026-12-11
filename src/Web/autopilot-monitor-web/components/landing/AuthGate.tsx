@@ -4,6 +4,7 @@ import { useAuth } from "../../contexts/AuthContext";
 import { useRouter } from "next/navigation";
 import { useEffect } from "react";
 import type { Route } from "next";
+import { isAccessSettledNow } from "../../lib/apiReachability";
 import { landingTarget } from "../../lib/landingTarget";
 import { consumePostLoginReturnUrl, peekPostLoginReturnUrl } from "../../lib/postLoginReturn";
 import { portalHandoverUrl, shouldCrossOriginToPortal } from "../../lib/hostRouting";
@@ -40,7 +41,7 @@ export function AuthGate() {
       // tenant is still being activated must land on the invitation once activation completes, not on
       // /dashboard — the link survives the /activation detour, and the activation page consumes it.
       const returnUrl = rehomeNow || isActivationPending ? peekPostLoginReturnUrl() : consumePostLoginReturnUrl();
-      const target: Route = isActivationPending ? "/activation" : landingTarget(user, returnUrl);
+      const target: Route = isActivationPending ? "/activation" : landingTarget(user, returnUrl, isAccessSettledNow(user));
       // On the public host, hand over to the portal origin in ONE full-page
       // navigation instead of router.push + HostRoutingGuard bounce. Auth state
       // is per-origin — the portal side runs its own (silent) MSAL sign-in, on

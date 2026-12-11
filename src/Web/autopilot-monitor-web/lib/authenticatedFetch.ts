@@ -11,6 +11,7 @@
  * by passing their own AbortSignal via init.signal.
  */
 
+import { watchApiCall } from "./apiReachability";
 import { trackEvent } from "./appInsights";
 import { CORRELATION_HEADER, newCorrelationId } from "./correlationId";
 import { takeSeed } from "./prefetchSeeds";
@@ -104,10 +105,19 @@ export async function authenticatedFetch(
     return final;
   };
 
-  // Apply a default timeout unless the caller already provided an AbortSignal
-  const signal = init?.signal ?? AbortSignal.timeout(DEFAULT_TIMEOUT_MS);
+  // Every attempt reports whether the API address answered (lib/apiReachability.ts). A call the caller's
+  // own signal ended (a page change) says nothing about the address; the default timeout below does.
+  const send = (bearer: string): Promise<Response> => {
+    // Apply a default timeout unless the caller already provided an AbortSignal
+    const signal = init?.signal ?? AbortSignal.timeout(DEFAULT_TIMEOUT_MS);
+    return watchApiCall(
+      "api_call",
+      () => fetch(url, { ...init, headers: headersFor(bearer), signal, cache }),
+      () => init?.signal?.aborted === true,
+    );
+  };
 
-  const response = await fetch(url, { ...init, headers: headersFor(token), signal, cache });
+  const response = await send(token);
 
   if (response.status === 401) {
     // Force MSAL to bypass its cache and obtain a fresh token.
@@ -116,8 +126,7 @@ export async function authenticatedFetch(
       throw new TokenExpiredError();
     }
 
-    const retrySignal = init?.signal ?? AbortSignal.timeout(DEFAULT_TIMEOUT_MS);
-    const retryResponse = await fetch(url, { ...init, headers: headersFor(freshToken), signal: retrySignal, cache });
+    const retryResponse = await send(freshToken);
     if (retryResponse.status === 401) {
       throw new TokenExpiredError();
     }

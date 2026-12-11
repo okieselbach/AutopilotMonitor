@@ -7,6 +7,7 @@ import { savePostLoginReturnUrl } from "../lib/postLoginReturn";
 import { isOnPublicHost } from "../lib/hostRouting";
 import { consumeLoginDeclined, legacyConfigured, switchAuthApp } from "../lib/authApp";
 import { consumeLoginFailed, purgeMsalRedirectState } from "../lib/redirectRecovery";
+import { pageWhileAccessUnconfirmed, useApiReachability } from "../lib/apiReachability";
 import { trackEvent } from "../lib/appInsights";
 import { activeAuthApp } from "../lib/msalConfig";
 import { DOCS_PATHS } from "../lib/docsPaths";
@@ -128,6 +129,11 @@ export function ProtectedRoute({ children, requireGlobalAdmin = false, requireGl
   // backend gates it either way. See lib/demoMode.ts.
   const { demoMode } = useAdminMode();
   const demoBlockedPlatformRoute = demoMode && (requireGlobalAdmin || requireGlobalScope);
+
+  // auth/me failed and the user below is the token-claims fallback, without roles. While the API
+  // address is unreachable that says nothing about the user's access (lib/apiReachability.ts).
+  const { status: apiStatus } = useApiReachability();
+  const unconfirmedView = pageWhileAccessUnconfirmed(user?.accessUnconfirmed === true, apiStatus);
   useEffect(() => {
     if (demoBlockedPlatformRoute && isAuthenticated) {
       router.replace("/dashboard");
@@ -182,8 +188,9 @@ export function ProtectedRoute({ children, requireGlobalAdmin = false, requireGl
     );
   }
 
-  // Show loading spinner while MSAL settles or while re-login redirect is pending.
-  if (isLoading || (!isAuthenticated && wasAuthenticated)) {
+  // Show loading spinner while MSAL settles, while re-login redirect is pending, or while the
+  // check of the API address runs for a user whose access could not be read.
+  if (isLoading || (!isAuthenticated && wasAuthenticated) || (isAuthenticated && unconfirmedView === "wait")) {
     return (
       <div className="min-h-screen bg-[var(--lp-bg)] flex items-center justify-center">
         <div className="text-center">
@@ -201,6 +208,12 @@ export function ProtectedRoute({ children, requireGlobalAdmin = false, requireGl
 
   // Render nothing while the demo-mode bounce above navigates away.
   if (demoBlockedPlatformRoute) {
+    return null;
+  }
+
+  // The API address is unreachable: the notice above the page says so (ApiUnreachableNoticeHost). No
+  // "no access" page for roles that could not be read, and no page whose every call would fail.
+  if (unconfirmedView === "nothing") {
     return null;
   }
 

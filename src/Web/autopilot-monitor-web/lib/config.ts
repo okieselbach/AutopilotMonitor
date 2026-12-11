@@ -10,8 +10,7 @@
  * 1. NEXT_PUBLIC_API_BASE_URL environment variable
  * 2. Default: http://localhost:7071 (local development)
  *
- * Production: Set NEXT_PUBLIC_API_BASE_URL in your environment
- * Example: https://autopilotmonitor-api-eu.azurewebsites.net
+ * Production: the build sets NEXT_PUBLIC_API_BASE_URL to the portal API ({@link PORTAL_API_URL_PROD})
  */
 export const API_BASE_URL = process.env.NEXT_PUBLIC_API_BASE_URL || "http://localhost:7071";
 
@@ -63,10 +62,17 @@ export const ENTRA_LOGIN_URL = "https://login.microsoftonline.com";
 export const GRAPH_URL = "https://graph.microsoft.com";
 
 /**
- * Production backend origin (CSP connect-src + server-side env fallback). Agents connect to the same
- * host (Constants.ApiBaseUrl on the C# side), so the TLS-inspection list offers it for the exclusion.
+ * Production origin of the portal API (CSP connect-src): what the portal build calls through
+ * NEXT_PUBLIC_API_BASE_URL. No route on it authenticates by client certificate.
  */
-export const API_URL_PROD = "https://autopilotmonitor-api-eu.azurewebsites.net";
+export const PORTAL_API_URL_PROD = "https://api.autopilotmonitor.com";
+
+/**
+ * Production origin of the device API: agents connect to it (Constants.ApiBaseUrl on the C# side), so the
+ * TLS-inspection list offers it for the exclusion. It stays in the CSP connect-src next to the portal
+ * API: the service worker of a phone paired before the portal API got its own host keeps calling it.
+ */
+export const AGENT_API_URL_PROD = "https://autopilotmonitor-api-eu.azurewebsites.net";
 
 /** Production blob origin (CSP connect-src: diagnostics SAS uploads). */
 export const BLOB_URL_PROD = "https://autopilotmonitoreu.blob.core.windows.net";

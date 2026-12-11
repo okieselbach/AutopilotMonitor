@@ -71,6 +71,8 @@ export const DOCS_PATHS = {
   networkEndpointsTlsInspection: "/reference/network-endpoints#tls-inspection",
   // Live connection blocked by the browser's network (notice above every portal page, System Health card)
   liveUpdates: "/troubleshooting-and-support/live-updates-dont-arrive",
+  // API address blocked by the browser's network (notice above every portal page)
+  apiUnreachable: "/reference/network-endpoints#the-portal-cant-reach-the-api",
   // Progress Portal access hint (members without a role)
   progressPortalOnly: "/troubleshooting-and-support/progress-portal-only",
   // Setup guide (dashboard checklist, guide dialog, empty-dashboard note)

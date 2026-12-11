@@ -21,6 +21,7 @@ import {
 } from '@/lib/authApp';
 import { api } from '@/lib/api';
 import { apiErrorFromResponse } from '@/lib/apiClient';
+import { watchApiCall } from '@/lib/apiReachability';
 import { fetchAuthMeWithFreshToken } from '@/lib/authMeFreshToken';
 import { classifyAuthMeRefusal } from '@/lib/authMeRefusal';
 import { clearCachedAuthFetch } from '@/lib/cachedAuthFetch';
@@ -95,12 +96,14 @@ let prefetchedAuthMePromise: Promise<Response | null> | null = null;
  * auth/me, the same request for the prefetch and fetchUserInfo. The 8-second timeout keeps a cold Azure Function
  * start from blocking the landing page spinner indefinitely (fetchUserInfo then falls back to token claims). It ends
  * when the answer arrives, so the prefetch's body is still readable when fetchUserInfo reads it later.
+ * Ending without an answer, the timeout included, starts the check whether the API address is reachable at all
+ * (lib/apiReachability.ts).
  */
 async function requestAuthMe(accessToken: string): Promise<Response> {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 8000);
   try {
-    return await fetch(api.auth.me({ signupConsent: hasSignupConsent() }), {
+    return await watchApiCall('auth_me', () => fetch(api.auth.me({ signupConsent: hasSignupConsent() }), {
       headers: {
         'Authorization': `Bearer ${accessToken}`,
         ...viewAsHeaders(),
@@ -108,7 +111,7 @@ async function requestAuthMe(accessToken: string): Promise<Response> {
         ...storedConfigHeaders(),
       },
       signal: controller.signal,
-    });
+    }));
   } finally {
     clearTimeout(timeout);
   }
@@ -304,8 +307,9 @@ async function safeAcquireTokenRedirect(
  * Client-side auth state, derived from the generated auth/me wire type — a backend key
  * rename goes tsc-red here instead of silently degrading to fallbacks.
  * Deviations from the wire: `role` is an explicit null (the wire omits the key for a
- * roleless caller), and `homedApp` is not carried (it is learned into localStorage via
- * {@link learnHomedAppFromAuthMe}, never React state).
+ * roleless caller), `homedApp` is not carried (it is learned into localStorage via
+ * {@link learnHomedAppFromAuthMe}, never React state), and `accessUnconfirmed` is the
+ * client's own mark.
  *
  * Semantics reminders:
  * - isGlobalReader: read-only platform tier — cross-tenant VISIBILITY like a Global Admin
@@ -317,6 +321,13 @@ async function safeAcquireTokenRedirect(
  */
 interface UserInfo extends Omit<AuthMeResponse, 'role' | 'homedApp'> {
   role: 'Admin' | 'Operator' | 'Viewer' | null;
+  /**
+   * auth/me failed, so this is the token-claims fallback: the user may well hold roles that could
+   * not be read. While the API address is unreachable nothing is decided from the missing roles:
+   * no "no access" page and no redirect (lib/apiReachability.ts). Absent on a confirmed answer, a
+   * suspension included.
+   */
+  accessUnconfirmed?: boolean;
 }
 
 interface AuthContextType {
@@ -543,7 +554,7 @@ function AuthProviderInternal({ children }: { children: React.ReactNode }) {
 
       // Fallback to token claims only for non-auth errors (network issues,
       // backend cold starts, etc.) so the user can still see the app.
-      return claimsOnlyUserInfo(account);
+      return { ...claimsOnlyUserInfo(account), accessUnconfirmed: true };
     }
   }, [instance]);
 

@@ -40,5 +40,16 @@ describe("landingTarget", () => {
 
   it("sends a member without a role to the Progress Portal", () => {
     expect(landingTarget(user(), null)).toBe("/progress");
+    expect(landingTarget(user(), null, true)).toBe("/progress");
+  });
+
+  it("makes the dashboard the home while the roles could not be read", () => {
+    // The user of an unreachable API is the token-claims fallback: no role at all, whoever signed in.
+    expect(landingTarget(user(), null, false)).toBe("/dashboard");
+    expect(landingTarget(user({ isDelegated: true }), null, false)).toBe("/dashboard");
+  });
+
+  it("restores the deep link while the roles could not be read, too", () => {
+    expect(landingTarget(user(), "/sessions/x", false)).toBe("/sessions/x");
   });
 });

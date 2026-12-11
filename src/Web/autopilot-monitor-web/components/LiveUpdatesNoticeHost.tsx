@@ -3,6 +3,7 @@
 import { useEffect } from "react";
 import { usePathname } from "next/navigation";
 import { useSignalR } from "@/contexts/SignalRContext";
+import { useApiReachability } from "@/lib/apiReachability";
 import { trackEvent } from "@/lib/appInsights";
 import { hasOwnShell } from "@/lib/ownShellPages";
 import { createSessionDismissStore } from "@/lib/sessionDismissStore";
@@ -15,13 +16,16 @@ const { useDismissed, dismiss } = createSessionDismissStore("liveUpdatesNoticeDi
 /**
  * Root-layout host of the live-updates notice, above the content of every portal page: shown once this tab's
  * live connection gave up its first start, until a start succeeds or the notice is hidden for the tab.
- * Pages with their own shell (push receiver, e-mail links) stay without it.
+ * Pages with their own shell (push receiver, e-mail links) stay without it. So does a tab that does not
+ * reach the API address: the live connection starts with an API call, and the notice above this one
+ * (ApiUnreachableNoticeHost) names that cause.
  */
 export function LiveUpdatesNoticeHost() {
   const { startFailed, retrying, retry } = useSignalR();
   const pathname = usePathname();
   const dismissed = useDismissed();
-  const visible = startFailed && !dismissed && !hasOwnShell(pathname);
+  const apiUnreachable = useApiReachability().status === "unreachable";
+  const visible = startFailed && !dismissed && !apiUnreachable && !hasOwnShell(pathname);
 
   useEffect(() => {
     if (visible) trackEvent("live_updates_notice_shown");

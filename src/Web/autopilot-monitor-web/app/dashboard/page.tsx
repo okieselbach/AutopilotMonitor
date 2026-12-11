@@ -42,6 +42,7 @@ import { canChangeOwnTenantSettings, hasTenantReadScope } from "@/lib/tenantScop
 import { TableSkeleton } from "@/components/skeletons/TableSkeleton";
 import type { GetRuleHitSessionsResponse } from "@/lib/generated/wire-types.generated";
 import { fetchJson } from "@/lib/apiClient";
+import { useAccessSettled } from "@/lib/apiReachability";
 import { trackEvent } from "@/lib/appInsights";
 import type { TenantScopeSelection } from "@/lib/scopedApi";
 import { vulnerabilityCardState } from "@/lib/vulnerabilityHeadline";
@@ -299,11 +300,13 @@ function HomeContent() {
   // Redirect users without own-tenant/platform/delegated scope away from the session list to /progress. A
   // delegated ("MSP") admin now STAYS on the dashboard (cross-tenant bounded session browser); their /fleet
   // card grid is the landing overview but they may browse sessions here. A read-only Global Reader stays too.
+  // Roles that could not be read send nobody away (lib/apiReachability.ts).
+  const accessSettled = useAccessSettled(user);
   useEffect(() => {
-    if (user && !hasTenantReadScope(user)) {
+    if (user && accessSettled && !hasTenantReadScope(user)) {
       router.replace("/progress");
     }
-  }, [user, router]);
+  }, [user, accessSettled, router]);
 
   const {
     deviceValidationEnabled, proContactMissing, proContactMissingParts, appHomingFunnelActive,

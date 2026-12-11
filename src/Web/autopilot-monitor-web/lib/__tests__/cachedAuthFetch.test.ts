@@ -8,6 +8,12 @@ import {
 import { __resetDedupedAuthFetchForTests } from "../dedupedAuthFetch";
 import { ApiError } from "../apiClient";
 
+// A call without an HTTP answer also makes the portal ask the health route (lib/apiReachability.ts). That
+// request would count as one of the fetches below, so the watch only hands the call through here.
+vi.mock("../apiReachability", () => ({
+  watchApiCall: (_source: string, call: () => Promise<Response>) => call(),
+}));
+
 const URL_FLAGS = "https://api.example/api/config/t1/feature-flags";
 const URL_ALL = "https://api.example/api/config/all";
 const URL_OTHER = "https://api.example/api/sessions";

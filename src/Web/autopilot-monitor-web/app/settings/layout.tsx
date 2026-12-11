@@ -4,6 +4,7 @@ import { useRouter } from "next/navigation";
 import { useEffect } from "react";
 import { ProtectedRoute } from "../../components/ProtectedRoute";
 import { useAuth } from "../../contexts/AuthContext";
+import { useAccessSettled } from "@/lib/apiReachability";
 import { hasOwnTenantOrPlatformRole } from "@/lib/tenantScope";
 import { TenantConfigProvider } from "./TenantConfigContext";
 import { UnsavedChangesGuard } from "./UnsavedChangesGuard";
@@ -21,13 +22,15 @@ export default function SettingsLayout({ children }: { children: React.ReactNode
   // is TenantAdminOrGA server-side. Delegated (MSP) callers without an own-tenant role
   // stay excluded: settings operates on the caller's OWN tenant, which they don't have.
   const admitted = hasOwnTenantOrPlatformRole(user);
+  // Roles that could not be read send nobody away (lib/apiReachability.ts); the page stays empty meanwhile.
+  const accessSettled = useAccessSettled(user);
 
   useEffect(() => {
-    if (!user) return;
+    if (!user || !accessSettled) return;
     if (!admitted) {
       router.replace("/progress");
     }
-  }, [user, admitted, router]);
+  }, [user, accessSettled, admitted, router]);
 
   // Don't render until we know user is allowed
   if (!user || !admitted) return null;

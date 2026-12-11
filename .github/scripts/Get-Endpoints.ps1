@@ -54,10 +54,8 @@ $endpoints = [ordered]@{
     # The Function App that serves devices and runs the background work.
     AGENT_API_BASE_URL         = 'https://autopilotmonitor-api-eu.azurewebsites.net'
     # The Function App that serves the portal and the MCP server: no route on it authenticates
-    # by client certificate.
+    # by client certificate. The portal build calls it (NEXT_PUBLIC_API_BASE_URL).
     PORTAL_API_BASE_URL        = 'https://api.autopilotmonitor.com'
-    # What the portal build calls. Goes away when the portal moves to PORTAL_API_BASE_URL.
-    API_BASE_URL               = 'https://autopilotmonitor-api-eu.azurewebsites.net'
     MCP_BASE_URL               = 'https://mcp.autopilotmonitor.com'
     PORTAL_BASE_URL            = 'https://portal.autopilotmonitor.com'
     WWW_BASE_URL               = 'https://www.autopilotmonitor.com'

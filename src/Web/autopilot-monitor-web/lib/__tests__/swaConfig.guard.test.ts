@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { API_URL_PROD, BLOB_URL_PROD, DOCS_URL, ENTRA_LOGIN_URL, GRAPH_URL } from "../config";
+import { AGENT_API_URL_PROD, BLOB_URL_PROD, DOCS_URL, ENTRA_LOGIN_URL, GRAPH_URL, PORTAL_API_URL_PROD } from "../config";
 
 /**
  * Guards staticwebapp.config.json — since the static export it carries the
@@ -42,7 +42,7 @@ const ALLOWED_THIRD_PARTY_HOSTS = [
   "*.in.applicationinsights.azure.com",
 ];
 
-const REGISTRY_HOSTS = [DOCS_URL, API_URL_PROD, BLOB_URL_PROD, ENTRA_LOGIN_URL, GRAPH_URL].map(
+const REGISTRY_HOSTS = [DOCS_URL, PORTAL_API_URL_PROD, AGENT_API_URL_PROD, BLOB_URL_PROD, ENTRA_LOGIN_URL, GRAPH_URL].map(
   (u) => new URL(u).host,
 );
 
@@ -54,6 +54,18 @@ describe("staticwebapp.config.json guard", () => {
       (h) => !REGISTRY_HOSTS.includes(h) && !ALLOWED_THIRD_PARTY_HOSTS.includes(h),
     );
     expect(violations, `Unregistered host(s) in staticwebapp.config.json: ${violations.join(", ")}`).toEqual([]);
+  });
+
+  it("CSP lets the browser call both API hosts", () => {
+    // The portal calls the portal API. The device API host stays: the service worker of a phone paired
+    // before the portal API got its own host keeps calling the origin it stored at pairing.
+    const connect = config.globalHeaders["Content-Security-Policy"]
+      .split(";")
+      .map((d) => d.trim())
+      .find((d) => d.startsWith("connect-src "));
+    const sources = connect?.split(/\s+/) ?? [];
+    expect(sources).toContain("https://api.autopilotmonitor.com");
+    expect(sources).toContain("https://autopilotmonitor-api-eu.azurewebsites.net");
   });
 
   it("CSP has no unsafe-eval", () => {

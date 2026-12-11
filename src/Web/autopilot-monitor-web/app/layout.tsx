@@ -23,6 +23,7 @@ import { HostRoutingGuard } from "../components/HostRoutingGuard";
 import { LegacyPathRedirect } from "../components/LegacyPathRedirect";
 import { ViewAsBar } from "../components/ViewAsBar";
 import { LiveUpdatesNoticeHost } from "../components/LiveUpdatesNoticeHost";
+import { ApiUnreachableNoticeHost } from "../components/ApiUnreachableNoticeHost";
 import { API_BASE_URL, DOCS_URL, SITE_URL, sitePageUrl } from "@/lib/config";
 import { AUTH_HINT_INLINE_SCRIPT } from "@/lib/authHint";
 
@@ -213,6 +214,7 @@ export default function RootLayout({
                         <ViewAsBar />
                         <Navbar />
                         <GlobalSidebar>
+                          <ApiUnreachableNoticeHost />
                           <LiveUpdatesNoticeHost />
                           {children}
                         </GlobalSidebar>

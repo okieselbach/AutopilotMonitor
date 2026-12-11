@@ -3,7 +3,7 @@
 import { Fragment, useCallback, useEffect, useState } from "react";
 import { api } from "@/lib/api";
 import { fetchJson } from "@/lib/apiClient";
-import { API_URL_PROD, DOCS_URL } from "@/lib/config";
+import { AGENT_API_URL_PROD, DOCS_URL } from "@/lib/config";
 import { DOCS_PATHS } from "@/lib/docsPaths";
 import { formatShortDateTime } from "@/lib/formatting";
 import { TLS_INSPECTION_ANCHOR } from "@/lib/routes";
@@ -15,7 +15,7 @@ interface TlsInspectionInsightsProps {
 }
 
 /** The host the agents connect to: the exclusion has to name exactly this one. */
-const API_HOST = new URL(API_URL_PROD).host;
+const API_HOST = new URL(AGENT_API_URL_PROD).host;
 
 const SUBTITLE =
   "A proxy or security client inspected the TLS connection of these devices. The device certificate cannot pass through TLS inspection, so their monitoring stopped.";

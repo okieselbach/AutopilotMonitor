@@ -2,7 +2,7 @@ import { describe, it, expect } from "vitest";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { TlsInspectionPanel } from "../TlsInspectionInsights";
-import { API_URL_PROD, DOCS_URL } from "@/lib/config";
+import { DOCS_URL } from "@/lib/config";
 import type { TlsInspectionIssuerItem, TlsInspectionResponse } from "@/lib/generated/wire-types.generated";
 
 const inspection: TlsInspectionIssuerItem = {
@@ -60,7 +60,8 @@ const render = (data: TlsInspectionResponse) => renderToStaticMarkup(createEleme
 describe("TlsInspectionPanel", () => {
   it("names the host to exclude and the wildcard that does not cover it", () => {
     const html = render(response([inspection], 2, 3));
-    expect(html).toContain(`>${new URL(API_URL_PROD).host}</code>`);
+    // The device API host, spelled out: the portal API has its own host, which no device certificate reaches.
+    expect(html).toContain(">autopilotmonitor-api-eu.azurewebsites.net</code>");
     expect(html).toContain(">Copy</button>");
     expect(html).toContain("including device traffic before sign-in");
     expect(html).toContain("A rule for <code class=\"font-mono\">*.autopilotmonitor.com</code> does not cover it.");

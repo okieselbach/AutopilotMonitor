@@ -1,6 +1,12 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { dedupedAuthFetch, __resetDedupedAuthFetchForTests } from "../dedupedAuthFetch";
 
+// A call without an HTTP answer also makes the portal ask the health route (lib/apiReachability.ts). That
+// request would count as one of the fetches below, so the watch only hands the call through here.
+vi.mock("../apiReachability", () => ({
+  watchApiCall: (_source: string, call: () => Promise<Response>) => call(),
+}));
+
 function mockResponse(status: number, body: unknown = {}): Response {
   return new Response(JSON.stringify(body), {
     status,
