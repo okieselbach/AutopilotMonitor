@@ -46,8 +46,11 @@ export const PORTAL_BASE_URL = 'https://portal.autopilotmonitor.com';
  */
 export const AI_CLIENT_REQUEST_URL = 'https://github.com/okieselbach/AutopilotMonitor/issues/new?template=ai-client.yml';
 
+/** The customer documentation's page on connecting an AI client; where a browser opening this server's root lands. */
+export const MCP_DOCS_URL = `${DOCS_BASE_URL}/integrations/ai-integration-mcp`;
+
 /** The customer documentation's list of supported AI clients, named next to the request form. */
-export const AI_CLIENT_DOCS_URL = `${DOCS_BASE_URL}/integrations/ai-integration-mcp#supported-ai-clients`;
+export const AI_CLIENT_DOCS_URL = `${MCP_DOCS_URL}#supported-ai-clients`;
 
 /**
  * Cross-component deploy records (versions/{backend,mcp,web}.json), written by each deploy

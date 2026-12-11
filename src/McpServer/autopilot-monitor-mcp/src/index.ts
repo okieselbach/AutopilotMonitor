@@ -18,7 +18,7 @@ import { accessGuard, RATE_LIMIT_PER_MINUTE } from './access-guard.js';
 import { originGuard } from './origin-guard.js';
 import { applyBaselineResponseHeaders } from './response-headers.js';
 import { toolLoggingEnabled, attachToolCallRejectionSniffer, bootLine } from './telemetry.js';
-import { API_BASE_URL } from './config.js';
+import { API_BASE_URL, MCP_DOCS_URL } from './config.js';
 import { SERVER_VERSION, BUILD_COMMIT, BUILD_UTC, DOCS_COMMIT } from './build-info.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -277,6 +277,13 @@ app.get('/health', (_req, res) => {
     buildUtc: BUILD_UTC,
     docs: { commit: DOCS_COMMIT, chunks: docsIndex?.size ?? 0, sections: docSections(docsDocs) },
   });
+});
+
+// The bare host serves nothing itself: a browser opening it lands on the documentation for connecting
+// an AI client instead of a 404. 302, not 301: browsers keep a permanent redirect in their cache, and
+// it would outlive a page of our own here.
+app.get('/', (_req, res) => {
+  res.redirect(302, MCP_DOCS_URL);
 });
 
 // Origin gate for /mcp (spec MUST): a browser Origin other than this server's own is refused
