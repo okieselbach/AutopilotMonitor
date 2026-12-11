@@ -132,11 +132,10 @@ namespace AutopilotMonitor.Functions.Services.Caching
             }
         }
 
-        /// <summary>Drops one key. Safe to call for keys that were never cached.</summary>
-        public void Invalidate(string key)
+        /// <summary>Drops one key and answers whether it was cached. Safe to call for keys that never were.</summary>
+        public bool Invalidate(string key)
         {
-            if (key == null) return;
-            _entries.TryRemove(key, out _);
+            return key != null && _entries.TryRemove(key, out _);
         }
 
         /// <summary>Drops every key.</summary>

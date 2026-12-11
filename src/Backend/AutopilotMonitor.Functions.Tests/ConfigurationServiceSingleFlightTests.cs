@@ -42,7 +42,7 @@ public class ConfigurationServiceSingleFlightTests
         var sut = new AdminConfigurationService(repo.Object, NullLogger<AdminConfigurationService>.Instance, new MemoryCache(new MemoryCacheOptions()));
 
         await sut.GetConfigurationAsync();
-        sut.InvalidateCache();
+        sut.DropCachedCopy();
         await sut.GetConfigurationAsync();
 
         repo.Verify(r => r.GetAdminConfigurationAsync(), Times.Exactly(2));

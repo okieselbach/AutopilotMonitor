@@ -114,7 +114,7 @@ public sealed class TenantOffboardFunctionTests
 
     // Build helper exposing IConfigRepository + TenantConfigurationService for the
     // EnsureTenantDisabledAsync tests. The repo is a Mock so we can pin Save calls; the
-    // service uses a real MemoryCache so InvalidateCache(tenantId) is observable via a
+    // service uses a real MemoryCache so InvalidateEverywhereAsync(tenantId) is observable via a
     // pre-seeded cache entry.
     private static (TenantOffboardFunction Sut, Mock<IConfigRepository> ConfigRepo, Microsoft.Extensions.Caching.Memory.IMemoryCache Cache, TenantConfigurationService Service)
         BuildWithConfigService()

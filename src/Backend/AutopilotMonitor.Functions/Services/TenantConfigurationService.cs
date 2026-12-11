@@ -3,6 +3,7 @@ using System;
 using System.Collections.Generic;
 using System.Threading.Tasks;
 using AutopilotMonitor.Functions.Functions.Admin;
+using AutopilotMonitor.Functions.Services.Caching;
 using AutopilotMonitor.Shared.DataAccess;
 using AutopilotMonitor.Shared.Models;
 using AutopilotMonitor.Shared.Pagination;
@@ -42,6 +43,12 @@ namespace AutopilotMonitor.Functions.Services
         // When this instance last read the stored row before a refusal, per tenant.
         private readonly ConcurrentDictionary<string, DateTimeOffset> _refusalConfirmedAt = new(StringComparer.OrdinalIgnoreCase);
         private readonly TimeProvider _time;
+
+        /// <summary>
+        /// Where a write tells the other processes that a tenant's row changed
+        /// (<see cref="InvalidateEverywhereAsync"/>). A property, so a test hands its own in.
+        /// </summary>
+        internal ICacheSignals Signals { get; init; } = CacheSignals.Process;
 
         public TenantConfigurationService(
             IConfigRepository configRepo,
@@ -217,7 +224,7 @@ namespace AutopilotMonitor.Functions.Services
                     }
                     finally
                     {
-                        InvalidateCache(tenantId);
+                        await InvalidateEverywhereAsync(tenantId);
                     }
 
                     if (inserted)
@@ -249,7 +256,7 @@ namespace AutopilotMonitor.Functions.Services
                 }
                 finally
                 {
-                    InvalidateCache(tenantId);
+                    await InvalidateEverywhereAsync(tenantId);
                 }
 
                 if (replaced)
@@ -293,7 +300,7 @@ namespace AutopilotMonitor.Functions.Services
                 var seeded = await _configRepo.TrySeedTenantContactEmailAsync(tenantId, email!.Trim());
                 if (seeded)
                 {
-                    _cache.Remove($"tenant-config:{tenantId}");
+                    await InvalidateEverywhereAsync(tenantId);
                     _logger.LogInformation("Seeded contact address for tenant {TenantId}", tenantId);
                 }
 
@@ -308,12 +315,28 @@ namespace AutopilotMonitor.Functions.Services
         }
 
         /// <summary>
-        /// Invalidates cache for a tenant (forces reload on next request)
+        /// For every writer of a tenant's row, AFTER the storage call returned (whatever its outcome):
+        /// drops the copy of this process and tells the other processes to drop theirs
+        /// (<see cref="CacheSignalArea.TenantConfiguration"/>). Never throws.
         /// </summary>
-        public void InvalidateCache(string tenantId)
+        public virtual Task InvalidateEverywhereAsync(string tenantId)
         {
-            _cache.Remove($"tenant-config:{tenantId}");
-            _inFlight.TryRemove($"tenant-config:{tenantId}", out _);
+            DropCachedCopy(tenantId);
+            return Signals.RaiseAsync(CacheSignalArea.TenantConfiguration, tenantId);
+        }
+
+        /// <summary>
+        /// Drops the copy of THIS process only, so the next read loads the stored row; true when there
+        /// was one. What a change signal of another process does here: a writer calls
+        /// <see cref="InvalidateEverywhereAsync"/> instead, or the other processes never hear of it.
+        /// </summary>
+        internal bool DropCachedCopy(string tenantId)
+        {
+            var cacheKey = $"tenant-config:{tenantId}";
+            var held = _cache.TryGetValue(cacheKey, out _);
+            _cache.Remove(cacheKey);
+            _inFlight.TryRemove(cacheKey, out _);
+            return held;
         }
 
         /// <summary>

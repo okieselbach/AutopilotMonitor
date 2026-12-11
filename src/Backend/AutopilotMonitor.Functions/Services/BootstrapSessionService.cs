@@ -1,8 +1,9 @@
 using System;
 using System.Collections.Generic;
-using System.Linq;
 using System.Security.Cryptography;
+using System.Threading;
 using System.Threading.Tasks;
+using AutopilotMonitor.Functions.Services.Caching;
 using AutopilotMonitor.Shared.DataAccess;
 using AutopilotMonitor.Shared.Models;
 using Microsoft.Extensions.Caching.Memory;
@@ -25,8 +26,32 @@ namespace AutopilotMonitor.Functions.Services
         private const string ShortCodeCharset = "23456789abcdefghjkmnpqrstuvwxyz";
         private const int ShortCodeLength = 6;
 
-        // Token validation cache TTL (short enough for revocation to propagate)
+        // How long a token stays remembered as valid if no revocation is heard of (see
+        // RevalidateRememberedTokens for the revocations that are).
         private static readonly TimeSpan TokenCacheDuration = TimeSpan.FromSeconds(60);
+
+        // How long a refusal is remembered. A refusal is final: an unknown, revoked or expired token
+        // never becomes valid. The lifetime only bounds the memory a stream of made-up tokens takes.
+        private static readonly TimeSpan RefusalCacheDuration = TimeSpan.FromSeconds(10);
+
+        /// <summary>
+        /// What storage answered for a token (null: refused) and the generation that was current when
+        /// that read began.
+        /// </summary>
+        private sealed record RememberedToken(BootstrapSession? Session, long Generation);
+
+        // Counts the revocations this process has heard of. A remembered answer is used only while the
+        // generation it was read in is still the current one.
+        private long _generation;
+
+        // Environment.TickCount64 until which a token remembered as valid in the current generation lives.
+        private long _validRememberedUntil;
+
+        /// <summary>
+        /// Where a revocation tells the other processes to validate their remembered tokens again.
+        /// A property, so a test hands its own in.
+        /// </summary>
+        internal ICacheSignals Signals { get; init; } = CacheSignals.Process;
 
         public BootstrapSessionService(
             IBootstrapRepository bootstrapRepo,
@@ -98,21 +123,44 @@ namespace AutopilotMonitor.Functions.Services
         /// </summary>
         public async Task<bool> RevokeAsync(string tenantId, string shortCode)
         {
-            // We need to invalidate the token cache entry before revoking
-            // First get the session to find the token
-            var sessions = await _bootstrapRepo.GetBootstrapSessionsAsync(tenantId);
-            var session = sessions.FirstOrDefault(s => s.ShortCode == shortCode);
-            if (session?.Token != null)
+            // A change is assumed until the repository says there was none: a revoke that throws may
+            // have stored the first of its two writes.
+            var changed = true;
+            try
             {
-                _cache.Remove($"bootstrap-token:{session.Token}");
+                changed = await _bootstrapRepo.RevokeBootstrapSessionAsync(tenantId, shortCode);
+                if (changed)
+                {
+                    _logger.LogInformation("Revoked bootstrap session {ShortCode} for tenant {TenantId}", shortCode, tenantId);
+                }
+                return changed;
             }
+            finally
+            {
+                // Only now, with the revocation stored. Told any earlier, a validation running at
+                // that moment reads the still valid row and this process remembers it as valid again.
+                if (changed)
+                {
+                    RevalidateRememberedTokens();
+                    await Signals.RaiseAsync(CacheSignalArea.BootstrapTokens, tenantId);
+                }
+            }
+        }
 
-            var result = await _bootstrapRepo.RevokeBootstrapSessionAsync(tenantId, shortCode);
-            if (result)
-            {
-                _logger.LogInformation("Revoked bootstrap session {ShortCode} for tenant {TenantId}", shortCode, tenantId);
-            }
-            return result;
+        /// <summary>
+        /// Makes this process ask storage again for every token it remembers before it uses the
+        /// remembered answer once more; true when it remembered a token as valid. Called after a
+        /// revocation: here, and through the change signal on every other process (which names
+        /// neither code nor token). Nothing is removed from the shared memory cache, and no
+        /// remembered answer is replaced by "no answer": until storage has answered again the token is
+        /// not admitted, so a revoked token cannot pass in between. The answer of a read that was
+        /// already running is not remembered as current either: it may show the row from before the
+        /// revocation.
+        /// </summary>
+        internal bool RevalidateRememberedTokens()
+        {
+            Interlocked.Increment(ref _generation);
+            return Interlocked.Exchange(ref _validRememberedUntil, 0) > Environment.TickCount64;
         }
 
         /// <summary>
@@ -133,33 +181,54 @@ namespace AutopilotMonitor.Functions.Services
 
         /// <summary>
         /// Validates a bootstrap token (called by SecurityValidator on every agent request with X-Bootstrap-Token).
-        /// Results are cached for 60 seconds.
+        /// A valid token is remembered for 60 seconds and a refusal for 10, both only until this
+        /// process hears of a revocation (<see cref="RevalidateRememberedTokens"/>). A storage error
+        /// propagates: the caller refuses the request, and nothing is remembered.
         /// </summary>
         public async Task<BootstrapSession?> ValidateTokenAsync(string token)
         {
             var cacheKey = $"bootstrap-token:{token}";
 
-            if (_cache.TryGetValue(cacheKey, out BootstrapSession? cached))
-            {
-                // Check if cached result is still valid
-                if (cached != null && !cached.IsRevoked && cached.ExpiresAt > DateTime.UtcNow)
-                    return cached;
+            // Read before the storage read below begins: its answer counts for this generation, also
+            // when a revocation is heard of while it runs.
+            var generation = Volatile.Read(ref _generation);
 
-                // Cached as invalid or expired — re-validate
-                _cache.Remove(cacheKey);
+            if (_cache.TryGetValue(cacheKey, out RememberedToken? remembered)
+                && remembered != null
+                && remembered.Generation == generation)
+            {
+                if (remembered.Session == null)
+                    return null;
+
+                if (!remembered.Session.IsRevoked && remembered.Session.ExpiresAt > DateTime.UtcNow)
+                    return remembered.Session;
+
+                // Expired since it was remembered: storage decides.
             }
 
             var session = await _bootstrapRepo.ValidateBootstrapTokenAsync(token);
 
             if (session == null)
             {
-                // Cache negative result briefly to prevent repeated lookups
-                _cache.Set<BootstrapSession?>(cacheKey, null, TimeSpan.FromSeconds(10));
+                _cache.Set(cacheKey, new RememberedToken(null, generation), RefusalCacheDuration);
                 return null;
             }
 
-            _cache.Set(cacheKey, session, TokenCacheDuration);
+            _cache.Set(cacheKey, new RememberedToken(session, generation), TokenCacheDuration);
+            if (generation == Volatile.Read(ref _generation))
+                NoteValidRemembered();
             return session;
+        }
+
+        private void NoteValidRemembered()
+        {
+            var until = Environment.TickCount64 + (long)TokenCacheDuration.TotalMilliseconds;
+            long seen;
+            do
+            {
+                seen = Volatile.Read(ref _validRememberedUntil);
+            }
+            while (seen < until && Interlocked.CompareExchange(ref _validRememberedUntil, until, seen) != seen);
         }
 
         private static string GenerateShortCode()

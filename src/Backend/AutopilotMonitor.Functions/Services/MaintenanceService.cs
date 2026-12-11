@@ -52,6 +52,7 @@ namespace AutopilotMonitor.Functions.Services
         private readonly IConfiguration _configuration;
         private readonly IHttpClientFactory _httpClientFactory;
         private readonly IStorageInitializer _storageInitializer;
+        private readonly Caching.ICacheSignalStore _cacheSignalStore;
         private readonly ILogger<MaintenanceService> _logger;
 
         private const string PlatformStatsAliasFileName = "platform-stats.json";
@@ -88,6 +89,7 @@ namespace AutopilotMonitor.Functions.Services
             IConfiguration configuration,
             IHttpClientFactory httpClientFactory,
             IStorageInitializer storageInitializer,
+            Caching.ICacheSignalStore cacheSignalStore,
             ILogger<MaintenanceService> logger)
         {
             _maintenanceRepo = maintenanceRepo;
@@ -118,6 +120,7 @@ namespace AutopilotMonitor.Functions.Services
             _configuration = configuration;
             _httpClientFactory = httpClientFactory;
             _storageInitializer = storageInitializer;
+            _cacheSignalStore = cacheSignalStore;
             _logger = logger;
         }
 

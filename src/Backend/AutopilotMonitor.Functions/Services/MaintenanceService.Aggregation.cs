@@ -1015,7 +1015,7 @@ namespace AutopilotMonitor.Functions.Services
         /// Retention cleanup for append-only tables that previously had no purge mechanism and
         /// therefore grew unbounded: GlobalNotifications + TenantNotifications (hybrid: dismissed 30d /
         /// unread 180d), HardwareRejectionNotificationTracker (30d), UsageMetrics (180d), BackupJobs
-        /// (365d), plus the outer bounds of the rows that follow tenant retention (see
+        /// (365d), CacheSignals (1d), plus the outer bounds of the rows that follow tenant retention (see
         /// <see cref="DataLifetimes"/>): AuditLogs, time-attribution, device-journey and
         /// verdict-calibration aggregates. Each table is handled in its own try/catch so one failure
         /// never blocks the others; a failed table is reported. Retention windows are fixed product decisions (no AdminConfig knob),
@@ -1181,6 +1181,21 @@ namespace AutopilotMonitor.Functions.Services
             {
                 _logger.LogWarning(ex, "Failed to cleanup expired bootstrap codes");
                 report.Fail("BootstrapSessions cleanup", ex);
+            }
+
+            // Change signals between the backend processes: read within two minutes of their write,
+            // kept for a day (CacheSignalStore.RowLifetime).
+            try
+            {
+                var deleted = await _cacheSignalStore.DeleteOlderThanAsync(now - Caching.CacheSignalStore.RowLifetime);
+                report.Count("deleted", deleted);
+                if (deleted > 0)
+                    _logger.LogInformation("Cache signal cleanup: deleted {Count} rows older than {Hours} hours", deleted, Caching.CacheSignalStore.RowLifetime.TotalHours);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Failed to cleanup old cache signal rows");
+                report.Fail("CacheSignals cleanup", ex);
             }
 
             // Time-attribution daily aggregates: tenant rows follow the tenant's retention (pruned per

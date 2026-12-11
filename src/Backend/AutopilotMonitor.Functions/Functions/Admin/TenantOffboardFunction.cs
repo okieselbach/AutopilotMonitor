@@ -800,7 +800,7 @@ public class TenantOffboardFunction
             case TenantConfigUpdateStatus.OffboardingInProgress:
                 // Idempotent: the tombstone is already in place — nothing written, so LastUpdated
                 // stays the authoritative "when did the cache-drain barrier start" anchor.
-                _tenantConfigService.InvalidateCache(targetTenantId);
+                await _tenantConfigService.InvalidateEverywhereAsync(targetTenantId);
                 return new EnsureDisabledResult(EnsureDisabledOutcome.AlreadyTombstone, update.Config!.LastUpdated);
             case TenantConfigUpdateStatus.Updated:
                 // LastUpdated is stamped by the write itself — the anchor of the drain-deadline math.

@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 using AutopilotMonitor.Functions.Security;
+using AutopilotMonitor.Functions.Services.Caching;
 using AutopilotMonitor.Shared.DataAccess;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Logging;
@@ -41,6 +42,12 @@ namespace AutopilotMonitor.Functions.Services
         private readonly IMemoryCache _cache;
         private readonly ILogger<ManagedTenantProIndex> _logger;
 
+        /// <summary>
+        /// Where <see cref="InvalidateEverywhereAsync"/> tells the other processes that the index
+        /// changed. A property, so a test hands its own in.
+        /// </summary>
+        internal ICacheSignals Signals { get; init; } = CacheSignals.Process;
+
         public ManagedTenantProIndex(
             IAdminRepository adminRepo,
             IConfigRepository configRepo,
@@ -77,8 +84,27 @@ namespace AutopilotMonitor.Functions.Services
             return map.TryGetValue(tenantId, out var owner) ? owner : null;
         }
 
-        /// <summary>Drops the cached map on THIS instance; other instances refresh within <see cref="Ttl"/>.</summary>
-        public virtual void Invalidate() => _cache.Remove(CacheKey);
+        /// <summary>
+        /// For a change of who manages whom, AFTER it is stored: drops the map of this process and
+        /// tells the other processes to drop theirs (<see cref="CacheSignalArea.ProIndex"/>). Never throws.
+        /// </summary>
+        public virtual Task InvalidateEverywhereAsync()
+        {
+            DropCachedCopy();
+            return Signals.RaiseAsync(CacheSignalArea.ProIndex, CacheSignalScope.All);
+        }
+
+        /// <summary>
+        /// Drops the map of THIS process only, so the next read rebuilds it; true when there was one.
+        /// What a change signal of another process does here: a writer calls
+        /// <see cref="InvalidateEverywhereAsync"/> instead.
+        /// </summary>
+        internal virtual bool DropCachedCopy()
+        {
+            var held = _cache.TryGetValue(CacheKey, out _);
+            _cache.Remove(CacheKey);
+            return held;
+        }
 
         private async Task<IReadOnlyDictionary<string, string>> GetMapAsync()
         {
@@ -135,7 +161,8 @@ namespace AutopilotMonitor.Functions.Services
         private sealed class NoneIndex : ManagedTenantProIndex
         {
             public override Task<string?> GetConferringOwnerAsync(string? tenantId) => Task.FromResult<string?>(null);
-            public override void Invalidate() { }
+            public override Task InvalidateEverywhereAsync() => Task.CompletedTask;
+            internal override bool DropCachedCopy() => false;
         }
     }
 }

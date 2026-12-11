@@ -247,6 +247,15 @@ builder.Services.AddSingleton(startupClock);
 builder.Services.AddHostedService<StartupTelemetryService>();  // BackendStartupMs / BackendTableInitMs metrics on ApplicationStarted
 builder.Services.AddHostedService<AutopilotMonitor.Functions.Telemetry.ProcessStallMonitor>(); // ProcessStall event + metric: process-wide pauses attributed to GC / thread-pool starvation
 
+// Change signals: a process that writes a row other processes keep cached tells them, and every
+// process follows the signals of the others (Services/Caching). In both roles: a change made on the
+// app that serves the portal has to reach the processes that serve devices, and the other way round.
+builder.Services.AddSingleton<
+    AutopilotMonitor.Functions.Services.Caching.ICacheSignalStore,
+    AutopilotMonitor.Functions.Services.Caching.CacheSignalStore>();
+builder.Services.AddSingleton<AutopilotMonitor.Functions.Services.Caching.CacheSignalHandlers>();
+builder.Services.AddHostedService<AutopilotMonitor.Functions.Services.Caching.CacheSignalListener>();
+
 // Data Access Layer — repository interfaces backed by Table Storage.
 // To switch to Cosmos DB: replace AddTableStorageDataAccess() with AddCosmosDataAccess().
 // To add event streaming: chain .AddEventStreaming<EventHubPublisher>() after this call.
@@ -611,6 +620,13 @@ builder.Services.AddApplicationInsightsTelemetryProcessor<AutopilotMonitor.Funct
 builder.Services.AddApplicationInsightsTelemetryProcessor<AutopilotMonitor.Functions.Telemetry.ViewAsTelemetryProcessor>();
 
 var app = builder.Build();
+
+// Before the host runs: from its first request on, a write of this process reaches the others.
+// Until this call the signals of a process go nowhere (CacheSignals.Process).
+AutopilotMonitor.Functions.Services.Caching.CacheSignals.Process.Connect(
+    app.Services.GetRequiredService<AutopilotMonitor.Functions.Services.Caching.ICacheSignalStore>(),
+    backendRole,
+    app.Services.GetRequiredService<ILoggerFactory>().CreateLogger("CacheSignals"));
 
 // Validate critical security configuration at startup
 var startupLogger = app.Services.GetRequiredService<ILoggerFactory>().CreateLogger("Startup");

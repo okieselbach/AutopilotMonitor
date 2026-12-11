@@ -412,7 +412,7 @@ public class TenantConfigPatchServiceTests
         private readonly string? _owner;
         public FixedOwnerIndex(string? owner) => _owner = owner;
         public override Task<string?> GetConferringOwnerAsync(string? tenantId) => Task.FromResult(_owner);
-        public override void Invalidate() { }
+        public override Task InvalidateEverywhereAsync() => Task.CompletedTask;
     }
 
     [Fact]

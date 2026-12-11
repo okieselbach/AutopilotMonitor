@@ -147,7 +147,7 @@ public sealed class ManagedTenantProIndexTests
         await index.GetConferringOwnerAsync(CustomerB);
         admin.Verify(a => a.GetAllTenantGroupsAsync(), Times.Once);
 
-        index.Invalidate();
+        await index.InvalidateEverywhereAsync();
         await index.GetConferringOwnerAsync(CustomerA);
         admin.Verify(a => a.GetAllTenantGroupsAsync(), Times.Exactly(2));
     }
@@ -177,6 +177,7 @@ public sealed class ManagedTenantProIndexTests
     public async Task None_ProjectsNobody()
     {
         Assert.Null(await ManagedTenantProIndex.None.GetConferringOwnerAsync(CustomerA));
-        ManagedTenantProIndex.None.Invalidate(); // no-op, must not throw
+        await ManagedTenantProIndex.None.InvalidateEverywhereAsync(); // no-op, must not throw
+        Assert.False(ManagedTenantProIndex.None.DropCachedCopy());
     }
 }

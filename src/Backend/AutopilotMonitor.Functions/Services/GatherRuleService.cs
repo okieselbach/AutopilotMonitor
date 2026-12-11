@@ -1,4 +1,5 @@
 using AutopilotMonitor.Functions.Helpers;
+using AutopilotMonitor.Functions.Services.Caching;
 using AutopilotMonitor.Shared.DataAccess;
 using AutopilotMonitor.Shared.Models;
 using Microsoft.Extensions.Logging;
@@ -28,6 +29,13 @@ namespace AutopilotMonitor.Functions.Services
         /// test sets it without the process-wide setting.
         /// </summary>
         internal BackendRole Role { get; init; } = BackendRoleSetting.Current;
+
+        /// <summary>
+        /// Lets a run that writes many rows of a catalogue announce the change once at its end
+        /// instead of once per row (<see cref="ICacheSignals.BeginBatch"/>). The rows themselves
+        /// raise their signals where they are stored. A property, so a test hands its own in.
+        /// </summary>
+        internal ICacheSignals Signals { get; init; } = CacheSignals.Process;
 
         // Cached set of currently-shipped built-in gather rule IDs from
         // <see cref="BuiltInGatherRules.GetAll"/>. Used by the runtime sunset filter in
@@ -319,6 +327,7 @@ namespace AutopilotMonitor.Functions.Services
         public async Task<(int deleted, int written, int orphanStatesGcd)> ReseedBuiltInRulesAsync()
         {
             _logger.LogInformation("Reseeding built-in gather rules (full re-import)...");
+            await using var signalBatch = Signals.BeginBatch();
 
             var existingGlobalRules = await _ruleRepo.GetGatherRulesAsync("global");
             var builtInRules = BuiltInGatherRules.GetAll();
@@ -392,6 +401,7 @@ namespace AutopilotMonitor.Functions.Services
 
         private async Task SeedBuiltInRulesCoreAsync()
         {
+            await using var signalBatch = Signals.BeginBatch();
             var existingRules = await _ruleRepo.GetGatherRulesAsync("global");
             var builtInRules = BuiltInGatherRules.GetAll();
             var newCatalogIds = builtInRules.Select(r => r.RuleId).ToHashSet(StringComparer.Ordinal);

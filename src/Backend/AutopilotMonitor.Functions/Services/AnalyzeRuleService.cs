@@ -49,6 +49,13 @@ namespace AutopilotMonitor.Functions.Services
         /// </summary>
         internal BackendRole Role { get; init; } = BackendRoleSetting.Current;
 
+        /// <summary>
+        /// Lets a run that writes many rows of a catalogue announce the change once at its end
+        /// instead of once per row (<see cref="ICacheSignals.BeginBatch"/>). The rows themselves
+        /// raise their signals where they are stored. A property, so a test hands its own in.
+        /// </summary>
+        internal ICacheSignals Signals { get; init; } = CacheSignals.Process;
+
         // Cached set of currently-shipped built-in rule IDs from
         // <see cref="BuiltInAnalyzeRules.GetAll"/>. Used by the runtime sunset filter
         // in <see cref="GetAllRulesForTenantAsync"/> to hide rules whose code definition
@@ -532,6 +539,7 @@ namespace AutopilotMonitor.Functions.Services
         public async Task<(int deleted, int written, int orphanStatesGcd)> ReseedBuiltInRulesAsync()
         {
             _logger.LogInformation("Reseeding built-in analyze rules (full re-import)...");
+            await using var signalBatch = Signals.BeginBatch();
 
             var existingGlobalRules = await _ruleRepo.GetAnalyzeRulesAsync("global");
             var builtInRules = BuiltInAnalyzeRules.GetAll();
@@ -597,6 +605,7 @@ namespace AutopilotMonitor.Functions.Services
         {
             if (_seeded || !Role.DoesBackgroundWork()) return;
 
+            await using var signalBatch = Signals.BeginBatch();
             var existingRules = await _ruleRepo.GetAnalyzeRulesAsync("global");
             var builtInRules = BuiltInAnalyzeRules.GetAll();
             var newCatalogIds = builtInRules.Select(r => r.RuleId).ToHashSet(StringComparer.Ordinal);

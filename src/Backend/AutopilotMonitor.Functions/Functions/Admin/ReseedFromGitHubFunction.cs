@@ -2,6 +2,7 @@ using System.Net;
 using System.Text.Json;
 using AutopilotMonitor.Functions.Helpers;
 using AutopilotMonitor.Functions.Services;
+using AutopilotMonitor.Functions.Services.Caching;
 using AutopilotMonitor.Functions.Services.Vulnerability;
 using AutopilotMonitor.Shared.DataAccess;
 using AutopilotMonitor.Shared.Models;
@@ -25,6 +26,12 @@ namespace AutopilotMonitor.Functions.Functions.Admin
         private readonly IRuleRepository _ruleRepo;
         private readonly CpeMappingImporter _cpeImporter;
         private readonly SoftwareInventoryCpeReconciler _reconciler;
+
+        /// <summary>
+        /// Lets the reseed of one catalogue announce the change once at its end instead of once per
+        /// row (<see cref="ICacheSignals.BeginBatch"/>). A property, so a test hands its own in.
+        /// </summary>
+        internal ICacheSignals Signals { get; init; } = CacheSignals.Process;
 
         public ReseedFromGitHubFunction(
             ILogger<ReseedFromGitHubFunction> logger,
@@ -161,6 +168,8 @@ namespace AutopilotMonitor.Functions.Functions.Admin
 
         private async Task<(int deleted, int written, int orphanStatesGcd, int sunsetSkipped)> ReseedGatherAsync(List<AutopilotMonitor.Shared.Models.GatherRule> rules)
         {
+            await using var signalBatch = Signals.BeginBatch();
+
             // Global-partition rules must stay inside the reserved built-in namespace — an ID
             // outside it (e.g. GATHER-CUSTOM-*) would silently shadow every tenant's same-ID
             // custom rule at merge time (global wins). Reject instead of import.
@@ -237,6 +246,8 @@ namespace AutopilotMonitor.Functions.Functions.Admin
 
         private async Task<(int deleted, int written, int orphanStatesGcd, int sunsetSkipped)> ReseedAnalyzeAsync(List<AutopilotMonitor.Shared.Models.AnalyzeRule> rules)
         {
+            await using var signalBatch = Signals.BeginBatch();
+
             // Global-partition rules must stay inside the reserved built-in namespace — an ID
             // outside it (e.g. ANALYZE-CUSTOM-*) would silently shadow every tenant's same-ID
             // custom rule at merge time (global wins). Reject instead of import.
@@ -319,6 +330,8 @@ namespace AutopilotMonitor.Functions.Functions.Admin
 
         private async Task<(int deleted, int written)> ReseedImeAsync(List<AutopilotMonitor.Shared.Models.ImeLogPattern> patterns)
         {
+            await using var signalBatch = Signals.BeginBatch();
+
             var existing = await _ruleRepo.GetImeLogPatternsAsync("global");
             var deleted = 0;
             foreach (var pattern in existing.Where(p => p.IsBuiltIn))

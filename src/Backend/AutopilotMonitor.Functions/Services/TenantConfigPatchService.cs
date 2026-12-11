@@ -413,7 +413,7 @@ namespace AutopilotMonitor.Functions.Services
             candidate.UpdatedBy = updatedBy;
 
             var replaced = await _configRepo.TryReplaceTenantConfigurationAsync(candidate, etag);
-            _configService.InvalidateCache(tenantId);
+            await _configService.InvalidateEverywhereAsync(tenantId);
             if (!replaced)
             {
                 _logger.LogInformation(
@@ -447,7 +447,7 @@ namespace AutopilotMonitor.Functions.Services
                 // Roll back to the initial state, conditional on the post-write ETag so a
                 // concurrent writer that slipped in after our write is never clobbered.
                 var rolledBack = await _configRepo.TryReplaceTenantConfigurationAsync(initial, reread.Value.ETag);
-                _configService.InvalidateCache(tenantId);
+                await _configService.InvalidateEverywhereAsync(tenantId);
                 if (!rolledBack)
                     return PatchOutcome.Fail(PatchFailure.DriftRollbackFailed,
                         $"Write verification failed ({string.Join(", ", drift)}) and the rollback lost a concurrent-write race. Restore manually from backup {backupId}.",

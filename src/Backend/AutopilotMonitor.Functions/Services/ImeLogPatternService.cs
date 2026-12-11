@@ -1,4 +1,5 @@
 using AutopilotMonitor.Functions.Helpers;
+using AutopilotMonitor.Functions.Services.Caching;
 using AutopilotMonitor.Shared.DataAccess;
 using AutopilotMonitor.Shared.Models;
 using Microsoft.Extensions.Logging;
@@ -25,6 +26,13 @@ namespace AutopilotMonitor.Functions.Services
         /// test sets it without the process-wide setting.
         /// </summary>
         internal BackendRole Role { get; init; } = BackendRoleSetting.Current;
+
+        /// <summary>
+        /// Lets a run that writes many rows of a catalogue announce the change once at its end
+        /// instead of once per row (<see cref="ICacheSignals.BeginBatch"/>). The rows themselves
+        /// raise their signals where they are stored. A property, so a test hands its own in.
+        /// </summary>
+        internal ICacheSignals Signals { get; init; } = CacheSignals.Process;
 
         public ImeLogPatternService(IRuleRepository ruleRepo, ILogger<ImeLogPatternService> logger, BackendBuildInfo? buildInfo = null)
         {
@@ -155,6 +163,7 @@ namespace AutopilotMonitor.Functions.Services
         public async Task<(int deleted, int written)> ReseedBuiltInPatternsAsync()
         {
             _logger.LogInformation("Reseeding built-in IME log patterns (full re-import)...");
+            await using var signalBatch = Signals.BeginBatch();
 
             var existingGlobalPatterns = await _ruleRepo.GetImeLogPatternsAsync("global");
 
@@ -204,6 +213,7 @@ namespace AutopilotMonitor.Functions.Services
 
         private async Task SeedBuiltInPatternsCoreAsync()
         {
+            await using var signalBatch = Signals.BeginBatch();
             var existingPatterns = await _ruleRepo.GetImeLogPatternsAsync("global");
             var builtInPatterns = BuiltInImeLogPatterns.GetAll();
 

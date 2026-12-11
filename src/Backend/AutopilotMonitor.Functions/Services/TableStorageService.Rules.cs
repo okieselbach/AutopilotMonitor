@@ -22,9 +22,9 @@ namespace AutopilotMonitor.Functions.Services
         // identical for every tenant and change only on admin edits / reseeds, so each partition
         // is cached per instance for RuleCatalogCacheTtl and invalidated by EVERY write path in
         // this file. All writers go through these methods (the repositories delegate here), so
-        // no caller can bypass the invalidation. Instances share no memory: an edit on instance
-        // A becomes visible on instance B after at most one TTL — the same staleness class as
-        // the 5-minute tenant-config cache.
+        // no caller can bypass the invalidation. Instances share no memory: every write path also
+        // raises a change signal (Signals), so an edit on instance A becomes visible on instance B
+        // within one poll of the CacheSignalListener, and after at most one TTL if the signal is lost.
         //
         // Hand-out is by clone: GatherRuleService applies per-tenant state overrides by MUTATING
         // the rule objects it received, and toggle updates mutate the tenant copy. Neither may
@@ -33,6 +33,31 @@ namespace AutopilotMonitor.Functions.Services
         private readonly SingleFlightCache<List<GatherRule>> _gatherRuleCache = new();
         private readonly SingleFlightCache<Dictionary<string, RuleState>> _ruleStateCache = new();
         private readonly SingleFlightCache<List<ImeLogPattern>> _imeLogPatternCache = new();
+
+        /// <summary>
+        /// Where the write paths of this file tell the other processes which partition changed, next
+        /// to dropping the copy of this process. The analyze rules have no copy here and signal all the
+        /// same: the interim triggers every process derives from them follow that signal. A property,
+        /// so a test hands its own in.
+        /// </summary>
+        internal ICacheSignals Signals { get; init; } = CacheSignals.Process;
+
+        // What a change signal of another process does here: drops the named copy of THIS process
+        // only, so the next read loads the stored rows; true when there was one. Never called by a
+        // writer: the write paths below drop and signal themselves.
+        internal bool DropCachedGatherRules(string scope) => DropCached(_gatherRuleCache, scope);
+        internal bool DropCachedRuleStates(string scope) => DropCached(_ruleStateCache, scope);
+        internal bool DropCachedImeLogPatterns(string scope) => DropCached(_imeLogPatternCache, scope);
+
+        private static bool DropCached<T>(SingleFlightCache<T> cache, string scope)
+        {
+            if (!string.Equals(scope, CacheSignalScope.All, StringComparison.Ordinal))
+                return cache.Invalidate(scope);
+
+            var held = cache.Count > 0;
+            cache.Clear();
+            return held;
+        }
 
         // ===== RULE RESULTS METHODS =====
 
@@ -285,6 +310,7 @@ namespace AutopilotMonitor.Functions.Services
             {
                 // Invalidate on success AND failure — a failed upsert may still have changed the row.
                 _gatherRuleCache.Invalidate(tenantId);
+                await Signals.RaiseAsync(CacheSignalArea.GatherRules, tenantId);
             }
         }
 
@@ -345,6 +371,7 @@ namespace AutopilotMonitor.Functions.Services
             finally
             {
                 _gatherRuleCache.Invalidate(tenantId);
+                await Signals.RaiseAsync(CacheSignalArea.GatherRules, tenantId);
             }
         }
 
@@ -438,6 +465,7 @@ namespace AutopilotMonitor.Functions.Services
             finally
             {
                 _ruleStateCache.Invalidate(tenantId);
+                await Signals.RaiseAsync(CacheSignalArea.RuleStates, tenantId);
             }
         }
 
@@ -514,6 +542,7 @@ namespace AutopilotMonitor.Functions.Services
             finally
             {
                 _ruleStateCache.Invalidate(tenantId);
+                await Signals.RaiseAsync(CacheSignalArea.RuleStates, tenantId);
             }
         }
 
@@ -602,6 +631,7 @@ namespace AutopilotMonitor.Functions.Services
             {
                 // Touches an unknown set of tenant partitions — drop every cached state snapshot.
                 _ruleStateCache.Clear();
+                await Signals.RaiseAsync(CacheSignalArea.RuleStates, CacheSignalScope.All);
             }
         }
 
@@ -665,6 +695,11 @@ namespace AutopilotMonitor.Functions.Services
                 _logger.LogError(ex, $"Failed to store analyze rule {rule.RuleId}");
                 return false;
             }
+            finally
+            {
+                // On success AND failure, like the gather rules: a failed upsert may still have changed the row.
+                await Signals.RaiseAsync(CacheSignalArea.AnalyzeRules, tenantId);
+            }
         }
 
         /// <summary>
@@ -717,6 +752,10 @@ namespace AutopilotMonitor.Functions.Services
             {
                 _logger.LogError(ex, $"Failed to delete analyze rule {ruleId}");
                 return false;
+            }
+            finally
+            {
+                await Signals.RaiseAsync(CacheSignalArea.AnalyzeRules, tenantId);
             }
         }
 
@@ -835,6 +874,7 @@ namespace AutopilotMonitor.Functions.Services
             finally
             {
                 _imeLogPatternCache.Invalidate(tenantId);
+                await Signals.RaiseAsync(CacheSignalArea.ImeLogPatterns, tenantId);
             }
         }
 
@@ -895,6 +935,7 @@ namespace AutopilotMonitor.Functions.Services
             finally
             {
                 _imeLogPatternCache.Invalidate(tenantId);
+                await Signals.RaiseAsync(CacheSignalArea.ImeLogPatterns, tenantId);
             }
         }
 

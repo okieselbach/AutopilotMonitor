@@ -3,6 +3,7 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
+using AutopilotMonitor.Functions.Services.Caching;
 using AutopilotMonitor.Shared.Models;
 using Microsoft.Extensions.Logging;
 
@@ -13,7 +14,8 @@ namespace AutopilotMonitor.Functions.Services.Analyze
     /// cached so the hot ingest path can decide "does this batch warrant an interim analyze
     /// enqueue?" without a rules-table read per batch. 5-minute TTL — the same staleness
     /// budget the worker's tenant-config cache uses; a freshly authored on_event rule starts
-    /// triggering within one TTL. Fail-soft: a rules-load failure yields an empty trigger set
+    /// triggering within one poll of the change signals (<see cref="DropCachedCopy"/>), and
+    /// within one TTL if the signal is lost. Fail-soft: a rules-load failure yields an empty trigger set
     /// (no interim enqueue — behavior degrades to the terminal-only baseline, never throws
     /// into the ingest path). The engine re-checks rule scope anyway, so registry staleness
     /// can only cost a wasted (cheap, rule-less) queue round-trip, never a wrong evaluation.
@@ -73,6 +75,26 @@ namespace AutopilotMonitor.Functions.Services.Analyze
                     tenantId);
                 return TenantInterimTriggers.Empty;
             }
+        }
+
+        /// <summary>
+        /// What a change signal for the analyze rules or the rule states does here: drops the
+        /// derived set so that the next batch derives it again; true when there was one. The set of a
+        /// tenant comes from the built-in rules, the tenant's own rules and the tenant's rule states,
+        /// so a change of the shared partition, or of the states of every tenant, drops all of them.
+        /// This cache has no write path of its own and never raises a signal.
+        /// </summary>
+        internal bool DropCachedCopy(string scope)
+        {
+            if (!string.Equals(scope, CacheSignalScope.All, StringComparison.Ordinal)
+                && !string.Equals(scope, CacheSignalScope.Global, StringComparison.OrdinalIgnoreCase))
+            {
+                return _cache.TryRemove(scope, out _);
+            }
+
+            var held = !_cache.IsEmpty;
+            _cache.Clear();
+            return held;
         }
     }
 }

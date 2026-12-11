@@ -3,6 +3,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
+using AutopilotMonitor.Functions.Services.Caching;
 using AutopilotMonitor.Shared.DataAccess;
 using AutopilotMonitor.Shared.Models;
 using Microsoft.Extensions.Caching.Memory;
@@ -26,6 +27,12 @@ namespace AutopilotMonitor.Functions.Services
         // Concurrent misses (cold start, after invalidation) share one repository read instead of
         // each issuing their own (audit 2026-09-05 F12). Lazy guarantees a single factory run.
         private readonly ConcurrentDictionary<string, Lazy<Task<AdminConfiguration>>> _inFlight = new();
+
+        /// <summary>
+        /// Where <see cref="UpdateAsync"/> tells the other processes that the row changed. A property,
+        /// so a test hands its own in.
+        /// </summary>
+        internal ICacheSignals Signals { get; init; } = CacheSignals.Process;
 
         public AdminConfigurationService(IConfigRepository configRepo, ILogger<AdminConfigurationService> logger, IMemoryCache cache)
         {
@@ -194,8 +201,9 @@ namespace AutopilotMonitor.Functions.Services
         /// Changes the admin configuration through the repository's changed-columns write (D-285):
         /// fresh read, <paramref name="mutate"/> on a copy, only the columns it changed are written.
         /// Never pass a configuration object around to save it — a cached or page-loaded copy is
-        /// exactly what used to revert other writers' changes. Invalidates this instance's cache
-        /// after a write; other instances catch up within the 5-minute TTL.
+        /// exactly what used to revert other writers' changes. After a write it drops the copy of
+        /// this process and tells the other processes to drop theirs
+        /// (<see cref="CacheSignalArea.AdminConfiguration"/>).
         /// </summary>
         public virtual async Task<AdminConfigurationUpdateResult> UpdateAsync(
             Func<AdminConfiguration, string?> mutate, string updatedBy, string? source = null)
@@ -203,7 +211,8 @@ namespace AutopilotMonitor.Functions.Services
             var result = await _configRepo.UpdateAdminConfigurationAsync(mutate, updatedBy, source);
             if (result.Error == null && result.ChangedColumns.Count > 0)
             {
-                _cache.Remove(CacheKey);
+                DropCachedCopy();
+                await Signals.RaiseAsync(CacheSignalArea.AdminConfiguration, CacheSignalScope.All);
                 _logger.LogInformation(
                     "Admin configuration changed by {UpdatedBy}: {Columns}",
                     updatedBy, string.Join(", ", result.ChangedColumns));
@@ -212,12 +221,16 @@ namespace AutopilotMonitor.Functions.Services
         }
 
         /// <summary>
-        /// Invalidates cache (forces reload on next request)
+        /// Drops the copy of THIS process only, so the next read loads the stored row; true when there
+        /// was one. What a change signal of another process does here; the one writer is
+        /// <see cref="UpdateAsync"/>.
         /// </summary>
-        public void InvalidateCache()
+        internal bool DropCachedCopy()
         {
+            var held = _cache.TryGetValue(CacheKey, out _);
             _cache.Remove(CacheKey);
             _inFlight.TryRemove(CacheKey, out _);
+            return held;
         }
     }
 }

@@ -32,5 +32,9 @@ internal sealed class StubManagedTenantProIndex : ManagedTenantProIndex
     public StubManagedTenantProIndex(Func<string?, string?> owner) => _owner = owner;
 
     public override Task<string?> GetConferringOwnerAsync(string? tenantId) => Task.FromResult(_owner(tenantId));
-    public override void Invalidate() => Invalidations++;
+    public override Task InvalidateEverywhereAsync()
+    {
+        Invalidations++;
+        return Task.CompletedTask;
+    }
 }

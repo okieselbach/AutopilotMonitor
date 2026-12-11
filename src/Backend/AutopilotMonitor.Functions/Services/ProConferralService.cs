@@ -1,6 +1,7 @@
 using System;
 using System.Threading.Tasks;
 using AutopilotMonitor.Functions.Security;
+using AutopilotMonitor.Functions.Services.Caching;
 using AutopilotMonitor.Shared;
 using AutopilotMonitor.Shared.DataAccess;
 using Microsoft.Extensions.Logging;
@@ -29,6 +30,12 @@ namespace AutopilotMonitor.Functions.Services
         private readonly ILogger<ProConferralService> _logger;
         private readonly TimeProvider _time;
 
+        /// <summary>
+        /// Collects the change signals of one delegation change into one storage call. A property, so a
+        /// test hands its own in.
+        /// </summary>
+        internal ICacheSignals Signals { get; init; } = CacheSignals.Process;
+
         public ProConferralService(
             IAdminRepository adminRepo,
             TenantConfigurationService configs,
@@ -54,15 +61,15 @@ namespace AutopilotMonitor.Functions.Services
         }
 
         /// <summary>
-        /// A managed tenant joined or left a group on THIS instance: drop the index and the tenant's cached
-        /// configuration so the next read reflects the new standing immediately here (other instances follow
-        /// within the cache TTL).
+        /// A managed tenant joined or left a group, and the change is stored: drop the index and the tenant's
+        /// cached configuration, in this process at once and in the others through their change signals, so
+        /// the next read anywhere reflects the new standing.
         /// </summary>
-        public virtual Task NotifyDelegationChangedAsync(string managedTenantId)
+        public virtual async Task NotifyDelegationChangedAsync(string managedTenantId)
         {
-            _index.Invalidate();
-            _configs.InvalidateCache(managedTenantId.ToLowerInvariant());
-            return Task.CompletedTask;
+            await using var signals = Signals.BeginBatch();
+            await _index.InvalidateEverywhereAsync();
+            await _configs.InvalidateEverywhereAsync(managedTenantId.ToLowerInvariant());
         }
 
         /// <summary>
@@ -99,6 +106,8 @@ namespace AutopilotMonitor.Functions.Services
             var groupId = Constants.TenantGroupIds.ForHomeTenant(home);
             var members = await _adminRepo.GetGroupTenantsAsync(groupId);
             var stamped = 0;
+            // One storage call for the signals of the whole group.
+            await using var signals = Signals.BeginBatch();
             foreach (var member in members)
             {
                 var managed = member.ToLowerInvariant();
@@ -106,9 +115,9 @@ namespace AutopilotMonitor.Functions.Services
                     continue;
                 if (await StampAsync(managed, home, reason))
                     stamped++;
-                _configs.InvalidateCache(managed);
+                await _configs.InvalidateEverywhereAsync(managed);
             }
-            _index.Invalidate();
+            await _index.InvalidateEverywhereAsync();
             return stamped;
         }
 

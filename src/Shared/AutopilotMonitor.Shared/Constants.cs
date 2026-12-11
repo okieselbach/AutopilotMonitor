@@ -1903,6 +1903,15 @@ namespace AutopilotMonitor.Shared
             //        emailUpdates maintenance task removes orphans, lapsed requests and closed rests.
             public const string EmailUpdateSubscriptions = "EmailUpdateSubscriptions";
 
+            // Change signals between backend processes. A row says "the rows behind this per-process
+            // read cache changed" and nothing else: no values, no device identifiers, no codes.
+            //   PK = "s", RK = zero-padded UTC ticks of the write + a random suffix, so "everything
+            //        since" is one short range read however many rows the table holds. Area (which
+            //        cache), Scope (a tenant id, "global" or "*"), Origin (the writing process), Role.
+            // Rows older than a day are deleted by the maintenance run. Not in the critical-table
+            // backup: a lost signal only means a cached copy lives out its own lifetime.
+            public const string CacheSignals = "CacheSignals";
+
             /// <summary>
             /// Returns all table names for initialization
             /// </summary>
@@ -1982,6 +1991,7 @@ namespace AutopilotMonitor.Shared
                 PushPairingGrants,
                 PushSessionWatches,
                 EmailUpdateSubscriptions,
+                CacheSignals,
             };
 
             /// <summary>
