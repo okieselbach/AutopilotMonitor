@@ -527,17 +527,26 @@ namespace AutopilotMonitor.Functions.Services
         internal static bool ContentEquivalent(GatherRule a, GatherRule b)
         {
             return a.Version == b.Version
-                && a.Target == b.Target
-                && a.Description == b.Description
-                && a.Title == b.Title
-                && a.CollectorType == b.CollectorType
-                && a.Trigger == b.Trigger
-                && a.TriggerPhase == b.TriggerPhase
+                && SameText(a.Target, b.Target)
+                && SameText(a.Description, b.Description)
+                && SameText(a.Title, b.Title)
+                && SameText(a.CollectorType, b.CollectorType)
+                && SameText(a.Trigger, b.Trigger)
+                && SameText(a.TriggerPhase, b.TriggerPhase)
                 && ActivePhasesEquivalent(a.ActivePhases, b.ActivePhases)
                 && a.ActiveFromPhase == b.ActiveFromPhase
                 && a.EmitMode == b.EmitMode
                 && a.EnrichErrorCodes == b.EnrichErrorCodes;
         }
+
+        /// <summary>
+        /// For the texts the table stores as "" when a definition leaves them out: null and "" both
+        /// mean "not set". A stored row never reads back as null, so a plain comparison finds every
+        /// built-in rule without such a field (a trigger phase, for most) changed, and each new
+        /// process rewrites it and raises a change signal for it.
+        /// </summary>
+        private static bool SameText(string? a, string? b)
+            => string.Equals(a ?? string.Empty, b ?? string.Empty, StringComparison.Ordinal);
 
         /// <summary>
         /// Null-tolerant ordered comparison for <see cref="GatherRule.ActivePhases"/>:

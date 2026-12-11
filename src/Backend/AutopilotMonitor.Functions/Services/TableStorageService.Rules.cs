@@ -997,7 +997,8 @@ namespace AutopilotMonitor.Functions.Services
             }
         }
 
-        private ImeLogPattern MapToImeLogPattern(TableEntity entity)
+        // Internal like the two rule mappers above, for the same round-trip tests.
+        internal ImeLogPattern MapToImeLogPattern(TableEntity entity)
         {
             return new ImeLogPattern
             {
