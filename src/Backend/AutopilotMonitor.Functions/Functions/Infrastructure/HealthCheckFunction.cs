@@ -114,7 +114,7 @@ namespace AutopilotMonitor.Functions.Functions.Infrastructure
             var isGlobalAdmin = await _globalAdminService.IsGlobalAdminAsync(AdminIdentity.FromRequestContext(requestCtx));
 
             // Perform comprehensive health checks (endpoint URLs only for Global Admins)
-            var healthCheckResult = await _healthCheckService.PerformAllChecksAsync(includeEndpointUrls: isGlobalAdmin);
+            var healthCheckResult = await _healthCheckService.PerformAllChecksAsync(req.Url, includeEndpointUrls: isGlobalAdmin);
 
             var visibleChecks = isGlobalAdmin
                 ? healthCheckResult.Checks

@@ -38,9 +38,10 @@ public class HealthCheckService
     /// Performs all health checks and returns the results.
     /// <paramref name="includeEndpointUrls"/> adds the probed/backing endpoint URLs to the
     /// per-check details — infrastructure topology, so callers must only enable it for
-    /// Global Admins.
+    /// Global Admins. <paramref name="requestUrl"/> is the URL the caller reached this process
+    /// at: the Processing Backend card takes the address in use from it.
     /// </summary>
-    public async Task<HealthCheckResult> PerformAllChecksAsync(bool includeEndpointUrls = false)
+    public async Task<HealthCheckResult> PerformAllChecksAsync(Uri? requestUrl, bool includeEndpointUrls = false)
     {
         var result = new HealthCheckResult
         {
@@ -57,7 +58,7 @@ public class HealthCheckService
         // independently and folds into the card grid incrementally.
         var checks = await Task.WhenAll(
             CheckStorageBackendAsync(includeEndpointUrls),
-            CheckProcessingBackendAsync(includeEndpointUrls),
+            CheckProcessingBackendAsync(includeEndpointUrls, requestUrl),
             CheckAgentBinariesAsync(includeEndpointUrls),
             CheckSignalRQuotaAsync(),
             CheckPoisonQueuesAsync()
@@ -122,7 +123,7 @@ public class HealthCheckService
     /// <summary>
     /// Checks that the Azure Functions host is running
     /// </summary>
-    private static Task<HealthCheck> CheckProcessingBackendAsync(bool includeEndpointUrls)
+    internal static Task<HealthCheck> CheckProcessingBackendAsync(bool includeEndpointUrls, Uri? requestUrl)
     {
         var uptime = DateTime.UtcNow - System.Diagnostics.Process.GetCurrentProcess().StartTime.ToUniversalTime();
 
@@ -135,20 +136,30 @@ public class HealthCheckService
         };
 
         if (includeEndpointUrls)
-        {
-            // WEBSITE_HOSTNAME is stamped by App Service and reflects the host actually
-            // serving this process — no hardcoded URL to go stale after a migration.
-            var hostname = Environment.GetEnvironmentVariable("WEBSITE_HOSTNAME");
-            if (!string.IsNullOrWhiteSpace(hostname))
-            {
-                check.Details = new Dictionary<string, object>
-                {
-                    ["API endpoint"] = $"https://{hostname}"
-                };
-            }
-        }
+            check.Details = ProcessingBackendDetails(requestUrl, Environment.GetEnvironmentVariable("WEBSITE_HOSTNAME"));
 
         return Task.FromResult(check);
+    }
+
+    /// <summary>
+    /// The address the caller reached this process at, and the Function App behind it when that
+    /// is another name. WEBSITE_HOSTNAME is stamped by App Service and is always the app's own
+    /// default host name: behind a custom domain it is not the address in use, and on its own it
+    /// reads as a second endpoint. Neither row is a literal, so none goes stale after a
+    /// migration. Both values are URLs: the page hides URL rows outside the operator view.
+    /// </summary>
+    internal static Dictionary<string, object>? ProcessingBackendDetails(Uri? requestUrl, string? appHostName)
+    {
+        var hasAppHost = !string.IsNullOrWhiteSpace(appHostName);
+
+        if (requestUrl is not { IsAbsoluteUri: true })
+            return hasAppHost ? new Dictionary<string, object> { ["API endpoint"] = $"https://{appHostName}" } : null;
+
+        var details = new Dictionary<string, object> { ["API endpoint"] = requestUrl.GetLeftPart(UriPartial.Authority) };
+        if (hasAppHost && !string.Equals(requestUrl.Authority, appHostName, StringComparison.OrdinalIgnoreCase))
+            details["Function App"] = $"https://{appHostName}";
+
+        return details;
     }
 
     /// <summary>
