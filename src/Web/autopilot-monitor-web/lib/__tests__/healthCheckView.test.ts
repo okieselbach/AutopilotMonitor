@@ -8,6 +8,7 @@ import {
   resolveIngestCardState,
   resolveLiveConnectionView,
   probeRequestFailure,
+  summarizeHealthBanner,
   MCP_CARD,
   INGEST_CARD,
   MCP_WARMING_MAX_ATTEMPTS,
@@ -235,6 +236,61 @@ describe("probeRequestFailure", () => {
   it("falls back to a warning with the error's own words", () => {
     expect(probeRequestFailure(MCP_CARD, { message: "Your session has expired." })).toMatchObject({ status: "warning", message: "Your session has expired." });
     expect(probeRequestFailure(INGEST_CARD, {})).toMatchObject({ status: "warning", message: "Device endpoint status check could not complete" });
+  });
+});
+
+describe("summarizeHealthBanner", () => {
+  const batch = checks.filter((c) => c.name !== "MCP Server");
+  const healthyPage = {
+    serverOverallStatus: "healthy",
+    connectionStatus: "healthy",
+    ratedProbes: ["healthy", "healthy"],
+  };
+
+  it("counts the batch cards, the live connection and both probes in the operator view", () => {
+    expect(summarizeHealthBanner({ ...healthyPage, visibleChecks: visibleHealthChecks(batch, true) })).toEqual({
+      status: "healthy",
+      healthy: 7,
+      total: 7,
+    });
+  });
+
+  it("counts only the cards a tenant admin sees when the operator view is off", () => {
+    expect(summarizeHealthBanner({ ...healthyPage, visibleChecks: visibleHealthChecks(batch, false) })).toEqual({
+      status: "healthy",
+      healthy: 5,
+      total: 5,
+    });
+  });
+
+  it("leaves a probe that is still checking out of the count and the status", () => {
+    const banner = summarizeHealthBanner({ ...healthyPage, visibleChecks: batch, ratedProbes: [null, "healthy"] });
+    expect(banner).toEqual({ status: "healthy", healthy: 6, total: 6 });
+  });
+
+  it("counts a rated probe that is not healthy in the total only", () => {
+    const banner = summarizeHealthBanner({ ...healthyPage, visibleChecks: batch, ratedProbes: ["healthy", "warning"] });
+    expect(banner).toEqual({ status: "warning", healthy: 6, total: 7 });
+  });
+
+  it("lets the worst status win, whichever of the three sources reports it", () => {
+    const worst = (over: Partial<typeof healthyPage>) =>
+      summarizeHealthBanner({ ...healthyPage, visibleChecks: batch, ...over }).status;
+    expect(worst({ serverOverallStatus: "warning" })).toBe("warning");
+    expect(worst({ serverOverallStatus: "unhealthy", connectionStatus: "warning" })).toBe("unhealthy");
+    expect(worst({ connectionStatus: "unhealthy", ratedProbes: ["warning", "healthy"] })).toBe("unhealthy");
+    expect(worst({ ratedProbes: ["warning", "unhealthy"] })).toBe("unhealthy");
+  });
+
+  it("counts a failing batch card and a lost connection as not healthy", () => {
+    const oneDown = batch.map((c) => (c.name === "Agent Binaries" ? { ...c, status: "unhealthy" } : c));
+    const banner = summarizeHealthBanner({
+      visibleChecks: oneDown,
+      serverOverallStatus: "unhealthy",
+      connectionStatus: "unhealthy",
+      ratedProbes: ["healthy", "healthy"],
+    });
+    expect(banner).toEqual({ status: "unhealthy", healthy: 5, total: 7 });
   });
 });
 

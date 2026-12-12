@@ -16,6 +16,7 @@ import {
   resolveIngestCardState,
   resolveLiveConnectionView,
   probeRequestFailure,
+  summarizeHealthBanner,
   MCP_CARD,
   INGEST_CARD,
   MCP_WARMING_POLL_MS,
@@ -376,23 +377,17 @@ export default function HealthCheckPage() {
   };
 
   const connStatus = getConnectionStatus();
-  // A probe card rates as null while it is probing, warming or not viewable, so a cold start
-  // never flips the overall banner. See lib/healthCheckView.ts.
-  const ratedProbes = [mcpRated, ingestRated];
-  const totalChecks = healthResult ? healthResult.checks.length + 1 + ratedProbes.filter(Boolean).length : 0;
-  const healthyChecks = healthResult
-    ? healthResult.checks.filter(c => c.status === 'healthy').length
-      + (connStatus === 'healthy' ? 1 : 0)
-      + ratedProbes.filter(status => status === 'healthy').length
-    : 0;
-  const combinedOverallStatus = healthResult
-    ? (connStatus === 'unhealthy' || healthResult.overallStatus === 'unhealthy' || ratedProbes.includes('unhealthy'))
-      ? 'unhealthy'
-      : (connStatus === 'warning' || healthResult.overallStatus === 'warning' || ratedProbes.includes('warning'))
-        ? 'warning'
-        : 'healthy'
+  // The cards and the banner read the same list, so the count is the number of cards shown.
+  const visibleChecks = healthResult ? visibleHealthChecks(healthResult.checks, operatorView) : [];
+  const banner = healthResult
+    ? summarizeHealthBanner({
+        visibleChecks,
+        serverOverallStatus: healthResult.overallStatus,
+        connectionStatus: connStatus,
+        ratedProbes: [mcpRated, ingestRated],
+      })
     : null;
-  const overallColors = combinedOverallStatus ? getStatusColor(combinedOverallStatus) : null;
+  const overallColors = banner ? getStatusColor(banner.status) : null;
 
   return (
     <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
@@ -430,15 +425,15 @@ export default function HealthCheckPage() {
 
       <div className="max-w-7xl mx-auto py-6 px-4 sm:px-6 lg:px-8">
         {/* Overall Status Bar */}
-        {healthResult && overallColors && (
+        {healthResult && banner && overallColors && (
           <div className={`rounded-lg border mb-6 p-4 flex items-center justify-between ${overallColors.bg} ${overallColors.border}`}>
             <div className="flex items-center space-x-3">
-              <div className={`w-3 h-3 rounded-full ${combinedOverallStatus === 'healthy' ? 'bg-green-500' : combinedOverallStatus === 'unhealthy' ? 'bg-red-500' : 'bg-yellow-500'}`}></div>
+              <div className={`w-3 h-3 rounded-full ${banner.status === 'healthy' ? 'bg-green-500' : banner.status === 'unhealthy' ? 'bg-red-500' : 'bg-yellow-500'}`}></div>
               <span className={`text-sm font-medium ${overallColors.text}`}>
-                {combinedOverallStatus === 'healthy' ? 'All systems operational' : combinedOverallStatus === 'unhealthy' ? 'System issues detected' : 'Warnings detected'}
+                {banner.status === 'healthy' ? 'All systems operational' : banner.status === 'unhealthy' ? 'System issues detected' : 'Warnings detected'}
               </span>
               <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium ${overallColors.badge}`}>
-                {healthyChecks}/{totalChecks} healthy
+                {banner.healthy}/{banner.total} healthy
               </span>
             </div>
             <span className="text-xs text-gray-500 dark:text-gray-400">
@@ -597,7 +592,7 @@ export default function HealthCheckPage() {
         <div>
           <h2 className="text-sm font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wider mb-3">Backend Services</h2>
           <div className="grid gap-5 sm:grid-cols-2">
-            {(healthResult ? visibleHealthChecks(healthResult.checks, operatorView) : []).map((check, index) => (
+            {visibleChecks.map((check, index) => (
               <HealthCheckCard key={index} check={check} operatorView={operatorView} />
             ))}
             <HealthCheckCard check={ingestDisplay} operatorView={operatorView} />

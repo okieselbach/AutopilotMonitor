@@ -29,6 +29,40 @@ export function visibleHealthChecks(checks: readonly HealthCheck[], operatorView
     .map((c) => ({ ...c, details: visibleHealthDetails(c.details, false) }));
 }
 
+// ── Overall banner ──────────────────────────────────────────────────────────────
+
+export interface HealthBanner {
+  /** The worst status over the server's aggregate, the live connection and the rated probes. */
+  status: "healthy" | "warning" | "unhealthy";
+  healthy: number;
+  total: number;
+}
+
+/**
+ * The overall banner. It counts the cards on the page: the batch cards the viewer sees, the
+ * live-connection card and each probe card that is rated. A probe that is still checking,
+ * warming or not viewable rates as null and counts nowhere, so a cold start never flips the
+ * banner. Pass the visible batch cards, not the server's full list: with the Global-Admin view
+ * off the count then equals a tenant admin's, whose list the server already shortened.
+ */
+export function summarizeHealthBanner(args: {
+  visibleChecks: readonly HealthCheck[];
+  serverOverallStatus: string;
+  connectionStatus: string;
+  ratedProbes: readonly (string | null)[];
+}): HealthBanner {
+  const rated = args.ratedProbes.filter((status): status is string => status !== null);
+  const statuses = [args.serverOverallStatus, args.connectionStatus, ...rated];
+  return {
+    status: statuses.includes("unhealthy") ? "unhealthy" : statuses.includes("warning") ? "warning" : "healthy",
+    healthy:
+      args.visibleChecks.filter((check) => check.status === "healthy").length +
+      (args.connectionStatus === "healthy" ? 1 : 0) +
+      rated.filter((status) => status === "healthy").length,
+    total: args.visibleChecks.length + 1 + rated.length,
+  };
+}
+
 // ── Probe cards (MCP server, device API): fetched on their own track ────────────
 
 /**
