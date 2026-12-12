@@ -1,3 +1,4 @@
+using AutopilotMonitor.Functions.Helpers;
 using AutopilotMonitor.Functions.Middleware;
 using Xunit;
 
@@ -110,5 +111,31 @@ public class AuthenticationMiddlewareTests
         // GET health is public/exempt; POST to the same path is not registered → JWT required.
         Assert.True(AuthenticationMiddleware.SkipsJwtValidation("GET", "/api/health"));
         Assert.False(AuthenticationMiddleware.SkipsJwtValidation("POST", "/api/health"));
+    }
+
+    // ── Role: a route this app's role refuses passes unvalidated, so the policy stage answers 421
+    //    before any sign-in is looked at. A role that serves the route validates its JWT as ever. ──
+    [Theory]
+    [InlineData(BackendRole.Device, "GET", "/api/health/detailed", true)]
+    [InlineData(BackendRole.Device, "GET", "/api/sessions", true)]
+    [InlineData(BackendRole.Device, "POST", "/api/global/raw/logs", true)]
+    [InlineData(BackendRole.Portal, "GET", "/api/health/detailed", false)]
+    [InlineData(BackendRole.Portal, "GET", "/api/sessions", false)]
+    [InlineData(BackendRole.All, "GET", "/api/health/detailed", false)]
+    [InlineData(BackendRole.All, "GET", "/api/sessions", false)]
+    public void SkipsJwtValidation_a_signed_in_route_passes_unvalidated_only_under_the_role_that_refuses_it(
+        BackendRole role, string method, string path, bool expected)
+    {
+        Assert.Equal(expected, AuthenticationMiddleware.SkipsJwtValidation(method, path, role));
+    }
+
+    [Theory]
+    [InlineData(BackendRole.All)]
+    [InlineData(BackendRole.Portal)]
+    [InlineData(BackendRole.Device)]
+    public void SkipsJwtValidation_an_unregistered_route_is_exempt_under_no_role(BackendRole role)
+    {
+        Assert.False(AuthenticationMiddleware.SkipsJwtValidation("GET", "/api/does-not-exist", role));
+        Assert.False(AuthenticationMiddleware.SkipsJwtValidation("POST", "/api/health", role));
     }
 }

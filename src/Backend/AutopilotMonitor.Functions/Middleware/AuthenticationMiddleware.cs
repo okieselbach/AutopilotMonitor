@@ -237,18 +237,6 @@ public class AuthenticationMiddleware : IFunctionsWorkerMiddleware
     }
 
     /// <summary>
-    /// Whether a route is exempt from JWT validation in this middleware. SINGLE SOURCE OF TRUTH is
-    /// <see cref="EndpointAccessPolicyCatalog"/>: a route is JWT-exempt iff its policy is
-    /// <see cref="EndpointPolicy.PublicAnonymous"/> (fully public) or
-    /// <see cref="EndpointPolicy.DeviceOrBootstrapAuth"/> (authenticated later, in-function, via
-    /// device certificate / bootstrap token — not JWT). Deriving from the catalog instead of a
-    /// hand-kept parallel allowlist prevents drift: a new anonymous/device route registered in the
-    /// catalog is automatically exempt here, so it can never be 401'd before
-    /// <c>PolicyEnforcementMiddleware</c> honors its policy (the bug that broke the ticket-gated
-    /// <c>diagnostics/download</c> route). Unregistered routes (FindPolicy == null) are fail-closed:
-    /// JWT required. Method-aware so e.g. an unexpected verb on a public path is not waved through.
-    /// </summary>
-    /// <summary>
     /// The application-principal gate: null for a user token (or any token without <c>idtyp=app</c>),
     /// otherwise the rejection reason for an app-only token that is not admissible — no application
     /// (client) id, no object id, or the <c>access_as_application</c> permission missing from <c>roles</c>.
@@ -267,10 +255,36 @@ public class AuthenticationMiddleware : IFunctionsWorkerMiddleware
         return null;
     }
 
+    /// <summary>
+    /// Whether a route is exempt from JWT validation in this middleware. SINGLE SOURCE OF TRUTH is
+    /// <see cref="EndpointAccessPolicyCatalog"/>: a route is JWT-exempt iff its policy is
+    /// <see cref="EndpointPolicy.PublicAnonymous"/> (fully public) or
+    /// <see cref="EndpointPolicy.DeviceOrBootstrapAuth"/> (authenticated later, in-function, via
+    /// device certificate / bootstrap token — not JWT). Deriving from the catalog instead of a
+    /// hand-kept parallel allowlist prevents drift: a new anonymous/device route registered in the
+    /// catalog is automatically exempt here, so it can never be 401'd before
+    /// <c>PolicyEnforcementMiddleware</c> honors its policy (the bug that broke the ticket-gated
+    /// <c>diagnostics/download</c> route). Unregistered routes (FindPolicy == null) are fail-closed:
+    /// JWT required. Method-aware so e.g. an unexpected verb on a public path is not waved through.
+    /// </summary>
     internal static bool SkipsJwtValidation(string httpMethod, string path)
+        => SkipsJwtValidation(httpMethod, path, BackendRoleSetting.Current);
+
+    /// <summary>
+    /// <see cref="SkipsJwtValidation(string, string)"/> for an app of the given role. A route the
+    /// role does not serve passes unvalidated as well: the policy stage answers it with 421 on the
+    /// same decision (<see cref="PolicyEnforcementMiddleware.RoleRefusalReason"/>), so the refusal
+    /// comes before any sign-in is looked at. Should the two ever disagree, the policy stage still
+    /// denies a signed-in tier that arrives without a principal.
+    /// </summary>
+    internal static bool SkipsJwtValidation(string httpMethod, string path, BackendRole role)
     {
         var entry = EndpointAccessPolicyCatalog.FindPolicy(httpMethod, path);
-        return entry is { Policy: EndpointPolicy.PublicAnonymous or EndpointPolicy.DeviceOrBootstrapAuth };
+        if (entry == null)
+            return false;
+        if (PolicyEnforcementMiddleware.RoleRefusalReason(entry, role) != null)
+            return true;
+        return entry.Policy is EndpointPolicy.PublicAnonymous or EndpointPolicy.DeviceOrBootstrapAuth;
     }
 
     /// <summary>

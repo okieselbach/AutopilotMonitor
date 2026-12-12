@@ -14,7 +14,9 @@
                 backend sees it.
               - With one, a device route is served: the config route asked without a tenant
                 answers 400, which reads no credential and raises no security event.
-              - With one, a route that authenticates another way is refused with 421.
+              - With one, a route that authenticates another way is refused with 421: one
+                that needs no sign-in, and one that needs a portal sign-in, asked without
+                it. The refusal comes before any sign-in is looked at.
 
     An answer that has to come from the backend is checked for the echo of the request's
     X-Correlation-ID: the backend returns it on every response it writes, the platform's own
@@ -89,6 +91,9 @@ switch ($Role) {
 
         $otherRoute = Invoke-Probe -Method Get -Path '/api/stats/platform' -Certificate $certificate
         Assert-Answer $otherRoute 421 $true 'a route no client certificate authenticates'
+
+        $signedInRoute = Invoke-Probe -Method Get -Path '/api/health/detailed' -Certificate $certificate
+        Assert-Answer $signedInRoute 421 $true 'a route that needs a portal sign-in, asked without one'
 
         Write-Host "$BaseUrl takes no request without a client certificate (403), serves device routes and refuses every other route (421)."
     }

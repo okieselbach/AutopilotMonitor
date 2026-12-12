@@ -57,6 +57,28 @@ public class PolicyEnforcementMiddleware : IFunctionsWorkerMiddleware
     /// </summary>
     internal BackendRole Role { get; init; } = BackendRoleSetting.Current;
 
+    /// <summary>
+    /// Why an app of the given role refuses a catalogued route (421), or null when it serves it.
+    /// Two stages share this one answer and must never disagree: the authentication stage lets a
+    /// refused route pass without validating a sign-in, and <see cref="DecideAsync"/> refuses it.
+    /// <list type="bullet">
+    /// <item>An app whose platform verifies no client certificate never serves the routes a
+    /// certificate authenticates; a bootstrap token sent to one of them is refused as well.</item>
+    /// <item>The app for devices serves the certificate routes and the health probe, nothing else.
+    /// Its platform asks every caller for a client certificate, so a route that authenticates
+    /// another way has no caller there, and a portal query or a bootstrap call can never run on
+    /// the instances that serve devices.</item>
+    /// </list>
+    /// </summary>
+    internal static string? RoleRefusalReason(EndpointPolicyEntry entry, BackendRole role)
+    {
+        if (entry.AuthenticatesByClientCertificate)
+            return role.ServesCertificateRoutes() ? null : DeviceRouteOnPortalRoleReason;
+        if (entry.ServedByEveryApp || role.ServesRoutesWithoutCertificate())
+            return null;
+        return NonDeviceRouteOnDeviceRoleReason;
+    }
+
     public PolicyEnforcementMiddleware(
         ILogger<PolicyEnforcementMiddleware> logger,
         GlobalAdminService globalAdminService,
@@ -266,24 +288,17 @@ public class PolicyEnforcementMiddleware : IFunctionsWorkerMiddleware
             return PolicyResult.Deny((int)HttpStatusCode.Forbidden, "Forbidden", "Access denied.", "anonymous", "N/A", "Unregistered");
         }
 
-        // The app whose platform verifies no client certificate never serves the routes a certificate
-        // authenticates. Refused before any credential is looked at, so a bootstrap token sent to one
-        // of these routes is refused as well.
-        if (catalogEntry.AuthenticatesByClientCertificate && !Role.ServesCertificateRoutes())
+        // A route this app's role does not serve is refused before any credential is looked at: the
+        // authentication stage lets it pass unvalidated on the same answer (RoleRefusalReason), so
+        // this refusal is what stands between such a request and its function.
+        var roleRefusal = RoleRefusalReason(catalogEntry, Role);
+        if (roleRefusal != null)
         {
+            var message = roleRefusal == DeviceRouteOnPortalRoleReason
+                ? BackendRoleSetting.DeviceRouteRefusedMessage
+                : BackendRoleSetting.NonDeviceRouteRefusedMessage;
             return PolicyResult.Deny((int)HttpStatusCode.MisdirectedRequest, Constants.ApiErrorCodes.Forbidden,
-                BackendRoleSetting.DeviceRouteRefusedMessage, "anonymous", "N/A", DeviceRouteOnPortalRoleReason, catalogEntry.Policy);
-        }
-
-        // The app for devices serves the certificate routes and the health probe, nothing else. Its
-        // platform asks every caller for a client certificate, so a route that authenticates another
-        // way has no caller there; refused before any credential is looked at, a portal query or a
-        // bootstrap call can never run on the instances that serve devices.
-        if (!catalogEntry.AuthenticatesByClientCertificate && !catalogEntry.ServedByEveryApp
-            && !Role.ServesRoutesWithoutCertificate())
-        {
-            return PolicyResult.Deny((int)HttpStatusCode.MisdirectedRequest, Constants.ApiErrorCodes.Forbidden,
-                BackendRoleSetting.NonDeviceRouteRefusedMessage, "anonymous", "N/A", NonDeviceRouteOnDeviceRoleReason, catalogEntry.Policy);
+                message, "anonymous", "N/A", roleRefusal, catalogEntry.Policy);
         }
 
         // View as tenant: admitted first, then decided by the same evaluators over an emulated member of the

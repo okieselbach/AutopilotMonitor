@@ -320,6 +320,46 @@ public class BackendRoleTests
         Assert.True(refused >= 300, $"the scan refused only {refused} routes; it no longer sees the catalogue");
     }
 
+    [Theory]
+    [MemberData(nameof(EveryRole))]
+    public async Task The_sign_in_stage_lets_a_signed_in_route_pass_unvalidated_only_where_the_role_refuses_it(BackendRole role)
+    {
+        // The sign-in stage runs before the policy stage. It validates no token in two cases: the tier
+        // needs none, or this app's role refuses the route and the policy stage answers 421. So a
+        // refused route is answered before any sign-in is looked at, and a served signed-in route can
+        // never pass unvalidated. Both stages are asked here for every route of the catalogue.
+        var middleware = BuildMiddleware(role);
+        var offenders = new List<string>();
+        var signedIn = 0;
+        var refusedSignedIn = 0;
+
+        foreach (var entry in EndpointAccessPolicyCatalog.Entries)
+        {
+            var path = "/api/" + Regex.Replace(entry.RouteTemplate, @"\{[^}]+\}", TenantId);
+            var needsSignIn = entry.Policy is not (EndpointPolicy.PublicAnonymous or EndpointPolicy.DeviceOrBootstrapAuth);
+            var decision = await middleware.DecideAsync(entry.HttpMethod, path, queryTenantId: null, principal: null);
+            var refusedByRole = !decision.Allowed && decision.StatusCode == (int)HttpStatusCode.MisdirectedRequest;
+            var passesUnvalidated = AuthenticationMiddleware.SkipsJwtValidation(entry.HttpMethod, path, role);
+
+            if (passesUnvalidated != (refusedByRole || !needsSignIn))
+                offenders.Add($"{entry.HttpMethod} {entry.RouteTemplate}: passes unvalidated={passesUnvalidated}, refused by role={refusedByRole}, needs sign-in={needsSignIn}");
+            // What the sign-in stage relies on should the two ever disagree.
+            if (needsSignIn && decision.Allowed)
+                offenders.Add($"{entry.HttpMethod} {entry.RouteTemplate}: a signed-in tier admitted a request without a principal");
+
+            if (needsSignIn)
+            {
+                signedIn++;
+                if (refusedByRole)
+                    refusedSignedIn++;
+            }
+        }
+
+        Assert.True(offenders.Count == 0, $"Sign-in stage and policy stage disagree under the role {role}:\n  " + string.Join("\n  ", offenders));
+        Assert.True(signedIn >= 250, $"the scan saw only {signedIn} signed-in routes; it no longer sees the catalogue");
+        Assert.Equal(role == BackendRole.Device ? signedIn : 0, refusedSignedIn);
+    }
+
     [Fact]
     public async Task An_unregistered_route_stays_403_under_the_device_role()
     {
