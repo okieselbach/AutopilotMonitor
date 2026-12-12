@@ -13,12 +13,17 @@ import {
   visibleHealthChecks,
   visibleHealthDetails,
   resolveMcpCardState,
+  resolveIngestCardState,
   resolveLiveConnectionView,
+  probeRequestFailure,
+  MCP_CARD,
+  INGEST_CARD,
   MCP_WARMING_POLL_MS,
   MCP_PROBE_TIMEOUT_MS,
+  type ProbeCard,
 } from '@/lib/healthCheckView';
 import { useLatest } from '@/hooks/useLatest';
-import type { DetailedHealthCheckResponse, HealthCheck, McpHealthCheckResponse } from '@/lib/generated/wire-types.generated';
+import type { DetailedHealthCheckResponse, HealthCheck, IngestHealthCheckResponse, McpHealthCheckResponse } from '@/lib/generated/wire-types.generated';
 import { DocsLink } from "@/components/DocsLink";
 import { DOCS_PATHS } from "@/lib/docsPaths";
 import { DOCS_URL } from "@/lib/config";
@@ -72,6 +77,150 @@ function HealthDetails({ details }: { details: Record<string, unknown> | undefin
   );
 }
 
+function getStatusColor(status: string) {
+  switch (status) {
+    case 'healthy': return { bg: 'bg-green-50 dark:bg-green-900/20', border: 'border-green-200 dark:border-green-800', text: 'text-green-700 dark:text-green-400', accent: 'border-green-500', badge: 'bg-green-100 text-green-800 dark:bg-green-900/40 dark:text-green-400' };
+    case 'unhealthy': return { bg: 'bg-red-50 dark:bg-red-900/20', border: 'border-red-200 dark:border-red-800', text: 'text-red-700 dark:text-red-400', accent: 'border-red-500', badge: 'bg-red-100 text-red-800 dark:bg-red-900/40 dark:text-red-400' };
+    case 'warning': return { bg: 'bg-yellow-50 dark:bg-yellow-900/20', border: 'border-yellow-200 dark:border-yellow-800', text: 'text-yellow-700 dark:text-yellow-400', accent: 'border-yellow-500', badge: 'bg-yellow-100 text-yellow-800 dark:bg-yellow-900/40 dark:text-yellow-400' };
+    // "warming" shares the blue in-progress look: a scale-from-zero cold start is
+    // expected behaviour, and yellow would read as a fault.
+    case 'checking':
+    case 'warming': return { bg: 'bg-blue-50 dark:bg-blue-900/20', border: 'border-blue-200 dark:border-blue-800', text: 'text-blue-700 dark:text-blue-400', accent: 'border-blue-500', badge: 'bg-blue-100 text-blue-800 dark:bg-blue-900/40 dark:text-blue-400' };
+    default: return { bg: 'bg-gray-50 dark:bg-gray-800', border: 'border-gray-200 dark:border-gray-700', text: 'text-gray-700 dark:text-gray-300', accent: 'border-gray-500', badge: 'bg-gray-100 text-gray-800 dark:bg-gray-700 dark:text-gray-300' };
+  }
+}
+
+/** The round icon of a check card: a spinner while a probe runs, then the verdict. */
+function CheckStatusIcon({ status }: { status: string }) {
+  if (status === 'checking' || status === 'warming') {
+    return (
+      <svg className="w-5 h-5 text-blue-600 animate-spin" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+        <path strokeLinecap="round" strokeLinejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+      </svg>
+    );
+  }
+  if (status === 'healthy') {
+    return (
+      <svg className="w-5 h-5 text-green-600" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+        <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
+      </svg>
+    );
+  }
+  if (status === 'unhealthy') {
+    return (
+      <svg className="w-5 h-5 text-red-600" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+        <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
+      </svg>
+    );
+  }
+  return (
+    <svg className="w-5 h-5 text-yellow-600" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+      <path strokeLinecap="round" strokeLinejoin="round" d="M12 9v2m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+    </svg>
+  );
+}
+
+/**
+ * One check as a card: the cards of the batch and the two probe cards. Only a probe card is ever
+ * "checking" or "warming" (lib/healthCheckView.ts). URL rows show in the operator view only.
+ */
+function HealthCheckCard({ check, operatorView }: { check: HealthCheck; operatorView: boolean }) {
+  const colors = getStatusColor(check.status);
+  return (
+    <div className={`bg-white dark:bg-gray-800 rounded-lg shadow border-l-4 ${colors.accent}`}>
+      <div className="p-6">
+        <div className="flex items-start justify-between mb-3">
+          <div className="flex items-center space-x-3">
+            <div className={`w-8 h-8 rounded-full ${colors.bg} flex items-center justify-center`}>
+              <CheckStatusIcon status={check.status} />
+            </div>
+            <div>
+              <h3 className="text-lg font-semibold text-gray-900 dark:text-white">{check.name}</h3>
+              <p className="text-xs text-gray-500 dark:text-gray-400">{check.description}</p>
+            </div>
+          </div>
+          <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium ${colors.badge}`}>
+            {check.status === 'checking' ? 'checking…' : check.status === 'warming' ? 'warming…' : check.status}
+          </span>
+        </div>
+
+        <p className={`text-sm ${colors.text}`}>
+          {check.message}
+        </p>
+
+        <HealthDetails details={visibleHealthDetails(check.details, operatorView)} />
+      </div>
+    </div>
+  );
+}
+
+/** One build stamp (operator view only): a component and what it runs. The portal has no version number. */
+function BuildStamp({ component, version, commit, buildUtc }: { component: string; version?: string; commit?: string; buildUtc?: string }) {
+  const label = "text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase";
+  return (
+    <div className="bg-white dark:bg-gray-800 rounded-lg shadow border-l-4 border-indigo-500">
+      <div className={`p-4 grid grid-cols-1 gap-4 text-sm ${version ? 'sm:grid-cols-4' : 'sm:grid-cols-3'}`}>
+        <div>
+          <dt className={label}>Component</dt>
+          <dd className="mt-1 font-mono text-gray-900 dark:text-gray-100">{component}</dd>
+        </div>
+        {version && (
+          <div>
+            <dt className={label}>Version</dt>
+            <dd className="mt-1 font-mono text-gray-900 dark:text-gray-100">{version}</dd>
+          </div>
+        )}
+        <div>
+          <dt className={label}>Commit</dt>
+          <dd className="mt-1 font-mono text-gray-900 dark:text-gray-100">
+            {commit && commit !== "unknown" ? (
+              <a
+                href={`https://github.com/okieselbach/AutopilotMonitor/commit/${commit}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-indigo-600 dark:text-indigo-400 hover:underline"
+              >
+                {commit}
+              </a>
+            ) : (
+              <span className="text-gray-400">unknown</span>
+            )}
+          </dd>
+        </div>
+        <div>
+          <dt className={label}>Built</dt>
+          <dd className="mt-1 text-gray-900 dark:text-gray-100">
+            {buildUtc ? new Date(buildUtc).toLocaleString() : '—'}
+          </dd>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * One request of a probe card. A request that fails is mapped onto the card
+ * (lib/healthCheckView.ts) instead of thrown, so the card always has something to show.
+ */
+async function fetchProbe<T extends { check?: HealthCheck }>(
+  card: ProbeCard,
+  url: string,
+  getAccessToken: Parameters<typeof fetchJson>[1],
+  timeoutMs?: number,
+): Promise<{ check: HealthCheck | null; data: T | null }> {
+  try {
+    const data = await fetchJson<T>(url, getAccessToken, timeoutMs ? { signal: AbortSignal.timeout(timeoutMs) } : undefined);
+    return { check: data?.check ?? null, data };
+  } catch (error) {
+    const failure = error instanceof ApiError
+      ? { httpStatus: error.status }
+      : error instanceof DOMException && error.name === 'TimeoutError'
+        ? { timedOut: true }
+        : { message: error instanceof Error ? error.message : undefined };
+    return { check: probeRequestFailure(card, failure), data: null };
+  }
+}
+
 export default function HealthCheckPage() {
   const { user, getAccessToken } = useAuth();
   // Operator-only detail — build stamps (version + commit hash, linking into the private repo),
@@ -95,6 +244,11 @@ export default function HealthCheckPage() {
   // Counts only the automatic warming re-probes; reset solely by the Re-check button, so
   // a reset inside performMcpCheck can never make the poll loop immortal.
   const [mcpAttempts, setMcpAttempts] = useState(0);
+  // The device API is the other Function App of the backend, probed from the API this page
+  // talks to. Its own track for the reason the MCP check has one: the probe can take seconds
+  // (a cold start, or a failing host), and the other cards must not wait for it.
+  const [ingest, setIngest] = useState<{ check: HealthCheck | null; data: IngestHealthCheckResponse | null }>({ check: null, data: null });
+  const [ingestLoading, setIngestLoading] = useState(false);
   // Portal build stamp: /version.json is a static file from this same origin (generated at
   // build time, Cache-Control: no-store) — plain fetch, no auth. Card stays hidden when the
   // file is absent (e.g. a dev server without the prebuild step).
@@ -132,45 +286,28 @@ export default function HealthCheckPage() {
   const performMcpCheck = useCallback(async () => {
     setMcpLoading(true);
     try {
-      let data: McpHealthCheckResponse;
-      try {
-        data = await fetchJson<McpHealthCheckResponse>(api.health.mcp(), getAccessToken, {
-          signal: AbortSignal.timeout(MCP_PROBE_TIMEOUT_MS),
-        });
-      } catch (err) {
-        if (!(err instanceof ApiError)) throw err;
-        setMcpCheck({
-          name: 'MCP Server',
-          description: 'AI query interface availability',
-          status: err.status === 403 ? 'unknown' : 'unhealthy',
-          message: err.status === 403
-            ? 'Not permitted to view the MCP server status'
-            : `MCP status check failed (HTTP ${err.status})`,
-        });
-        return;
-      }
-      if (data?.check) setMcpCheck(data.check);
-    } catch (error) {
-      // Our own client-side budget expiring means the same thing the server's does: the
-      // container is still starting. Keep it on the warming track so the re-poll continues.
-      const clientTimedOut = error instanceof DOMException && error.name === 'TimeoutError';
-      setMcpCheck({
-        name: 'MCP Server',
-        description: 'AI query interface availability',
-        status: clientTimedOut ? 'warming' : 'warning',
-        message: clientTimedOut
-          // Never rendered — resolveMcpCardState writes the warming line itself — but it
-          // keeps this object honest for anything that reads the raw check.
-          ? 'MCP server is starting (probe timed out)'
-          : error instanceof Error ? error.message : 'MCP status check could not complete',
-      });
+      const { check } = await fetchProbe<McpHealthCheckResponse>(MCP_CARD, api.health.mcp(), getAccessToken, MCP_PROBE_TIMEOUT_MS);
+      if (check) setMcpCheck(check);
     } finally {
       setMcpLoading(false);
     }
   }, [getAccessToken]);
 
+  // The device API answers once within the server's budget, so the default request timeout
+  // applies and there is no re-poll.
+  const performIngestCheck = useCallback(async () => {
+    setIngestLoading(true);
+    try {
+      const probe = await fetchProbe<IngestHealthCheckResponse>(INGEST_CARD, api.health.ingest(), getAccessToken);
+      if (probe.check) setIngest(probe);
+    } finally {
+      setIngestLoading(false);
+    }
+  }, [getAccessToken]);
+
   const mcpCardState = resolveMcpCardState({ check: mcpCheck, loading: mcpLoading, attempts: mcpAttempts });
   const { display: mcpDisplay, ratedStatus: mcpRated, shouldPoll: mcpShouldPoll } = mcpCardState;
+  const { display: ingestDisplay, ratedStatus: ingestRated } = resolveIngestCardState({ check: ingest.check, loading: ingestLoading });
 
   // Re-probe while the MCP container is warming, so the card turns green on its own.
   // useLatest keeps the interval from being torn down and rebuilt whenever the callback
@@ -197,16 +334,16 @@ export default function HealthCheckPage() {
     return () => { cancelled = true; };
   }, [showBuildDetails]);
 
-  // Auto-run health checks on page load. The two probes are fired independently so the
-  // fast backend checks render immediately while the MCP probe (possible cold start) catches up.
+  // Auto-run health checks on page load. The probes are fired independently so the fast
+  // backend checks render immediately while a probe (possible cold start) catches up.
   useEffect(() => {
     if (user && !hasRun) {
       const run = async () => {
-        await Promise.all([performHealthCheck(), performMcpCheck()]);
+        await Promise.all([performHealthCheck(), performMcpCheck(), performIngestCheck()]);
       };
       void run();
     }
-  }, [user, hasRun, performHealthCheck, performMcpCheck]);
+  }, [user, hasRun, performHealthCheck, performMcpCheck, performIngestCheck]);
 
   const testGroupJoin = useCallback(async () => {
     if (!tenantId || !isConnected) return;
@@ -238,32 +375,20 @@ export default function HealthCheckPage() {
     return 'unhealthy';
   };
 
-  const getStatusColor = (status: string) => {
-    switch (status) {
-      case 'healthy': return { bg: 'bg-green-50 dark:bg-green-900/20', border: 'border-green-200 dark:border-green-800', text: 'text-green-700 dark:text-green-400', accent: 'border-green-500', badge: 'bg-green-100 text-green-800 dark:bg-green-900/40 dark:text-green-400' };
-      case 'unhealthy': return { bg: 'bg-red-50 dark:bg-red-900/20', border: 'border-red-200 dark:border-red-800', text: 'text-red-700 dark:text-red-400', accent: 'border-red-500', badge: 'bg-red-100 text-red-800 dark:bg-red-900/40 dark:text-red-400' };
-      case 'warning': return { bg: 'bg-yellow-50 dark:bg-yellow-900/20', border: 'border-yellow-200 dark:border-yellow-800', text: 'text-yellow-700 dark:text-yellow-400', accent: 'border-yellow-500', badge: 'bg-yellow-100 text-yellow-800 dark:bg-yellow-900/40 dark:text-yellow-400' };
-      // "warming" shares the blue in-progress look: a scale-from-zero cold start is
-      // expected behaviour, and yellow would read as a fault.
-      case 'checking':
-      case 'warming': return { bg: 'bg-blue-50 dark:bg-blue-900/20', border: 'border-blue-200 dark:border-blue-800', text: 'text-blue-700 dark:text-blue-400', accent: 'border-blue-500', badge: 'bg-blue-100 text-blue-800 dark:bg-blue-900/40 dark:text-blue-400' };
-      default: return { bg: 'bg-gray-50 dark:bg-gray-800', border: 'border-gray-200 dark:border-gray-700', text: 'text-gray-700 dark:text-gray-300', accent: 'border-gray-500', badge: 'bg-gray-100 text-gray-800 dark:bg-gray-700 dark:text-gray-300' };
-    }
-  };
-
   const connStatus = getConnectionStatus();
-  // mcpRated comes from resolveMcpCardState: null while probing, warming or not viewable,
-  // so a cold start never flips the overall banner. See lib/healthCheckView.ts.
-  const totalChecks = healthResult ? healthResult.checks.length + 1 + (mcpRated ? 1 : 0) : 0;
+  // A probe card rates as null while it is probing, warming or not viewable, so a cold start
+  // never flips the overall banner. See lib/healthCheckView.ts.
+  const ratedProbes = [mcpRated, ingestRated];
+  const totalChecks = healthResult ? healthResult.checks.length + 1 + ratedProbes.filter(Boolean).length : 0;
   const healthyChecks = healthResult
     ? healthResult.checks.filter(c => c.status === 'healthy').length
       + (connStatus === 'healthy' ? 1 : 0)
-      + (mcpRated === 'healthy' ? 1 : 0)
+      + ratedProbes.filter(status => status === 'healthy').length
     : 0;
   const combinedOverallStatus = healthResult
-    ? (connStatus === 'unhealthy' || healthResult.overallStatus === 'unhealthy' || mcpRated === 'unhealthy')
+    ? (connStatus === 'unhealthy' || healthResult.overallStatus === 'unhealthy' || ratedProbes.includes('unhealthy'))
       ? 'unhealthy'
-      : (connStatus === 'warning' || healthResult.overallStatus === 'warning' || mcpRated === 'warning')
+      : (connStatus === 'warning' || healthResult.overallStatus === 'warning' || ratedProbes.includes('warning'))
         ? 'warning'
         : 'healthy'
     : null;
@@ -277,7 +402,7 @@ export default function HealthCheckPage() {
           <h1 className="text-2xl font-normal text-gray-900 dark:text-white">System Health</h1>
           <div className="flex flex-wrap items-center gap-2">
             <button
-              onClick={() => { setMcpAttempts(0); performHealthCheck(); performMcpCheck(); }}
+              onClick={() => { setMcpAttempts(0); performHealthCheck(); performMcpCheck(); performIngestCheck(); }}
               disabled={loading}
               className="px-4 py-2 bg-green-600 text-white rounded-lg hover:bg-green-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors text-sm font-medium flex items-center gap-2"
             >
@@ -333,40 +458,16 @@ export default function HealthCheckPage() {
           </div>
         )}
 
-        {/* Backend Build (Global Admin only) */}
+        {/* Backend Build (Global Admin only): one stamp per Function App. The device API's
+            comes from its own probe and appears once that has answered. */}
         {showBuildDetails && healthResult?.version && (
           <div className="mb-6">
             <h2 className="text-sm font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wider mb-3">Backend Build</h2>
-            <div className="bg-white dark:bg-gray-800 rounded-lg shadow border-l-4 border-indigo-500">
-              <div className="p-4 grid grid-cols-1 sm:grid-cols-3 gap-4 text-sm">
-                <div>
-                  <dt className="text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase">Version</dt>
-                  <dd className="mt-1 font-mono text-gray-900 dark:text-gray-100">{healthResult.version}</dd>
-                </div>
-                <div>
-                  <dt className="text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase">Commit</dt>
-                  <dd className="mt-1 font-mono text-gray-900 dark:text-gray-100">
-                    {healthResult.commitHash ? (
-                      <a
-                        href={`https://github.com/okieselbach/AutopilotMonitor/commit/${healthResult.commitHash}`}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="text-indigo-600 dark:text-indigo-400 hover:underline"
-                      >
-                        {healthResult.commitHash}
-                      </a>
-                    ) : (
-                      <span className="text-gray-400">unknown</span>
-                    )}
-                  </dd>
-                </div>
-                <div>
-                  <dt className="text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase">Built</dt>
-                  <dd className="mt-1 text-gray-900 dark:text-gray-100">
-                    {healthResult.buildUtc ? new Date(healthResult.buildUtc).toLocaleString() : '—'}
-                  </dd>
-                </div>
-              </div>
+            <div className="space-y-3">
+              <BuildStamp component="Portal API" version={healthResult.version} commit={healthResult.commitHash} buildUtc={healthResult.buildUtc} />
+              {ingest.data?.version && (
+                <BuildStamp component={INGEST_CARD.name} version={ingest.data.version} commit={ingest.data.commitHash} buildUtc={ingest.data.buildUtc} />
+              )}
             </div>
           </div>
         )}
@@ -375,37 +476,7 @@ export default function HealthCheckPage() {
         {showBuildDetails && webBuild && (
           <div className="mb-6">
             <h2 className="text-sm font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wider mb-3">Portal Build</h2>
-            <div className="bg-white dark:bg-gray-800 rounded-lg shadow border-l-4 border-indigo-500">
-              <div className="p-4 grid grid-cols-1 sm:grid-cols-3 gap-4 text-sm">
-                <div>
-                  <dt className="text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase">Component</dt>
-                  <dd className="mt-1 font-mono text-gray-900 dark:text-gray-100">web</dd>
-                </div>
-                <div>
-                  <dt className="text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase">Commit</dt>
-                  <dd className="mt-1 font-mono text-gray-900 dark:text-gray-100">
-                    {webBuild.commit && webBuild.commit !== "unknown" ? (
-                      <a
-                        href={`https://github.com/okieselbach/AutopilotMonitor/commit/${webBuild.commit}`}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="text-indigo-600 dark:text-indigo-400 hover:underline"
-                      >
-                        {webBuild.commit}
-                      </a>
-                    ) : (
-                      <span className="text-gray-400">unknown</span>
-                    )}
-                  </dd>
-                </div>
-                <div>
-                  <dt className="text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase">Built</dt>
-                  <dd className="mt-1 text-gray-900 dark:text-gray-100">
-                    {webBuild.buildUtc ? new Date(webBuild.buildUtc).toLocaleString() : '—'}
-                  </dd>
-                </div>
-              </div>
-            </div>
+            <BuildStamp component="web" commit={webBuild.commit} buildUtc={webBuild.buildUtc} />
           </div>
         )}
 
@@ -519,104 +590,18 @@ export default function HealthCheckPage() {
           })()}
         </div>
 
-        {/* Individual Check Cards. The section is NOT gated on healthResult: the MCP card
-            runs on its own track (and re-polls itself through a cold start), so a failing
-            detailed check must not hide it — that would leave the poll running invisibly. */}
+        {/* Individual Check Cards. The section is NOT gated on healthResult: the two probe
+            cards run on their own track (the MCP one re-polls itself through a cold start),
+            so a failing detailed check must not hide them — that would leave the poll running
+            invisibly. State machines: lib/healthCheckView.ts. */}
         <div>
           <h2 className="text-sm font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wider mb-3">Backend Services</h2>
           <div className="grid gap-5 sm:grid-cols-2">
-            {(healthResult ? visibleHealthChecks(healthResult.checks, operatorView) : []).map((check, index) => {
-              const colors = getStatusColor(check.status);
-              return (
-                <div key={index} className={`bg-white dark:bg-gray-800 rounded-lg shadow border-l-4 ${colors.accent}`}>
-                  <div className="p-6">
-                    <div className="flex items-start justify-between mb-3">
-                      <div className="flex items-center space-x-3">
-                        <div className={`w-8 h-8 rounded-full ${colors.bg} flex items-center justify-center`}>
-                          {check.status === 'healthy' ? (
-                            <svg className="w-5 h-5 text-green-600" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                              <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
-                            </svg>
-                          ) : check.status === 'unhealthy' ? (
-                            <svg className="w-5 h-5 text-red-600" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                              <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
-                            </svg>
-                          ) : (
-                            <svg className="w-5 h-5 text-yellow-600" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                              <path strokeLinecap="round" strokeLinejoin="round" d="M12 9v2m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
-                            </svg>
-                          )}
-                        </div>
-                        <div>
-                          <h3 className="text-lg font-semibold text-gray-900 dark:text-white">{check.name}</h3>
-                          <p className="text-xs text-gray-500 dark:text-gray-400">{check.description}</p>
-                        </div>
-                      </div>
-                      <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium ${colors.badge}`}>
-                        {check.status}
-                      </span>
-                    </div>
-
-                    <p className={`text-sm ${colors.text}`}>
-                      {check.message}
-                    </p>
-
-                    <HealthDetails details={check.details} />
-                  </div>
-                </div>
-              );
-            })}
-
-            {/* MCP Server — fetched on its own track; a scaled-to-zero container reports
-                "warming" and the card re-probes itself until it is up, without blocking
-                any of the cards above. State machine: lib/healthCheckView.ts. */}
-            {(() => {
-              const display = mcpDisplay;
-              const colors = getStatusColor(display.status);
-              return (
-                <div className={`bg-white dark:bg-gray-800 rounded-lg shadow border-l-4 ${colors.accent}`}>
-                  <div className="p-6">
-                    <div className="flex items-start justify-between mb-3">
-                      <div className="flex items-center space-x-3">
-                        <div className={`w-8 h-8 rounded-full ${colors.bg} flex items-center justify-center`}>
-                          {display.status === 'checking' || display.status === 'warming' ? (
-                            <svg className="w-5 h-5 text-blue-600 animate-spin" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                              <path strokeLinecap="round" strokeLinejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
-                            </svg>
-                          ) : display.status === 'healthy' ? (
-                            <svg className="w-5 h-5 text-green-600" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                              <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
-                            </svg>
-                          ) : display.status === 'unhealthy' ? (
-                            <svg className="w-5 h-5 text-red-600" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                              <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
-                            </svg>
-                          ) : (
-                            <svg className="w-5 h-5 text-yellow-600" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                              <path strokeLinecap="round" strokeLinejoin="round" d="M12 9v2m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
-                            </svg>
-                          )}
-                        </div>
-                        <div>
-                          <h3 className="text-lg font-semibold text-gray-900 dark:text-white">{display.name}</h3>
-                          <p className="text-xs text-gray-500 dark:text-gray-400">{display.description}</p>
-                        </div>
-                      </div>
-                      <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium ${colors.badge}`}>
-                        {display.status === 'checking' ? 'checking…' : display.status === 'warming' ? 'warming…' : display.status}
-                      </span>
-                    </div>
-
-                    <p className={`text-sm ${colors.text}`}>
-                      {display.message}
-                    </p>
-
-                    <HealthDetails details={visibleHealthDetails(display.details, operatorView)} />
-
-                  </div>
-                </div>
-              );
-            })()}
+            {(healthResult ? visibleHealthChecks(healthResult.checks, operatorView) : []).map((check, index) => (
+              <HealthCheckCard key={index} check={check} operatorView={operatorView} />
+            ))}
+            <HealthCheckCard check={ingestDisplay} operatorView={operatorView} />
+            <HealthCheckCard check={mcpDisplay} operatorView={operatorView} />
           </div>
         </div>
       </div>

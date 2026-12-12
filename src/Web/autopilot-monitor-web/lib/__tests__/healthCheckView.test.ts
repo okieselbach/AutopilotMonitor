@@ -5,7 +5,11 @@ import {
   visibleHealthChecks,
   visibleHealthDetails,
   resolveMcpCardState,
+  resolveIngestCardState,
   resolveLiveConnectionView,
+  probeRequestFailure,
+  MCP_CARD,
+  INGEST_CARD,
   MCP_WARMING_MAX_ATTEMPTS,
   MCP_WARMING_POLL_MS,
 } from "../healthCheckView";
@@ -172,6 +176,65 @@ describe("resolveMcpCardState", () => {
     const s = resolveMcpCardState({ check, loading: false, attempts: 0 });
     expect(s.ratedStatus).toBe("unhealthy");
     expect(s.shouldPoll).toBe(false);
+  });
+});
+
+describe("resolveIngestCardState", () => {
+  it("shows the device card as checking, under its own name, while the probe runs", () => {
+    const s = resolveIngestCardState({ check: null, loading: true });
+    expect(s.display).toMatchObject({ name: "Telemetry Ingest", status: "checking", message: "Probing device endpoint…" });
+    expect(s.ratedStatus).toBeNull();
+    expect(s.shouldPoll).toBe(false);
+  });
+
+  it("rates the answer into the banner and never asks for a re-poll", () => {
+    const healthy: HealthCheck = { name: "Telemetry Ingest", description: "d", status: "healthy", message: "Device endpoint reachable (42ms)" };
+    const slow: HealthCheck = { ...healthy, status: "warning", message: "Device endpoint did not answer within 10s" };
+    expect(resolveIngestCardState({ check: healthy, loading: false })).toEqual({ display: healthy, ratedStatus: "healthy", shouldPoll: false });
+    expect(resolveIngestCardState({ check: slow, loading: false })).toEqual({ display: slow, ratedStatus: "warning", shouldPoll: false });
+  });
+
+  it("keeps a refused caller's card out of the banner", () => {
+    const refused = probeRequestFailure(INGEST_CARD, { httpStatus: 403 });
+    expect(resolveIngestCardState({ check: refused, loading: false }).ratedStatus).toBeNull();
+  });
+});
+
+describe("probeRequestFailure", () => {
+  it("keeps a refusal neutral and names the card", () => {
+    expect(probeRequestFailure(MCP_CARD, { httpStatus: 403 })).toEqual({
+      name: "MCP Server",
+      description: "AI query interface availability",
+      status: "unknown",
+      message: "Not permitted to view the MCP server status",
+    });
+    expect(probeRequestFailure(INGEST_CARD, { httpStatus: 403 })).toMatchObject({
+      name: "Telemetry Ingest",
+      status: "unknown",
+      message: "Not permitted to view the device endpoint status",
+    });
+  });
+
+  it("reports any other HTTP error of the status request as a fault", () => {
+    expect(probeRequestFailure(MCP_CARD, { httpStatus: 500 })).toMatchObject({ status: "unhealthy", message: "MCP status check failed (HTTP 500)" });
+    expect(probeRequestFailure(INGEST_CARD, { httpStatus: 502 })).toMatchObject({
+      status: "unhealthy",
+      message: "Device endpoint status check failed (HTTP 502)",
+    });
+  });
+
+  it("reads the page's own timeout as a starting MCP container, and as a warning for the device API", () => {
+    // The MCP card keeps polling on "warming"; the device API has no cold start that long.
+    expect(probeRequestFailure(MCP_CARD, { timedOut: true }).status).toBe("warming");
+    expect(probeRequestFailure(INGEST_CARD, { timedOut: true })).toMatchObject({
+      status: "warning",
+      message: "Device endpoint status check timed out",
+    });
+  });
+
+  it("falls back to a warning with the error's own words", () => {
+    expect(probeRequestFailure(MCP_CARD, { message: "Your session has expired." })).toMatchObject({ status: "warning", message: "Your session has expired." });
+    expect(probeRequestFailure(INGEST_CARD, {})).toMatchObject({ status: "warning", message: "Device endpoint status check could not complete" });
   });
 });
 

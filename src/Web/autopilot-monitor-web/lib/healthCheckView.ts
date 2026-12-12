@@ -29,7 +29,7 @@ export function visibleHealthChecks(checks: readonly HealthCheck[], operatorView
     .map((c) => ({ ...c, details: visibleHealthDetails(c.details, false) }));
 }
 
-// ── MCP card: cold start, and how the card recovers from it ────────────────────
+// ── Probe cards (MCP server, device API): fetched on their own track ────────────
 
 /**
  * The MCP Container App runs minReplicas=0. A cold start is 20-30s of Container Apps
@@ -54,10 +54,65 @@ export const MCP_WARMING_MAX_ATTEMPTS = 12;
  */
 export const MCP_PROBE_TIMEOUT_MS = 10_000;
 
-const MCP_CARD_BASE = {
+/**
+ * A card whose check the page fetches on its own request, beside the batch of the other cards:
+ * the probed service can take seconds to answer (or to fail), and must not hold the others back.
+ */
+export interface ProbeCard {
+  name: string;
+  description: string;
+  /** The line shown while the first probe is in flight. */
+  probing: string;
+  /** The line for a caller the server refuses (403). */
+  notPermitted: string;
+  /** Subject of the lines about a status request that itself failed, e.g. "MCP status check". */
+  requestLabel: string;
+  /** What the page's own request budget running out means for this card. */
+  onTimeout: { status: string; message: string };
+}
+
+export const MCP_CARD: ProbeCard = {
   name: "MCP Server",
   description: "AI query interface availability",
-} as const;
+  probing: "Probing MCP server…",
+  notPermitted: "Not permitted to view the MCP server status",
+  requestLabel: "MCP status check",
+  // The same thing the server's own budget means: the container is still starting. Staying on
+  // the warming track keeps the re-poll going. Never rendered: resolveMcpCardState writes the
+  // warming line itself; it keeps the object honest for anything that reads the raw check.
+  onTimeout: { status: "warming", message: "MCP server is starting (probe timed out)" },
+};
+
+/**
+ * The device API: the Function App enrolling devices report to, probed from the API the portal
+ * talks to (HealthCheckService.CheckTelemetryIngestAsync). It answers once, within a budget that
+ * covers a cold start, so this card has no re-poll loop.
+ */
+export const INGEST_CARD: ProbeCard = {
+  name: "Telemetry Ingest",
+  description: "Device endpoint availability",
+  probing: "Probing device endpoint…",
+  notPermitted: "Not permitted to view the device endpoint status",
+  requestLabel: "Device endpoint status check",
+  onTimeout: { status: "warning", message: "Device endpoint status check timed out" },
+};
+
+/**
+ * The card for a status request that itself failed, as opposed to the probed service answering
+ * with a verdict. A refusal (403) stays neutral; any other HTTP error is a fault.
+ */
+export function probeRequestFailure(
+  card: ProbeCard,
+  failure: { httpStatus?: number; timedOut?: boolean; message?: string },
+): HealthCheck {
+  const base = { name: card.name, description: card.description };
+  if (failure.httpStatus === 403) return { ...base, status: "unknown", message: card.notPermitted };
+  if (failure.httpStatus !== undefined) {
+    return { ...base, status: "unhealthy", message: `${card.requestLabel} failed (HTTP ${failure.httpStatus})` };
+  }
+  if (failure.timedOut) return { ...base, ...card.onTimeout };
+  return { ...base, status: "warning", message: failure.message ?? `${card.requestLabel} could not complete` };
+}
 
 export interface McpCardState {
   /** What the card renders. */
@@ -82,14 +137,30 @@ export function resolveMcpCardState(args: {
   loading: boolean;
   attempts: number;
 }): McpCardState {
+  return resolveProbeCardState(MCP_CARD, args);
+}
+
+/**
+ * The device API card: display and banner rating. It never polls: a probe that is still running
+ * shows "checking" and rates nothing, like the MCP card's first probe.
+ */
+export function resolveIngestCardState(args: { check: HealthCheck | null; loading: boolean }): McpCardState {
+  return resolveProbeCardState(INGEST_CARD, { ...args, attempts: 0 });
+}
+
+function resolveProbeCardState(
+  card: ProbeCard,
+  args: { check: HealthCheck | null; loading: boolean; attempts: number },
+): McpCardState {
   const { check, loading, attempts } = args;
+  const base = { name: card.name, description: card.description };
 
   if (check?.status === "warming") {
     const exhausted = attempts >= MCP_WARMING_MAX_ATTEMPTS;
     if (exhausted) {
       return {
         display: {
-          ...MCP_CARD_BASE,
+          ...base,
           status: "warning",
           message: `Instance did not start within ~${Math.round((MCP_WARMING_MAX_ATTEMPTS * MCP_WARMING_POLL_MS) / 1000)}s — use Re-check.`,
         },
@@ -106,7 +177,7 @@ export function resolveMcpCardState(args: {
     // server's own "warming" and a client-side probe timeout — must read identically.
     return {
       display: {
-        ...MCP_CARD_BASE,
+        ...base,
         status: "warming",
         message: `Starting instance… (attempt ${attempts + 1} of ${MCP_WARMING_MAX_ATTEMPTS})`,
         details: check.details,
@@ -118,7 +189,7 @@ export function resolveMcpCardState(args: {
 
   if (loading) {
     return {
-      display: { ...MCP_CARD_BASE, status: "checking", message: "Probing MCP server…" },
+      display: { ...base, status: "checking", message: card.probing },
       ratedStatus: null,
       shouldPoll: false,
     };
@@ -126,7 +197,7 @@ export function resolveMcpCardState(args: {
 
   if (!check) {
     return {
-      display: { ...MCP_CARD_BASE, status: "unknown", message: "Not checked yet" },
+      display: { ...base, status: "unknown", message: "Not checked yet" },
       ratedStatus: null,
       shouldPoll: false,
     };

@@ -913,6 +913,7 @@ export const api = {
   health: {
     detailed: () => `${API_BASE_URL}/api/health/detailed`,
     mcp: () => `${API_BASE_URL}/api/health/mcp`,
+    ingest: () => `${API_BASE_URL}/api/health/ingest`,
   },
 
   // ── Web Push (paired devices, plan push-relay) ────────────────────────────
