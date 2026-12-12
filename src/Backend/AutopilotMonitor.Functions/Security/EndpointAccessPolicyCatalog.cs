@@ -163,6 +163,14 @@ public sealed class EndpointPolicyEntry
     public bool AllowedDuringOffboarding { get; }
 
     /// <summary>
+    /// True for the one route every app of the backend answers, whatever its role: the health probe
+    /// that a deploy and the availability checks call on each app. The app for devices
+    /// (<see cref="Helpers.BackendRole.Device"/>) refuses every other route that no TLS client
+    /// certificate authenticates.
+    /// </summary>
+    public bool ServedByEveryApp { get; }
+
+    /// <summary>
     /// Read or write for view-as mode. Defaults from the method — GET reads, everything else writes, so an
     /// unclassified route fails closed. Overridden only with a reason (pinned by ViewAsAccessCatalogTests):
     /// a POST that reads, or a GET that starts an action.
@@ -174,7 +182,7 @@ public sealed class EndpointPolicyEntry
 
     public EndpointPolicyEntry(string httpMethod, string routeTemplate, EndpointPolicy policy,
         TenantScoping tenantScoping = TenantScoping.None, bool excludeDelegated = false, bool applicationAllowed = false,
-        bool allowedDuringOffboarding = false, ViewAsAccess? viewAsAccess = null)
+        bool allowedDuringOffboarding = false, ViewAsAccess? viewAsAccess = null, bool servedByEveryApp = false)
     {
         HttpMethod = httpMethod.ToUpperInvariant();
         RouteTemplate = routeTemplate;
@@ -183,6 +191,7 @@ public sealed class EndpointPolicyEntry
         ExcludeDelegated = excludeDelegated;
         ApplicationAllowed = applicationAllowed;
         AllowedDuringOffboarding = allowedDuringOffboarding;
+        ServedByEveryApp = servedByEveryApp;
         ViewAsAccess = viewAsAccess ?? (HttpMethod == "GET" ? ViewAsAccess.Read : ViewAsAccess.Write);
         RouteRegex = BuildRouteRegex(routeTemplate);
     }
@@ -229,7 +238,7 @@ public static class EndpointAccessPolicyCatalog
     private static readonly EndpointPolicyEntry[] _entries =
     {
         // ── PublicAnonymous ─────────────────────────────────────────────
-        new("GET",    "health",                    EndpointPolicy.PublicAnonymous),
+        new("GET",    "health",                    EndpointPolicy.PublicAnonymous, servedByEveryApp: true),
         new("GET",    "stats/platform",            EndpointPolicy.PublicAnonymous),
         new("GET",    "bootstrap/validate/{code}", EndpointPolicy.PublicAnonymous),
         // OOBE bootstrap script (irm go.autopilotmonitor.com/{code} | iex — Front Door

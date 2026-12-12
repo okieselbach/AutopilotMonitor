@@ -48,6 +48,27 @@ namespace AutopilotMonitor.Functions.Security
             => validatedBy == ValidatorType.Unknown ? DeviceValidation.None : validatedBy.ToString();
 
         /// <summary>
+        /// TLS protocol version of a device call that reached the certificate stage, as the platform
+        /// reports it (<c>1.2</c>, <c>1.3</c>). Absent where the platform passes no such header.
+        /// Observation only.
+        /// </summary>
+        public const string TlsVersionKey = "TlsVersion";
+
+        /// <summary>The header the platform's front end writes the negotiated version into.</summary>
+        internal const string TlsVersionHeader = "X-Forwarded-TlsVersion";
+
+        /// <summary>Longest value that lands on the row; a version is three characters.</summary>
+        internal const int MaxTlsVersionLength = 8;
+
+        /// <summary>Stamps <see cref="TlsVersionKey"/> when the platform reports a version for this request.</summary>
+        public static void StampTlsVersion(HttpRequestData req)
+        {
+            var version = ClientIpExtractor.GetForwardedHeader(req, TlsVersionHeader)?.Trim();
+            if (!string.IsNullOrEmpty(version) && version.Length <= MaxTlsVersionLength)
+                Stamp(req, TlsVersionKey, version);
+        }
+
+        /// <summary>
         /// Why a telemetry batch was refused with 410: the session is locked by a cascade delete,
         /// or the backend has no Sessions row for it. Both share the status so the agent treats
         /// them alike; the row keeps them apart.

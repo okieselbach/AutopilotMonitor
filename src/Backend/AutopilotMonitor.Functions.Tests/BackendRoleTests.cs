@@ -23,12 +23,66 @@ namespace AutopilotMonitor.Functions.Tests;
 /// is its own. These tests pin what the app behind the portal (<see cref="BackendRole.Portal"/>)
 /// leaves alone: the device routes a TLS client certificate authenticates (nothing in front of it
 /// verifies such a handshake), the queue polling workers, timers, and the reconcile of the built-in
-/// rule catalogues. Each also has its control under <see cref="BackendRole.All"/>, the app without a
-/// role, where everything stays as it was.
+/// rule catalogues. And what the app for devices (<see cref="BackendRole.Device"/>) leaves alone:
+/// every route no client certificate authenticates except the health probe, the bootstrap token,
+/// and the same background work. Each also has its control under <see cref="BackendRole.All"/>, the
+/// app without a role, where everything stays as it was.
 /// </summary>
 public class BackendRoleTests
 {
     private const string TenantId = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+    private const string BootstrapToken = "11111111-2222-3333-4444-555555555555";
+
+    // ── what each role answers ─────────────────────────────────────────────────────────────
+
+    /// <summary>One row per role. A new role needs its row here and its answers in <see cref="BackendRoleSetting"/>.</summary>
+    private static readonly (BackendRole Role, string Name, bool BackgroundWork, bool QueueWorkers, bool CertificateRoutes, bool OtherRoutes, bool BootstrapToken)[] RoleRows =
+    {
+        (BackendRole.All,    "all",    true,  true,  true,  true,  true),
+        (BackendRole.Portal, "portal", false, false, false, true,  true),
+        (BackendRole.Device, "device", false, false, true,  false, false),
+    };
+
+    public static TheoryData<BackendRole> EveryRole()
+    {
+        var data = new TheoryData<BackendRole>();
+        foreach (var role in Enum.GetValues<BackendRole>())
+            data.Add(role);
+        return data;
+    }
+
+    [Theory]
+    [MemberData(nameof(EveryRole))]
+    public void A_role_answers_every_capability_as_its_row_says(BackendRole role)
+    {
+        // Runs over the enum, not over the rows: a role without a row fails here.
+        var row = Assert.Single(RoleRows, r => r.Role == role);
+
+        Assert.Equal(row.Name, role.Name());
+        Assert.Equal(row.BackgroundWork, role.DoesBackgroundWork());
+        Assert.Equal(row.QueueWorkers, role.RunsQueuePollingWorkers());
+        Assert.Equal(row.CertificateRoutes, role.ServesCertificateRoutes());
+        Assert.Equal(row.OtherRoutes, role.ServesRoutesWithoutCertificate());
+        Assert.Equal(row.BootstrapToken, role.EvaluatesBootstrapToken());
+    }
+
+    [Fact]
+    public void A_role_without_answers_throws_instead_of_meaning_everything()
+    {
+        var unknown = (BackendRole)99;
+
+        Assert.Throws<ArgumentOutOfRangeException>(() => unknown.Name());
+        Assert.Throws<ArgumentOutOfRangeException>(() => unknown.ServesCertificateRoutes());
+        Assert.Throws<ArgumentOutOfRangeException>(() => unknown.DoesBackgroundWork());
+    }
+
+    [Fact]
+    public void Exactly_one_role_does_the_background_work_and_exactly_one_runs_the_queue_polling_workers()
+    {
+        // Timers without a lease would run twice, and a worker deletes a message its build cannot read.
+        Assert.Single(Enum.GetValues<BackendRole>(), r => r.DoesBackgroundWork());
+        Assert.Single(Enum.GetValues<BackendRole>(), r => r.RunsQueuePollingWorkers());
+    }
 
     // ── the setting ────────────────────────────────────────────────────────────────────────
 
@@ -56,9 +110,18 @@ public class BackendRoleTests
         Assert.Equal("portal", role.Name());
     }
 
+    [Fact]
+    public void The_device_value_selects_the_device_role()
+    {
+        Assert.Equal(BackendRole.Device, BackendRoleSetting.Parse(BackendRoleSetting.DeviceValue));
+        Assert.Equal("device", BackendRoleSetting.DeviceValue);
+    }
+
     [Theory]
     [InlineData("Portal")]      // exact value only: a near miss must not mean "everything"
     [InlineData("portal ")]
+    [InlineData("Device")]
+    [InlineData(" device")]
     [InlineData(" ")]
     [InlineData("agent")]
     [InlineData("all")]
@@ -67,7 +130,9 @@ public class BackendRoleTests
         var ex = Assert.Throws<InvalidOperationException>(() => BackendRoleSetting.Parse(raw));
 
         Assert.Contains(BackendRoleSetting.EnvironmentVariable, ex.Message, StringComparison.Ordinal);
-        if (!string.IsNullOrWhiteSpace(raw) && !raw.Contains("portal", StringComparison.OrdinalIgnoreCase))
+        // The message names the known values; a near miss of one of them is not told apart from that.
+        var nearMiss = raw.Contains("portal", StringComparison.OrdinalIgnoreCase) || raw.Contains("device", StringComparison.OrdinalIgnoreCase);
+        if (!string.IsNullOrWhiteSpace(raw) && !nearMiss)
             Assert.DoesNotContain(raw, ex.Message, StringComparison.Ordinal);
     }
 
@@ -172,6 +237,174 @@ public class BackendRoleTests
 
         Assert.True(result.Allowed);
     }
+
+    // ── the app for devices: certificate routes and the health probe, nothing else ──────────
+
+    [Theory]
+    [MemberData(nameof(CertificateRouteRequests))]
+    public async Task The_device_role_serves_the_certificate_routes(string method, string path)
+    {
+        var middleware = BuildMiddleware(BackendRole.Device);
+
+        var result = await middleware.DecideAsync(method, path, queryTenantId: null, principal: null);
+
+        Assert.True(result.Allowed);
+    }
+
+    [Fact]
+    public void The_health_probe_is_the_one_route_every_app_serves()
+    {
+        var served = EndpointAccessPolicyCatalog.Entries
+            .Where(e => e.ServedByEveryApp)
+            .Select(e => $"{e.HttpMethod} {e.RouteTemplate}")
+            .ToArray();
+
+        Assert.Equal(new[] { "GET health" }, served);
+    }
+
+    [Theory]
+    [MemberData(nameof(EveryRole))]
+    public async Task Every_role_serves_the_health_probe(BackendRole role)
+    {
+        var middleware = BuildMiddleware(role);
+
+        var result = await middleware.DecideAsync("GET", "/api/health", queryTenantId: null, principal: null);
+
+        Assert.True(result.Allowed);
+    }
+
+    [Theory]
+    [InlineData("POST", "/api/bootstrap/register-session", EndpointPolicy.DeviceOrBootstrapAuth)]
+    [InlineData("GET", "/api/bootstrap/config", EndpointPolicy.DeviceOrBootstrapAuth)]
+    [InlineData("POST", "/api/bootstrap/error", EndpointPolicy.DeviceOrBootstrapAuth)]
+    [InlineData("GET", "/api/bootstrap/validate/ABC123", EndpointPolicy.PublicAnonymous)]
+    [InlineData("POST", "/api/agent/distress", EndpointPolicy.PublicAnonymous)]
+    [InlineData("GET", "/api/stats/platform", EndpointPolicy.PublicAnonymous)]
+    [InlineData("GET", "/api/health/detailed", EndpointPolicy.AuthenticatedUser)]
+    public async Task The_device_role_refuses_a_route_no_certificate_authenticates_with_421(string method, string path, EndpointPolicy tier)
+    {
+        var middleware = BuildMiddleware(BackendRole.Device);
+
+        // No principal: on a signed-in tier the answer would be 401 if a credential were looked at first.
+        var result = await middleware.DecideAsync(method, path, queryTenantId: null, principal: null);
+
+        Assert.False(result.Allowed);
+        Assert.Equal((int)HttpStatusCode.MisdirectedRequest, result.StatusCode);
+        Assert.Equal(Constants.ApiErrorCodes.Forbidden, result.ErrorCode);
+        Assert.Equal(BackendRoleSetting.NonDeviceRouteRefusedMessage, result.ErrorMessage);
+        Assert.Equal(PolicyEnforcementMiddleware.NonDeviceRouteOnDeviceRoleReason, result.LogReason);
+        Assert.Equal(tier, result.Policy);
+        Assert.False(PolicyEnforcementMiddleware.IsPrivilegedDenial(result));
+    }
+
+    [Fact]
+    public async Task The_device_role_refuses_every_catalogued_route_but_the_certificate_routes_and_the_health_probe()
+    {
+        var middleware = BuildMiddleware(BackendRole.Device);
+        var refused = 0;
+        var offenders = new List<string>();
+
+        foreach (var entry in EndpointAccessPolicyCatalog.Entries.Where(e => !e.AuthenticatesByClientCertificate && !e.ServedByEveryApp))
+        {
+            var path = "/api/" + Regex.Replace(entry.RouteTemplate, @"\{[^}]+\}", TenantId);
+            var result = await middleware.DecideAsync(entry.HttpMethod, path, queryTenantId: null, principal: null);
+
+            if (!result.Allowed && result.StatusCode == (int)HttpStatusCode.MisdirectedRequest
+                && result.LogReason == PolicyEnforcementMiddleware.NonDeviceRouteOnDeviceRoleReason)
+                refused++;
+            else
+                offenders.Add($"{entry.HttpMethod} {entry.RouteTemplate}: allowed={result.Allowed} status={result.StatusCode} reason={result.LogReason}");
+        }
+
+        Assert.True(offenders.Count == 0, "The device role decided a route it does not serve:\n  " + string.Join("\n  ", offenders));
+        Assert.True(refused >= 300, $"the scan refused only {refused} routes; it no longer sees the catalogue");
+    }
+
+    [Fact]
+    public async Task An_unregistered_route_stays_403_under_the_device_role()
+    {
+        var middleware = BuildMiddleware(BackendRole.Device);
+
+        var result = await middleware.DecideAsync("GET", "/api/no-such-route", queryTenantId: null, principal: null);
+
+        Assert.False(result.Allowed);
+        Assert.Equal((int)HttpStatusCode.Forbidden, result.StatusCode);
+    }
+
+    [Theory]
+    [InlineData(BootstrapToken)]
+    [InlineData(null)]
+    public async Task Under_the_device_role_the_validator_refuses_a_bootstrap_route(string? bootstrapToken)
+    {
+        // Second line, for a bootstrap route the middleware let through: no tenant lookup and no
+        // token lookup happens before the refusal.
+        var rig = new ValidatorRig(BackendRole.Device, acceptedBootstrapToken: BootstrapToken);
+        var request = BuildRequest("https://example.invalid/api/bootstrap/config", bootstrapToken);
+
+        var result = await rig.Validator.ValidateRequestAsync(request, TenantId);
+
+        Assert.False(result.IsValid);
+        Assert.Equal(HttpStatusCode.MisdirectedRequest, result.StatusCode);
+        Assert.Equal(Constants.ApiErrorCodes.Forbidden, result.Code);
+        Assert.Equal(BackendRoleSetting.NonDeviceRouteRefusedMessage, result.ErrorMessage);
+        rig.ConfigService.Verify(c => c.TryGetConfigurationAsync(It.IsAny<string>()), Times.Never);
+        rig.BootstrapRepo.Verify(r => r.ValidateBootstrapTokenAsync(It.IsAny<string>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task Under_the_device_role_a_valid_bootstrap_token_changes_nothing_on_a_certificate_route()
+    {
+        var rig = new ValidatorRig(BackendRole.Device, acceptedBootstrapToken: BootstrapToken);
+
+        var withToken = await rig.Validator.ValidateRequestAsync(
+            BuildRequest("https://example.invalid/api/agent/telemetry", BootstrapToken), TenantId);
+        var withoutToken = await rig.Validator.ValidateRequestAsync(
+            BuildRequest("https://example.invalid/api/agent/telemetry", bootstrapToken: null), TenantId);
+
+        // The certificate decides both requests alike, and the token is never looked up.
+        Assert.False(withToken.IsValid);
+        Assert.False(withToken.IsBootstrapAuth);
+        Assert.Equal(HttpStatusCode.Unauthorized, withToken.StatusCode);
+        Assert.Equal("Invalid or missing client certificate", withToken.ErrorMessage);
+        Assert.Equal(withoutToken.StatusCode, withToken.StatusCode);
+        Assert.Equal(withoutToken.ErrorMessage, withToken.ErrorMessage);
+        Assert.Equal(withoutToken.Details, withToken.Details);
+        rig.BootstrapRepo.Verify(r => r.ValidateBootstrapTokenAsync(It.IsAny<string>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task Without_a_role_the_same_token_admits_the_request_on_a_certificate_route()
+    {
+        // Control: shipped agents send the token to the certificate routes of the app without a role.
+        var rig = new ValidatorRig(BackendRole.All, acceptedBootstrapToken: BootstrapToken);
+
+        var result = await rig.Validator.ValidateRequestAsync(
+            BuildRequest("https://example.invalid/api/agent/telemetry", BootstrapToken), TenantId);
+
+        Assert.True(result.IsValid);
+        Assert.True(result.IsBootstrapAuth);
+        rig.BootstrapRepo.Verify(r => r.ValidateBootstrapTokenAsync(BootstrapToken), Times.Once);
+    }
+
+    [Theory]
+    [InlineData(BackendRole.All, true)]
+    [InlineData(BackendRole.Portal, true)]
+    [InlineData(BackendRole.Device, false)]
+    public void Only_an_app_that_looks_at_the_token_lets_it_decide_the_configuration_gate(BackendRole role, bool refusedByConfiguration)
+    {
+        // The tenant has no bootstrap feature. Where the token counts, the request it rides on is one
+        // the configuration refuses; where it does not, the configuration admits it like any other
+        // request from hardware on the whitelist.
+        var rig = new ValidatorRig(role, acceptedBootstrapToken: BootstrapToken);
+        var config = TenantConfiguration.CreateDefault(TenantId);
+        config.AllowInsecureAgentRequests = true;
+        var request = BuildRequest("https://example.invalid/api/agent/telemetry", BootstrapToken,
+            ("X-Device-Manufacturer", "Microsoft Corporation"), ("X-Device-Model", "Virtual Machine"));
+
+        Assert.Equal(refusedByConfiguration, rig.Validator.RefusesByConfiguration(config, request));
+    }
+
+    // ── the app behind the portal: the validator's second line ──────────────────────────────
 
     [Theory]
     [InlineData("X-ARR-ClientCert", "QUJD", null)]                                     // a certificate header anyone can send
@@ -278,12 +511,14 @@ public class BackendRoleTests
         Assert.Equal(4, count);
     }
 
-    [Fact]
-    public void The_portal_role_registers_no_queue_polling_worker()
+    [Theory]
+    [InlineData(BackendRole.Portal)]
+    [InlineData(BackendRole.Device)]
+    public void An_app_with_a_role_registers_no_queue_polling_worker(BackendRole role)
     {
         var services = new ServiceCollection();
 
-        var count = services.AddQueuePollingWorkers(BackendRole.Portal);
+        var count = services.AddQueuePollingWorkers(role);
 
         Assert.Equal(0, count);
         Assert.Empty(services);
@@ -314,7 +549,10 @@ public class BackendRoleTests
     [InlineData(BackendRole.Portal, false, "TimerTrigger", nameof(BackgroundWorkGuardMiddleware.Verdict.Skip))]
     [InlineData(BackendRole.Portal, false, "queueTrigger", nameof(BackgroundWorkGuardMiddleware.Verdict.RunAndReport))]
     [InlineData(BackendRole.Portal, false, "blobTrigger", nameof(BackgroundWorkGuardMiddleware.Verdict.RunAndReport))]
-    public void The_guard_skips_a_timer_and_reports_a_message_trigger_in_the_portal_app(
+    [InlineData(BackendRole.Device, true, "httpTrigger", nameof(BackgroundWorkGuardMiddleware.Verdict.Run))]
+    [InlineData(BackendRole.Device, false, "timerTrigger", nameof(BackgroundWorkGuardMiddleware.Verdict.Skip))]
+    [InlineData(BackendRole.Device, false, "queueTrigger", nameof(BackgroundWorkGuardMiddleware.Verdict.RunAndReport))]
+    public void The_guard_skips_a_timer_and_reports_a_message_trigger_in_an_app_without_background_work(
         BackendRole role, bool isHttp, string binding, string expected)
     {
         Assert.Equal(expected, BackgroundWorkGuardMiddleware.Decide(role, isHttp, new[] { binding, "table" }).ToString());
@@ -347,6 +585,7 @@ public class BackendRoleTests
 
     [Theory]
     [InlineData(BackendRole.Portal, false)]
+    [InlineData(BackendRole.Device, false)]
     [InlineData(BackendRole.All, true)]
     public async Task Only_the_app_without_a_role_reconciles_the_gather_rules(BackendRole role, bool reconciles)
     {
@@ -373,6 +612,7 @@ public class BackendRoleTests
 
     [Theory]
     [InlineData(BackendRole.Portal, false)]
+    [InlineData(BackendRole.Device, false)]
     [InlineData(BackendRole.All, true)]
     public async Task Only_the_app_without_a_role_reconciles_the_analyze_rules(BackendRole role, bool reconciles)
     {
@@ -395,6 +635,7 @@ public class BackendRoleTests
 
     [Theory]
     [InlineData(BackendRole.Portal, false)]
+    [InlineData(BackendRole.Device, false)]
     [InlineData(BackendRole.All, true)]
     public async Task Only_the_app_without_a_role_reconciles_the_ime_patterns(BackendRole role, bool reconciles)
     {
@@ -431,7 +672,7 @@ public class BackendRoleTests
 
         if (!reconciles)
         {
-            Assert.True(writes.Count == 0, "the portal role wrote to the rule tables:\n  " + string.Join("\n  ", writes));
+            Assert.True(writes.Count == 0, "an app with a role wrote to the rule tables:\n  " + string.Join("\n  ", writes));
             return;
         }
         Assert.Contains(writes, w => w.StartsWith("Store", StringComparison.Ordinal) && w.Contains(missingId, StringComparison.Ordinal));
@@ -472,14 +713,37 @@ public class BackendRoleTests
     private sealed class ValidatorRig
     {
         public Mock<TenantConfigurationService> ConfigService { get; }
+        public Mock<IBootstrapRepository> BootstrapRepo { get; } = new();
         public SecurityValidator Validator { get; }
 
-        public ValidatorRig(BackendRole role)
+        /// <summary>
+        /// <paramref name="acceptedBootstrapToken"/> wires the token service and a tenant that has the
+        /// bootstrap feature: storage knows that one token. Without it the validator has no token service.
+        /// </summary>
+        public ValidatorRig(BackendRole role, string? acceptedBootstrapToken = null)
         {
             var configRepo = Mock.Of<IConfigRepository>();
             var cache = new MemoryCache(new MemoryCacheOptions());
             var config = TenantConfiguration.CreateDefault(TenantId);
             config.AllowInsecureAgentRequests = true;
+            config.BootstrapTokenEnabled = acceptedBootstrapToken != null;
+
+            BootstrapSessionService? bootstrapSessions = null;
+            if (acceptedBootstrapToken != null)
+            {
+                BootstrapRepo.Setup(r => r.ValidateBootstrapTokenAsync(acceptedBootstrapToken)).ReturnsAsync(new BootstrapSession
+                {
+                    TenantId = TenantId,
+                    ShortCode = "ABC123",
+                    Token = acceptedBootstrapToken,
+                    CreatedAt = DateTime.UtcNow.AddHours(-1),
+                    ExpiresAt = DateTime.UtcNow.AddHours(1),
+                    CreatedByUpn = "admin@contoso.example",
+                    Label = "",
+                });
+                bootstrapSessions = new BootstrapSessionService(
+                    BootstrapRepo.Object, NullLogger<BootstrapSessionService>.Instance, new MemoryCache(new MemoryCacheOptions()));
+            }
 
             ConfigService = new Mock<TenantConfigurationService>(configRepo, Mock.Of<ILogger<TenantConfigurationService>>(), cache) { CallBase = false };
             ConfigService.Setup(x => x.TryGetConfigurationAsync(It.IsAny<string>())).ReturnsAsync((config, true));
@@ -492,7 +756,8 @@ public class BackendRoleTests
                 rateLimitService: new RateLimitService(cache, Mock.Of<ILogger<RateLimitService>>()),
                 autopilotDeviceValidator: null!,
                 corporateIdentifierValidator: null!,
-                logger: NullLogger.Instance)
+                logger: NullLogger.Instance,
+                bootstrapSessionService: bootstrapSessions)
             {
                 Role = role,
             };

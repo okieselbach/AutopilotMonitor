@@ -222,6 +222,11 @@ namespace AutopilotMonitor.Functions.Services
             if (!string.IsNullOrEmpty(validatedBy))
                 indexEntity["ValidatedBy"] = validatedBy;
 
+            // Address the session registered through — index-served session reads show it too.
+            var deviceEndpoint = sessionEntity.GetString("DeviceEndpoint");
+            if (!string.IsNullOrEmpty(deviceEndpoint))
+                indexEntity["DeviceEndpoint"] = deviceEndpoint;
+
             // Autopilot registration read at validation — the session list filters by group tag.
             foreach (var col in AutopilotRegistrationColumns)
             {
@@ -535,7 +540,7 @@ namespace AutopilotMonitor.Functions.Services
             "StartedAt", "Status", "CurrentPhase", "EventCount",
             "PlatformScriptCount", "RemediationScriptCount", "RebootCount",
             "CompletedAt", "FailureReason", "ReconcileReason", "DurationSeconds",
-            "VerdictPath", "PriorStatus", "PriorVerdictPath", "ValidatedBy",
+            "VerdictPath", "PriorStatus", "PriorVerdictPath", "ValidatedBy", "DeviceEndpoint",
             "LastEventAt", "ResumedAt", "StalledAt",
             "DiagnosticsBlobName", "DiagnosticsBlobDestination",
             "GeoCountry", "GeoRegion", "GeoCity", "GeoLoc", "ConnectionType",
@@ -620,7 +625,7 @@ namespace AutopilotMonitor.Functions.Services
         /// column is carried from the fresh read (<see cref="CarryUnownedColumns"/>).
         /// </summary>
         /// <param name="registration">Agent-supplied registration.</param>
-        /// <param name="serverFacts">What the backend established about the device: the admitting validator and the Autopilot registration it read.</param>
+        /// <param name="serverFacts">What the backend established about the device: the admitting validator, the Autopilot registration it read and the address the request arrived at.</param>
         /// <param name="ownerToStamp">
         /// SESSION-OWNER-BINDING: the device identity to bind the row to, decided by
         /// <c>SessionOwnershipPolicy</c> (fresh bind, legacy claim, rebind). Null preserves whatever
@@ -664,6 +669,7 @@ namespace AutopilotMonitor.Functions.Services
                 string failureReason = string.Empty;
                 string reconcileReason = string.Empty;
                 string validatedBy = string.Empty;
+                string deviceEndpoint = string.Empty;
                 bool isPreProvisioned = registration.IsPreProvisioned;
                 bool isHybridJoin = registration.IsHybridJoin;
                 bool isSelfDeployingProfile = registration.IsSelfDeployingProfile;
@@ -721,6 +727,7 @@ namespace AutopilotMonitor.Functions.Services
                     failureReason = existingEntity.GetString("FailureReason") ?? string.Empty;
                     reconcileReason = existingEntity.GetString("ReconcileReason") ?? string.Empty;
                     validatedBy = existingEntity.GetString("ValidatedBy") ?? string.Empty;
+                    deviceEndpoint = existingEntity.GetString("DeviceEndpoint") ?? string.Empty;
 
                     // Preserve fields set by Merge-mode updates (SetSessionPreProvisionedAsync,
                     // UpdateSessionStatusAsync, UpdateSessionDiagnosticsBlobAsync) that would
@@ -845,6 +852,14 @@ namespace AutopilotMonitor.Functions.Services
                     validatedBy = serverFacts.ValidatedBy.ToString();
                 if (!string.IsNullOrWhiteSpace(validatedBy))
                     entity["ValidatedBy"] = validatedBy;
+
+                // The address of the latest registration wins: an agent that restarts and reaches
+                // the backend through another address moves the value. A registration that names
+                // none keeps what an earlier one recorded.
+                if (!string.IsNullOrWhiteSpace(serverFacts.DeviceEndpoint))
+                    deviceEndpoint = serverFacts.DeviceEndpoint;
+                if (!string.IsNullOrWhiteSpace(deviceEndpoint))
+                    entity["DeviceEndpoint"] = deviceEndpoint;
 
                 if (lastEventAt.HasValue)
                     entity["LastEventAt"] = EnsureUtc(lastEventAt.Value);
@@ -3796,6 +3811,7 @@ namespace AutopilotMonitor.Functions.Services
                 PriorStatus = entity.GetString("PriorStatus"),
                 PriorVerdictPath = entity.GetString("PriorVerdictPath"),
                 ValidatedBy = entity.GetString("ValidatedBy") ?? string.Empty,
+                DeviceEndpoint = entity.GetString("DeviceEndpoint"),
                 AutopilotGroupTag = entity.GetString("AutopilotGroupTag"),
                 AutopilotPurchaseOrderId = entity.GetString("AutopilotPurchaseOrderId"),
                 AutopilotDisplayName = entity.GetString("AutopilotDisplayName"),

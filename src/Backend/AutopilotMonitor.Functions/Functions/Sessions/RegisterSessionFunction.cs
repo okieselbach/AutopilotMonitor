@@ -142,6 +142,20 @@ namespace AutopilotMonitor.Functions.Functions.Sessions
         }
 
         /// <summary>
+        /// What the backend established about the device — which validator admitted it, the
+        /// Autopilot registration that validator read and the address the request arrived at. It
+        /// travels apart from the agent's body, so a device can never report its own group tag,
+        /// validator or endpoint.
+        /// </summary>
+        internal static SessionServerFacts BuildServerFacts(HttpRequestData req, SecurityValidationResult validation) => new()
+        {
+            ValidatedBy = validation.ValidatedBy,
+            AutopilotRegistration = validation.AutopilotRegistration,
+            // Uri hands the host out in lower case.
+            DeviceEndpoint = req.Url is { IsAbsoluteUri: true } requestUrl ? requestUrl.Host : null,
+        };
+
+        /// <summary>
         /// Core registration logic: store session, emit SignalR notifications.
         /// Called by both the cert-auth Run() method and the bootstrap wrapper.
         /// </summary>
@@ -149,14 +163,7 @@ namespace AutopilotMonitor.Functions.Functions.Sessions
         {
             _logger.LogInformation($"Registering session {registration.SessionId} for tenant {registration.TenantId} (Device: {validation.CertificateThumbprint})");
 
-            // What the backend established about the device — which validator admitted it and the
-            // Autopilot registration that validator read — travels apart from the agent's body, so
-            // a device can never report its own group tag or validator.
-            var serverFacts = new SessionServerFacts
-            {
-                ValidatedBy = validation.ValidatedBy,
-                AutopilotRegistration = validation.AutopilotRegistration,
-            };
+            var serverFacts = BuildServerFacts(req, validation);
 
             // Device-supplied session anchor: clamp before ANY consumer sees it. StartedAt drives the
             // SessionsIndex RowKey (list order), the retention filter ("StartedAt lt cutoff"), the

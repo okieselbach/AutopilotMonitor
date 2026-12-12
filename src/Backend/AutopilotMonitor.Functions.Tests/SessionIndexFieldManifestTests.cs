@@ -83,6 +83,7 @@ public class SessionIndexFieldManifestTests
         ["EspSoftFailure"] = true,
         ["CompletionSource"] = "esp_exit",
         ["ValidatedBy"] = "AutopilotV1",
+        ["DeviceEndpoint"] = "devices.example.net",
         ["AutopilotDeviceId"] = "ap-1",
         ["AutopilotGroupTag"] = "TEST",
         ["AutopilotPurchaseOrderId"] = "PO-7",
@@ -185,12 +186,14 @@ public class SessionIndexFieldManifestTests
     public void EveryManifestField_InfluencesMappedSessionSummary()
     {
         var sut = NewMapperService();
-        var baseline = Serialize(sut.MapIndexEntityToSessionSummary(MinimalIndexEntity()));
+        var baseline = Serialize(sut.MapIndexEntityToSessionSummary(ClockFreeIndexEntity()));
+        // Two mappings of the same row must be equal, or every field below would count as served.
+        Assert.Equal(baseline, Serialize(sut.MapIndexEntityToSessionSummary(ClockFreeIndexEntity())));
 
         var silent = new List<string>();
         foreach (var field in SessionIndexFieldManifest.All)
         {
-            var entity = MinimalIndexEntity();
+            var entity = ClockFreeIndexEntity();
             entity[field] = SampleValues[field];
             var mapped = Serialize(sut.MapIndexEntityToSessionSummary(entity));
             if (mapped == baseline)
@@ -294,7 +297,17 @@ public class SessionIndexFieldManifestTests
         return row;
     }
 
-    private static TableEntity MinimalIndexEntity() => new(TenantId, IndexRowKey);
+    /// <summary>
+    /// The minimal row plus the three columns without which the mapper reads the clock: a missing
+    /// StartedAt and a duration that is still running both fall back to "now", and then no two
+    /// mappings are equal. Each value differs from the field's sample value.
+    /// </summary>
+    private static TableEntity ClockFreeIndexEntity() => new(TenantId, IndexRowKey)
+    {
+        ["StartedAt"] = new DateTimeOffset(StartedAt.AddDays(-1)),
+        ["Status"] = "Succeeded",
+        ["DurationSeconds"] = 1,
+    };
 
     private static List<string> DataKeys(TableEntity entity)
         => entity.Keys.Except(SystemKeys, StringComparer.Ordinal).ToList();

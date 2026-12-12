@@ -97,7 +97,7 @@ namespace AutopilotMonitor.Functions.Functions.Config
                     return errorResponse;
                 }
 
-                return await ProcessGetConfigAsync(req, tenantId, validation.IntuneDeviceId);
+                return await ProcessGetConfigAsync(req, tenantId, validation);
             }
             catch (Exception ex)
             {
@@ -109,10 +109,12 @@ namespace AutopilotMonitor.Functions.Functions.Config
         /// Core config logic: kill verdict for this device, then the shared derivation
         /// (<see cref="AgentConfigResolver"/>) with the device verdict applied on top.
         /// Called by both the cert-auth Run() method and the bootstrap wrapper.
-        /// <paramref name="intuneDeviceId"/> is the certificate identity from the cert Subject CN
-        /// (cert-auth callers); the bootstrap wrapper has none and leaves it null.
+        /// <paramref name="validation"/> says how the device authenticated, and has no default so
+        /// that no caller can leave it out: its certificate identity (cert Subject CN, none for a
+        /// bootstrap caller) feeds the kill verdict, and only a device its certificate
+        /// authenticated is handed a migration target.
         /// </summary>
-        internal async Task<HttpResponseData> ProcessGetConfigAsync(HttpRequestData req, string tenantId, string? intuneDeviceId = null)
+        internal async Task<HttpResponseData> ProcessGetConfigAsync(HttpRequestData req, string tenantId, SecurityValidationResult validation)
         {
             _logger.LogInformation($"GetAgentConfig: Fetching config for tenant {tenantId}");
 
@@ -134,33 +136,77 @@ namespace AutopilotMonitor.Functions.Functions.Config
                 : null;
             var killVerdict = await _killSwitchEvaluator.EvaluateAsync(
                 tenantId, serialNumberHeader, agentVersionHeader, channel: "config",
-                intuneDeviceId: intuneDeviceId);
+                intuneDeviceId: validation.IntuneDeviceId);
             DeviceIdentityBinding.Stamp(req, killVerdict.IdentityBinding);
 
             // Select the per-line hash oracle from the X-Agent-Version header (parametric per major).
             var resolution = await _resolver.ResolveAsync(tenantId, AgentConfigResolver.ParseAgentMajor(agentVersionHeader));
             var response = resolution.Response;
 
-            // LogWarning (not Information) because worker logs below Warning never reach App
-            // Insights — this line is the delivery evidence during a migration window.
-            if (response.MigrateToApiBaseUrl != null)
-            {
-                _logger.LogWarning(
-                    "AgentMigrateServed: tenant={TenantId} serial={Serial} agentVersion={AgentVersion} target={Target}",
-                    tenantId, serialNumberHeader, agentVersionHeader, response.MigrateToApiBaseUrl);
-            }
-            else if (resolution.RejectedMigrateCandidate != null)
-            {
-                _logger.LogWarning(
-                    "AgentMigrateRejected: configured migration target failed validation and is NOT served. tenant={TenantId} candidate={Candidate}",
-                    tenantId, resolution.RejectedMigrateCandidate);
-            }
+            SettleMigrateTarget(
+                resolution, validation, req.Url, Environment.GetEnvironmentVariable("WEBSITE_HOSTNAME"),
+                _logger, tenantId, serialNumberHeader, agentVersionHeader);
 
             response.DeviceBlocked = killVerdict.IsBlocked;
             response.DeviceKillSignal = killVerdict.IsKill;
             response.UnblockAt = killVerdict.UnblockAt;
 
             return await req.OkAsync(response);
+        }
+
+        /// <summary>
+        /// Decides whether the configured migration target leaves with this answer and writes the
+        /// delivery evidence for exactly what leaves. Decided on the agent channel and not in
+        /// <see cref="AgentConfigResolver"/>: the portal's effective-config report reads the same
+        /// resolver and keeps showing what is configured.
+        /// </summary>
+        internal static void SettleMigrateTarget(
+            AgentConfigResolution resolution, SecurityValidationResult validation, Uri? requestUrl, string? appHostName,
+            ILogger logger, string tenantId, string? serialNumber, string? agentVersion)
+        {
+            var response = resolution.Response;
+            if (response.MigrateToApiBaseUrl != null
+                && !MayServeMigrateTarget(validation, response.MigrateToApiBaseUrl, requestUrl, appHostName))
+            {
+                response.MigrateToApiBaseUrl = null;
+            }
+
+            // LogWarning (not Information) because worker logs below Warning never reach App
+            // Insights — this line is the delivery evidence during a migration window.
+            if (response.MigrateToApiBaseUrl != null)
+            {
+                logger.LogWarning(
+                    "AgentMigrateServed: tenant={TenantId} serial={Serial} agentVersion={AgentVersion} target={Target}",
+                    tenantId, serialNumber, agentVersion, response.MigrateToApiBaseUrl);
+            }
+            else if (resolution.RejectedMigrateCandidate != null)
+            {
+                logger.LogWarning(
+                    "AgentMigrateRejected: configured migration target failed validation and is NOT served. tenant={TenantId} candidate={Candidate}",
+                    tenantId, resolution.RejectedMigrateCandidate);
+            }
+        }
+
+        /// <summary>
+        /// Whether a migration target may leave with an answer. A caller the bootstrap token
+        /// admitted never gets one: the switch moves devices that proved their identity with a
+        /// client certificate. A target that names the app that is answering, under the address the
+        /// caller used or under the app's own default host name, is no migration and stays in, so no
+        /// app sends a device to itself.
+        /// </summary>
+        internal static bool MayServeMigrateTarget(
+            SecurityValidationResult validation, string target, Uri? requestUrl, string? appHostName)
+        {
+            if (validation.IsBootstrapAuth)
+                return false;
+            // The host check also covers a rooted path, which parses as a file address on Linux.
+            if (!Uri.TryCreate(target, UriKind.Absolute, out var targetUrl) || targetUrl.Host.Length == 0)
+                return false;
+            if (requestUrl is { IsAbsoluteUri: true }
+                && string.Equals(targetUrl.Host, requestUrl.Host, StringComparison.OrdinalIgnoreCase))
+                return false;
+            // An app host name that is unknown equals no target host.
+            return !string.Equals(targetUrl.Host, appHostName, StringComparison.OrdinalIgnoreCase);
         }
     }
 }

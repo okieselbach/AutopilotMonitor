@@ -639,6 +639,51 @@ public class StoreSessionReregistrationPreserveTests
         Assert.False(harness.Written.GetBoolean("AutopilotUserAssigned"));
     }
 
+    [Fact]
+    public async Task StoreSessionAsync_records_the_address_a_new_session_registered_through()
+    {
+        var harness = new Harness(existing: null);
+
+        var ok = await harness.Store(Reregistration(), facts: new SessionServerFacts { DeviceEndpoint = "devices.example.net" });
+
+        Assert.True(ok);
+        Assert.Equal("devices.example.net", harness.Written!.GetString("DeviceEndpoint"));
+    }
+
+    [Fact]
+    public async Task StoreSessionAsync_the_address_of_the_latest_registration_wins()
+    {
+        // The agent restarted and reached the backend through another address.
+        var harness = new Harness(ExistingRow(("DeviceEndpoint", "devices.example.net")));
+
+        var ok = await harness.Store(Reregistration(), facts: new SessionServerFacts { DeviceEndpoint = "fallback.example.net" });
+
+        Assert.True(ok);
+        Assert.Equal("fallback.example.net", harness.Written!.GetString("DeviceEndpoint"));
+    }
+
+    [Fact]
+    public async Task StoreSessionAsync_a_registration_without_an_address_keeps_the_stored_one()
+    {
+        var harness = new Harness(ExistingRow(("DeviceEndpoint", "devices.example.net")));
+
+        var ok = await harness.Store(Reregistration(), facts: new SessionServerFacts());
+
+        Assert.True(ok);
+        Assert.Equal("devices.example.net", harness.Written!.GetString("DeviceEndpoint"));
+    }
+
+    [Fact]
+    public async Task StoreSessionAsync_writes_no_address_column_while_none_is_known()
+    {
+        var harness = new Harness(existing: null);
+
+        var ok = await harness.Store(Reregistration());
+
+        Assert.True(ok);
+        Assert.False(harness.Written!.ContainsKey("DeviceEndpoint"));
+    }
+
     private sealed class Harness
     {
         public Mock<TableClient> Sessions { get; }

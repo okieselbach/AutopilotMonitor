@@ -15822,6 +15822,14 @@
           }
         },
         {
+          "name": "deviceEndpoint",
+          "type": {
+            "kind": "primitive",
+            "name": "string"
+          },
+          "optional": true
+        },
+        {
           "name": "autopilotGroupTag",
           "type": {
             "kind": "primitive",
@@ -24453,6 +24461,15 @@
             "name": "string"
           },
           "doc": "Which backend device-validation path accepted this device at session registration — ValidatorType name as string: \"AutopilotV1\" (Autopilot S/N lookup), \"CorporateIdentifier\", \"DeviceAssociation\" (device preparation), \"CloudPc\", \"IntuneEnrollment\" (enrolled Intune device, no pre-registration) or \"Bootstrap\" (pre-MDM token). Latest non-Unknown validation wins (a Bootstrap session re-registering under cert auth upgrades to the cert-path validator). Empty for sessions that predate this field or tenants with device validation off."
+        },
+        {
+          "name": "deviceEndpoint",
+          "type": {
+            "kind": "primitive",
+            "name": "string"
+          },
+          "optional": true,
+          "doc": "Host name of the backend address the device registered this session through, as the backend saw it on the request (never taken from the agent's body). The latest registration wins: an agent that restarts and reaches the backend through another address moves the value. Absent for sessions that predate the field — the key is omitted when null."
         },
         {
           "name": "autopilotGroupTag",

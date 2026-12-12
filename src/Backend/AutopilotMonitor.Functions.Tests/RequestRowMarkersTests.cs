@@ -1,6 +1,8 @@
 using AutopilotMonitor.Functions.Middleware;
 using AutopilotMonitor.Functions.Security;
 using AutopilotMonitor.Shared.Models;
+using Microsoft.Azure.Functions.Worker;
+using Microsoft.Azure.Functions.Worker.Http;
 using Microsoft.Extensions.Logging;
 using Moq;
 
@@ -14,7 +16,9 @@ namespace AutopilotMonitor.Functions.Tests;
 ///     carries neither (a rejected certificate must not attribute the row to the claimed tenant),
 ///   - that the middleware takes the proven tenant before the <c>X-Tenant-Id</c> header and never
 ///     takes the header on a route that does not validate it — register and config take the tenant
-///     from body/query, so a client-sent header there is attacker-controlled.
+///     from body/query, so a client-sent header there is attacker-controlled,
+///   - that a device call which reaches the certificate stage also carries the TLS version the
+///     platform reports for it (<c>TlsVersion</c>), and nothing where the platform reports none.
 /// </summary>
 public class RequestRowMarkersTests
 {
@@ -116,5 +120,82 @@ public class RequestRowMarkersTests
         Assert.Equal(OtherTenant, RequestTelemetryMiddleware.ResolveTenantId(null, none, "/api/agent/distress", OtherTenant));
         Assert.Null(RequestTelemetryMiddleware.ResolveTenantId(null, none, TelemetryPath, "not-a-guid"));
         Assert.Null(RequestTelemetryMiddleware.ResolveTenantId(null, none, TelemetryPath, null));
+    }
+
+    // ---------------------------------------------------------------- TLS version
+
+    [Theory]
+    [InlineData("1.3", "1.3")]
+    [InlineData(" 1.2 ", "1.2")]
+    public void StampTlsVersion_TakesTheVersionTheRequestCarries(string header, string expected)
+    {
+        var items = new Dictionary<object, object>();
+
+        RequestRowMarkers.StampTlsVersion(TlsRequest(items, requestHeader: header));
+
+        Assert.Equal(expected, Assert.Contains(RequestRowMarkers.TlsVersionKey, items));
+    }
+
+    [Fact]
+    public void StampTlsVersion_ReadsTheTriggerMetadataWhenTheRequestCarriesNoSuchHeader()
+    {
+        // The host drops the X-Forwarded-* family on its hop to the worker and hands the original
+        // headers over as trigger metadata.
+        var items = new Dictionary<object, object>();
+
+        RequestRowMarkers.StampTlsVersion(TlsRequest(items, bindingHeadersJson: """{"x-forwarded-tlsversion":"1.3","Host":"example.invalid"}"""));
+
+        Assert.Equal("1.3", Assert.Contains(RequestRowMarkers.TlsVersionKey, items));
+    }
+
+    [Theory]
+    [InlineData(null)]                  // the platform reports nothing
+    [InlineData("")]
+    [InlineData("   ")]
+    [InlineData("1.3, and far more")]   // longer than a version: stays off the row
+    public void StampTlsVersion_StampsNothingWithoutAVersion(string? header)
+    {
+        var items = new Dictionary<object, object>();
+
+        RequestRowMarkers.StampTlsVersion(TlsRequest(items, requestHeader: header));
+
+        Assert.DoesNotContain(RequestRowMarkers.TlsVersionKey, items);
+    }
+
+    [Fact]
+    public async Task ValidateRequest_ReachingTheCertificateStage_StampsTheTlsVersion()
+    {
+        var items = new Dictionary<object, object>();
+        var validator = CertTenantBindingTests.BuildValidator(Mock.Of<ILogger>());
+        var request = CertTenantBindingTests.BuildRequestWithCert(CertTenantBindingTests.SampleCertBase64(), items);
+        request.Headers.Add(RequestRowMarkers.TlsVersionHeader, "1.3");
+
+        // The certificate belongs to another tenant: the request is refused, the row still says
+        // which TLS version it came over.
+        var result = await validator.ValidateRequestAsync(request, tenantId: OtherTenant);
+
+        Assert.False(result.IsValid);
+        Assert.Equal("1.3", Assert.Contains(RequestRowMarkers.TlsVersionKey, items));
+    }
+
+    private static HttpRequestData TlsRequest(
+        IDictionary<object, object> items, string? requestHeader = null, string? bindingHeadersJson = null)
+    {
+        var context = new Mock<FunctionContext>();
+        context.SetupGet(c => c.Items).Returns(items);
+        if (bindingHeadersJson != null)
+        {
+            var binding = new Mock<BindingContext>();
+            binding.SetupGet(b => b.BindingData).Returns(new Dictionary<string, object?> { ["Headers"] = bindingHeadersJson });
+            context.SetupGet(c => c.BindingContext).Returns(binding.Object);
+        }
+
+        var headers = new HttpHeadersCollection();
+        if (requestHeader != null)
+            headers.Add(RequestRowMarkers.TlsVersionHeader, requestHeader);
+
+        var request = new Mock<HttpRequestData>(context.Object);
+        request.SetupGet(r => r.Headers).Returns(headers);
+        return request.Object;
     }
 }

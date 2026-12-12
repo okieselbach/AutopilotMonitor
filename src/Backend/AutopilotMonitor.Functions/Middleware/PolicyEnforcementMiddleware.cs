@@ -48,8 +48,11 @@ public class PolicyEnforcementMiddleware : IFunctionsWorkerMiddleware
     /// <summary>Log reason of a certificate route refused by the app that serves none (421).</summary>
     internal const string DeviceRouteOnPortalRoleReason = "DeviceRouteOnPortalRole";
 
+    /// <summary>Log reason of any other route refused by the app that serves devices only (421).</summary>
+    internal const string NonDeviceRouteOnDeviceRoleReason = "NonDeviceRouteOnDeviceRole";
+
     /// <summary>
-    /// What this app serves. A property, so a test decides one instance as the portal app without the
+    /// What this app serves. A property, so a test decides one instance as another app without the
     /// process-wide setting.
     /// </summary>
     internal BackendRole Role { get; init; } = BackendRoleSetting.Current;
@@ -270,6 +273,17 @@ public class PolicyEnforcementMiddleware : IFunctionsWorkerMiddleware
         {
             return PolicyResult.Deny((int)HttpStatusCode.MisdirectedRequest, Constants.ApiErrorCodes.Forbidden,
                 BackendRoleSetting.DeviceRouteRefusedMessage, "anonymous", "N/A", DeviceRouteOnPortalRoleReason, catalogEntry.Policy);
+        }
+
+        // The app for devices serves the certificate routes and the health probe, nothing else. Its
+        // platform asks every caller for a client certificate, so a route that authenticates another
+        // way has no caller there; refused before any credential is looked at, a portal query or a
+        // bootstrap call can never run on the instances that serve devices.
+        if (!catalogEntry.AuthenticatesByClientCertificate && !catalogEntry.ServedByEveryApp
+            && !Role.ServesRoutesWithoutCertificate())
+        {
+            return PolicyResult.Deny((int)HttpStatusCode.MisdirectedRequest, Constants.ApiErrorCodes.Forbidden,
+                BackendRoleSetting.NonDeviceRouteRefusedMessage, "anonymous", "N/A", NonDeviceRouteOnDeviceRoleReason, catalogEntry.Policy);
         }
 
         // View as tenant: admitted first, then decided by the same evaluators over an emulated member of the

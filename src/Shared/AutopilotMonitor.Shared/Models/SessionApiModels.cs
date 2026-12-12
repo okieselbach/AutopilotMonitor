@@ -362,6 +362,15 @@ namespace AutopilotMonitor.Shared.Models
         public string ValidatedBy { get; set; } = string.Empty;
 
         /// <summary>
+        /// Host name of the backend address the device registered this session through, as the
+        /// backend saw it on the request (never taken from the agent's body). The latest
+        /// registration wins: an agent that restarts and reaches the backend through another
+        /// address moves the value. Absent for sessions that predate the field — the key is
+        /// omitted when null.
+        /// </summary>
+        public string? DeviceEndpoint { get; set; }
+
+        /// <summary>
         /// Group tag of the device's Windows Autopilot registration in Intune, as the Autopilot
         /// device validation read it from Microsoft Graph at session registration. Absent when that
         /// validation did not admit the device, the tag is empty, or the session predates the

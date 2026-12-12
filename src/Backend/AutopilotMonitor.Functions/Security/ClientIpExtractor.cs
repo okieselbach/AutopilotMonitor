@@ -68,6 +68,24 @@ namespace AutopilotMonitor.Functions.Security
             return remote.ToString();
         }
 
+        /// <summary>
+        /// One header of the X-Forwarded-* family as the host saw it: from the request where the
+        /// platform leaves it there, else from the trigger metadata (the same two transports as
+        /// <see cref="GetTrustedClientIp"/>). Null when neither carries it. A caller can send such a
+        /// header itself, so the value is an observation and never decides anything.
+        /// </summary>
+        internal static string? GetForwardedHeader(HttpRequestData req, string headerName)
+        {
+            if (req.Headers.TryGetValues(headerName, out var values))
+            {
+                var direct = values.FirstOrDefault();
+                if (!string.IsNullOrEmpty(direct))
+                    return direct;
+            }
+
+            return GetHeaderFromBindingDataJson(TryGetBindingHeadersJson(req), headerName);
+        }
+
         private static string? TryGetBindingHeadersJson(HttpRequestData req)
         {
             try

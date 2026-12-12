@@ -15,5 +15,11 @@ namespace AutopilotMonitor.Shared.Models
         /// admitted the device. A re-registration without it keeps the values the row already holds.
         /// </summary>
         public AutopilotRegistration? AutopilotRegistration { get; set; }
+
+        /// <summary>
+        /// Host name of the address the registration request arrived at, lower-case; null when the
+        /// request does not say. A re-registration without it keeps the value the row already holds.
+        /// </summary>
+        public string? DeviceEndpoint { get; set; }
     }
 }

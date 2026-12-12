@@ -87,7 +87,7 @@ namespace AutopilotMonitor.Functions.Functions.Bootstrap
                     return errorResponse;
                 }
 
-                return await _inner.ProcessGetConfigAsync(req, tenantId);
+                return await _inner.ProcessGetConfigAsync(req, tenantId, validation);
             }
             catch (Exception ex)
             {

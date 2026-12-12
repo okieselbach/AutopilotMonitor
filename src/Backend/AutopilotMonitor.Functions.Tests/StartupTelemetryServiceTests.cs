@@ -41,8 +41,10 @@ namespace AutopilotMonitor.Functions.Tests
             public void FireStarted() => _started.Cancel();
         }
 
-        [Fact]
-        public async Task ApplicationStarted_EmitsStartupAndTableInitMetrics()
+        [Theory]
+        [InlineData(BackendRole.Portal, "portal")]
+        [InlineData(BackendRole.Device, "device")]
+        public async Task ApplicationStarted_EmitsStartupAndTableInitMetrics(BackendRole role, string roleName)
         {
             var channel = new CapturingChannel();
             var telemetry = new TelemetryClient(new TelemetryConfiguration { TelemetryChannel = channel, ConnectionString = "InstrumentationKey=00000000-0000-0000-0000-000000000000" });
@@ -65,7 +67,7 @@ namespace AutopilotMonitor.Functions.Tests
 
             var lifetime = new Lifetime();
             var sut = new StartupTelemetryService(lifetime, telemetry, storage, new BackendBuildInfo(), clock,
-                new BackendProcessShape(BackendRole.Portal, 0), NullLogger<StartupTelemetryService>.Instance);
+                new BackendProcessShape(role, 0), NullLogger<StartupTelemetryService>.Instance);
             await sut.StartAsync(CancellationToken.None);
             Assert.Empty(channel.Items);
 
@@ -80,9 +82,9 @@ namespace AutopilotMonitor.Functions.Tests
             Assert.Equal("True", startup.Properties["tableInitFullPass"]);
             Assert.False(string.IsNullOrEmpty(startup.Properties["version"]));
             // The process shape: which app this is and how many queue polling workers it registered.
-            Assert.Equal("portal", startup.Properties["role"]);
+            Assert.Equal(roleName, startup.Properties["role"]);
             Assert.Equal("0", startup.Properties["queuePollingWorkers"]);
-            Assert.Equal("portal", tableInit.Properties["role"]);
+            Assert.Equal(roleName, tableInit.Properties["role"]);
             Assert.True(startup.Sum >= tableInit.Sum);
         }
     }

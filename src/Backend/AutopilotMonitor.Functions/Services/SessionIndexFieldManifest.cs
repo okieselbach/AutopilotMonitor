@@ -71,6 +71,7 @@ namespace AutopilotMonitor.Functions.Services
             "EspSoftFailure",
             "CompletionSource",
             "ValidatedBy",
+            "DeviceEndpoint",
             "AutopilotDeviceId",
             "AutopilotGroupTag",
             "AutopilotPurchaseOrderId",

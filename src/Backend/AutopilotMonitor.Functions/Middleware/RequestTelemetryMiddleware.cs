@@ -263,6 +263,11 @@ public class RequestTelemetryMiddleware : IFunctionsWorkerMiddleware
             if (context.Items.TryGetValue(RequestRowMarkers.DeviceValidationKey, out var deviceValidation) && deviceValidation is string deviceValidationOutcome)
                 requestTelemetry.Properties[RequestRowMarkers.DeviceValidationKey] = deviceValidationOutcome;
 
+            // TLS-VERSION — set by SecurityValidator on a device call that reached the certificate
+            // stage, where the platform reports the negotiated version.
+            if (context.Items.TryGetValue(RequestRowMarkers.TlsVersionKey, out var tlsVersion) && tlsVersion is string tlsVersionText)
+                requestTelemetry.Properties[RequestRowMarkers.TlsVersionKey] = tlsVersionText;
+
             // INGEST-REFUSAL — set by IngestTelemetry on its 410 paths (cascade lock vs unknown session).
             if (context.Items.TryGetValue(RequestRowMarkers.IngestRefusalKey, out var ingestRefusal) && ingestRefusal is string ingestRefusalReason)
                 requestTelemetry.Properties[RequestRowMarkers.IngestRefusalKey] = ingestRefusalReason;

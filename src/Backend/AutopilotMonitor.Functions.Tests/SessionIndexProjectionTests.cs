@@ -50,6 +50,8 @@ public class SessionIndexProjectionTests
             ["IsCloudPc"] = true,
             // Device-validation path recorded at registration — shown on the session detail page.
             ["ValidatedBy"] = "AutopilotV1",
+            // Address the session registered through — shown on the session detail page.
+            ["DeviceEndpoint"] = "devices.example.net",
             // Agent→backend HTTP latency projection (UpdateSessionNetworkLatencyAsync merges these).
             ["AvgApiLatencyMs"] = 513.5,
             ["ApiRequestCount"] = 100,
@@ -81,6 +83,7 @@ public class SessionIndexProjectionTests
         Assert.True(idx.GetBoolean("IsSelfDeployingProfile"));
         Assert.True(idx.GetBoolean("IsCloudPc"));
         Assert.Equal("AutopilotV1", idx.GetString("ValidatedBy"));
+        Assert.Equal("devices.example.net", idx.GetString("DeviceEndpoint"));
         Assert.Equal(513.5, idx.GetDouble("AvgApiLatencyMs"));
         Assert.Equal(100, idx.GetInt32("ApiRequestCount"));
         Assert.Equal("Ethernet", idx.GetString("ConnectionType"));
@@ -103,6 +106,7 @@ public class SessionIndexProjectionTests
         Assert.False(idx.ContainsKey("FailureSource"));
         Assert.False(idx.ContainsKey("StalledAt"));
         Assert.False(idx.ContainsKey("ValidatedBy"));
+        Assert.False(idx.ContainsKey("DeviceEndpoint"));
         Assert.False(idx.ContainsKey("AvgApiLatencyMs"));
         Assert.False(idx.ContainsKey("ConnectionType"));
         // Always-present counts/flags mirror the Sessions defaults.
