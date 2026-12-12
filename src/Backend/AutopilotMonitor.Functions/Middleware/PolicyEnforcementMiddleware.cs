@@ -677,12 +677,7 @@ public class PolicyEnforcementMiddleware : IFunctionsWorkerMiddleware
         {
             var globalRole = await roles.GlobalRoleAsync();
             if (globalRole != null)
-            {
-                var tenantRole = !string.IsNullOrEmpty(tenantId)
-                    ? (await roles.TenantRoleAsync(tenantId, upn))?.Role
-                    : null;
-                return CatalogDecisionResult.Allow(userIdentifier, globalRole, "ValidJWT+GlobalScope", tenantRole);
-            }
+                return await AllowPlatformRoleAsync(tenantId, upn, roles, userIdentifier, globalRole, "ValidJWT+GlobalScope");
         }
 
         // Resolve the effective tenant role (may be null for non-members). A resolved role is
@@ -711,10 +706,7 @@ public class PolicyEnforcementMiddleware : IFunctionsWorkerMiddleware
         // GlobalReader who is also their tenant's admin (drives admin-audience on /api/notifications).
         var globalRole = await roles.GlobalRoleAsync();
         if (globalRole != null)
-        {
-            var tenantRole = (await roles.TenantRoleAsync(tenantId, upn))?.Role;
-            return CatalogDecisionResult.Allow(userIdentifier, globalRole, "GlobalScopeBypass", tenantRole);
-        }
+            return await AllowPlatformRoleAsync(tenantId, upn, roles, userIdentifier, globalRole, "GlobalScopeBypass");
 
         var role = await roles.TenantRoleAsync(tenantId, upn);
         if (role == null)
@@ -740,10 +732,7 @@ public class PolicyEnforcementMiddleware : IFunctionsWorkerMiddleware
 
         var globalRole = await roles.GlobalRoleAsync();
         if (globalRole != null)
-        {
-            var tenantRole = (await roles.TenantRoleAsync(tenantId, upn))?.Role;
-            return CatalogDecisionResult.Allow(userIdentifier, globalRole, "GlobalScopeBypass", tenantRole);
-        }
+            return await AllowPlatformRoleAsync(tenantId, upn, roles, userIdentifier, globalRole, "GlobalScopeBypass");
 
         var role = await roles.TenantRoleAsync(tenantId, upn);
         if (role?.Role == Constants.TenantRoles.Admin)
@@ -752,21 +741,12 @@ public class PolicyEnforcementMiddleware : IFunctionsWorkerMiddleware
         return CatalogDecisionResult.Deny(userIdentifier, role?.Role ?? "NonMember", "NotAdminOrGlobalScope");
     }
 
-    private static async Task<CatalogDecisionResult> EvaluateTenantAdminOrGAAsync(
+    private static Task<CatalogDecisionResult> EvaluateTenantAdminOrGAAsync(
         string? tenantId, string? upn, CallerRoles roles, string userIdentifier)
-    {
-        if (string.IsNullOrEmpty(tenantId) || string.IsNullOrEmpty(upn))
-            return CatalogDecisionResult.Deny(userIdentifier, "N/A", "MissingClaims");
-
-        if (await roles.IsGlobalAdminAsync())
-            return CatalogDecisionResult.Allow(userIdentifier, "GlobalAdmin", "GABypass");
-
-        var role = await roles.TenantRoleAsync(tenantId, upn);
-        if (role?.Role == Constants.TenantRoles.Admin)
-            return CatalogDecisionResult.Allow(userIdentifier, Constants.TenantRoles.Admin, "TenantAdmin");
-
-        return CatalogDecisionResult.Deny(userIdentifier, role?.Role ?? "NonMember", "NotAdminOrGA");
-    }
+        => EvaluateGlobalAdminOrMemberAsync(tenantId, upn, roles, userIdentifier, role =>
+            role?.Role == Constants.TenantRoles.Admin
+                ? CatalogDecisionResult.Allow(userIdentifier, Constants.TenantRoles.Admin, "TenantAdmin")
+                : CatalogDecisionResult.Deny(userIdentifier, role?.Role ?? "NonMember", "NotAdminOrGA"));
 
     /// <summary>
     /// Operational write tier: own-tenant Admin or Operator (no Viewer), or Global Admin.
@@ -774,40 +754,58 @@ public class PolicyEnforcementMiddleware : IFunctionsWorkerMiddleware
     /// serves multiple operation kinds can re-gate the admin-only ones on IsTenantAdmin.
     /// The read-only Global Reader is deliberately NOT admitted — this is a write tier.
     /// </summary>
-    private static async Task<CatalogDecisionResult> EvaluateTenantAdminOrOperatorAsync(
+    private static Task<CatalogDecisionResult> EvaluateTenantAdminOrOperatorAsync(
         string? tenantId, string? upn, CallerRoles roles, string userIdentifier)
+        => EvaluateGlobalAdminOrMemberAsync(tenantId, upn, roles, userIdentifier, role =>
+            role?.Role == Constants.TenantRoles.Admin || role?.Role == Constants.TenantRoles.Operator
+                ? CatalogDecisionResult.Allow(userIdentifier, role.Role, "TenantAdminOrOperator")
+                : CatalogDecisionResult.Deny(userIdentifier, role?.Role ?? "NonMember", "NotAdminOperatorOrGA"));
+
+    private static Task<CatalogDecisionResult> EvaluateBootstrapManagerOrGAAsync(
+        string? tenantId, string? upn, CallerRoles roles, string userIdentifier)
+        => EvaluateGlobalAdminOrMemberAsync(tenantId, upn, roles, userIdentifier, role =>
+        {
+            var canManageBootstrap = role != null &&
+                (role.Role == Constants.TenantRoles.Admin ||
+                 (role.Role == Constants.TenantRoles.Operator && role.CanManageBootstrapTokens));
+
+            return canManageBootstrap
+                ? CatalogDecisionResult.Allow(userIdentifier, "BootstrapManager", "CanManageBootstrap")
+                : CatalogDecisionResult.Deny(userIdentifier, role?.Role ?? "NonMember", "NoBootstrapPermission");
+        });
+
+    /// <summary>
+    /// The head of every tier that admits a Global Admin or an own-tenant member, and no Global Reader: a
+    /// request without tenant or UPN is denied, a Global Admin is admitted, and only then the tier's member
+    /// rule decides on the caller's own-tenant role (null for a non-member).
+    /// </summary>
+    private static async Task<CatalogDecisionResult> EvaluateGlobalAdminOrMemberAsync(
+        string? tenantId, string? upn, CallerRoles roles, string userIdentifier,
+        Func<MemberRoleInfo?, CatalogDecisionResult> memberRule)
     {
         if (string.IsNullOrEmpty(tenantId) || string.IsNullOrEmpty(upn))
             return CatalogDecisionResult.Deny(userIdentifier, "N/A", "MissingClaims");
 
         if (await roles.IsGlobalAdminAsync())
-            return CatalogDecisionResult.Allow(userIdentifier, "GlobalAdmin", "GABypass");
+            return await AllowPlatformRoleAsync(
+                tenantId, upn, roles, userIdentifier, Constants.GlobalRoles.GlobalAdmin, "GABypass");
 
-        var role = await roles.TenantRoleAsync(tenantId, upn);
-        if (role?.Role == Constants.TenantRoles.Admin || role?.Role == Constants.TenantRoles.Operator)
-            return CatalogDecisionResult.Allow(userIdentifier, role.Role, "TenantAdminOrOperator");
-
-        return CatalogDecisionResult.Deny(userIdentifier, role?.Role ?? "NonMember", "NotAdminOperatorOrGA");
+        return memberRule(await roles.TenantRoleAsync(tenantId, upn));
     }
 
-    private static async Task<CatalogDecisionResult> EvaluateBootstrapManagerOrGAAsync(
-        string? tenantId, string? upn, CallerRoles roles, string userIdentifier)
+    /// <summary>
+    /// Admits a caller through a platform role and carries their own-tenant role beside it. Every tier that
+    /// decides inside a tenant admits its platform-role branch through here: RequestContext.IsTenantAdmin is the
+    /// own-tenant role, independent of the platform role, and a tier that drops it makes a write route refuse
+    /// what the read route of the same resource offered to the same caller.
+    /// </summary>
+    private static async Task<CatalogDecisionResult> AllowPlatformRoleAsync(
+        string? tenantId, string? upn, CallerRoles roles, string userIdentifier, string platformRole, string reason)
     {
-        if (string.IsNullOrEmpty(tenantId) || string.IsNullOrEmpty(upn))
-            return CatalogDecisionResult.Deny(userIdentifier, "N/A", "MissingClaims");
-
-        if (await roles.IsGlobalAdminAsync())
-            return CatalogDecisionResult.Allow(userIdentifier, "GlobalAdmin", "GABypass");
-
-        var role = await roles.TenantRoleAsync(tenantId, upn);
-        var canManageBootstrap = role != null &&
-            (role.Role == Constants.TenantRoles.Admin ||
-             (role.Role == Constants.TenantRoles.Operator && role.CanManageBootstrapTokens));
-
-        if (canManageBootstrap)
-            return CatalogDecisionResult.Allow(userIdentifier, "BootstrapManager", "CanManageBootstrap");
-
-        return CatalogDecisionResult.Deny(userIdentifier, role?.Role ?? "NonMember", "NoBootstrapPermission");
+        var tenantRole = !string.IsNullOrEmpty(tenantId) && !string.IsNullOrEmpty(upn)
+            ? (await roles.TenantRoleAsync(tenantId, upn))?.Role
+            : null;
+        return CatalogDecisionResult.Allow(userIdentifier, platformRole, reason, tenantRole);
     }
 
     /// <summary>

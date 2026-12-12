@@ -1,5 +1,6 @@
 using System.Security.Claims;
 using AutopilotMonitor.Functions.Functions.Admin;
+using AutopilotMonitor.Functions.Functions.Annotations;
 using AutopilotMonitor.Functions.Functions.Config;
 using AutopilotMonitor.Functions.Helpers;
 using AutopilotMonitor.Functions.Middleware;
@@ -391,6 +392,144 @@ public partial class PolicyEnforcementMiddlewareTests
 
         Assert.False(result.Allowed);
         Assert.Equal(403, result.StatusCode);
+    }
+
+    // ── ADDITIVE on every tier that decides inside a tenant: a platform role keeps the own-tenant role ──
+
+    /// <summary>
+    /// One route per tier that decides inside a tenant. Functions behind these tiers read
+    /// RequestContext.IsTenantAdmin as the caller's own-tenant role; a tier that admits its platform-role
+    /// branch without that role makes a write route refuse what the read route of the same resource offered.
+    /// </summary>
+    public static TheoryData<EndpointPolicy, string, string> TenantScopedTierRoutes => new()
+    {
+        { EndpointPolicy.AuthenticatedUserWithRole, "POST", "/api/realtime/groups/join" },
+        { EndpointPolicy.MemberRead, "GET", "/api/notifications" },
+        { EndpointPolicy.TenantAdminOrGlobalReader, "GET", $"/api/tenants/{TenantA}/graph-permissions/status" },
+        { EndpointPolicy.TenantAdminOrOperator, "PUT", $"/api/sessions/{SessionA}/annotations/tenantadmin" },
+        { EndpointPolicy.TenantAdminOrGA, "PATCH", $"/api/config/{TenantA}/fields" },
+        { EndpointPolicy.BootstrapManagerOrGA, "POST", "/api/bootstrap/sessions" },
+    };
+
+    [Theory]
+    [MemberData(nameof(TenantScopedTierRoutes))]
+    public async Task TenantScopedTier_GlobalAdminWhoIsAlsoTenantAdmin_KeepsIsTenantAdmin(
+        EndpointPolicy tier, string method, string path)
+    {
+        const string upn = "dual@contoso.com";
+        var h = BuildHarness();
+        h.AsGlobalRole(Constants.GlobalRoles.GlobalAdmin);
+        h.AsTenantAdmin(TenantA, upn);
+
+        var result = await h.Middleware.DecideAsync(method, path, null, AuthedPrincipal(TenantA, upn));
+
+        Assert.Equal(tier, EndpointAccessPolicyCatalog.FindPolicy(method, path)!.Policy); // the sample is still on its tier
+        Assert.True(result.Allowed);
+        Assert.True(result.Context!.IsGlobalAdmin);
+        Assert.True(result.Context!.IsTenantAdmin);
+    }
+
+    [Theory]
+    [MemberData(nameof(TenantScopedTierRoutes))]
+    public async Task TenantScopedTier_GlobalAdminWithoutTenantRole_IsNotTenantAdmin(
+        EndpointPolicy tier, string method, string path)
+    {
+        var h = BuildHarness();
+        h.AsGlobalRole(Constants.GlobalRoles.GlobalAdmin);
+        // No tenant membership (default null).
+
+        var result = await h.Middleware.DecideAsync(method, path, null, AuthedPrincipal(TenantA, "ga@platform.com"));
+
+        Assert.Equal(tier, EndpointAccessPolicyCatalog.FindPolicy(method, path)!.Policy);
+        Assert.True(result.Allowed);
+        Assert.True(result.Context!.IsGlobalAdmin);
+        Assert.False(result.Context!.IsTenantAdmin);
+    }
+
+    /// <summary>A new tier fails here until it is placed: inside a tenant, and then in the theory above, or not.</summary>
+    [Fact]
+    public void EveryTier_IsPlacedInsideOrOutsideATenant()
+    {
+        var withoutTenant = new[]
+        {
+            EndpointPolicy.PublicAnonymous, EndpointPolicy.DeviceOrBootstrapAuth, EndpointPolicy.AuthenticatedUser,
+            EndpointPolicy.GlobalReadOrAdmin, EndpointPolicy.GlobalReadOrDelegatedSubset, EndpointPolicy.GlobalAdminOnly,
+        };
+        var placed = TenantScopedTierRoutes.Select(row => (EndpointPolicy)row[0]).Concat(withoutTenant);
+
+        Assert.Equal(Enum.GetValues<EndpointPolicy>().OrderBy(p => p), placed.OrderBy(p => p));
+    }
+
+    /// <summary>
+    /// The portal offers an annotation lane for writing when the read route says so, and the write route
+    /// decides again with the same matrix. Both routes must hand it the same roles for one caller.
+    /// </summary>
+    [Fact]
+    public async Task Annotations_ReadAndWriteRoute_OfferAGlobalAdminTheSameLanesInTheOwnTenant()
+    {
+        const string upn = "dual@contoso.com";
+        var h = BuildHarness();
+        h.AsGlobalRole(Constants.GlobalRoles.GlobalAdmin);
+        h.AsTenantAdmin(TenantA, upn);
+        var principal = AuthedPrincipal(TenantA, upn);
+
+        var read = await h.Middleware.DecideAsync("GET", $"/api/sessions/{SessionA}/annotations", null, principal);
+        var write = await h.Middleware.DecideAsync(
+            "PUT", $"/api/sessions/{SessionA}/annotations/tenantadmin", null, principal);
+
+        Assert.Equal(AnnotationLanes.All, WritableLanesInOwnTenant(read.Context!));
+        Assert.Equal(AnnotationLanes.All, WritableLanesInOwnTenant(write.Context!));
+    }
+
+    private static string[] WritableLanesInOwnTenant(RequestContext ctx) => AnnotationLanes.All
+        .Where(lane => UpsertSessionAnnotationFunction.IsLaneWritableByCaller(
+            lane, ctx.UserRole, ctx.IsTenantAdmin, ctx.IsGlobalAdmin))
+        .ToArray();
+
+    // ── The member rule of the tiers that admit a Global Admin or an own-tenant member ──────────────
+
+    [Theory]
+    [InlineData(Constants.TenantRoles.Admin, true)]
+    [InlineData(Constants.TenantRoles.Operator, false)]
+    [InlineData(Constants.TenantRoles.Viewer, false)]
+    public async Task TenantAdminOrGA_AdmitsOnlyTheAdminAmongMembers(string role, bool allowed)
+    {
+        const string upn = "member@contoso.com";
+        var h = BuildHarness();
+        AsTenantMemberRole(h, TenantA, upn, role);
+
+        var result = await h.Middleware.DecideAsync(
+            "PATCH", $"/api/config/{TenantA}/fields", null, AuthedPrincipal(TenantA, upn));
+
+        Assert.Equal(allowed, result.Allowed);
+        if (!allowed) Assert.Equal(403, result.StatusCode);
+    }
+
+    [Theory]
+    [InlineData(Constants.TenantRoles.Admin, false, true)]
+    [InlineData(Constants.TenantRoles.Operator, true, true)]
+    [InlineData(Constants.TenantRoles.Operator, false, false)]
+    [InlineData(Constants.TenantRoles.Viewer, true, false)]
+    public async Task BootstrapManagerOrGA_AdmitsTheAdminAndTheOperatorWithThePermission(
+        string role, bool canManageBootstrapTokens, bool allowed)
+    {
+        const string upn = "member@contoso.com";
+        var h = BuildHarness();
+        h.Repo.Setup(r => r.GetTenantMemberAsync(It.IsAny<string>(), It.IsAny<string>()))
+            .ReturnsAsync(new TenantMember
+            {
+                Upn = upn,
+                TenantId = TenantA,
+                Role = role,
+                IsEnabled = true,
+                CanManageBootstrapTokens = canManageBootstrapTokens,
+            });
+
+        var result = await h.Middleware.DecideAsync(
+            "POST", "/api/bootstrap/sessions", null, AuthedPrincipal(TenantA, upn));
+
+        Assert.Equal(allowed, result.Allowed);
+        if (!allowed) Assert.Equal(403, result.StatusCode);
     }
 
     // ── TenantAdminOrOperator (POST sessions/{id}/actions — "Collect Logs") ────────
