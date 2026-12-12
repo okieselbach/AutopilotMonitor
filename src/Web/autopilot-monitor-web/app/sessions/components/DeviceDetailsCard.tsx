@@ -476,7 +476,7 @@ export default function DeviceDetailsCard({ events, latestAgentVersion, session 
           {/* Right Column: System, Autopilot Profile, Hardware, IME Tracker */}
           <div className="flex-1 flex flex-col gap-6">
             {/* System */}
-            {(estimatedBootTime || agentStarted?.agentVersion || imeVersion || realmJoinInfo?.productVersion || aadJoinStatus?.joinType || deviceLocation?.country || deviceLocation?.Country || deviceLocation?.timezone || deviceLocation?.Timezone) && (
+            {(estimatedBootTime || agentStarted?.agentVersion || imeVersion || realmJoinInfo?.productVersion || session?.deviceEndpoint || aadJoinStatus?.joinType || deviceLocation?.country || deviceLocation?.Country || deviceLocation?.timezone || deviceLocation?.Timezone) && (
               <DetailSection title="System">
                 {estimatedBootTime && (
                   <DetailRow label="Boot Time" value={estimatedBootTime.toLocaleString([], { dateStyle: "short", timeStyle: "medium" })} />
@@ -515,6 +515,7 @@ export default function DeviceDetailsCard({ events, latestAgentVersion, session 
                     }
                   />
                 )}
+                {session?.deviceEndpoint && <DetailRow label="Device endpoint" value={session.deviceEndpoint} />}
                 {(deviceLocation?.country || deviceLocation?.Country) && (
                   <DetailRow label="Country" value={(deviceLocation.country ?? deviceLocation.Country)!} />
                 )}
