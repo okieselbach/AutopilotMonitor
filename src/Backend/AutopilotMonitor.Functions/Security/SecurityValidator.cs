@@ -412,7 +412,9 @@ namespace AutopilotMonitor.Functions.Security
             // 1. Validate client certificate
             // The platform terminates mTLS (clientCertMode=Required on every non-excluded path) and
             // forwards the handshake certificate as X-ARR-ClientCert; it strips any inbound copy of
-            // that header, including on excluded paths (verified 2026-08-29). The TLS handshake is the
+            // that header, including on excluded paths (verified 2026-08-29; measured again on
+            // 2026-12-12 at the app that requires a certificate on every path, under TLS 1.3 and
+            // TLS 1.2, on the first and on a later request of a connection). The TLS handshake is the
             // proof that the caller holds the private key — the certificate bytes alone are public
             // and would be replayable. That is why NO other header is ever accepted here: a
             // client-writable header decouples the certificate from key possession. Local
