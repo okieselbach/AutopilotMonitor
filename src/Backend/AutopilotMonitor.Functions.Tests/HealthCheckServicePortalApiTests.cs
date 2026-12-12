@@ -7,11 +7,11 @@ using Xunit;
 namespace AutopilotMonitor.Functions.Tests;
 
 /// <summary>
-/// The Processing Backend card names the address the caller used. Behind a custom domain
+/// The Portal API card names the address the caller used. Behind a custom domain
 /// App Service still stamps the app's own default host name, which on its own read as a
 /// second endpoint; it now follows as the Function App behind the address.
 /// </summary>
-public class HealthCheckServiceProcessingBackendTests
+public class HealthCheckServicePortalApiTests
 {
     private const string AppHost = "contoso-api.azurewebsites.net";
     private static readonly Uri CustomDomainCall = new("https://api.contoso.example/api/health/detailed?x=1");
@@ -19,7 +19,7 @@ public class HealthCheckServiceProcessingBackendTests
     [Fact]
     public void Details_BehindACustomDomain_NameTheAddressInUseFirstAndTheAppSecond()
     {
-        var details = HealthCheckService.ProcessingBackendDetails(CustomDomainCall, AppHost);
+        var details = HealthCheckService.PortalApiDetails(CustomDomainCall, AppHost);
 
         Assert.NotNull(details);
         Assert.Equal(new[] { "API endpoint", "Function App" }, details!.Keys.ToArray());
@@ -35,7 +35,7 @@ public class HealthCheckServiceProcessingBackendTests
     {
         var uri = new Uri(requestUrl);
 
-        var details = HealthCheckService.ProcessingBackendDetails(uri, appHostName);
+        var details = HealthCheckService.PortalApiDetails(uri, appHostName);
 
         Assert.NotNull(details);
         Assert.Equal(new[] { "API endpoint" }, details!.Keys.ToArray());
@@ -45,7 +45,7 @@ public class HealthCheckServiceProcessingBackendTests
     [Fact]
     public void Details_OnAnotherPortOfTheSameHost_KeepBothRows()
     {
-        var details = HealthCheckService.ProcessingBackendDetails(
+        var details = HealthCheckService.PortalApiDetails(
             new Uri("http://localhost:7072/api/health/detailed"), "localhost:7071");
 
         Assert.Equal("http://localhost:7072", details!["API endpoint"]);
@@ -58,7 +58,7 @@ public class HealthCheckServiceProcessingBackendTests
     [InlineData("  ")]
     public void Details_WithoutAnAppName_AreTheAddressInUseAlone(string? appHostName)
     {
-        var details = HealthCheckService.ProcessingBackendDetails(CustomDomainCall, appHostName);
+        var details = HealthCheckService.PortalApiDetails(CustomDomainCall, appHostName);
 
         Assert.NotNull(details);
         Assert.Equal(new[] { "API endpoint" }, details!.Keys.ToArray());
@@ -68,7 +68,7 @@ public class HealthCheckServiceProcessingBackendTests
     [Fact]
     public void Details_WithoutARequestUrl_FallBackToTheAppsOwnName()
     {
-        var details = HealthCheckService.ProcessingBackendDetails(null, AppHost);
+        var details = HealthCheckService.PortalApiDetails(null, AppHost);
 
         Assert.NotNull(details);
         Assert.Equal(new[] { "API endpoint" }, details!.Keys.ToArray());
@@ -77,14 +77,14 @@ public class HealthCheckServiceProcessingBackendTests
 
     [Fact]
     public void Details_WithNothingKnown_AreAbsent()
-        => Assert.Null(HealthCheckService.ProcessingBackendDetails(null, null));
+        => Assert.Null(HealthCheckService.PortalApiDetails(null, null));
 
     [Fact]
     public async Task Check_WithoutEndpointUrls_CarriesNoAddress()
     {
-        var check = await HealthCheckService.CheckProcessingBackendAsync(includeEndpointUrls: false, CustomDomainCall);
+        var check = await HealthCheckService.CheckPortalApiAsync(includeEndpointUrls: false, CustomDomainCall);
 
-        Assert.Equal("Processing Backend", check.Name);
+        Assert.Equal("Portal API", check.Name);
         Assert.Equal("healthy", check.Status);
         Assert.Null(check.Details);
     }
@@ -92,7 +92,7 @@ public class HealthCheckServiceProcessingBackendTests
     [Fact]
     public async Task Check_WithEndpointUrls_NamesTheAddressTheCallerUsed()
     {
-        var check = await HealthCheckService.CheckProcessingBackendAsync(includeEndpointUrls: true, CustomDomainCall);
+        var check = await HealthCheckService.CheckPortalApiAsync(includeEndpointUrls: true, CustomDomainCall);
 
         Assert.NotNull(check.Details);
         Assert.Equal("https://api.contoso.example", check.Details!["API endpoint"]);

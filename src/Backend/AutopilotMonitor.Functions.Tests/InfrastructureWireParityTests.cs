@@ -447,6 +447,65 @@ public class InfrastructureWireParityTests
             });
     }
 
+    // ---- HealthCheckFunction: IngestHealthCheck ------------------------------------------
+
+    [Fact]
+    public void IngestHealthCheckResponse_matches_the_probe_shape_with_the_reported_build()
+    {
+        var timestamp = new DateTime(2026, 12, 12, 13, 10, 0, DateTimeKind.Utc);
+        var buildUtc = new DateTime(2026, 12, 12, 9, 0, 0, DateTimeKind.Utc);
+        var check = new HealthCheck
+        {
+            Name = "Telemetry Ingest",
+            Description = "Device endpoint availability",
+            Status = "healthy",
+            Message = "Device endpoint reachable (42ms)",
+        };
+
+        AssertParity(
+            new
+            {
+                timestamp,
+                check,
+                version = "1.2.3",
+                commitHash = "abc1234",
+                buildUtc
+            },
+            new IngestHealthCheckResponse
+            {
+                Timestamp = timestamp,
+                Check = check,
+                Version = "1.2.3",
+                CommitHash = "abc1234",
+                BuildUtc = buildUtc
+            });
+    }
+
+    [Fact]
+    public void IngestHealthCheckResponse_omits_the_build_keys_when_the_probe_read_none()
+    {
+        var timestamp = new DateTime(2026, 12, 12, 13, 10, 0, DateTimeKind.Utc);
+        var check = new HealthCheck
+        {
+            Name = "Telemetry Ingest",
+            Description = "Device endpoint availability",
+            Status = "unhealthy",
+            Message = "Device endpoint returned 503",
+        };
+
+        AssertParity(
+            new
+            {
+                timestamp,
+                check
+            },
+            new IngestHealthCheckResponse
+            {
+                Timestamp = timestamp,
+                Check = check
+            });
+    }
+
     // ---- McpUserFunction: GetMcpUsers ----------------------------------------------------
 
     [Fact]

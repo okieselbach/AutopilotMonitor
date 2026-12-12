@@ -68,6 +68,7 @@ public class AuthenticationMiddlewareTests
     [InlineData("POST", "/api/global/raw/logs")]           // GlobalAdminOnly (KQL proxy)
     [InlineData("GET", "/api/health/detailed")]            // AuthenticatedUser (sub-route is NOT blanket-exempt)
     [InlineData("GET", "/api/health/mcp")]                 // AuthenticatedUser
+    [InlineData("GET", "/api/health/ingest")]              // AuthenticatedUser
     public void SkipsJwtValidation_authenticated_and_higher_routes_are_not_exempt(string method, string path)
     {
         Assert.False(AuthenticationMiddleware.SkipsJwtValidation(method, path));

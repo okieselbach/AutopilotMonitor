@@ -707,6 +707,7 @@ public static class EndpointAccessPolicyCatalog
         new("DELETE", "global/customs-archive/{tenantId}/{historyRowKey}",                       EndpointPolicy.GlobalAdminOnly, TenantScoping.RouteParam),
         new("GET",    "health/detailed",            EndpointPolicy.AuthenticatedUser),
         new("GET",    "health/mcp",                 EndpointPolicy.AuthenticatedUser),
+        new("GET",    "health/ingest",              EndpointPolicy.AuthenticatedUser),
         new("POST",   "rules/reseed-from-github",   EndpointPolicy.GlobalAdminOnly),
         new("GET",    "vulnerability/unmatched-software", EndpointPolicy.GlobalReadOrAdmin),
         new("GET",    "vulnerability/software-inventory", EndpointPolicy.GlobalReadOrAdmin, TenantScoping.QueryParam),

@@ -180,8 +180,23 @@ namespace AutopilotMonitor.Shared.Models
     }
 
     /// <summary>
-    /// One health check result inside GET health/detailed / health/mcp. Details is a
-    /// heterogeneous per-check bag by design (endpoint URLs only for Global Admins);
+    /// Response of GET health/ingest: the device API (the app enrolling devices report to), probed
+    /// from the app that answers this call. The three build keys are what the device API reported
+    /// about itself; they are omitted (WhenWritingNull) when the probe got no health body.
+    /// </summary>
+    // Declaration order == wire order.
+    public class IngestHealthCheckResponse : IApiResponse
+    {
+        public DateTime Timestamp { get; set; }
+        public HealthCheck Check { get; set; } = default!;
+        public string? Version { get; set; }
+        public string? CommitHash { get; set; }
+        public DateTime? BuildUtc { get; set; }
+    }
+
+    /// <summary>
+    /// One health check result inside GET health/detailed / health/mcp / health/ingest. Details
+    /// is a heterogeneous per-check bag by design (endpoint URLs only for Global Admins);
     /// a null Details key is omitted (WhenWritingNull).
     /// </summary>
     // Declaration order == wire order.

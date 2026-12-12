@@ -14085,7 +14085,7 @@
     },
     "HealthCheck": {
       "kind": "object",
-      "doc": "One health check result inside GET health/detailed / health/mcp. Details is a heterogeneous per-check bag by design (endpoint URLs only for Global Admins); a null Details key is omitted (WhenWritingNull).",
+      "doc": "One health check result inside GET health/detailed / health/mcp / health/ingest. Details is a heterogeneous per-check bag by design (endpoint URLs only for Global Admins); a null Details key is omitted (WhenWritingNull).",
       "fields": [
         {
           "name": "name",
@@ -14994,6 +14994,50 @@
           },
           "optional": true,
           "doc": "Generic server→agent action channel. Null/empty when no actions are pending. Delivered at-least-once; agents must handle actions idempotently. Unknown action types should be logged and skipped (forward-compatibility)."
+        }
+      ]
+    },
+    "IngestHealthCheckResponse": {
+      "kind": "object",
+      "doc": "Response of GET health/ingest: the device API (the app enrolling devices report to), probed from the app that answers this call. The three build keys are what the device API reported about itself; they are omitted (WhenWritingNull) when the probe got no health body.",
+      "fields": [
+        {
+          "name": "timestamp",
+          "type": {
+            "kind": "primitive",
+            "name": "string"
+          }
+        },
+        {
+          "name": "check",
+          "type": {
+            "kind": "ref",
+            "name": "HealthCheck"
+          }
+        },
+        {
+          "name": "version",
+          "type": {
+            "kind": "primitive",
+            "name": "string"
+          },
+          "optional": true
+        },
+        {
+          "name": "commitHash",
+          "type": {
+            "kind": "primitive",
+            "name": "string"
+          },
+          "optional": true
+        },
+        {
+          "name": "buildUtc",
+          "type": {
+            "kind": "primitive",
+            "name": "string"
+          },
+          "optional": true
         }
       ]
     },

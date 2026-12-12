@@ -2973,7 +2973,7 @@ export interface HardwareRejectedResponse {
   dataQualityNotice: string;
 }
 
-/** One health check result inside GET health/detailed / health/mcp. Details is a heterogeneous per-check bag by design (endpoint URLs only for Global Admins); a null Details key is omitted (WhenWritingNull). */
+/** One health check result inside GET health/detailed / health/mcp / health/ingest. Details is a heterogeneous per-check bag by design (endpoint URLs only for Global Admins); a null Details key is omitted (WhenWritingNull). */
 export interface HealthCheck {
   name: string;
   description: string;
@@ -3179,6 +3179,15 @@ export interface IngestEventsResponse {
   adminAction?: string;
   /** Generic server→agent action channel. Null/empty when no actions are pending. Delivered at-least-once; agents must handle actions idempotently. Unknown action types should be logged and skipped (forward-compatibility). */
   actions?: ServerAction[];
+}
+
+/** Response of GET health/ingest: the device API (the app enrolling devices report to), probed from the app that answers this call. The three build keys are what the device API reported about itself; they are omitted (WhenWritingNull) when the probe got no health body. */
+export interface IngestHealthCheckResponse {
+  timestamp: string;
+  check: HealthCheck;
+  version?: string;
+  commitHash?: string;
+  buildUtc?: string;
 }
 
 /** Response of GET auth/is-global-admin: whether the caller holds the Global Admin platform role, echoing the caller's UPN. */

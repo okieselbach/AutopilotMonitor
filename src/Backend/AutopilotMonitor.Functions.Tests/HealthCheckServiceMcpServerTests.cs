@@ -3,8 +3,6 @@ using System.Net;
 using System.Threading.Tasks;
 using AutopilotMonitor.Functions.Services;
 using AutopilotMonitor.Functions.Tests.GraphResolution;
-using Microsoft.Extensions.Configuration;
-using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
 
 namespace AutopilotMonitor.Functions.Tests;
@@ -159,34 +157,6 @@ public class HealthCheckServiceMcpServerTests
             foreach (var kv in extraConfig) settings[kv.Key] = kv.Value;
         }
 
-        var config = new ConfigurationBuilder()
-            .AddInMemoryCollection(settings)
-            .Build();
-
-        return new HealthCheckService(
-            NullLogger<HealthCheckService>.Instance,
-            adminConfigService: null!,
-            httpClientFactory: factory,
-            metricsReader: null!,
-            poisonQueueProbe: null!,
-            configuration: config);
-    }
-
-    /// <summary>HTTP handler that always throws — simulates a cold-start timeout / connection failure.</summary>
-    private sealed class ThrowingHttpMessageHandler : System.Net.Http.HttpMessageHandler
-    {
-        private readonly System.Exception _ex;
-        public ThrowingHttpMessageHandler(System.Exception ex) => _ex = ex;
-        protected override Task<System.Net.Http.HttpResponseMessage> SendAsync(
-            System.Net.Http.HttpRequestMessage request, System.Threading.CancellationToken cancellationToken)
-            => throw _ex;
-    }
-
-    private sealed class ThrowingHttpClientFactory : System.Net.Http.IHttpClientFactory
-    {
-        private readonly System.Exception _ex;
-        public ThrowingHttpClientFactory(System.Exception ex) => _ex = ex;
-        public System.Net.Http.HttpClient CreateClient(string name)
-            => new(new ThrowingHttpMessageHandler(_ex), disposeHandler: true);
+        return HealthProbeFixture.BuildService(factory, settings);
     }
 }
