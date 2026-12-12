@@ -56,6 +56,9 @@ $endpoints = [ordered]@{
     # The Function App that serves the portal and the MCP server: no route on it authenticates
     # by client certificate. The portal build calls it (NEXT_PUBLIC_API_BASE_URL).
     PORTAL_API_BASE_URL        = 'https://api.autopilotmonitor.com'
+    # The Function App for devices: every request to it needs a TLS client certificate. Under
+    # the app's own name, so that verifying a deploy never depends on DNS of the custom domain.
+    DEVICE_API_BASE_URL        = 'https://autopilotmonitor-device-api-eu.azurewebsites.net'
     MCP_BASE_URL               = 'https://mcp.autopilotmonitor.com'
     PORTAL_BASE_URL            = 'https://portal.autopilotmonitor.com'
     WWW_BASE_URL               = 'https://www.autopilotmonitor.com'

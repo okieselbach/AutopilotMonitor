@@ -18,8 +18,8 @@
     CORS is a second request, sent only when it differs.
 
     What may be written is decided by three safeguards:
-      - The target must already carry `BackendRole=<Role>`. The app that serves devices carries
-        no role, so this script can never write to it.
+      - The target must already carry `BackendRole=<Role>`. The app that owns the settings
+        carries no role, so this script can never write to it.
       - The source must carry neither a role nor a switched-off function: its settings would then
         describe an app that no longer does the background work, and a deploy must not pass that
         by silently.
@@ -43,7 +43,8 @@
     Function App that is brought in line. Must carry BackendRole=<Role> already.
 
 .PARAMETER Role
-    The role the target must carry.
+    The role the target must carry (`portal`, `device`). Mandatory, so that no caller brings an
+    app in line under a role it was not built for.
 
 .PARAMETER FunctionsMetadataPath
     functions.metadata of the build that is about to be deployed. With it, every function that
@@ -72,16 +73,16 @@
     Resource group of both apps. Without it the apps are looked up by name in the subscription.
 
 .EXAMPLE
-    ./Sync-PortalAppState.ps1 -SourceApp $agentApp -TargetApp $portalApp -FunctionsMetadataPath ./publish/functions.metadata
+    ./Sync-RoleAppState.ps1 -SourceApp $agentApp -TargetApp $portalApp -Role portal -FunctionsMetadataPath ./publish/functions.metadata
 
 .EXAMPLE
-    ./Sync-PortalAppState.ps1 -SourceApp $agentApp -TargetApp $portalApp -WhatIf
+    ./Sync-RoleAppState.ps1 -SourceApp $agentApp -TargetApp $deviceApp -Role device -WhatIf
 #>
 [CmdletBinding(SupportsShouldProcess = $true)]
 param(
     [Parameter(Mandatory = $true)][ValidatePattern('^[A-Za-z0-9][A-Za-z0-9-]{0,58}[A-Za-z0-9]$')][string]$SourceApp,
     [Parameter(Mandatory = $true)][ValidatePattern('^[A-Za-z0-9][A-Za-z0-9-]{0,58}[A-Za-z0-9]$')][string]$TargetApp,
-    [ValidatePattern('^[a-z]+$')][string]$Role = 'portal',
+    [Parameter(Mandatory = $true)][ValidatePattern('^[a-z]+$')][string]$Role,
     [string]$FunctionsMetadataPath,
     [switch]$RemoveStaleDisabled,
     [switch]$AssertBackgroundDisabled,

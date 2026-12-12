@@ -1,19 +1,21 @@
 name: Sync backend settings
 
 # Backend settings are maintained at the agent API. This copies them, and the CORS list, to the
-# portal API without a deploy; every backend deploy does the same before it rolls out a build.
+# portal API and the device API without a deploy; every backend deploy does the same before it
+# rolls out a build.
 on:
   workflow_dispatch:
     inputs:
       force:
-        description: 'Let the agent API win over values that were set by hand at the portal API'
+        description: 'Let the agent API win over values that were set by hand at the portal API or the device API'
         type: boolean
         default: false
 
 permissions:
   contents: read
 
-# One run at a time, shared with the backend deploy: both write the portal API's settings.
+# One run at a time, shared with the backend deploy: both write the settings of the portal API
+# and the device API.
 concurrency:
   group: backend-production
   cancel-in-progress: false
@@ -21,12 +23,13 @@ concurrency:
 env:
   AGENT_FUNCTION_APP: autopilotmonitor-api-eu
   PORTAL_FUNCTION_APP: autopilotmonitor-portal-api-eu
+  DEVICE_FUNCTION_APP: autopilotmonitor-device-api-eu
 
 jobs:
   # Runs only this repository's script. The deploy identity trusts the `production`
   # environment, which admits main only.
   sync:
-    name: Copy settings to the portal API
+    name: Copy settings to the portal API and the device API
     runs-on: ubuntu-latest
     environment: production
     permissions:
@@ -52,5 +55,13 @@ jobs:
         env:
           FORCE: ${{ inputs.force }}
         run: |
-          ./.github/scripts/Sync-PortalAppState.ps1 -SourceApp $env:AGENT_FUNCTION_APP -TargetApp $env:PORTAL_FUNCTION_APP `
+          ./.github/scripts/Sync-RoleAppState.ps1 -SourceApp $env:AGENT_FUNCTION_APP -TargetApp $env:PORTAL_FUNCTION_APP -Role portal `
+            -Force:($env:FORCE -eq 'true')
+
+      - name: Sync device API settings
+        shell: pwsh
+        env:
+          FORCE: ${{ inputs.force }}
+        run: |
+          ./.github/scripts/Sync-RoleAppState.ps1 -SourceApp $env:AGENT_FUNCTION_APP -TargetApp $env:DEVICE_FUNCTION_APP -Role device `
             -Force:($env:FORCE -eq 'true')

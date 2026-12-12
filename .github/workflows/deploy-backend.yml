@@ -4,11 +4,12 @@ on:
   workflow_dispatch:
     inputs:
       agent_only:
-        description: 'Emergency: deploy only the agent API. The portal API keeps its build until the next normal run.'
+        description: 'Emergency: deploy only the agent API. The portal API and the device API keep their build until the next normal run.'
         type: boolean
         default: false
 
-# One run at a time, shared with "Sync backend settings": both write the portal API's settings.
+# One run at a time, shared with "Sync backend settings": both write the settings of the portal
+# API and the device API.
 concurrency:
   group: backend-production
   cancel-in-progress: false
@@ -19,12 +20,15 @@ concurrency:
 permissions:
   contents: read
 
-# The backend runs as two Function Apps from one build: the agent API serves devices and runs
-# every timer and queue trigger, the portal API serves everything that needs no device
-# certificate. Hosts (APIs, versions container) come from .github/scripts/Get-Endpoints.ps1.
+# The backend runs as three Function Apps from one build. The agent API is the app without a
+# role: it serves devices, runs every timer and queue trigger, and owns the settings. The portal
+# API serves everything that needs no device certificate. The device API serves only the routes
+# a device authenticates at with its client certificate; its platform takes no request without
+# one. Hosts (APIs, versions container) come from .github/scripts/Get-Endpoints.ps1.
 env:
   AGENT_FUNCTION_APP: autopilotmonitor-api-eu
   PORTAL_FUNCTION_APP: autopilotmonitor-portal-api-eu
+  DEVICE_FUNCTION_APP: autopilotmonitor-device-api-eu
   CSPROJ_PATH: src/Backend/AutopilotMonitor.Functions/AutopilotMonitor.Functions.csproj
 
 jobs:
@@ -159,15 +163,23 @@ jobs:
           tenant-id: ${{ secrets.AZURE_TENANT_ID }}
           subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
 
-      # The portal API gets the build first: one that does not start is noticed there, before
-      # the app that serves devices is touched. Its settings are copied from the agent API and
-      # its background functions are switched off BEFORE the package arrives, so that no timer
-      # or queue trigger of a new build ever runs there.
+      # The app that serves the customers' devices gets the build last: a build that does not
+      # start, or does not answer device routes, is noticed at the portal API and the device API
+      # first. The settings of both are copied from the agent API and their background functions
+      # are switched off BEFORE a package arrives, so that no timer or queue trigger of a new
+      # build ever runs there.
       - name: Sync portal API settings
         if: ${{ !inputs.agent_only }}
         shell: pwsh
         run: |
-          ./.github/scripts/Sync-PortalAppState.ps1 -SourceApp $env:AGENT_FUNCTION_APP -TargetApp $env:PORTAL_FUNCTION_APP `
+          ./.github/scripts/Sync-RoleAppState.ps1 -SourceApp $env:AGENT_FUNCTION_APP -TargetApp $env:PORTAL_FUNCTION_APP -Role portal `
+            -FunctionsMetadataPath "$env:RUNNER_TEMP/publish/functions.metadata"
+
+      - name: Sync device API settings
+        if: ${{ !inputs.agent_only }}
+        shell: pwsh
+        run: |
+          ./.github/scripts/Sync-RoleAppState.ps1 -SourceApp $env:AGENT_FUNCTION_APP -TargetApp $env:DEVICE_FUNCTION_APP -Role device `
             -FunctionsMetadataPath "$env:RUNNER_TEMP/publish/functions.metadata"
 
       - name: Deploy to the portal API
@@ -193,15 +205,33 @@ jobs:
         if: ${{ !inputs.agent_only }}
         shell: pwsh
         run: |
-          ./.github/scripts/Sync-PortalAppState.ps1 -SourceApp $env:AGENT_FUNCTION_APP -TargetApp $env:PORTAL_FUNCTION_APP `
+          ./.github/scripts/Sync-RoleAppState.ps1 -SourceApp $env:AGENT_FUNCTION_APP -TargetApp $env:PORTAL_FUNCTION_APP -Role portal `
             -FunctionsMetadataPath "$env:RUNNER_TEMP/publish/functions.metadata" -AssertBackgroundDisabled
+          ./.github/scripts/Assert-BackendRole.ps1 -BaseUrl $env:PORTAL_API_BASE_URL -Role portal
 
-          $probe = Invoke-WebRequest -Uri "$env:PORTAL_API_BASE_URL/api/agent/telemetry" -Method Post -Body '{}' `
-            -ContentType 'application/json' -SkipHttpErrorCheck -TimeoutSec 30
-          if ($probe.StatusCode -ne 421) {
-            throw "The portal API answered $($probe.StatusCode) on a device route; it must refuse it with 421."
-          }
-          Write-Host 'The portal API runs no background function and refuses device routes (421).'
+      - name: Deploy to the device API
+        if: ${{ !inputs.agent_only }}
+        uses: Azure/functions-action@c5060b3b8bb1ebbcb531abd00c822ecbaa8ea656 # v1.5.7
+        with:
+          app-name: ${{ env.DEVICE_FUNCTION_APP }}
+          package: ${{ runner.temp }}/publish
+
+      - name: Verify the device API serves the build
+        if: ${{ !inputs.agent_only }}
+        shell: pwsh
+        env:
+          EXPECTED_VERSION: ${{ needs.reserve.outputs.version }}
+        run: ./.github/scripts/Wait-BackendLive.ps1 -BaseUrl $env:DEVICE_API_BASE_URL -ExpectedVersion $env:EXPECTED_VERSION -ExpectedCommit $env:GITHUB_SHA -ClientCertificate
+
+      # Asserted on the live app as well: every background function of this build disabled, no
+      # request without a client certificate, device routes served, every other route refused.
+      - name: Verify the device API keeps to its role
+        if: ${{ !inputs.agent_only }}
+        shell: pwsh
+        run: |
+          ./.github/scripts/Sync-RoleAppState.ps1 -SourceApp $env:AGENT_FUNCTION_APP -TargetApp $env:DEVICE_FUNCTION_APP -Role device `
+            -FunctionsMetadataPath "$env:RUNNER_TEMP/publish/functions.metadata" -AssertBackgroundDisabled
+          ./.github/scripts/Assert-BackendRole.ps1 -BaseUrl $env:DEVICE_API_BASE_URL -Role device
 
       - name: Deploy to the agent API
         uses: Azure/functions-action@c5060b3b8bb1ebbcb531abd00c822ecbaa8ea656 # v1.5.7
@@ -215,13 +245,15 @@ jobs:
           EXPECTED_VERSION: ${{ needs.reserve.outputs.version }}
         run: ./.github/scripts/Wait-BackendLive.ps1 -BaseUrl $env:AGENT_API_BASE_URL -ExpectedVersion $env:EXPECTED_VERSION -ExpectedCommit $env:GITHUB_SHA
 
-      # Only now: until the portal API served this build, its previous package could still
-      # contain a function that this build no longer has.
+      # Only now: until an app served this build, its previous package could still contain a
+      # function that this build no longer has.
       - name: Remove switch-off entries of functions that are gone
         if: ${{ !inputs.agent_only }}
         shell: pwsh
         run: |
-          ./.github/scripts/Sync-PortalAppState.ps1 -SourceApp $env:AGENT_FUNCTION_APP -TargetApp $env:PORTAL_FUNCTION_APP `
+          ./.github/scripts/Sync-RoleAppState.ps1 -SourceApp $env:AGENT_FUNCTION_APP -TargetApp $env:PORTAL_FUNCTION_APP -Role portal `
+            -FunctionsMetadataPath "$env:RUNNER_TEMP/publish/functions.metadata" -RemoveStaleDisabled
+          ./.github/scripts/Sync-RoleAppState.ps1 -SourceApp $env:AGENT_FUNCTION_APP -TargetApp $env:DEVICE_FUNCTION_APP -Role device `
             -FunctionsMetadataPath "$env:RUNNER_TEMP/publish/functions.metadata" -RemoveStaleDisabled
 
       # The manifest is the cross-component record of what is deployed where: one manifest,

@@ -9,6 +9,10 @@
 
     /api/health is IP rate-limited at 30/min; one poll per 10s stays well under.
 
+    The Function App for devices asks every caller for a TLS client certificate, also on
+    /api/health; -ClientCertificate presents one made for this run
+    (New-ThrowawayClientCertificate.ps1).
+
 .PARAMETER BaseUrl
     The host to ask, from Get-Endpoints.ps1.
 
@@ -21,6 +25,10 @@
 .PARAMETER TimeoutMinutes
     How long to wait before the deployment counts as not verified.
 
+.PARAMETER ClientCertificate
+    Present a throwaway TLS client certificate. For a host whose platform refuses every request
+    without one.
+
 .EXAMPLE
     ./Wait-BackendLive.ps1 -BaseUrl $env:AGENT_API_BASE_URL -ExpectedVersion 1.5.1400 -ExpectedCommit $env:GITHUB_SHA
 #>
@@ -29,19 +37,22 @@ param(
     [Parameter(Mandatory = $true)][ValidatePattern('^https://')][string]$BaseUrl,
     [Parameter(Mandatory = $true)][ValidatePattern('^\d+\.\d+\.\d+$')][string]$ExpectedVersion,
     [Parameter(Mandatory = $true)][ValidatePattern('^[0-9a-f]{7,40}$')][string]$ExpectedCommit,
-    [ValidateRange(1, 30)][int]$TimeoutMinutes = 3
+    [ValidateRange(1, 30)][int]$TimeoutMinutes = 3,
+    [switch]$ClientCertificate
 )
 
 $ErrorActionPreference = 'Stop'
 
 $commit = $ExpectedCommit.Substring(0, 7)
+$request = @{ Uri = "$BaseUrl/api/health"; Method = 'Get'; TimeoutSec = 30 }
+if ($ClientCertificate) { $request.Certificate = & "$PSScriptRoot/New-ThrowawayClientCertificate.ps1" }
 $deadline = [DateTime]::UtcNow.AddMinutes($TimeoutMinutes)
 $attempt = 0
 
 while ([DateTime]::UtcNow -lt $deadline) {
     $attempt++
     try {
-        $health = Invoke-RestMethod -Uri "$BaseUrl/api/health" -Method Get -TimeoutSec 30
+        $health = Invoke-RestMethod @request
         if ($health.commitHash -eq $commit -and $health.version -eq $ExpectedVersion) {
             Write-Host "$BaseUrl is live after $attempt attempt(s): $($health.version) @ $($health.commitHash), built $($health.buildUtc)"
             return
