@@ -23,8 +23,8 @@ export function SectionTenantManagement() {
   } = useAdminConfig();
 
   useEffect(() => { ensureTenantsLoaded(); }, [ensureTenantsLoaded]);
-  // The list marks the tenants the agent migration setting pins. A Global Reader never loads the
-  // platform configuration and sees the list without that mark.
+  // The agent migration setting is part of the platform configuration: without this load the list
+  // silently loses its "Pinned" marks and the note about a global target.
   useEffect(() => { ensureAdminConfigLoaded(); }, [ensureAdminConfigLoaded]);
 
   return (
