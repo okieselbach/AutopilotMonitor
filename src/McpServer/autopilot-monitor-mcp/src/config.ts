@@ -12,8 +12,9 @@
 import type { Request } from 'express';
 
 /**
- * The backend runs as two Function Apps from one build. The agent API serves devices and runs
- * every timer and queue trigger; get_deployment_state reads its live build.
+ * The backend runs as three Function Apps from one build. The agent API serves devices and runs
+ * every timer and queue trigger; get_deployment_state reads its live build. The app for devices
+ * has no URL here: it takes no request without a client certificate.
  */
 export const AGENT_API_BASE_URL = 'https://autopilotmonitor-api-eu.azurewebsites.net';
 

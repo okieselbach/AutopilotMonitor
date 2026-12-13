@@ -116,6 +116,7 @@ import type {
   GetTenantConfigFieldsSchemaResponse,
   GetUnmatchedSoftwareResponse,
   GrowthMetricsResponse,
+  IngestHealthCheckResponse,
   ListRawTablesResponse,
   ListTenantConfigBackupsResponse,
   LogQueryRequest,
@@ -1429,15 +1430,15 @@ export function registerAdminTools(server: McpServer, ga: boolean, strictGa: boo
     })
   );
 
-  // Tool 18a: get_deployment_state — platform scope; every source is a public endpoint, the
-  // tool only saves the operator seven fetches and the drift arithmetic.
+  // Tool 18a: get_deployment_state — platform scope; every source but the device app's build
+  // is a public endpoint, the tool saves the operator eight fetches and the drift arithmetic.
   if (ga) server.registerTool(
     'get_deployment_state',
     {
       title: 'Get Deployment State',
       description:
-        'Live vs. CI-verified deploy state of all four components: backend (two apps, one build ' +
-        'and manifest: backendAgentApi, backendPortalApi; each /api/health vs versions/backend.json), ' +
+        'Live vs. CI-verified deploy state of all four components: backend (three apps on one build ' +
+        'and manifest; each /api/health vs versions/backend.json, the device app via the portal API), ' +
         'web (portal /version.json vs versions/web.json), mcp (this ' +
         'server\'s own build vs versions/mcp.json) and agent (release manifest only — it runs on devices). ' +
         'A deploy writes its manifest only AFTER the live endpoint answered with that exact ' +
@@ -1451,7 +1452,7 @@ export function registerAdminTools(server: McpServer, ga: boolean, strictGa: boo
     },
     async (args) => withToolTelemetry('get_deployment_state', args, async () => {
       try {
-        const state = await collectDeploymentState();
+        const state = await collectDeploymentState(() => apiFetch<IngestHealthCheckResponse>('/api/health/ingest'));
         return toolResultText(state, MAX_RESULT_SIZE_CHARS.small);
       } catch (error: unknown) {
         return toolError('get_deployment_state', args, error);

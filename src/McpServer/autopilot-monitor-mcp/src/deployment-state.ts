@@ -1,11 +1,14 @@
 /**
  * Deployment state of the four components in one call — the data half of the operator's
- * "is what I pushed actually live?" question. Every source is public/anonymous:
+ * "is what I pushed actually live?" question. Every source but one is public/anonymous:
  *
  *   backend  live  GET {AGENT_API}/api/health        → { version, commitHash, buildUtc }
  *            live  GET {PORTAL_API}/api/health       → the same, from the second Function App
+ *            live  GET {PORTAL_API}/api/health/ingest → builds[key=device], as the calling user:
+ *                  the Function App for devices takes no request without a TLS client
+ *                  certificate, so its build is the one the portal API's own probe read there
  *   backend  manifest versions/backend.json          → { component, version, commit, buildUtc, deployedUtc, runId }
- *            (one manifest: both apps run the same build, each is held against it on its own)
+ *            (one manifest: the three apps run the same build, each is held against it on its own)
  *   mcp      live  in-process build info (this process IS the live deployment)
  *   mcp      manifest versions/mcp.json              → … + docsCommit
  *   web      live  GET {PORTAL}/version.json         → { component, commit, buildUtc }
@@ -22,6 +25,8 @@
  */
 import { AGENT_API_BASE_URL, PORTAL_API_BASE_URL, PORTAL_BASE_URL, VERSIONS_BASE_URL, AGENT_DOWNLOAD_BASE_URL } from './config.js';
 import { SERVER_VERSION, BUILD_COMMIT, BUILD_UTC, DOCS_COMMIT } from './build-info.js';
+import type { IngestHealthCheckResponse } from './generated/wire-types.generated.js';
+import type { IngestEndpointKey } from './generated/wire-vocabularies.generated.js';
 
 export type Drift = 'in-sync' | 'drifted' | 'unknown' | 'not-applicable';
 
@@ -49,6 +54,8 @@ export interface DeploymentState {
   backendAgentApi: ComponentState;
   /** The Function App that serves the portal and this server. Same build, same manifest. */
   backendPortalApi: ComponentState;
+  /** The Function App devices report to. Same build, same manifest; its live half comes through the portal API. */
+  backendDeviceApi: ComponentState;
   mcp: ComponentState;
   web: ComponentState;
   agent: ComponentState;
@@ -57,6 +64,18 @@ export interface DeploymentState {
 }
 
 export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
+
+/**
+ * Reads GET health/ingest as the calling user. Injected: this module has no API client of its own.
+ * `builds` is optional: a portal API on a build older than the list answers without it.
+ */
+export type IngestHealthReader = () => Promise<Partial<Pick<IngestHealthCheckResponse, 'builds'>>>;
+
+/** IngestEndpointBuild.key of the address devices report to. */
+const DEVICE_ENDPOINT_BUILD_KEY: IngestEndpointKey = 'device';
+
+/** partialErrors label of the device app's live half; no URL of this module answers for it. */
+const DEVICE_LIVE_SOURCE = 'backendDeviceLive';
 
 /** Fetch timeout per source; the MCP is not a fetch source here (in-process), so no cold start to wait for. */
 const FETCH_TIMEOUT_MS = 10_000;
@@ -136,20 +155,32 @@ export function mcpLiveStamp(): VersionStamp {
  * Collects all sources in parallel (allSettled: one unreachable store must not hide the others),
  * assesses drift per component and lists every failed fetch under partialErrors.
  */
-export async function collectDeploymentState(fetchImpl: FetchLike = fetch): Promise<DeploymentState> {
+export async function collectDeploymentState(readIngestHealth: IngestHealthReader, fetchImpl: FetchLike = fetch): Promise<DeploymentState> {
   const keys = Object.keys(DEPLOYMENT_SOURCES) as SourceKey[];
-  const settled = await Promise.allSettled(keys.map((k) => fetchJson(fetchImpl, DEPLOYMENT_SOURCES[k])));
+  const [ingest, ...settled] = await Promise.allSettled([
+    readIngestHealth(),
+    ...keys.map((k) => fetchJson(fetchImpl, DEPLOYMENT_SOURCES[k])),
+  ] as const);
 
+  const errorText = (reason: unknown): string => (reason instanceof Error ? reason.message : String(reason));
   const got: Partial<Record<SourceKey, Record<string, unknown>>> = {};
   const partialErrors: Record<string, string> = {};
   settled.forEach((r, i) => {
     const key = keys[i];
     if (r.status === 'fulfilled') got[key] = r.value;
-    else partialErrors[key] = r.reason instanceof Error ? r.reason.message : String(r.reason);
+    else partialErrors[key] = errorText(r.reason);
   });
+
+  // Picked by key: the list holds one entry per address that sent a health body, in no promised order.
+  const deviceBuild = ingest.status === 'fulfilled'
+    ? ingest.value.builds?.find((build) => build.key === DEVICE_ENDPOINT_BUILD_KEY)
+    : undefined;
+  if (ingest.status === 'rejected') partialErrors[DEVICE_LIVE_SOURCE] = errorText(ingest.reason);
+  else if (!deviceBuild) partialErrors[DEVICE_LIVE_SOURCE] = 'the portal API listed no build for the device endpoint';
 
   const backendAgentLive = toStamp(got.backendAgentLive ?? null);
   const backendPortalLive = toStamp(got.backendPortalLive ?? null);
+  const backendDeviceLive = toStamp(deviceBuild ? { ...deviceBuild } : null);
   const backendManifest = toStamp(got.backendManifest ?? null);
   const webLive = toStamp(got.webLive ?? null);
   const webManifest = toStamp(got.webManifest ?? null);
@@ -165,6 +196,8 @@ export async function collectDeploymentState(fetchImpl: FetchLike = fetch): Prom
     backendAgentApi: component(backendAgentLive, backendManifest),
     // The manifest is written when the agent API serves the build; a deploy can leave this app out.
     backendPortalApi: component(backendPortalLive, backendManifest, true, 'the last backend deploy left the portal API on its previous build (agent_only)'),
+    // Never left out by a deploy: it works off the queues the other apps write to.
+    backendDeviceApi: component(backendDeviceLive, backendManifest),
     web: component(webLive, webManifest),
     mcp: component(mcpLive, mcpManifest),
     agent: component(null, agentManifest, false),
