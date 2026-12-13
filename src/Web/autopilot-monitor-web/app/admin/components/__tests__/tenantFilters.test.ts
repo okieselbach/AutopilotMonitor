@@ -45,7 +45,7 @@ const classifyApp = (id: string | null | undefined): AppValue =>
   !id ? "legacy" : id === PRIMARY ? "primary" : id === LEGACY ? "legacy" : "unknown";
 
 function ctx(overrides: Partial<TenantFilterContext> = {}): TenantFilterContext {
-  return { nowMs: NOW, isWaitlisted: () => false, classifyApp, ...overrides };
+  return { nowMs: NOW, isWaitlisted: () => false, classifyApp, endpointValues: null, ...overrides };
 }
 
 function filters(partial: Partial<Record<keyof TenantFilters, string[]>>): TenantFilters {
@@ -161,6 +161,51 @@ describe("matchesTenantFilters", () => {
     expect(visibleFacets(ctx()).map((f) => f.key)).toEqual(["plan", "paying", "trial", "app", "status", "region"]);
     // A stale app selection cannot match once the facet is gone.
     expect(matchesTenantFilters(tenant({ homedAppClientId: PRIMARY }), filters({ app: ["primary"] }), noWindow)).toBe(false);
+  });
+});
+
+describe("device endpoint facet", () => {
+  // What the section passes: the values of tenantEndpoints.endpointFacetValues, by tenant.
+  const valuesOf: Record<string, readonly string[]> = {
+    reports: ["device"],
+    fallsBack: ["previous", "falls-back"],
+    fellBack: ["device", "fell-back"],
+    pinned: ["previous", "pinned"],
+    silent: ["none"],
+  };
+  const loaded = ctx({ endpointValues: (tenantId) => valuesOf[tenantId] });
+  const list = Object.keys(valuesOf).map((tenantId) => tenant({ tenantId }));
+  const matching = (selected: string[]) =>
+    list.filter((t) => matchesTenantFilters(t, filters({ endpoint: selected }), loaded)).map((t) => t.tenantId);
+
+  it("shows the facet only once the entries are loaded, between Status and Region", () => {
+    expect(visibleFacets(ctx()).map((f) => f.key)).not.toContain("endpoint");
+    expect(visibleFacets(loaded).map((f) => f.key)).toEqual(["plan", "paying", "trial", "app", "status", "endpoint", "region"]);
+  });
+
+  it("gives a tenant the values the context names, and none while nothing is loaded", () => {
+    expect(tenantFacetValues(tenant({ tenantId: "fallsBack" }), loaded).endpoint).toEqual(["previous", "falls-back"]);
+    expect(tenantFacetValues(tenant({ tenantId: "fallsBack" }), ctx()).endpoint).toEqual([]);
+  });
+
+  it("finds a tenant under each of its values", () => {
+    expect(matching(["falls-back"])).toEqual(["fallsBack"]);
+    expect(matching(["falls-back", "fell-back"])).toEqual(["fallsBack", "fellBack"]);
+    expect(matching(["previous"])).toEqual(["fallsBack", "pinned"]);
+    expect(matching(["pinned"])).toEqual(["pinned"]);
+    expect(matching(["none"])).toEqual(["silent"]);
+  });
+
+  it("matches nothing on a selection while the entries are not loaded", () => {
+    expect(matchesTenantFilters(tenant({ tenantId: "fallsBack" }), filters({ endpoint: ["falls-back"] }), ctx())).toBe(false);
+  });
+
+  it("counts and labels like every other facet", () => {
+    expect(facetCounts(list, EMPTY_FILTERS, loaded).endpoint)
+      .toEqual({ device: 2, previous: 2, none: 1, "falls-back": 1, "fell-back": 1, pinned: 1 });
+    expect(activeSelections(filters({ endpoint: ["device", "previous", "other", "none", "falls-back", "fell-back", "pinned"] }))
+      .map((s) => s.option.label))
+      .toEqual(["agent.", "Previous endpoint", "Other endpoint", "No sighting", "Falls back", "Fell back earlier", "Pinned"]);
   });
 });
 

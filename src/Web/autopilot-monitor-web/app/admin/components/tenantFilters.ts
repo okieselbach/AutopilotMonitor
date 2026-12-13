@@ -1,15 +1,16 @@
 /**
  * Facet filters for the Tenant Management list.
  *
- * Six facets, each a set of values: AND between facets, OR within one facet, an empty
+ * Seven facets, each a set of values: AND between facets, OR within one facet, an empty
  * selection means "no restriction". The list badge, the filter and the statistics all
  * derive a tenant's plan through `effectiveEdition` so they can never disagree (the list
  * badge used to show a trial-only tenant as "Community" while the edit modal said
  * "Pro (Trial)").
  *
- * Everything here is pure; the React section passes the two things that live outside the
- * tenant row in a `TenantFilterContext`: the waitlist (a separate approval set) and the
- * app-registration classifier (reads env, `null` outside the dual-app parallel window).
+ * Everything here is pure; the React section passes the three things that live outside the
+ * tenant row in a `TenantFilterContext`: the waitlist (a separate approval set), the
+ * app-registration classifier (reads env, `null` outside the dual-app parallel window) and the
+ * device endpoints (their own request, `null` until it answered).
  */
 
 import { hasAnyDeviceValidation } from "@/lib/deviceValidation";
@@ -26,7 +27,7 @@ export function planEditionOf(name: string): PlanEdition {
 export type TrialState = "active" | "expired" | "never";
 export type AppValue = "primary" | "legacy" | "unknown";
 
-export type FacetKey = "plan" | "paying" | "trial" | "app" | "status" | "region";
+export type FacetKey = "plan" | "paying" | "trial" | "app" | "status" | "endpoint" | "region";
 
 /** The subset of the tenant row the facets read. */
 export interface TenantFilterFields {
@@ -57,6 +58,12 @@ export interface TenantFilterContext {
   isWaitlisted: (tenantId: string) => boolean;
   /** `null` while no legacy app registration is configured — the App facet is then hidden. */
   classifyApp: ((clientId: string | null | undefined) => AppValue) | null;
+  /**
+   * The tenant's values in the Device endpoint facet (`endpointFacetValues`). `null` while the
+   * endpoint entries are not loaded: the facet is then hidden, so that a failed request never
+   * reads as "no tenant falls back".
+   */
+  endpointValues: ((tenantId: string) => readonly string[]) | null;
 }
 
 export interface FacetOption {
@@ -82,12 +89,14 @@ export const EMPTY_FILTERS: TenantFilters = {
   trial: NONE,
   app: NONE,
   status: NONE,
+  endpoint: NONE,
   region: NONE,
 };
 
 const PURPLE = "bg-purple-100 text-purple-800";
 const GRAY = "bg-gray-100 text-gray-600";
 const AMBER = "bg-amber-100 text-amber-800";
+const SKY = "bg-sky-100 text-sky-800";
 
 export const FACETS: readonly FacetDefinition[] = [
   {
@@ -121,7 +130,7 @@ export const FACETS: readonly FacetDefinition[] = [
     key: "app",
     label: "App registration",
     options: [
-      { value: "primary", label: "New app", badgeClass: "bg-sky-100 text-sky-800" },
+      { value: "primary", label: "New app", badgeClass: SKY },
       { value: "legacy", label: "Legacy app", badgeClass: GRAY },
       { value: "unknown", label: "Unknown app", badgeClass: AMBER },
     ],
@@ -139,6 +148,21 @@ export const FACETS: readonly FacetDefinition[] = [
     ],
   },
   {
+    // Where the newest sighting of a tenant's devices was (one value), plus what stands out about
+    // it: a fallback, and an entry of its own in the agent migration setting.
+    key: "endpoint",
+    label: "Device endpoint",
+    options: [
+      { value: "device", label: "agent.", badgeClass: GRAY },
+      { value: "previous", label: "Previous endpoint", badgeClass: GRAY },
+      { value: "other", label: "Other endpoint", badgeClass: GRAY },
+      { value: "none", label: "No sighting", badgeClass: GRAY },
+      { value: "falls-back", label: "Falls back", badgeClass: AMBER },
+      { value: "fell-back", label: "Fell back earlier", badgeClass: GRAY },
+      { value: "pinned", label: "Pinned", badgeClass: SKY },
+    ],
+  },
+  {
     // Context, not a state: every region option is the neutral gray (D-100).
     key: "region",
     label: "Region",
@@ -151,9 +175,14 @@ export const FACETS: readonly FacetDefinition[] = [
   },
 ];
 
-/** The facets the popover shows: App only during the dual-app parallel window. */
+/**
+ * The facets the popover shows: App only during the dual-app parallel window, Device endpoint only
+ * once its entries are loaded.
+ */
 export function visibleFacets(ctx: TenantFilterContext): readonly FacetDefinition[] {
-  return ctx.classifyApp ? FACETS : FACETS.filter((f) => f.key !== "app");
+  return FACETS.filter(
+    (f) => (f.key !== "app" || ctx.classifyApp !== null) && (f.key !== "endpoint" || ctx.endpointValues !== null),
+  );
 }
 
 export function facetOption(key: FacetKey, value: string): FacetOption | undefined {
@@ -206,7 +235,7 @@ export function onWaitlist(t: TenantFilterFields, ctx: TenantFilterContext): boo
   return !isOffboardingTombstone(t) && ctx.isWaitlisted(t.tenantId);
 }
 
-/** Every facet value a tenant carries; Status is the only multi-valued facet. */
+/** Every facet value a tenant carries; Status and Device endpoint are the multi-valued facets. */
 export function tenantFacetValues(t: TenantFilterFields, ctx: TenantFilterContext): Record<FacetKey, readonly string[]> {
   const status: string[] = [];
   const offboarding = isOffboardingTombstone(t);
@@ -222,6 +251,7 @@ export function tenantFacetValues(t: TenantFilterFields, ctx: TenantFilterContex
     trial: [trialState(t, ctx.nowMs)],
     app: ctx.classifyApp ? [ctx.classifyApp(t.homedAppClientId)] : [],
     status,
+    endpoint: ctx.endpointValues ? ctx.endpointValues(t.tenantId) : [],
     region: [regionFacetValue(t)],
   };
 }

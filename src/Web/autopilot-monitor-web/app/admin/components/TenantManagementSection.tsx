@@ -1,11 +1,12 @@
 "use client";
 
-import { Suspense, useState, useEffect } from "react";
+import { Suspense, useState, useEffect, useMemo } from "react";
 import type {
   AppHomingDeniedResponse,
   AppHomingRequest,
   DelegatedSlotUsageResponse,
   GetPreviewNotificationEmailResponse,
+  GetTenantDeviceEndpointsResponse,
   OffboardResponse,
   PatchTenantPlanRequest,
   PlanTierDefinitionsResponse,
@@ -14,6 +15,7 @@ import type {
   SaveNotificationEmailRequest,
   SetTenantPlanTierResponse,
   TenantConfiguration as WireTenantConfiguration,
+  TenantDeviceEndpointItem,
   TenantOffboardingStatusResponse,
   UpdateTenantAppHomingResponse,
 } from "@/lib/generated/wire-types.generated";
@@ -56,6 +58,15 @@ import {
 import { TenantFilterChips, TenantFilterMenu } from "./TenantFilterMenu";
 import { entraNotFoundPill, regionCode, regionOverview, regionTitle, type TenantRegionFields } from "./tenantRegions";
 import { RegionBreakdown } from "./RegionBreakdown";
+import {
+  endpointBadges,
+  endpointFacetValues,
+  indexTenantEndpoints,
+  parseMigrationSetting,
+  targetLabel,
+  tenantKey,
+  type TenantEndpointView,
+} from "./tenantEndpoints";
 import { ModalPortal } from "@/components/ModalPortal";
 
 /** "Pro (MSP)" / "Pro (Trial)" / "Pro" / "Community" for the plan-save confirmation. */
@@ -88,6 +99,10 @@ function HomingBadge({ clientId }: { clientId?: string | null }) {
   );
 }
 
+// The neutral outline pill for context that is no state (D-100). A fixed height keeps it as high as
+// the filled badges beside it at any zoom (the browser rounds a 1px border to device pixels).
+const CONTEXT_PILL = "inline-flex h-6 items-center px-2 rounded-full text-xs font-medium border border-gray-300 bg-gray-100 text-gray-600";
+
 /**
  * The tenant's Entra region as a neutral context pill (D-100); nothing until the region is known. While Entra
  * does not know the tenant the same pill says so instead (D-453).
@@ -96,15 +111,34 @@ function RegionPill({ tenant }: { tenant: TenantRegionFields }) {
   const notFound = entraNotFoundPill(tenant);
   const code = notFound?.text ?? regionCode(tenant);
   if (!code) return null;
-  // A fixed height keeps the outline pill as high as the filled badges beside it at any zoom
-  // (the browser rounds a 1px border to device pixels).
   return (
-    <span
-      className="inline-flex h-6 items-center px-2 rounded-full text-xs font-medium border border-gray-300 bg-gray-100 text-gray-600"
-      title={notFound?.title ?? regionTitle(tenant) ?? undefined}
-    >
+    <span className={CONTEXT_PILL} title={notFound?.title ?? regionTitle(tenant) ?? undefined}>
       {code}
     </span>
+  );
+}
+
+/**
+ * Where the tenant's devices report to, and whether the agent migration setting pins the tenant
+ * (tenantEndpoints.ts). The address is context like the region; a fallback and a pin are states.
+ */
+function EndpointPills({ view, ownEntry }: { view: TenantEndpointView | undefined; ownEntry: string | undefined }) {
+  return (
+    <>
+      {endpointBadges(view, ownEntry, (ms) => new Date(ms).toLocaleString()).map((badge) => (
+        <span
+          key={badge.tone}
+          title={badge.title}
+          className={
+            badge.tone === "context"
+              ? CONTEXT_PILL
+              : `inline-flex items-center px-2 py-1 rounded-full text-xs font-medium ${facetOption("endpoint", badge.tone === "attention" ? "falls-back" : "pinned")?.badgeClass}`
+          }
+        >
+          {badge.text}
+        </span>
+      ))}
+    </>
   );
 }
 
@@ -117,6 +151,13 @@ export interface TenantManagementSectionProps {
   /** Welcome-mail addresses keyed by lowercased tenant id (see AdminConfigContext). */
   notificationEmails: Record<string, string>;
   setNotificationEmails: React.Dispatch<React.SetStateAction<Record<string, string>>>;
+  /**
+   * The saved agent migration setting of the platform configuration: the global target and the
+   * tenants' own entries as JSON. Both null while that configuration is not loaded; the list
+   * then marks no tenant as pinned.
+   */
+  migrateGlobalTarget: string | null;
+  migrateTenantOverridesJson: string | null;
   setTenants: React.Dispatch<React.SetStateAction<TenantConfiguration[]>>;
   getAccessToken: () => Promise<string | null>;
   setError: (error: string | null) => void;
@@ -142,6 +183,8 @@ function TenantManagementSectionInner({
   setPreviewApproved,
   notificationEmails,
   setNotificationEmails,
+  migrateGlobalTarget,
+  migrateTenantOverridesJson,
   setTenants,
   getAccessToken,
   setError,
@@ -165,6 +208,35 @@ function TenantManagementSectionInner({
   // (react-hooks/purity); day-granularity expiry doesn't need a live clock.
   const [nowMs] = useState(() => Date.now());
   const [filters, setFilters] = useState<TenantFilters>(EMPTY_FILTERS);
+  // Which backend address every tenant's devices report to: one request for all tenants, repeated
+  // by the refresh button. null until it answered and after a failure: the list then says so
+  // instead of showing nothing or an older answer.
+  const [endpointItems, setEndpointItems] = useState<TenantDeviceEndpointItem[] | null>(null);
+  const [endpointsFailed, setEndpointsFailed] = useState(false);
+  const [endpointsReload, setEndpointsReload] = useState(0);
+  useEffect(() => {
+    let cancelled = false;
+    fetchJson<GetTenantDeviceEndpointsResponse>(api.metrics.globalTenantDeviceEndpoints(), getAccessToken)
+      .then((data) => {
+        if (cancelled) return;
+        setEndpointItems(data.endpoints ?? []);
+        setEndpointsFailed(false);
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setEndpointItems(null);
+        setEndpointsFailed(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [getAccessToken, endpointsReload]);
+  const endpointViews = useMemo(() => (endpointItems ? indexTenantEndpoints(endpointItems) : null), [endpointItems]);
+  const migrationSetting = useMemo(
+    () => (migrateTenantOverridesJson === null ? null : parseMigrationSetting(migrateGlobalTarget, migrateTenantOverridesJson)),
+    [migrateGlobalTarget, migrateTenantOverridesJson],
+  );
+  const ownMigrationEntry = (tenantId: string) => migrationSetting?.entries.get(tenantKey(tenantId));
   const [tenantSectionExpanded, setTenantSectionExpanded] = useState(false);
   const [editingTenant, setEditingTenant] = useState<TenantConfiguration | null>(null);
   const [savingTenant, setSavingTenant] = useState(false);
@@ -283,6 +355,9 @@ function TenantManagementSectionInner({
     nowMs,
     isWaitlisted: (tenantId) => !previewApproved.has(tenantId),
     classifyApp: legacyConfigured() ? classifyClientId : null,
+    endpointValues: endpointViews
+      ? (tenantId) => endpointFacetValues(endpointViews.get(tenantKey(tenantId)), ownMigrationEntry(tenantId))
+      : null,
   };
   const filteredTenants = searchedTenants.filter(t => matchesTenantFilters(t, filters, filterCtx));
   // Counts over the search hits so the popover agrees with the visible list.
@@ -592,7 +667,7 @@ function TenantManagementSectionInner({
             </div>
             <div className="flex items-center space-x-2">
               <button
-                onClick={(e) => { e.stopPropagation(); fetchTenants(); }}
+                onClick={(e) => { e.stopPropagation(); fetchTenants(); setEndpointsReload((n) => n + 1); }}
                 disabled={loadingTenants}
                 className="p-1.5 rounded-lg text-green-700 hover:bg-green-200 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
                 title="Refresh tenants"
@@ -651,6 +726,19 @@ function TenantManagementSectionInner({
                   onClear={clearFilters}
                 />
               </div>
+              {(endpointsFailed || migrationSetting?.globalTarget) && (
+                <div className="-mt-2 space-y-1 text-xs text-gray-500">
+                  {endpointsFailed && (
+                    <p>Device endpoints could not be loaded: the list shows no endpoint pills and no endpoint filter.</p>
+                  )}
+                  {migrationSetting?.globalTarget && (
+                    <p>
+                      Agent migration setting: devices of every tenant without an entry of its own are sent to{" "}
+                      <span className="font-medium text-gray-700">{targetLabel(migrationSetting.globalTarget)}</span>.
+                    </p>
+                  )}
+                </div>
+              )}
               {filtersActive && (
                 <div className="flex flex-wrap items-center justify-between gap-2 -mt-2">
                   <TenantFilterChips filters={filters} onToggle={toggleFilter} onClear={clearFilters} />
@@ -751,6 +839,10 @@ function TenantManagementSectionInner({
                               )}
                               {legacyConfigured() && <HomingBadge clientId={tenant.homedAppClientId} />}
                               <RegionPill tenant={tenant} />
+                              <EndpointPills
+                                view={endpointViews?.get(tenantKey(tenant.tenantId))}
+                                ownEntry={ownMigrationEntry(tenant.tenantId)}
+                              />
                             </div>
                             <div className="flex items-center gap-2">
                               <button

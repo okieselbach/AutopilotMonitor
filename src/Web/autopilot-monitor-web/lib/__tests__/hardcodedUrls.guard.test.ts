@@ -21,6 +21,7 @@ const ENFORCED_HOSTS = [
   "go.autopilotmonitor.com",
   "mcp.autopilotmonitor.com",
   "api.autopilotmonitor.com",
+  "agent.autopilotmonitor.com",
   "autopilotmonitor-api-eu.azurewebsites.net",
   "autopilotmonitor.blob.core.windows.net",
   "autopilotmonitoreu.blob.core.windows.net",

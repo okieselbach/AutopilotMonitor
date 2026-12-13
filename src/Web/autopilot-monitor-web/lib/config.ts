@@ -68,11 +68,18 @@ export const GRAPH_URL = "https://graph.microsoft.com";
 export const PORTAL_API_URL_PROD = "https://api.autopilotmonitor.com";
 
 /**
- * Production origin of the device API: agents connect to it (Constants.ApiBaseUrl on the C# side), so the
- * TLS-inspection list offers it for the exclusion. It stays in the CSP connect-src next to the portal
- * API: the service worker of a phone paired before the portal API got its own host keeps calling it.
+ * Production origin of the agent API app: the address compiled into every shipped agent
+ * (Constants.ApiBaseUrl on the C# side), so the TLS-inspection list offers it for the exclusion. It stays
+ * in the CSP connect-src next to the portal API: the service worker of a phone paired before the portal
+ * API got its own host keeps calling it.
  */
 export const AGENT_API_URL_PROD = "https://autopilotmonitor-api-eu.azurewebsites.net";
+
+/**
+ * Production origin of the device API app (Constants.DeviceApiBaseUrl on the C# side). The browser
+ * never calls it: it takes no request without a client certificate. The operator views name it.
+ */
+export const DEVICE_API_URL_PROD = "https://agent.autopilotmonitor.com";
 
 /** Production blob origin (CSP connect-src: diagnostics SAS uploads). */
 export const BLOB_URL_PROD = "https://autopilotmonitoreu.blob.core.windows.net";
