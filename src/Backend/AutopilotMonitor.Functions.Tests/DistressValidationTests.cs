@@ -650,13 +650,20 @@ public class DistressValidationTests
         "agent/telemetry http 403 client_certificate_required; page \"Web App - Unavailable\"; server cert issuer \"CN=Example Inspection CA, O=Example Security Ltd\"", true)]
     [InlineData(DistressErrorType.ClientCertificateNotReceived,
         "agent/telemetry http 403 client_certificate_required; page \"Web App - Unavailable\"; server cert issuer \"CN=Microsoft Azure RSA TLS Issuing CA 03, O=Microsoft Corporation, C=US\"", false)]
+    // What an agent that knows more than one address writes: the custom domain presents a DigiCert-issued certificate.
+    [InlineData(DistressErrorType.ClientCertificateNotReceived,
+        "agent/telemetry http 403 client_certificate_required; host \"agent.autopilotmonitor.com\"; page \"Web App - Unavailable\"; server cert issuer \"CN=GeoTrust TLS RSA CA G1, OU=www.digicert.com, O=DigiCert Inc, C=US\"", false)]
+    [InlineData(DistressErrorType.ClientCertificateNotReceived,
+        "agent/telemetry http 403 client_certificate_required; host \"agent.autopilotmonitor.com\"; page \"Web App - Unavailable\"; server cert issuer \"CN=Example Issuing CA, O=\"DigiCert, Inc.\", C=US\"", false)]
+    [InlineData(DistressErrorType.ClientCertificateNotReceived,
+        "agent/telemetry http 403 client_certificate_required; host \"agent.autopilotmonitor.com\"; page \"Web App - Unavailable\"; server cert issuer \"CN=Example Inspection CA, O=Example Security Ltd\"", true)]
     [InlineData(DistressErrorType.ClientCertificateNotReceived,
         "agent/config http 403 client_certificate_required; page \"(none)\"; server cert issuer \"(unknown)\"", false)]
     [InlineData(DistressErrorType.ClientCertificateNotReceived, "not the agent's format", false)]
     [InlineData(DistressErrorType.ClientCertificateNotReceived, null, false)]
     [InlineData(DistressErrorType.DeviceNotRegistered,
         "agent/telemetry http 403 client_certificate_required; page \"Web App - Unavailable\"; server cert issuer \"CN=Example Inspection CA, O=Example Security Ltd\"", false)]
-    public void ReportsTlsInspection_OnlyForAKnownNonMicrosoftIssuer(DistressErrorType errorType, string? message, bool expected)
+    public void ReportsTlsInspection_OnlyForAKnownIssuerThatIsNoneOfTheBackendsOwn(DistressErrorType errorType, string? message, bool expected)
     {
         Assert.Equal(expected, ReportDistressFunction.ReportsTlsInspection(errorType, message));
     }

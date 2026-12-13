@@ -99,7 +99,8 @@ namespace AutopilotMonitor.Shared.Models
             var pageTitle = message.Substring(titleStart, issuerAt - titleStart);
 
             var issuer = message.Substring(issuerAt + IssuerMarker.Length);
-            if (issuer.EndsWith("\"", StringComparison.Ordinal)) issuer = issuer.Substring(0, issuer.Length - 1);
+            var issuerCut = !issuer.EndsWith("\"", StringComparison.Ordinal);
+            if (!issuerCut) issuer = issuer.Substring(0, issuer.Length - 1);
 
             finding = new ClientCertificateNotReceivedFinding(
                 operation,
@@ -107,7 +108,8 @@ namespace AutopilotMonitor.Shared.Models
                 reason,
                 string.IsNullOrEmpty(host) ? null : host,
                 pageTitle == NoPageTitle ? null : pageTitle,
-                issuer.Length == 0 || issuer == UnknownIssuer ? null : issuer);
+                issuer.Length == 0 || issuer == UnknownIssuer ? null : issuer,
+                issuerCut);
             return true;
         }
     }
@@ -115,7 +117,8 @@ namespace AutopilotMonitor.Shared.Models
     /// <summary>One <see cref="ClientCertificateNotReceivedMessage"/> read back into its parts.</summary>
     public sealed class ClientCertificateNotReceivedFinding
     {
-        public ClientCertificateNotReceivedFinding(string operation, int statusCode, string reason, string? host, string? pageTitle, string? serverCertIssuer)
+        public ClientCertificateNotReceivedFinding(
+            string operation, int statusCode, string reason, string? host, string? pageTitle, string? serverCertIssuer, bool issuerCut)
         {
             Operation = operation;
             StatusCode = statusCode;
@@ -123,6 +126,7 @@ namespace AutopilotMonitor.Shared.Models
             Host = host;
             PageTitle = pageTitle;
             ServerCertIssuer = serverCertIssuer;
+            IssuerCut = issuerCut;
         }
 
         /// <summary>The agent route that got the answer, e.g. <c>agent/telemetry</c>.</summary>
@@ -146,10 +150,9 @@ namespace AutopilotMonitor.Shared.Models
         public string? ServerCertIssuer { get; }
 
         /// <summary>
-        /// The issuer when it proves TLS inspection: known and not Microsoft. A Microsoft issuer means the
-        /// device itself lost its certificate, which has another cause and another remedy.
+        /// True when the message ends inside the issuer, because it was cut at its length limit:
+        /// <see cref="ServerCertIssuer"/> is then the beginning of the name the device saw.
         /// </summary>
-        public string? InspectingIssuer =>
-            ServerCertIssuer != null && !ServerCertificateIssuer.IsMicrosoft(ServerCertIssuer) ? ServerCertIssuer : null;
+        public bool IssuerCut { get; }
     }
 }

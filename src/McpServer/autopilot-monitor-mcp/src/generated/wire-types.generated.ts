@@ -6572,7 +6572,7 @@ export interface TlsInspectionIssuerItem {
   devices: TlsInspectionDeviceItem[];
 }
 
-/** Success body of GET audit/tls-inspection: devices whose connection to the backend went through TLS inspection (ClientCertificateNotReceived distress reports whose server certificate came from a known issuer that is not Microsoft), grouped by issuer over the distress-report retention window. */
+/** Success body of GET audit/tls-inspection: devices whose connection to the backend went through TLS inspection (ClientCertificateNotReceived distress reports whose server certificate came from a known issuer that is none of the backend's own), grouped by issuer over the distress-report retention window. */
 export interface TlsInspectionResponse {
   success: boolean;
   /** Inspecting issuers, newest report first; empty when no device reported one. */

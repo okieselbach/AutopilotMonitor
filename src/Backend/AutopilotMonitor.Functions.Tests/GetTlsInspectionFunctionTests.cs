@@ -15,6 +15,7 @@ public class GetTlsInspectionFunctionTests
     private const string InspectionIssuer = "CN=Example Inspection CA, O=Example Security Ltd, C=US";
     private const string OtherIssuer = "CN=\"Example Intermediate Root CA (example.net) (t) \", OU=Example Inc., O=Example Inc., C=US";
     private const string MicrosoftIssuer = "CN=Microsoft Azure RSA TLS Issuing CA 03, O=Microsoft Corporation, C=US";
+    private const string DomainIssuer = "CN=GeoTrust TLS RSA CA G1, OU=www.digicert.com, O=DigiCert Inc, C=US";
 
     [Fact]
     public void BuildResult_without_reports_is_empty_and_shows_no_notice()
@@ -140,8 +141,111 @@ public class GetTlsInspectionFunctionTests
         Assert.Equal(1, result.RecentDeviceCount);
     }
 
+    [Fact]
+    public void BuildResult_leaves_out_a_report_whose_issuer_is_one_of_the_backends_own()
+    {
+        var reports = new List<DistressReportEntry>
+        {
+            // The device lost its certificate at the address under the domain and at the one under the platform name.
+            Report("SN1", Message("agent/telemetry", "agent.autopilotmonitor.com", DomainIssuer), Now.AddHours(-4)),
+            Report("SN2", Message("agent/config", "autopilotmonitor-device-api-eu.azurewebsites.net", MicrosoftIssuer), Now.AddHours(-3)),
+            Report("SN3", Message("agent/config", "agent.autopilotmonitor.com", "CN=Example Issuing CA, O=\"DigiCert, Inc.\", C=US"), Now.AddHours(-2)),
+            // The same address through an inspecting proxy.
+            Report("SN4", Message("agent/telemetry", "agent.autopilotmonitor.com", InspectionIssuer), Now.AddHours(-1)),
+        };
+
+        var result = GetTlsInspectionFunction.BuildResult(reports, Now);
+
+        var issuer = Assert.Single(result.Issuers);
+        Assert.Equal(InspectionIssuer, issuer.Issuer);
+        Assert.Equal("SN4", Assert.Single(issuer.Devices).SerialNumber);
+        Assert.Equal(1, result.DeviceCount);
+        Assert.Equal(1, result.TotalRawReports);
+    }
+
+    [Fact]
+    public void BuildResult_joins_a_cut_issuer_with_the_longest_name_it_begins()
+    {
+        // The cut ones come first: the groups must not depend on the order of the reports.
+        var reports = new List<DistressReportEntry>
+        {
+            Report("SN1", CutMessage("agent/register-session", "CN=Example Inspection CA, O=Exa"), Now.AddHours(-3)),
+            Report("SN2", CutMessage("agent/telemetry", "CN=Example Inspection CA, O=Example Secur"), Now.AddHours(-2)),
+            Report("SN3", Message("agent/config", InspectionIssuer), Now.AddHours(-1)),
+        };
+
+        var result = GetTlsInspectionFunction.BuildResult(reports, Now);
+
+        var issuer = Assert.Single(result.Issuers);
+        Assert.Equal(InspectionIssuer, issuer.Issuer);
+        Assert.Equal("Example Inspection CA", issuer.IssuerName);
+        Assert.Equal(3, issuer.DeviceCount);
+        Assert.Equal(3, issuer.ReportCount);
+    }
+
+    [Fact]
+    public void BuildResult_joins_cut_issuers_under_the_longest_one_when_none_arrived_whole()
+    {
+        var reports = new List<DistressReportEntry>
+        {
+            Report("SN1", CutMessage("agent/register-session", "CN=Example Inspection CA, O=Exa"), Now.AddHours(-2)),
+            Report("SN2", CutMessage("agent/telemetry", "CN=Example Inspection CA, O=Example Secur"), Now.AddHours(-1)),
+        };
+
+        var result = GetTlsInspectionFunction.BuildResult(reports, Now);
+
+        var issuer = Assert.Single(result.Issuers);
+        Assert.Equal("CN=Example Inspection CA, O=Example Secur", issuer.Issuer);
+        Assert.Equal(2, issuer.DeviceCount);
+    }
+
+    [Fact]
+    public void BuildResult_never_takes_a_whole_issuer_for_the_beginning_of_another()
+    {
+        const string shortIssuer = "CN=Example Inspection CA";
+        var reports = new List<DistressReportEntry>
+        {
+            Report("SN1", Message("agent/telemetry", shortIssuer), Now.AddHours(-2)),
+            Report("SN2", Message("agent/telemetry", InspectionIssuer), Now.AddHours(-1)),
+        };
+
+        var result = GetTlsInspectionFunction.BuildResult(reports, Now);
+
+        Assert.Equal([InspectionIssuer, shortIssuer], result.Issuers.Select(i => i.Issuer));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void BuildResult_joins_a_cut_issuer_that_begins_two_names_of_one_length_with_the_same_one_in_any_order(bool firstNameFirst)
+    {
+        const string firstName = "CN=Example Inspection CA 1, O=Example";
+        const string secondName = "CN=Example Inspection CA 2, O=Example";
+        var whole = new List<DistressReportEntry>
+        {
+            Report("SN1", Message("agent/telemetry", firstName), Now.AddHours(-3)),
+            Report("SN2", Message("agent/telemetry", secondName), Now.AddHours(-2)),
+        };
+        if (!firstNameFirst) whole.Reverse();
+        var reports = whole.Append(Report("SN3", CutMessage("agent/telemetry", "CN=Example Inspection CA"), Now.AddHours(-1)));
+
+        var result = GetTlsInspectionFunction.BuildResult(reports, Now);
+
+        Assert.Equal(2, result.Issuers.Count);
+        Assert.Equal(2, result.Issuers.Single(i => i.Issuer == firstName).ReportCount);
+        Assert.Equal(1, result.Issuers.Single(i => i.Issuer == secondName).ReportCount);
+    }
+
     private static string Message(string operation, string issuer) =>
         $"{operation} http 403 client_certificate_required; page \"Web App - Unavailable\"; server cert issuer \"{issuer}\"";
+
+    /// <summary>What an agent that knows more than one backend address writes: the host it called comes before the page.</summary>
+    private static string Message(string operation, string host, string issuer) =>
+        $"{operation} http 403 client_certificate_required; host \"{host}\"; page \"Web App - Unavailable\"; server cert issuer \"{issuer}\"";
+
+    /// <summary>A message the distress channel cut inside the issuer: it ends without the closing quote.</summary>
+    private static string CutMessage(string operation, string issuerBeginning) =>
+        $"{operation} http 403 client_certificate_required; page \"Web App - Unavailable\"; server cert issuer \"{issuerBeginning}";
 
     private static DistressReportEntry Report(
         string? serial, string message, DateTime ingestedAt, string? espPhase = null, string errorType = "ClientCertificateNotReceived") =>

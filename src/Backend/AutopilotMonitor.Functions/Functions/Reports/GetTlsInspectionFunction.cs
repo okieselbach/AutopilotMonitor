@@ -14,8 +14,10 @@ namespace AutopilotMonitor.Functions.Functions.Reports
     /// Tenant-scoped endpoint: devices whose connection to the backend went through TLS inspection,
     /// grouped by the issuer of the server certificate they saw. Data comes from distress reports
     /// with ErrorType == "ClientCertificateNotReceived" whose message names a known issuer that is
-    /// not Microsoft (<see cref="ClientCertificateNotReceivedFinding.InspectingIssuer"/>); a
-    /// Microsoft issuer means the device itself lost its certificate, which has another remedy.
+    /// none of the backend's own (<see cref="ServerCertificateIssuer.InspectingIssuer"/>); one of
+    /// the backend's own means the device itself lost its certificate, which has another remedy.
+    /// The verdict is taken here, when the reports are read, so a change of the issuer list also
+    /// covers the reports already stored.
     ///
     /// Feeds the dashboard notice (<see cref="TlsInspectionResponse.RecentDeviceCount"/>) and the
     /// list under Settings → Autopilot Validation. The 14-day horizon is enforced by the
@@ -66,8 +68,8 @@ namespace AutopilotMonitor.Functions.Functions.Reports
         }
 
         /// <summary>
-        /// Keeps the reports that prove TLS inspection and groups them by the exact issuer string,
-        /// then by serial number (trimmed, lower-cased; reports without one share a single bucket).
+        /// Keeps the reports that prove TLS inspection and groups them by the issuer string, then by
+        /// serial number (trimmed, lower-cased; reports without one share a single bucket).
         /// Times are ingest times, never the device clock. Extracted as public static for testability.
         /// </summary>
         public static TlsInspectionResponse BuildResult(IEnumerable<DistressReportEntry> reports, DateTime utcNow)
@@ -77,13 +79,12 @@ namespace AutopilotMonitor.Functions.Functions.Reports
             {
                 if (!string.Equals(report.ErrorType, ErrorType, StringComparison.OrdinalIgnoreCase)) continue;
                 if (!ClientCertificateNotReceivedMessage.TryParse(report.Message, out var finding)) continue;
-                var issuer = finding.InspectingIssuer;
+                var issuer = ServerCertificateIssuer.InspectingIssuer(finding);
                 if (issuer == null) continue;
-                inspected.Add(new InspectedReport(report, finding.Operation, issuer));
+                inspected.Add(new InspectedReport(report, finding.Operation, issuer, finding.IssuerCut));
             }
 
-            var issuers = inspected
-                .GroupBy(r => r.Issuer, StringComparer.Ordinal)
+            var issuers = GroupByIssuer(inspected)
                 .Select(BuildIssuer)
                 .OrderByDescending(i => i.LastSeen)
                 .ToList();
@@ -98,8 +99,27 @@ namespace AutopilotMonitor.Functions.Functions.Reports
                 RecentDeviceCount = CountDevices(inspected.Where(r => r.Report.IngestedAt >= recentSince)),
                 RecentWindowDays = (int)RecentWindow.TotalDays,
                 TotalRawReports = inspected.Count,
-                DataQualityNotice = "This data is from pre-authentication distress reports and is UNVERIFIED. Devices reported here got an answer that did not come from the backend, over a connection whose server certificate was not issued by Microsoft: TLS inspection on the network path removed the device certificate. Serial number, manufacturer, model, ESP phase and certificate issuer are self-reported by devices. Counts are lower bounds because the distress channel is rate-limited."
+                DataQualityNotice = "This data is from pre-authentication distress reports and is UNVERIFIED. Devices reported here got an answer that did not come from the backend, over a connection whose server certificate none of the backend's certificate authorities issued: TLS inspection on the network path removed the device certificate. Serial number, manufacturer, model, ESP phase and certificate issuer are self-reported by devices. Counts are lower bounds because the distress channel is rate-limited."
             };
+        }
+
+        /// <summary>
+        /// A message that was cut ends inside the issuer, and where it ends moves with the operation
+        /// and the host in front of it, so one issuer arrives in several lengths. A cut issuer joins
+        /// the longest name it begins; a complete one is never taken for the beginning of another.
+        /// </summary>
+        private static IEnumerable<IGrouping<string, InspectedReport>> GroupByIssuer(List<InspectedReport> inspected)
+        {
+            var names = inspected
+                .Select(r => r.Issuer)
+                .Distinct(StringComparer.Ordinal)
+                .OrderByDescending(name => name.Length)
+                .ThenBy(name => name, StringComparer.Ordinal)
+                .ToList();
+
+            return inspected.GroupBy(
+                r => r.IssuerCut ? names.First(name => name.StartsWith(r.Issuer, StringComparison.Ordinal)) : r.Issuer,
+                StringComparer.Ordinal);
         }
 
         private static TlsInspectionIssuerItem BuildIssuer(IGrouping<string, InspectedReport> reports)
@@ -144,6 +164,6 @@ namespace AutopilotMonitor.Functions.Functions.Reports
         private static int CountDevices(IEnumerable<InspectedReport> reports) =>
             reports.Select(r => DeviceKey(r.Report)).Distinct(StringComparer.Ordinal).Count();
 
-        private sealed record InspectedReport(DistressReportEntry Report, string Operation, string Issuer);
+        private sealed record InspectedReport(DistressReportEntry Report, string Operation, string Issuer, bool IssuerCut);
     }
 }

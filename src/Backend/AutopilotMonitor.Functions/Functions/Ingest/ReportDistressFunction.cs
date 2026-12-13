@@ -492,13 +492,13 @@ namespace AutopilotMonitor.Functions.Functions.Ingest
 
         /// <summary>
         /// True when a ClientCertificateNotReceived report proves TLS inspection: its message names a
-        /// known server-certificate issuer that is not Microsoft (a Microsoft issuer means the device
-        /// lost its certificate, which has another remedy).
+        /// known server-certificate issuer that is none of the backend's own (one of those means the
+        /// device lost its certificate, which has another remedy).
         /// </summary>
         internal static bool ReportsTlsInspection(DistressErrorType errorType, string? message) =>
             errorType == DistressErrorType.ClientCertificateNotReceived
             && ClientCertificateNotReceivedMessage.TryParse(message, out var finding)
-            && finding.InspectingIssuer != null;
+            && ServerCertificateIssuer.InspectingIssuer(finding) != null;
 
         /// <summary>The tenant bell for TLS inspection: fixed text, the reported issuer never goes into it.</summary>
         internal const string TlsInspectionBellTitle = "TLS inspection is blocking device monitoring";

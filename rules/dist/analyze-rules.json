@@ -4642,7 +4642,7 @@
       "description": "Detects telemetry uploads that TLS inspection intercepted: the device saw a server certificate that Microsoft did not issue, so the device certificate could not reach Autopilot Monitor.",
       "severity": "warning",
       "category": "network",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "author": "Autopilot Monitor",
       "enabled": true,
       "trigger": "single",
@@ -4658,7 +4658,7 @@
           "eventType": "telemetry_upload_blocked",
           "dataField": "serverCertIssuer",
           "operator": "not_regex",
-          "value": "^$|O=Microsoft Corporation",
+          "value": "^$|O=Microsoft Corporation|O=DigiCert Inc|O=\"DigiCert, Inc\\.\"",
           "required": true
         }
       ],

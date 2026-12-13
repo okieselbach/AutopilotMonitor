@@ -76,7 +76,7 @@ public class ClientCertificateNotReceivedMessageTests
         Assert.Equal("device.example.test", finding.Host);
         Assert.Equal("Web App - Unavailable", finding.PageTitle);
         Assert.Equal(InspectionIssuer, finding.ServerCertIssuer);
-        Assert.Equal(InspectionIssuer, finding.InspectingIssuer);
+        Assert.False(finding.IssuerCut);
     }
 
     [Fact]
@@ -124,6 +124,8 @@ public class ClientCertificateNotReceivedMessageTests
     [InlineData("agent/register-session", 403, "client_certificate_required", "device.example.test", "Web App - Unavailable", InspectionIssuer)]
     [InlineData("agent/config", 401, "foreign_response", null, "Example Gateway - Notification", QuotedIssuer)]
     [InlineData("agent/telemetry", 403, "foreign_response", "[2001:db8::1]", "Blocked \"by policy\"", MicrosoftIssuer)]
+    // .NET writes an organization that carries a comma in quotes; here the issuer ends with one.
+    [InlineData("agent/config", 403, "client_certificate_required", "device.example.test", "Web App - Unavailable", "CN=Example Issuing CA, O=\"Example, Inc.\"")]
     public void TryParse_reads_back_what_Format_wrote(string operation, int status, string reason, string? host, string title, string issuer)
     {
         var message = ClientCertificateNotReceivedMessage.Format(operation, status, reason, host, title, issuer);
@@ -135,10 +137,11 @@ public class ClientCertificateNotReceivedMessageTests
         Assert.Equal(host, finding.Host);
         Assert.Equal(title, finding.PageTitle);
         Assert.Equal(issuer, finding.ServerCertIssuer);
+        Assert.False(finding.IssuerCut);
     }
 
     [Fact]
-    public void TryParse_keeps_an_issuer_whose_closing_quote_was_cut()
+    public void TryParse_keeps_the_beginning_of_an_issuer_that_was_cut_and_says_so()
     {
         // The reporter cuts the message at 256 characters; the issuer is last.
         const string message =
@@ -147,7 +150,20 @@ public class ClientCertificateNotReceivedMessageTests
 
         Assert.True(ClientCertificateNotReceivedMessage.TryParse(message, out var finding));
         Assert.Equal("CN=\"Example Intermediate Root CA (example.net) (t) \", OU=Example Inc., O=Exa", finding.ServerCertIssuer);
-        Assert.Equal("Example Intermediate Root CA (example.net) (t)", ServerCertificateIssuer.DisplayName(finding.ServerCertIssuer!));
+        Assert.True(finding.IssuerCut);
+    }
+
+    [Fact]
+    public void TryParse_takes_a_message_that_lost_only_its_closing_quote_as_cut()
+    {
+        // Nothing tells a complete issuer without the closing quote from the beginning of a longer one.
+        const string message =
+            "agent/telemetry http 403 client_certificate_required; page \"Web App - Unavailable\"; " +
+            "server cert issuer \"CN=Example Inspection CA, O=Example Security Ltd, C=US";
+
+        Assert.True(ClientCertificateNotReceivedMessage.TryParse(message, out var finding));
+        Assert.Equal(InspectionIssuer, finding.ServerCertIssuer);
+        Assert.True(finding.IssuerCut);
     }
 
     [Fact]
@@ -170,7 +186,7 @@ public class ClientCertificateNotReceivedMessageTests
         Assert.True(ClientCertificateNotReceivedMessage.TryParse(message, out var finding));
         Assert.Null(finding.PageTitle);
         Assert.Null(finding.ServerCertIssuer);
-        Assert.Null(finding.InspectingIssuer);
+        Assert.False(finding.IssuerCut);
     }
 
     [Theory]
@@ -186,40 +202,5 @@ public class ClientCertificateNotReceivedMessageTests
     {
         Assert.False(ClientCertificateNotReceivedMessage.TryParse(message, out var finding));
         Assert.Null(finding);
-    }
-
-    [Fact]
-    public void InspectingIssuer_is_null_for_a_Microsoft_issuer()
-    {
-        var message = ClientCertificateNotReceivedMessage.Format(
-            "agent/telemetry", 403, "client_certificate_required", null, "Web App - Unavailable", MicrosoftIssuer);
-
-        Assert.True(ClientCertificateNotReceivedMessage.TryParse(message, out var finding));
-        Assert.Equal(MicrosoftIssuer, finding.ServerCertIssuer);
-        Assert.Null(finding.InspectingIssuer);
-    }
-
-    [Theory]
-    [InlineData(MicrosoftIssuer, true)]
-    [InlineData("CN=Microsoft TLS G2 RSA CA OCSP 10, O=Microsoft Corporation, C=US", true)]
-    [InlineData("CN=Example Inspection CA, O=microsoft corporation", false)]
-    [InlineData("CN=Microsoft Look-alike CA, O=Example Security Ltd", false)]
-    [InlineData(null, false)]
-    public void IsMicrosoft_matches_the_organization_ordinally(string? issuer, bool expected)
-    {
-        Assert.Equal(expected, ServerCertificateIssuer.IsMicrosoft(issuer));
-    }
-
-    [Theory]
-    [InlineData(InspectionIssuer, "Example Inspection CA")]
-    [InlineData(QuotedIssuer, "Example Intermediate Root CA (example.net) (t)")]
-    [InlineData("C=SE, S=SE, L=Solna, O=Example AB, OU=2b7ae561, CN=ca.example.net", "ca.example.net")]
-    [InlineData("CN=\"Example, Inc. Root\", O=Example", "Example, Inc. Root")]
-    [InlineData("CN=, O=Example Security Ltd, C=US", "Example Security Ltd")]
-    [InlineData("OU=Proxy, C=US", "OU=Proxy, C=US")]
-    [InlineData("  Example Gateway  ", "Example Gateway")]
-    public void DisplayName_prefers_the_common_name(string issuer, string expected)
-    {
-        Assert.Equal(expected, ServerCertificateIssuer.DisplayName(issuer));
     }
 }
