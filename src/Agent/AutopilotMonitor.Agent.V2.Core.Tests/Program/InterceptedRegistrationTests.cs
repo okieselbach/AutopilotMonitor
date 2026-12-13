@@ -289,9 +289,37 @@ namespace AutopilotMonitor.Agent.V2.Core.Tests.Program
         }
 
         [Fact]
-        public void The_wait_for_the_distress_is_bounded_by_its_own_http_timeout()
+        public void The_exit_waits_for_a_report_that_needs_its_second_address()
         {
-            Assert.True(BackendSessionRegistration.PendingDistressBound <= TimeSpan.FromSeconds(5));
+            // The first address never answers, so the second one is asked when the time limit of
+            // the first is over. A wait of one time limit would end before the report left.
+            var record = RecordFailed(Intercepted(), "fp-office");
+            var delivered = false;
+            var handler = new HostRoutingHandler();
+            handler.At("https://reports.example", HostAnswers.HangsUntilAborted());
+            handler.At("https://previous.example", HostAnswers.After(
+                TimeSpan.FromMilliseconds(300),
+                (request, abort) =>
+                {
+                    delivered = true;
+                    return HostAnswers.FromBackend(HttpStatusCode.OK)(request, abort);
+                }));
+            using var reporter = new DistressReporter(
+                baseUrl: "https://reports.example", tenantId: "t", manufacturer: "m", model: "d", serialNumber: "s",
+                agentVersion: "0.0.0", logger: _logger,
+                fallbackBaseUrl: "https://previous.example", httpMessageHandler: handler)
+            {
+                AddressTimeLimit = TimeSpan.FromSeconds(1),
+            };
+            var tracker = new AuthFailureTracker(maxFailures: 5, timeoutMinutes: 0, SystemClock.Instance, _logger, reporter);
+            tracker.RecordFailure(403, "agent/register-session", InterceptionFixtures.CertificateRequired());
+
+            var exit = BackendSessionRegistration.ConcludeFailedRun(
+                Intercepted(), record, new AgentConfiguration(), tracker,
+                _persistence, _stateDir, CleanupFactory, _logger);
+
+            Assert.Equal(6, exit);
+            Assert.True(delivered);
         }
 
         // ============================================================ K5: measurement point

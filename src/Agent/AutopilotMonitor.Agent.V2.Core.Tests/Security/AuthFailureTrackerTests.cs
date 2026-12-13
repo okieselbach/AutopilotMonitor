@@ -387,7 +387,7 @@ namespace AutopilotMonitor.Agent.V2.Core.Tests.Security
             var clock = new FakeClock(new DateTime(2026, 4, 21, 10, 0, 0, DateTimeKind.Utc));
             var tracker = new AuthFailureTracker(maxFailures: 5, timeoutMinutes: 0, clock, NewLogger(), new FakeDistressReporter());
 
-            Assert.True(tracker.WaitForPendingForeignDistress(TimeSpan.Zero));
+            Assert.True(tracker.WaitForPendingForeignDistress());
         }
 
         [Fact]
@@ -400,25 +400,34 @@ namespace AutopilotMonitor.Agent.V2.Core.Tests.Security
 
             tracker.RecordFailure(403, "agent/register-session", InterceptionFixtures.CertificateRequired());
 
-            Assert.True(tracker.WaitForPendingForeignDistress(TimeSpan.FromSeconds(10)));
+            Assert.True(tracker.WaitForPendingForeignDistress());
             Assert.True(inFlight!.IsCompleted);
         }
 
         [Fact]
-        public void WaitForPendingForeignDistress_stops_at_the_bound()
+        public void WaitForPendingForeignDistress_stops_when_the_time_a_report_can_take_is_over()
         {
+            using var tmp = new TempDirectory();
+            var logger = new AgentLogger(System.IO.Path.Combine(tmp.Path, "logs"), AgentLogLevel.Debug);
             var clock = new FakeClock(new DateTime(2026, 4, 21, 10, 0, 0, DateTimeKind.Utc));
             var neverSent = new TaskCompletionSource<bool>();
-            var fakeDistress = new FakeDistressReporter { Send = () => neverSent.Task };
-            var tracker = new AuthFailureTracker(maxFailures: 5, timeoutMinutes: 0, clock, NewLogger(), fakeDistress);
+            var fakeDistress = new FakeDistressReporter
+            {
+                Send = () => neverSent.Task,
+                AddressTimeLimit = TimeSpan.FromSeconds(1),
+            };
+            var tracker = new AuthFailureTracker(maxFailures: 5, timeoutMinutes: 0, clock, logger, fakeDistress);
             tracker.RecordFailure(403, "agent/register-session", InterceptionFixtures.CertificateRequired());
 
             var watch = Stopwatch.StartNew();
-            var finished = tracker.WaitForPendingForeignDistress(TimeSpan.FromMilliseconds(100));
+            var finished = tracker.WaitForPendingForeignDistress();
             watch.Stop();
 
             Assert.False(finished);
-            Assert.True(watch.Elapsed < TimeSpan.FromSeconds(5), $"waited {watch.Elapsed}");
+            Assert.True(watch.Elapsed < TimeSpan.FromSeconds(4), $"waited {watch.Elapsed}");
+            Assert.Contains(
+                "[WARN] ClientCertificateNotReceived distress still in flight after 1s ",
+                tmp.ReadLogs());
         }
 
         [Fact]
@@ -434,7 +443,7 @@ namespace AutopilotMonitor.Agent.V2.Core.Tests.Security
             tracker.RecordFailure(403, "agent/register-session");
 
             Assert.Equal(DistressErrorType.DeviceNotRegistered, Assert.Single(fakeDistress.Calls).ErrorType);
-            Assert.True(tracker.WaitForPendingForeignDistress(TimeSpan.Zero));
+            Assert.True(tracker.WaitForPendingForeignDistress());
         }
 
         [Fact]

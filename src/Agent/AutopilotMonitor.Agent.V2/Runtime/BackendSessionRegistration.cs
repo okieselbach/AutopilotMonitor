@@ -34,12 +34,6 @@ namespace AutopilotMonitor.Agent.V2.Runtime
     /// </summary>
     internal static class BackendSessionRegistration
     {
-        /// <summary>
-        /// How long a failed start waits for the pending ClientCertificateNotReceived distress before
-        /// it exits or cleans up — the distress reporter's own HTTP timeout.
-        /// </summary>
-        internal static readonly TimeSpan PendingDistressBound = TimeSpan.FromSeconds(5);
-
         /// <param name="stateDirectory">State folder for <c>enrollment-complete.marker</c> on the intercepted-registration give-up and the session-gone end.</param>
         /// <param name="cleanupServiceFactory">Self-destruct for the give-up (run when <c>SelfDestructOnComplete</c>) and the session-gone end (always run).</param>
         /// <param name="isWhiteGloveResume">This start is a WhiteGlove Part 2: a 410 for the persisted session becomes a new session.</param>
@@ -244,10 +238,11 @@ namespace AutopilotMonitor.Agent.V2.Runtime
         }
 
         /// <summary>
-        /// The end of a start whose registration failed. First the ClientCertificateNotReceived
-        /// distress, which the tracker dispatched fire-and-forget, gets up to
-        /// <see cref="PendingDistressBound"/> to leave the machine: this process is about to exit or
-        /// clean up, and nothing else waits for it. Then the intercepted-registration buffer: when
+        /// The end of a start whose registration failed. First the pending
+        /// ClientCertificateNotReceived distress gets the time a report can take
+        /// (<see cref="DistressReporter.MaxSendDuration"/>) to leave the machine: the tracker
+        /// dispatched it fire-and-forget, this process is about to exit or clean up, and nothing
+        /// else waits for it. Then the intercepted-registration buffer: when
         /// this start was intercepted and the intercepted starts since the last success (this one
         /// included) exceed <c>InterceptedRegistrationRetryBoots</c>, monitoring ends exactly like
         /// the 48-hour emergency break (<see cref="Program.EndMonitoringAtStart"/>). Every other
@@ -265,8 +260,7 @@ namespace AutopilotMonitor.Agent.V2.Runtime
             Func<CleanupService> cleanupServiceFactory,
             AgentLogger logger)
         {
-            if (authFailureTracker != null && !authFailureTracker.WaitForPendingForeignDistress(PendingDistressBound))
-                logger.Warning($"ClientCertificateNotReceived distress still in flight after {PendingDistressBound.TotalSeconds:F0}s — continuing without it.");
+            authFailureTracker?.WaitForPendingForeignDistress();
 
             var buffer = agentConfig.InterceptedRegistrationRetryBoots;
             if (registrationResult.IsIntercepted && record != null && record.InterceptedRuns > buffer)

@@ -12,6 +12,7 @@ namespace AutopilotMonitor.Agent.V2.Core.Tests.Program
     {
         private const string DeviceAddress = "https://agent.autopilotmonitor.com";
         private const string PreviousAddress = "https://autopilotmonitor-api-eu.azurewebsites.net";
+        private const string ReportAddress = "https://api.autopilotmonitor.com";
 
         private static AgentConfiguration Build(BootstrapConfigFile? bootstrapConfig, params string[] args) =>
             AutopilotMonitor.Agent.V2.Program.BuildAgentConfiguration(
@@ -28,6 +29,7 @@ namespace AutopilotMonitor.Agent.V2.Core.Tests.Program
 
             Assert.Equal(DeviceAddress, cfg.ApiBaseUrl);
             Assert.Equal(PreviousAddress, cfg.ApiFallbackBaseUrl);
+            Assert.Equal(ReportAddress, cfg.DistressBaseUrl);
         }
 
         [Theory]
@@ -39,6 +41,7 @@ namespace AutopilotMonitor.Agent.V2.Core.Tests.Program
 
             Assert.Equal("https://lab.example", cfg.ApiBaseUrl);
             Assert.Null(cfg.ApiFallbackBaseUrl);
+            Assert.Null(cfg.DistressBaseUrl);
         }
 
         [Fact]
@@ -49,6 +52,7 @@ namespace AutopilotMonitor.Agent.V2.Core.Tests.Program
             Assert.True(cfg.UseBootstrapTokenAuth);
             Assert.Equal(PreviousAddress, cfg.ApiBaseUrl);
             Assert.Null(cfg.ApiFallbackBaseUrl);
+            Assert.Equal(ReportAddress, cfg.DistressBaseUrl);
         }
 
         [Fact]

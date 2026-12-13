@@ -229,24 +229,31 @@ namespace AutopilotMonitor.Agent.V2.Core.Security
         }
 
         /// <summary>
-        /// Gives this process's <see cref="DistressErrorType.ClientCertificateNotReceived"/> send up
-        /// to <paramref name="bound"/> to leave the machine. The dispatch is fire-and-forget; a caller
-        /// about to end the process (a start whose registration failed exits or cleans up right away)
-        /// waits here so the report is not abandoned mid-flight. Returns true when nothing is pending
-        /// or the send finished within the bound. Never throws.
+        /// Gives this process's <see cref="DistressErrorType.ClientCertificateNotReceived"/> send the
+        /// time its reporter says a report can take (<see cref="DistressReporter.MaxSendDuration"/>)
+        /// to leave the machine: a report that needs its second address is still on its way when
+        /// the time limit of the first is over. The dispatch is fire-and-forget; a caller about to
+        /// end the process (a start whose registration failed exits or cleans up right away) waits
+        /// here so the report is not abandoned mid-flight. Returns true when nothing is pending or
+        /// the send finished in that time. Never throws.
         /// </summary>
-        public bool WaitForPendingForeignDistress(TimeSpan bound)
+        public bool WaitForPendingForeignDistress()
         {
             var send = Volatile.Read(ref _foreignDistressSend);
             if (send == null || send.IsCompleted) return true;
+
+            var bound = _distressReporter.MaxSendDuration;
             try
             {
-                return send.Wait(bound);
+                if (send.Wait(bound)) return true;
             }
             catch (Exception)
             {
                 return true; // faulted or cancelled: finished, nothing left to wait for
             }
+
+            _logger.Warning($"ClientCertificateNotReceived distress still in flight after {bound.TotalSeconds:F0}s — continuing without it.");
+            return false;
         }
     }
 

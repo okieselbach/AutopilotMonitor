@@ -108,7 +108,7 @@ namespace AutopilotMonitor.Agent.V2.Core.Tests.Program
             Assert.False(bundle.Endpoints.AwaitsStartDecision);
             Assert.Equal("https://example.invalid", bundle.Endpoints.Current);
             Assert.Null(bundle.Endpoints.FallbackBaseUrl);
-            Assert.Equal("https://example.invalid/api/agent/distress", bundle.DistressReporter.DistressUrl);
+            Assert.Equal(new[] { "https://example.invalid/api/agent/distress" }, bundle.DistressReporter.DistressUrls);
         }
 
         [Fact]
@@ -121,7 +121,25 @@ namespace AutopilotMonitor.Agent.V2.Core.Tests.Program
 
             var bundle = BackendClientFactory.BuildAuthClients(config, agentVersion: "1.2.3.4", logger: NewLogger(tmp.Path));
 
-            Assert.Equal("https://previous.invalid/api/agent/distress", bundle.DistressReporter.DistressUrl);
+            Assert.Equal(new[] { "https://previous.invalid/api/agent/distress" }, bundle.DistressReporter.DistressUrls);
+        }
+
+        [Theory]
+        [InlineData(null, "https://example.invalid")]
+        [InlineData("https://previous.invalid", "https://previous.invalid")]
+        public void BuildAuthClients_tries_the_address_for_reports_before_the_address_of_the_run_that_takes_them(
+            string? fallbackBaseUrl, string addressOfTheRun)
+        {
+            using var tmp = new TempDirectory();
+            var config = MinimalBootstrapTokenConfig();
+            config.ApiFallbackBaseUrl = fallbackBaseUrl;
+            config.DistressBaseUrl = "https://reports.invalid";
+
+            var bundle = BackendClientFactory.BuildAuthClients(config, agentVersion: "1.2.3.4", logger: NewLogger(tmp.Path));
+
+            Assert.Equal(
+                new[] { "https://reports.invalid/api/agent/distress", addressOfTheRun + "/api/agent/distress" },
+                bundle.DistressReporter.DistressUrls);
         }
 
         [Fact]

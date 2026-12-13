@@ -1,5 +1,4 @@
 using System;
-using System.Globalization;
 using System.Linq;
 using System.Net;
 using System.Net.Http;
@@ -608,7 +607,7 @@ namespace AutopilotMonitor.Agent.V2.Core.Monitoring.Transport
             try
             {
                 return timeLimit.HasValue
-                    ? await SendWithinAsync(request, timeLimit.Value).ConfigureAwait(false)
+                    ? await BoundedHttpSend.SendWithinAsync(_httpClient, request, timeLimit.Value, EndpointProbeAbortGrace).ConfigureAwait(false)
                     : await _httpClient.SendAsync(request).ConfigureAwait(false);
             }
             catch (Exception ex)
@@ -619,35 +618,6 @@ namespace AutopilotMonitor.Agent.V2.Core.Monitoring.Transport
                 if (finding != null)
                     throw new BackendServerCertificateException(finding, ex, rejection);
                 throw;
-            }
-        }
-
-        /// <summary>
-        /// Sends with a time limit that holds whatever the network stack does. The token aborts
-        /// the request, but an abort is not guaranteed to end the call at once (it can sit in name
-        /// resolution or in the TLS stack), so the wait for the call is bounded as well.
-        /// </summary>
-        private async Task<HttpResponseMessage> SendWithinAsync(HttpRequestMessage request, TimeSpan timeLimit)
-        {
-            using (var cts = new CancellationTokenSource(timeLimit))
-            {
-                var send = Task.Run(() => _httpClient.SendAsync(request, cts.Token));
-                var finished = await Task.WhenAny(send, Task.Delay(timeLimit + EndpointProbeAbortGrace)).ConfigureAwait(false);
-                if (finished != send)
-                {
-                    // Abandoned: observe its outcome and release a response that arrives late.
-                    _ = send.ContinueWith(
-                        late =>
-                        {
-                            if (late.Status == TaskStatus.RanToCompletion) late.Result?.Dispose();
-                            else { var observed = late.Exception; }
-                        },
-                        TaskContinuationOptions.ExecuteSynchronously);
-                    throw new TimeoutException(
-                        $"No answer within {timeLimit.TotalSeconds.ToString("0.#", CultureInfo.InvariantCulture)} s.");
-                }
-
-                return await send.ConfigureAwait(false);
             }
         }
 

@@ -376,6 +376,7 @@ namespace AutopilotMonitor.Agent.V2
             {
                 ApiBaseUrl = backendAddresses.BaseUrl,
                 ApiFallbackBaseUrl = backendAddresses.FallbackBaseUrl,
+                DistressBaseUrl = backendAddresses.DistressBaseUrl,
                 SessionId = sessionId,
                 TenantId = tenantId,
                 SpoolDirectory = Environment.ExpandEnvironmentVariables(Constants.SpoolDirectory),

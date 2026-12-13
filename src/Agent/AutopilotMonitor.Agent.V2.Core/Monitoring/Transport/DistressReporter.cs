@@ -3,10 +3,10 @@ using System.Collections.Generic;
 using System.Net.Http;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
-using System.Threading;
 using System.Threading.Tasks;
 using AutopilotMonitor.Agent.V2.Core.Logging;
 using AutopilotMonitor.Agent.V2.Core.Monitoring.Telemetry.DeviceInfo;
+using AutopilotMonitor.Agent.V2.Core.Transport;
 using AutopilotMonitor.Shared;
 using AutopilotMonitor.Shared.Models;
 using Newtonsoft.Json;
@@ -19,6 +19,9 @@ namespace AutopilotMonitor.Agent.V2.Core.Monitoring.Transport
     ///
     /// Uses its own plain HttpClient (no client certificate, no BackendApiClient dependency)
     /// so it works even when BackendApiClient cannot be constructed.
+    ///
+    /// A report is tried at each of its addresses in order until the backend takes it. Nothing
+    /// is remembered between reports: a session sends at most <see cref="MaxReportsPerSession"/>.
     ///
     /// Anti-flood guarantees (per session):
     ///   - Same error key (ErrorType + HTTP status code) is only ever sent once per session
@@ -33,7 +36,7 @@ namespace AutopilotMonitor.Agent.V2.Core.Monitoring.Transport
         private const int MinIntervalMinutes = 30;
 
         private readonly HttpClient _httpClient;
-        private readonly string _distressUrl;
+        private readonly string[] _distressUrls;
         private readonly string _tenantId;
         private readonly string _manufacturer;
         private readonly string _model;
@@ -41,8 +44,17 @@ namespace AutopilotMonitor.Agent.V2.Core.Monitoring.Transport
         private readonly string _agentVersion;
         private readonly AgentLogger _logger;
 
-        /// <summary>Where the reports go. For tests of the wiring.</summary>
-        internal string DistressUrl => _distressUrl;
+        /// <summary>Where a report is tried, in order.</summary>
+        internal IReadOnlyList<string> DistressUrls => _distressUrls;
+
+        /// <summary>How long one address gets to take a report.</summary>
+        internal TimeSpan AddressTimeLimit { get; set; } = TimeSpan.FromSeconds(5);
+
+        /// <summary>
+        /// The longest a report can be on its way: every address may use its whole time limit. A
+        /// caller that ends the process waits this long for a report it dispatched.
+        /// </summary>
+        public TimeSpan MaxSendDuration => TimeSpan.FromTicks(AddressTimeLimit.Ticks * _distressUrls.Length);
 
         // Cert context captured once at construction. Used to enrich every outgoing distress
         // report with the agent's view of the client cert (UNVERIFIED on the backend; corroborates
@@ -64,6 +76,8 @@ namespace AutopilotMonitor.Agent.V2.Core.Monitoring.Transport
         // as the hardware fields). Optional ctor arg so test fakes stay source-compatible.
         private readonly bool _isCloudPc;
 
+        /// <param name="fallbackBaseUrl">The address tried when <paramref name="baseUrl"/> did not take a report; null = there is none.</param>
+        /// <param name="httpMessageHandler">Test seam for the HTTP stack; null = the real one.</param>
         public DistressReporter(
             string baseUrl,
             string tenantId,
@@ -73,7 +87,9 @@ namespace AutopilotMonitor.Agent.V2.Core.Monitoring.Transport
             string agentVersion,
             AgentLogger logger,
             X509Certificate2 clientCertificate = null,
-            bool isCloudPc = false)
+            bool isCloudPc = false,
+            string fallbackBaseUrl = null,
+            HttpMessageHandler httpMessageHandler = null)
         {
             _tenantId = tenantId;
             _manufacturer = manufacturer;
@@ -107,15 +123,14 @@ namespace AutopilotMonitor.Agent.V2.Core.Monitoring.Transport
                 _capturedCertState = DistressCertSourceState.NoCertInStore;
             }
 
-            var cleanBaseUrl = baseUrl?.TrimEnd('/') ?? Constants.ApiBaseUrl;
-            _distressUrl = $"{cleanBaseUrl}{Constants.ApiEndpoints.ReportDistress}";
+            var first = DistressUrlAt(baseUrl ?? Constants.ApiBaseUrl);
+            _distressUrls = fallbackBaseUrl == null
+                ? new[] { first }
+                : new[] { first, DistressUrlAt(fallbackBaseUrl) };
 
             // Plain HttpClient — no client cert, no mTLS.
             // Deliberately isolated from BackendApiClient.
-            _httpClient = new HttpClient
-            {
-                Timeout = TimeSpan.FromSeconds(5)
-            };
+            _httpClient = httpMessageHandler == null ? new HttpClient() : new HttpClient(httpMessageHandler);
 
             var ua = string.IsNullOrEmpty(agentVersion)
                 ? "AutopilotMonitor.Agent"
@@ -126,7 +141,7 @@ namespace AutopilotMonitor.Agent.V2.Core.Monitoring.Transport
         /// <summary>
         /// Attempts to send a distress report. Callers usually fire and forget
         /// (<c>_ = reporter.TrySendAsync(...)</c>); one that exits right after awaits it — the send
-        /// is bounded by the 5-second HTTP timeout.
+        /// is bounded by <see cref="MaxSendDuration"/>.
         ///
         /// All anti-flood checks are applied synchronously before the async HTTP call,
         /// so repeated calls are cheap when suppressed. Every report carries the OS build and a
@@ -175,31 +190,67 @@ namespace AutopilotMonitor.Agent.V2.Core.Monitoring.Transport
 
             var report = BuildReport(errorType, message, httpStatusCode, detail);
 
+            foreach (var url in _distressUrls)
+            {
+                if (await TryDeliverAsync(url, report).ConfigureAwait(false)) return;
+            }
+        }
+
+        /// <summary>
+        /// One address, within <see cref="AddressTimeLimit"/>. False passes the report on to the
+        /// next address. Never throws: the distress channel must never cascade a failure into
+        /// the caller.
+        /// </summary>
+        private async Task<bool> TryDeliverAsync(string url, DistressReport report)
+        {
             try
             {
-                var json = SerializeWithinCap(report);
-
-                using (var httpRequest = new HttpRequestMessage(HttpMethod.Post, _distressUrl)
+                var correlationId = Guid.NewGuid().ToString("N");
+                using (var httpRequest = new HttpRequestMessage(HttpMethod.Post, url)
                 {
-                    Content = new StringContent(json, Encoding.UTF8, "application/json")
+                    Content = new StringContent(SerializeWithinCap(report), Encoding.UTF8, "application/json")
                 })
                 {
-                    // Only header needed: TenantId for the backend's first gate
+                    // TenantId for the backend's first gate; the correlation id for its echo.
                     httpRequest.Headers.Add("X-Tenant-Id", _tenantId);
+                    httpRequest.Headers.Add(ResponseOriginClassifier.CorrelationIdHeader, correlationId);
 
-                    using (var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5)))
-                    using (var response = await _httpClient.SendAsync(httpRequest, cts.Token))
+                    using (var response = await BoundedHttpSend.SendWithinAsync(
+                        _httpClient, httpRequest, AddressTimeLimit, abortGrace: TimeSpan.Zero).ConfigureAwait(false))
                     {
-                        // Response status is deliberately ignored — endpoint always returns 200
+                        if (await TookReportAsync(response, correlationId).ConfigureAwait(false)) return true;
+
+                        _logger?.Debug($"[DistressChannel] {url} did not take the report (HTTP {(int)response.StatusCode}).");
+                        return false;
                     }
                 }
             }
             catch (Exception ex)
             {
-                // Swallow — distress channel must never cascade failures into the caller
-                _logger?.Debug($"[DistressChannel] Failed to send report: {TransportErrorCodes.DescribeSendFailure(ex)}");
+                _logger?.Debug($"[DistressChannel] Failed to send report to {url}: {TransportErrorCodes.DescribeSendFailure(ex)}");
+                return false;
             }
         }
+
+        /// <summary>
+        /// True when the backend took the report. It answers every report with an empty 200 that
+        /// echoes the correlation id of the request. An empty 200 without the echo counts too (a
+        /// proxy may drop the header); a 200 without the echo whose body has text, or cannot be
+        /// read, is a page that something on the network path served.
+        /// </summary>
+        private static async Task<bool> TookReportAsync(HttpResponseMessage response, string correlationId)
+        {
+            if (!response.IsSuccessStatusCode) return false;
+            if (ResponseOriginClassifier.EchoesCorrelationId(response, correlationId)) return true;
+            if (response.Content == null) return true;
+
+            // Null = the body cannot be read, which is not an empty body.
+            var body = await ResponseOriginClassifier.ReadBodyPrefixAsync(response).ConfigureAwait(false);
+            return body != null && string.IsNullOrWhiteSpace(body);
+        }
+
+        private static string DistressUrlAt(string baseUrl) =>
+            $"{baseUrl.TrimEnd('/')}{Constants.ApiEndpoints.ReportDistress}";
 
         private static string Truncate(string value, int maxLength)
         {

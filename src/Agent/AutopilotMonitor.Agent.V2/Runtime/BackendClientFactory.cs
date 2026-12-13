@@ -117,9 +117,12 @@ namespace AutopilotMonitor.Agent.V2.Runtime
             // not found (Legacy parity — surfaces pre-MDM-enrollment dead-ends to the backend
             // via the cert-less distress channel).
             // The distress channel carries no client certificate, and the device address takes no
-            // request without one: with two addresses the report goes to the fallback address.
+            // request without one: of the run's own addresses the fallback address takes a report.
+            // The address for such reports is tried before it.
+            var runReportBaseUrl = agentConfig.ApiFallbackBaseUrl ?? agentConfig.ApiBaseUrl;
             var distressReporter = new DistressReporter(
-                baseUrl: agentConfig.ApiFallbackBaseUrl ?? agentConfig.ApiBaseUrl,
+                baseUrl: agentConfig.DistressBaseUrl ?? runReportBaseUrl,
+                fallbackBaseUrl: agentConfig.DistressBaseUrl == null ? null : runReportBaseUrl,
                 tenantId: agentConfig.TenantId,
                 manufacturer: hardware.Manufacturer,
                 model: hardware.Model,

@@ -12,6 +12,7 @@ namespace AutopilotMonitor.Agent.V2.Core.Tests.Configuration
     {
         private const string DeviceAddress = "https://agent.autopilotmonitor.com";
         private const string PreviousAddress = "https://autopilotmonitor-api-eu.azurewebsites.net";
+        private const string ReportAddress = "https://api.autopilotmonitor.com";
 
         [Fact]
         public void A_device_with_a_certificate_uses_the_device_address_and_falls_back_to_the_previous_one()
@@ -40,6 +41,17 @@ namespace AutopilotMonitor.Agent.V2.Core.Tests.Configuration
 
             Assert.Equal("https://lab.example", addresses.BaseUrl);
             Assert.Null(addresses.FallbackBaseUrl);
+            Assert.Null(addresses.DistressBaseUrl);
+        }
+
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public void A_report_without_a_certificate_is_tried_at_the_address_for_such_requests_first(bool useBootstrapTokenAuth)
+        {
+            var addresses = BackendAddresses.Resolve(overrideUrl: null, useBootstrapTokenAuth);
+
+            Assert.Equal(ReportAddress, addresses.DistressBaseUrl);
         }
     }
 }

@@ -23,6 +23,12 @@ namespace AutopilotMonitor.Agent.V2.Core.Configuration
         public string ApiFallbackBaseUrl { get; set; }
 
         /// <summary>
+        /// Where a report without a client certificate is tried before the run's own address
+        /// that takes such a request. Null = only that address (<see cref="BackendAddresses"/>).
+        /// </summary>
+        public string DistressBaseUrl { get; set; }
+
+        /// <summary>
         /// Session identifier for this enrollment
         /// </summary>
         public string SessionId { get; set; }

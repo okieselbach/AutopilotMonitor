@@ -106,6 +106,13 @@ namespace AutopilotMonitor.Shared
         public const string DeviceApiPlatformBaseUrl = "https://autopilotmonitor-device-api-eu.azurewebsites.net";
 
         /// <summary>
+        /// The Function App for the portal and the MCP server under its own domain. No route on
+        /// it asks for a client certificate, so it also takes what a device sends without one:
+        /// the distress report.
+        /// </summary>
+        public const string PortalApiBaseUrl = "https://api.autopilotmonitor.com";
+
+        /// <summary>
         /// Public base URL of the MCP server (no trailing slash, no /mcp suffix). Stable custom
         /// domain in front of the Container App — survives region/environment moves, unlike the
         /// generated *.azurecontainerapps.io FQDN. Used by the backend health check to probe
