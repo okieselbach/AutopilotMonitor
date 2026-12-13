@@ -450,7 +450,7 @@ public class InfrastructureWireParityTests
     // ---- HealthCheckFunction: IngestHealthCheck ------------------------------------------
 
     [Fact]
-    public void IngestHealthCheckResponse_matches_the_probe_shape_with_the_reported_build()
+    public void IngestHealthCheckResponse_matches_the_probe_shape_with_a_build_per_address()
     {
         var timestamp = new DateTime(2026, 12, 12, 13, 10, 0, DateTimeKind.Utc);
         var buildUtc = new DateTime(2026, 12, 12, 9, 0, 0, DateTimeKind.Utc);
@@ -459,7 +459,12 @@ public class InfrastructureWireParityTests
             Name = "Telemetry Ingest",
             Description = "Device endpoint availability",
             Status = "healthy",
-            Message = "Device endpoint reachable (42ms)",
+            Message = "Device endpoints reachable",
+            Details = new Dictionary<string, object>
+            {
+                ["Device endpoint"] = "reachable (42ms)",
+                ["Previous device endpoint"] = "reachable (57ms)",
+            },
         };
 
         AssertParity(
@@ -467,22 +472,27 @@ public class InfrastructureWireParityTests
             {
                 timestamp,
                 check,
-                version = "1.2.3",
-                commitHash = "abc1234",
-                buildUtc
+                builds = new object[]
+                {
+                    new { endpoint = "Device endpoint", version = "1.2.3", commitHash = "abc1234", buildUtc },
+                    // A health body that named neither: both keys are left out.
+                    new { endpoint = "Previous device endpoint", version = "1.2.2" },
+                }
             },
             new IngestHealthCheckResponse
             {
                 Timestamp = timestamp,
                 Check = check,
-                Version = "1.2.3",
-                CommitHash = "abc1234",
-                BuildUtc = buildUtc
+                Builds = new[]
+                {
+                    new IngestEndpointBuild { Endpoint = "Device endpoint", Version = "1.2.3", CommitHash = "abc1234", BuildUtc = buildUtc },
+                    new IngestEndpointBuild { Endpoint = "Previous device endpoint", Version = "1.2.2" },
+                }
             });
     }
 
     [Fact]
-    public void IngestHealthCheckResponse_omits_the_build_keys_when_the_probe_read_none()
+    public void IngestHealthCheckResponse_keeps_an_empty_build_list_when_no_address_named_one()
     {
         var timestamp = new DateTime(2026, 12, 12, 13, 10, 0, DateTimeKind.Utc);
         var check = new HealthCheck
@@ -490,19 +500,21 @@ public class InfrastructureWireParityTests
             Name = "Telemetry Ingest",
             Description = "Device endpoint availability",
             Status = "unhealthy",
-            Message = "Device endpoint returned 503",
+            Message = "Device endpoints not reachable",
         };
 
         AssertParity(
             new
             {
                 timestamp,
-                check
+                check,
+                builds = Array.Empty<object>()
             },
             new IngestHealthCheckResponse
             {
                 Timestamp = timestamp,
-                Check = check
+                Check = check,
+                Builds = Array.Empty<IngestEndpointBuild>()
             });
     }
 

@@ -30,94 +30,18 @@ public class DeviceApiAvailabilityProbeTests
     private const string DomainHost = "agent.autopilotmonitor.com";
     private const string PlatformHost = "autopilotmonitor-device-api-eu.azurewebsites.net";
     private const string TestName = "device-api-autopilotmonitor-availability";
-    private const string CorrelationHeader = "X-Correlation-ID";
-
-    private sealed record SeenRequest(string Url, string? CorrelationId, bool? ConnectionClose);
-
-    /// <summary>Answers per host. Only an answer of the backend echoes the correlation id of the request.</summary>
-    private sealed class ScriptedHandler : HttpMessageHandler
-    {
-        private readonly Dictionary<string, Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>> _byHost =
-            new(StringComparer.OrdinalIgnoreCase);
-
-        public List<SeenRequest> Requests { get; } = new();
-
-        public ScriptedHandler Backend(string host, HttpStatusCode status)
-            => Script(host, (request, _) => Task.FromResult(Echoing(request, status)));
-
-        public ScriptedHandler Platform(string host, HttpStatusCode status)
-            => Script(host, (_, _) => Task.FromResult(new HttpResponseMessage(status)));
-
-        /// <summary>An answer that carries a correlation id, but not the one this request sent.</summary>
-        public ScriptedHandler ForeignEcho(string host, HttpStatusCode status)
-            => Script(host, (_, _) =>
-            {
-                var response = new HttpResponseMessage(status);
-                response.Headers.Add(CorrelationHeader, Guid.NewGuid().ToString("N"));
-                return Task.FromResult(response);
-            });
-
-        public ScriptedHandler Fails(string host, Exception exception)
-            => Script(host, (_, _) => Task.FromException<HttpResponseMessage>(exception));
-
-        /// <summary>Answers as the backend after <paramref name="delay"/>, and ends early when the caller gives up.</summary>
-        public ScriptedHandler Slow(string host, TimeSpan delay)
-            => Script(host, async (request, ct) =>
-            {
-                await Task.Delay(delay, ct);
-                return Echoing(request, HttpStatusCode.OK);
-            });
-
-        private static HttpResponseMessage Echoing(HttpRequestMessage request, HttpStatusCode status)
-        {
-            var response = new HttpResponseMessage(status);
-            response.Headers.Add(CorrelationHeader, request.Headers.GetValues(CorrelationHeader).Single());
-            return response;
-        }
-
-        private ScriptedHandler Script(string host, Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> answer)
-        {
-            _byHost[host] = answer;
-            return this;
-        }
-
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
-        {
-            Requests.Add(new SeenRequest(
-                request.RequestUri!.ToString(),
-                request.Headers.TryGetValues(CorrelationHeader, out var ids) ? string.Join(",", ids) : null,
-                request.Headers.ConnectionClose));
-            if (!_byHost.TryGetValue(request.RequestUri.Host, out var answer))
-                throw new InvalidOperationException($"unscripted host {request.RequestUri.Host}");
-            return answer(request, cancellationToken);
-        }
-    }
-
-    /// <summary>Hands out clients over one handler and keeps the names they were asked for.</summary>
-    private sealed class RecordingFactory : IHttpClientFactory
-    {
-        private readonly HttpMessageHandler _handler;
-        public List<string> Names { get; } = new();
-        public RecordingFactory(HttpMessageHandler handler) => _handler = handler;
-
-        public HttpClient CreateClient(string name)
-        {
-            Names.Add(name);
-            return new HttpClient(_handler, disposeHandler: false);
-        }
-    }
 
     private sealed class Rig
     {
-        public ScriptedHandler Http { get; } = new();
-        public RecordingFactory Factory { get; }
+        public ScriptedProbeHandler Http { get; } = new();
+        public RecordingHttpClientFactory Factory { get; }
         public PushDeliveryServiceTests.CapturingChannel Channel { get; } = new();
         public CapturingLogger<DeviceApiAvailabilityProbe> Logger { get; } = new();
         public DeviceApiAvailabilityProbe Probe { get; }
 
         public Rig(TimeSpan? budget = null)
         {
-            Factory = new RecordingFactory(Http);
+            Factory = new RecordingHttpClientFactory(Http);
             var probe = new DeviceApiAvailabilityProbe(Factory, PushDeliveryServiceTests.Telemetry(Channel), Logger)
             {
                 RunLocation = "the-app-that-asked",
@@ -251,6 +175,33 @@ public class DeviceApiAvailabilityProbeTests
         Assert.Equal(
             $"{DomainHost}: HTTP {(int)status} from the backend. Asked right after under its platform name ({PlatformHost}): HTTP 503, not from the backend.",
             reported.Message);
+    }
+
+    // ── the single ask ──────────────────────────────────────────────────────────────────────
+
+    [Theory]
+    [InlineData("the backend with 200", "1.5.1369")]
+    [InlineData("the backend with 429", null)]
+    [InlineData("somebody else with 200", null)]
+    [InlineData("the backend with 200 and no body", null)]
+    public async Task A_single_ask_names_a_build_only_from_a_health_body_of_the_backend(string answer, string? expectedVersion)
+    {
+        const string body = "{\"status\":\"healthy\",\"version\":\"1.5.1369\",\"commitHash\":\"f855546\"}";
+        var rig = new Rig();
+        _ = answer switch
+        {
+            "the backend with 200" => rig.Http.Backend(DomainHost, HttpStatusCode.OK, body),
+            "the backend with 429" => rig.Http.Backend(DomainHost, HttpStatusCode.TooManyRequests, body),
+            "somebody else with 200" => rig.Http.Platform(DomainHost, HttpStatusCode.OK, body),
+            "the backend with 200 and no body" => rig.Http.Backend(DomainHost, HttpStatusCode.OK),
+            _ => throw new ArgumentOutOfRangeException(nameof(answer), answer, null),
+        };
+
+        var asked = await rig.Probe.AskAsync($"https://{DomainHost}", CancellationToken.None);
+
+        Assert.Equal(expectedVersion, asked.Build?.Version);
+        // An availability result is the run's to report: the System Health card asks without one.
+        Assert.Empty(rig.Channel.Items);
     }
 
     // ── no answer ───────────────────────────────────────────────────────────────────────────

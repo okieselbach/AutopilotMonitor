@@ -14,6 +14,7 @@ import {
   visibleHealthDetails,
   resolveMcpCardState,
   resolveIngestCardState,
+  ingestEndpointBuilds,
   resolveLiveConnectionView,
   probeRequestFailure,
   summarizeHealthBanner,
@@ -245,9 +246,9 @@ export default function HealthCheckPage() {
   // Counts only the automatic warming re-probes; reset solely by the Re-check button, so
   // a reset inside performMcpCheck can never make the poll loop immortal.
   const [mcpAttempts, setMcpAttempts] = useState(0);
-  // The device API is the other Function App of the backend, probed from the API this page
-  // talks to. Its own track for the reason the MCP check has one: the probe can take seconds
-  // (a cold start, or a failing host), and the other cards must not wait for it.
+  // The device endpoints are Function Apps of their own, probed from the API this page talks
+  // to. Their own track for the reason the MCP check has one: the probe can take seconds (a
+  // cold start, or a failing host), and the other cards must not wait for it.
   const [ingest, setIngest] = useState<{ check: HealthCheck | null; data: IngestHealthCheckResponse | null }>({ check: null, data: null });
   const [ingestLoading, setIngestLoading] = useState(false);
   // Portal build stamp: /version.json is a static file from this same origin (generated at
@@ -294,8 +295,8 @@ export default function HealthCheckPage() {
     }
   }, [getAccessToken]);
 
-  // The device API answers once within the server's budget, so the default request timeout
-  // applies and there is no re-poll.
+  // The probe of the device endpoints answers once within the server's budget, so the default
+  // request timeout applies and there is no re-poll.
   const performIngestCheck = useCallback(async () => {
     setIngestLoading(true);
     try {
@@ -453,16 +454,16 @@ export default function HealthCheckPage() {
           </div>
         )}
 
-        {/* Backend Build (Global Admin only): one stamp per Function App. The device API's
-            comes from its own probe and appears once that has answered. */}
+        {/* Backend Build (Global Admin only): one stamp per Function App. Those of the device
+            endpoints come from their own probe and appear once that has answered. */}
         {showBuildDetails && healthResult?.version && (
           <div className="mb-6">
             <h2 className="text-sm font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wider mb-3">Backend Build</h2>
             <div className="space-y-3">
               <BuildStamp component="Portal API" version={healthResult.version} commit={healthResult.commitHash} buildUtc={healthResult.buildUtc} />
-              {ingest.data?.version && (
-                <BuildStamp component={INGEST_CARD.name} version={ingest.data.version} commit={ingest.data.commitHash} buildUtc={ingest.data.buildUtc} />
-              )}
+              {ingestEndpointBuilds(ingest.data).map((build) => (
+                <BuildStamp key={build.endpoint} component={build.endpoint} version={build.version} commit={build.commitHash} buildUtc={build.buildUtc} />
+              ))}
             </div>
           </div>
         )}

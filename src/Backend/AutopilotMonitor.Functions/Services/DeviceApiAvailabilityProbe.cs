@@ -2,8 +2,10 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
+using System.Text.Json;
 using AutopilotMonitor.Functions.Middleware;
 using AutopilotMonitor.Shared;
+using AutopilotMonitor.Shared.Models;
 using Microsoft.ApplicationInsights;
 using Microsoft.ApplicationInsights.DataContracts;
 using Microsoft.Extensions.Logging;
@@ -21,6 +23,10 @@ namespace AutopilotMonitor.Functions.Services;
 /// holds both answers, and the second request starts a process of the app even when its domain
 /// is the part that fails. That app runs the queue polling workers, and while no device reports
 /// this probe is what keeps one of its processes up.
+/// </para>
+/// <para>
+/// The System Health card asks single addresses through <see cref="AskAsync"/>: the same request
+/// and the same test of an answer, without the availability result.
 /// </para>
 /// </summary>
 public sealed class DeviceApiAvailabilityProbe
@@ -59,6 +65,12 @@ public sealed class DeviceApiAvailabilityProbe
             { FromBackend: true } => $"HTTP {Status} from the backend",
             _ => $"HTTP {Status}, not from the backend",
         };
+
+        /// <summary>
+        /// The build the backend named in its health body. Null when the answer carries none:
+        /// not from the backend, another status than 200, or a body without a version.
+        /// </summary>
+        public HealthCheckResponse? Build { get; init; }
     }
 
     /// <summary>
@@ -129,7 +141,11 @@ public sealed class DeviceApiAvailabilityProbe
         return result;
     }
 
-    private async Task<Answer> AskAsync(string baseUrl, CancellationToken ct)
+    /// <summary>
+    /// Asks one address once. Everything but a cancellation through <paramref name="ct"/> comes
+    /// back as an answer; a connection that fails is logged as a warning.
+    /// </summary>
+    internal async Task<Answer> AskAsync(string baseUrl, CancellationToken ct)
     {
         var host = new Uri(baseUrl).Host;
         var correlationId = Guid.NewGuid().ToString("N");
@@ -149,7 +165,10 @@ public sealed class DeviceApiAvailabilityProbe
 
             var fromBackend = response.Headers.TryGetValues(CorrelationIdMiddleware.HeaderName, out var echo)
                 && echo.Contains(correlationId, StringComparer.Ordinal);
-            return new Answer(host, (int)response.StatusCode, fromBackend, stopwatch.ElapsedMilliseconds, Failure: null);
+            var answer = new Answer(host, (int)response.StatusCode, fromBackend, stopwatch.ElapsedMilliseconds, Failure: null);
+            return fromBackend && response.StatusCode == System.Net.HttpStatusCode.OK
+                ? answer with { Build = await ReadBuildAsync(response).ConfigureAwait(false) }
+                : answer;
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
@@ -163,6 +182,28 @@ public sealed class DeviceApiAvailabilityProbe
             return new Answer(host, Status: null, FromBackend: false, stopwatch.ElapsedMilliseconds, ex.HttpRequestError.ToString());
         }
     }
+
+    /// <summary>
+    /// Best-effort read of the build in a health body. A missing or malformed body is no failure:
+    /// the answer already proved that the backend runs. The body is buffered by then, so the read
+    /// takes no token and cannot turn an answer into a timeout.
+    /// </summary>
+    private async Task<HealthCheckResponse?> ReadBuildAsync(HttpResponseMessage response)
+    {
+        try
+        {
+            var body = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
+            var build = JsonSerializer.Deserialize<HealthCheckResponse>(body, HealthBodyJson);
+            return string.IsNullOrWhiteSpace(build?.Version) ? null : build;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "Could not parse the device API health body");
+            return null;
+        }
+    }
+
+    private static readonly JsonSerializerOptions HealthBodyJson = new(JsonSerializerDefaults.Web);
 
     /// <summary>
     /// The handler of the probe's HttpClient. Its client certificate exists only in this process:

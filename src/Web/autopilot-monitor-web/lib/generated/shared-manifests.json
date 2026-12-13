@@ -14911,6 +14911,45 @@
         }
       ]
     },
+    "IngestEndpointBuild": {
+      "kind": "object",
+      "doc": "The build one device address reported about itself in its health body (inside GET health/ingest).",
+      "fields": [
+        {
+          "name": "endpoint",
+          "type": {
+            "kind": "primitive",
+            "name": "string"
+          },
+          "doc": "The address by its name on the card, e.g. \"Device endpoint\"."
+        },
+        {
+          "name": "version",
+          "type": {
+            "kind": "primitive",
+            "name": "string"
+          }
+        },
+        {
+          "name": "commitHash",
+          "type": {
+            "kind": "primitive",
+            "name": "string"
+          },
+          "optional": true,
+          "doc": "Omitted (WhenWritingNull) when the health body named none."
+        },
+        {
+          "name": "buildUtc",
+          "type": {
+            "kind": "primitive",
+            "name": "string"
+          },
+          "optional": true,
+          "doc": "Omitted (WhenWritingNull) when the health body named none."
+        }
+      ]
+    },
     "IngestEventsResponse": {
       "kind": "object",
       "doc": "2xx body of agent/telemetry. The agent reads only the control signals (DeviceBlocked, UnblockAt, DeviceKillSignal, AdminAction, Actions) from it; a 200 with DeviceBlocked = true deliberately carries Success = false.",
@@ -15017,7 +15056,7 @@
     },
     "IngestHealthCheckResponse": {
       "kind": "object",
-      "doc": "Response of GET health/ingest: the device API (the app enrolling devices report to), probed from the app that answers this call. The three build keys are what the device API reported about itself; they are omitted (WhenWritingNull) when the probe got no health body.",
+      "doc": "Response of GET health/ingest: the addresses enrolling devices report to, probed from the app that answers this call. Builds holds one entry for each address that sent a health body, and is empty when none did.",
       "fields": [
         {
           "name": "timestamp",
@@ -15034,28 +15073,14 @@
           }
         },
         {
-          "name": "version",
+          "name": "builds",
           "type": {
-            "kind": "primitive",
-            "name": "string"
-          },
-          "optional": true
-        },
-        {
-          "name": "commitHash",
-          "type": {
-            "kind": "primitive",
-            "name": "string"
-          },
-          "optional": true
-        },
-        {
-          "name": "buildUtc",
-          "type": {
-            "kind": "primitive",
-            "name": "string"
-          },
-          "optional": true
+            "kind": "array",
+            "element": {
+              "kind": "ref",
+              "name": "IngestEndpointBuild"
+            }
+          }
         }
       ]
     },

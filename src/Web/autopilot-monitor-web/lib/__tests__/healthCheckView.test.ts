@@ -6,6 +6,7 @@ import {
   visibleHealthDetails,
   resolveMcpCardState,
   resolveIngestCardState,
+  ingestEndpointBuilds,
   resolveLiveConnectionView,
   probeRequestFailure,
   summarizeHealthBanner,
@@ -183,13 +184,13 @@ describe("resolveMcpCardState", () => {
 describe("resolveIngestCardState", () => {
   it("shows the device card as checking, under its own name, while the probe runs", () => {
     const s = resolveIngestCardState({ check: null, loading: true });
-    expect(s.display).toMatchObject({ name: "Telemetry Ingest", status: "checking", message: "Probing device endpoint…" });
+    expect(s.display).toMatchObject({ name: "Telemetry Ingest", status: "checking", message: "Probing device endpoints…" });
     expect(s.ratedStatus).toBeNull();
     expect(s.shouldPoll).toBe(false);
   });
 
   it("rates the answer into the banner and never asks for a re-poll", () => {
-    const healthy: HealthCheck = { name: "Telemetry Ingest", description: "d", status: "healthy", message: "Device endpoint reachable (42ms)" };
+    const healthy: HealthCheck = { name: "Telemetry Ingest", description: "d", status: "healthy", message: "Device endpoints reachable" };
     const slow: HealthCheck = { ...healthy, status: "warning", message: "Device endpoint did not answer within 10s" };
     expect(resolveIngestCardState({ check: healthy, loading: false })).toEqual({ display: healthy, ratedStatus: "healthy", shouldPoll: false });
     expect(resolveIngestCardState({ check: slow, loading: false })).toEqual({ display: slow, ratedStatus: "warning", shouldPoll: false });
@@ -198,6 +199,25 @@ describe("resolveIngestCardState", () => {
   it("keeps a refused caller's card out of the banner", () => {
     const refused = probeRequestFailure(INGEST_CARD, { httpStatus: 403 });
     expect(resolveIngestCardState({ check: refused, loading: false }).ratedStatus).toBeNull();
+  });
+});
+
+describe("ingestEndpointBuilds", () => {
+  const check: HealthCheck = { name: "Telemetry Ingest", description: "d", status: "healthy", message: "Device endpoints reachable" };
+
+  it("hands out the build of each address in the order the server sent them", () => {
+    const builds = [
+      { endpoint: "Device endpoint", version: "1.5.1371", commitHash: "ea5eece", buildUtc: "2026-12-12T22:10:00Z" },
+      { endpoint: "Previous device endpoint", version: "1.5.1370" },
+    ];
+    expect(ingestEndpointBuilds({ timestamp: "2026-12-13T10:00:00Z", check, builds })).toEqual(builds);
+  });
+
+  it("has no build before the probe answered, and none from a backend that sends no list yet", () => {
+    expect(ingestEndpointBuilds(null)).toEqual([]);
+    // What a backend older than this page answers: the build of one address as top-level keys.
+    const older = JSON.parse('{"timestamp":"2026-12-13T10:00:00Z","check":{"name":"Telemetry Ingest","description":"d","status":"healthy","message":"m"},"version":"1.5.1371","commitHash":"ea5eece"}');
+    expect(ingestEndpointBuilds(older)).toEqual([]);
   });
 });
 

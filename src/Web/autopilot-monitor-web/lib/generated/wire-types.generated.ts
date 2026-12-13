@@ -3164,6 +3164,17 @@ export interface ImeVersionHistoryLeanEntry {
   sessionCount: number;
 }
 
+/** The build one device address reported about itself in its health body (inside GET health/ingest). */
+export interface IngestEndpointBuild {
+  /** The address by its name on the card, e.g. "Device endpoint". */
+  endpoint: string;
+  version: string;
+  /** Omitted (WhenWritingNull) when the health body named none. */
+  commitHash?: string;
+  /** Omitted (WhenWritingNull) when the health body named none. */
+  buildUtc?: string;
+}
+
 /** 2xx body of agent/telemetry. The agent reads only the control signals (DeviceBlocked, UnblockAt, DeviceKillSignal, AdminAction, Actions) from it; a 200 with DeviceBlocked = true deliberately carries Success = false. */
 export interface IngestEventsResponse {
   success: boolean;
@@ -3187,13 +3198,11 @@ export interface IngestEventsResponse {
   actions?: ServerAction[];
 }
 
-/** Response of GET health/ingest: the device API (the app enrolling devices report to), probed from the app that answers this call. The three build keys are what the device API reported about itself; they are omitted (WhenWritingNull) when the probe got no health body. */
+/** Response of GET health/ingest: the addresses enrolling devices report to, probed from the app that answers this call. Builds holds one entry for each address that sent a health body, and is empty when none did. */
 export interface IngestHealthCheckResponse {
   timestamp: string;
   check: HealthCheck;
-  version?: string;
-  commitHash?: string;
-  buildUtc?: string;
+  builds: IngestEndpointBuild[];
 }
 
 /** Response of GET auth/is-global-admin: whether the caller holds the Global Admin platform role, echoing the caller's UPN. */

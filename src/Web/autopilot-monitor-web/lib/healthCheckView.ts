@@ -1,4 +1,4 @@
-import type { HealthCheck } from "@/lib/generated/wire-types.generated";
+import type { HealthCheck, IngestEndpointBuild, IngestHealthCheckResponse } from "@/lib/generated/wire-types.generated";
 import type { SignalRTransport } from "@/lib/signalrTransport";
 
 /**
@@ -63,7 +63,7 @@ export function summarizeHealthBanner(args: {
   };
 }
 
-// ── Probe cards (MCP server, device API): fetched on their own track ────────────
+// ── Probe cards (MCP server, device endpoints): fetched on their own track ──────
 
 /**
  * The MCP Container App runs minReplicas=0. A cold start is 20-30s of Container Apps
@@ -118,14 +118,15 @@ export const MCP_CARD: ProbeCard = {
 };
 
 /**
- * The device API: the Function App enrolling devices report to, probed from the API the portal
- * talks to (HealthCheckService.CheckTelemetryIngestAsync). It answers once, within a budget that
- * covers a cold start, so this card has no re-poll loop.
+ * The device endpoints: the addresses enrolling devices report to, each a Function App of its
+ * own, probed from the API the portal talks to (HealthCheckService.CheckTelemetryIngestAsync).
+ * The probe answers once, within a budget that covers a cold start, so this card has no re-poll
+ * loop. The server writes the card: its status, its message and one row per address.
  */
 export const INGEST_CARD: ProbeCard = {
   name: "Telemetry Ingest",
   description: "Device endpoint availability",
-  probing: "Probing device endpoint…",
+  probing: "Probing device endpoints…",
   notPermitted: "Not permitted to view the device endpoint status",
   requestLabel: "Device endpoint status check",
   onTimeout: { status: "warning", message: "Device endpoint status check timed out" },
@@ -175,11 +176,20 @@ export function resolveMcpCardState(args: {
 }
 
 /**
- * The device API card: display and banner rating. It never polls: a probe that is still running
- * shows "checking" and rates nothing, like the MCP card's first probe.
+ * The device endpoint card: display and banner rating. It never polls: a probe that is still
+ * running shows "checking" and rates nothing, like the MCP card's first probe.
  */
 export function resolveIngestCardState(args: { check: HealthCheck | null; loading: boolean }): McpCardState {
   return resolveProbeCardState(INGEST_CARD, { ...args, attempts: 0 });
+}
+
+/**
+ * The builds the device endpoints named, one per address that sent one. An answer without the
+ * list comes from a backend older than this page (a deploy in between): no build then, as before
+ * the probe has answered.
+ */
+export function ingestEndpointBuilds(data: IngestHealthCheckResponse | null): IngestEndpointBuild[] {
+  return data?.builds ?? [];
 }
 
 function resolveProbeCardState(

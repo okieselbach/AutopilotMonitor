@@ -17,6 +17,7 @@ public class HealthCheckService
     private readonly IAzureMonitorMetricsReader _metricsReader;
     private readonly IPoisonQueueProbe _poisonQueueProbe;
     private readonly IConfiguration _configuration;
+    private readonly DeviceApiAvailabilityProbe _deviceApiProbe;
 
     public HealthCheckService(
         ILogger<HealthCheckService> logger,
@@ -24,7 +25,8 @@ public class HealthCheckService
         IHttpClientFactory httpClientFactory,
         IAzureMonitorMetricsReader metricsReader,
         IPoisonQueueProbe poisonQueueProbe,
-        IConfiguration configuration)
+        IConfiguration configuration,
+        DeviceApiAvailabilityProbe deviceApiProbe)
     {
         _logger = logger;
         _adminConfigService = adminConfigService;
@@ -32,6 +34,7 @@ public class HealthCheckService
         _metricsReader = metricsReader;
         _poisonQueueProbe = poisonQueueProbe;
         _configuration = configuration;
+        _deviceApiProbe = deviceApiProbe;
     }
 
     /// <summary>
@@ -56,8 +59,8 @@ public class HealthCheckService
         // — a scale-from-zero is expected behaviour, not a degraded platform. It is
         // exposed via its own endpoint (GET health/mcp) that the frontend fetches
         // independently and folds into the card grid incrementally.
-        // CheckTelemetryIngestAsync stays out for the same reason: it probes the other
-        // Function App, which can take seconds to start or to fail (GET health/ingest).
+        // CheckTelemetryIngestAsync stays out for the same reason: it probes the Function
+        // Apps devices report to, which can take seconds to start or to fail (GET health/ingest).
         var checks = await Task.WhenAll(
             CheckStorageBackendAsync(includeEndpointUrls),
             CheckPortalApiAsync(includeEndpointUrls, requestUrl),
@@ -124,8 +127,8 @@ public class HealthCheckService
 
     /// <summary>
     /// The app that answers this call: the one the portal talks to. It is running by definition,
-    /// so the card only says for how long. The backend runs as two Function Apps; the other one,
-    /// which devices report to, has its own probe (<see cref="CheckTelemetryIngestAsync"/>).
+    /// so the card only says for how long. The backend runs as one Function App per role; the
+    /// ones devices report to have their own probe (<see cref="CheckTelemetryIngestAsync"/>).
     /// </summary>
     internal static Task<HealthCheck> CheckPortalApiAsync(bool includeEndpointUrls, Uri? requestUrl)
     {
@@ -380,12 +383,12 @@ public class HealthCheckService
     /// without a real delay. Both arms keep the word "reachable".
     /// </summary>
     internal static string McpReachableMessage(long elapsedMs) =>
-        ReachableMessage("MCP server", elapsedMs, WarmHitThresholdMs);
+        $"MCP server {ReachableText(elapsedMs, WarmHitThresholdMs)}";
 
-    private static string ReachableMessage(string subject, long elapsedMs, long coldStartAboveMs) =>
+    private static string ReachableText(long elapsedMs, long coldStartAboveMs) =>
         elapsedMs > coldStartAboveMs
-            ? $"{subject} reachable after a cold start ({elapsedMs}ms)"
-            : $"{subject} reachable ({elapsedMs}ms)";
+            ? $"reachable after a cold start ({elapsedMs}ms)"
+            : $"reachable ({elapsedMs}ms)";
 
     /// <summary>
     /// Best-effort parse of the MCP <c>/health</c> JSON body for its <c>version</c> field.
@@ -409,127 +412,147 @@ public class HealthCheckService
     }
 
     /// <summary>
-    /// How long the device API probe waits. A warm answer takes about 0.1s and a cold start
-    /// 3..5s (availability probes of the same route over 7 days: p50 107ms, p99 3.5s, one of
-    /// 2,015 above 5s), so the budget covers a cold start and still ends well inside the
-    /// portal's own request timeout.
-    /// </summary>
-    internal const int TelemetryIngestProbeTimeoutSeconds = 10;
-
-    /// <summary>
     /// An answer slower than this came from an instance that had just started. Warm answers stay
     /// below 1s and cold starts take 3s or more (one of 2,015 probes fell in between), so the
     /// threshold sits in that gap. It only decides the wording.
     /// </summary>
     private const long IngestWarmHitThresholdMs = 1500;
 
-    /// <summary>Wording for a reachable device API; both arms keep the word "reachable".</summary>
-    internal static string IngestReachableMessage(long elapsedMs) =>
-        ReachableMessage("Device endpoint", elapsedMs, IngestWarmHitThresholdMs);
+    /// <summary>The card's name for the address devices report to (<see cref="Constants.DeviceApiBaseUrl"/>).</summary>
+    internal const string DeviceEndpointLabel = "Device endpoint";
 
     /// <summary>
-    /// Probes the device API: the Function App enrolling devices report to, at the address the
-    /// agent uses by default (<see cref="Constants.ApiBaseUrl"/>). Since the backend runs as two
-    /// apps, the app that answers a portal call says nothing about the one devices reach.
+    /// The card's name for the address every device reported to before the device endpoint
+    /// existed (<see cref="Constants.ApiBaseUrl"/>). A device that cannot use the device endpoint
+    /// reports there.
+    /// </summary>
+    internal const string PreviousDeviceEndpointLabel = "Previous device endpoint";
+
+    /// <summary>The row of a reachable device address; both arms keep the word "reachable".</summary>
+    internal static string DeviceEndpointReachableRow(long elapsedMs) =>
+        ReachableText(elapsedMs, IngestWarmHitThresholdMs);
+
+    private static readonly string NoAnswerInBudgetRow =
+        $"did not answer within {DeviceApiAvailabilityProbe.TimeoutSeconds}s";
+
+    /// <summary>One address on the card: its row, how it rates on its own, and the build it named.</summary>
+    private sealed record DeviceEndpointState(string Label, string BaseUrl, string Status, string Row, HealthCheckResponse? Build);
+
+    /// <summary>
+    /// Probes the two addresses enrolling devices report to: the device endpoint
+    /// (<see cref="Constants.DeviceApiBaseUrl"/>) and the previous one
+    /// (<see cref="Constants.ApiBaseUrl"/>). Each is a Function App of its own, so the app that
+    /// answers a portal call says nothing about either.
     /// <para>
-    /// Not part of the blocking batch: the device API can scale to zero when idle, so a probe
-    /// can take seconds, and when it is down the other cards have to show at once. Like the MCP
-    /// probe it has its own endpoint (<c>health/ingest</c>), but it answers once instead of
-    /// asking the caller to re-poll: a cold start fits into the budget.
+    /// Both are asked at once through <see cref="DeviceApiAvailabilityProbe.AskAsync"/>: the
+    /// device endpoint takes no request without a client certificate, and only an answer that
+    /// echoes the request's correlation id came from the backend.
     /// </para>
     /// <para>
-    /// Status: <c>healthy</c> = answered 2xx, or 429 (the anonymous health route is rate limited
-    /// per client address, and a refusal still comes from a running host); <c>warning</c> = no
-    /// answer inside the budget, which one slow sample cannot tell from an outage;
-    /// <c>unhealthy</c> = any other status, or the connection failed.
+    /// Not part of the blocking batch: an idle app scales to zero, so a probe can take seconds,
+    /// and when an address is down the other cards have to show at once. Like the MCP probe it
+    /// has its own endpoint (<c>health/ingest</c>), but it answers once instead of asking the
+    /// caller to re-poll: a cold start fits into the budget of one address.
+    /// </para>
+    /// <para>
+    /// The rows name no host, so every caller gets them; the URL rows are for Global Admins.
     /// </para>
     /// </summary>
-    internal async Task<TelemetryIngestProbe> CheckTelemetryIngestAsync(bool includeEndpointUrl = false)
+    internal async Task<TelemetryIngestProbe> CheckTelemetryIngestAsync(bool includeEndpointUrls = false)
     {
+        var endpoints = await Task.WhenAll(
+            AskDeviceEndpointAsync(DeviceEndpointLabel, Constants.DeviceApiBaseUrl),
+            AskDeviceEndpointAsync(PreviousDeviceEndpointLabel, Constants.ApiBaseUrl));
+        var failing = endpoints.Where(e => e.Status != "healthy").ToArray();
+
+        var details = new Dictionary<string, object>();
+        foreach (var endpoint in endpoints)
+        {
+            details[endpoint.Label] = endpoint.Row;
+            if (includeEndpointUrls)
+                details[$"{endpoint.Label} URL"] = endpoint.BaseUrl;
+        }
+
         var check = new HealthCheck
         {
             Name = "Telemetry Ingest",
-            Description = "Device endpoint availability"
+            Description = "Device endpoint availability",
+            Status = RateDeviceEndpoints(device: endpoints[0].Status, previous: endpoints[1].Status),
+            Message = failing.Length switch
+            {
+                0 => "Device endpoints reachable",
+                1 => $"{failing[0].Label} {failing[0].Row}",
+                // Two slow samples prove an outage no more than one does.
+                _ => failing.All(e => e.Status == "warning")
+                    ? $"Device endpoints {NoAnswerInBudgetRow}"
+                    : "Device endpoints not reachable",
+            },
+            Details = details,
         };
 
-        if (includeEndpointUrl)
-        {
-            check.Details = new Dictionary<string, object> { ["API endpoint"] = Constants.ApiBaseUrl };
-        }
-
-        try
-        {
-            var client = _httpClientFactory.CreateClient();
-            client.Timeout = TimeSpan.FromSeconds(TelemetryIngestProbeTimeoutSeconds);
-
-            var sw = System.Diagnostics.Stopwatch.StartNew();
-            using var response = await client.GetAsync($"{Constants.ApiBaseUrl}/api/health");
-            sw.Stop();
-
-            if (response.StatusCode == System.Net.HttpStatusCode.TooManyRequests)
+        var builds = endpoints
+            .Where(e => e.Build != null)
+            .Select(e => new IngestEndpointBuild
             {
-                check.Status = "healthy";
-                check.Message = IngestReachableMessage(sw.ElapsedMilliseconds);
-                return new TelemetryIngestProbe(check, null);
-            }
+                Endpoint = e.Label,
+                Version = e.Build!.Version,
+                CommitHash = e.Build.CommitHash,
+                // A health body without the field deserializes to the default date: omit it.
+                BuildUtc = e.Build.BuildUtc != default ? e.Build.BuildUtc : null,
+            })
+            .ToList();
 
-            if (!response.IsSuccessStatusCode)
-            {
-                check.Status = "unhealthy";
-                check.Message = $"Device endpoint returned {(int)response.StatusCode}";
-                _logger.LogWarning("Device API health probe got HTTP {StatusCode}", (int)response.StatusCode);
-                return new TelemetryIngestProbe(check, null);
-            }
-
-            check.Status = "healthy";
-            check.Message = IngestReachableMessage(sw.ElapsedMilliseconds);
-            return new TelemetryIngestProbe(check, await TryReadDeviceApiBuildAsync(response));
-        }
-        catch (Exception ex) when (ex is TaskCanceledException or OperationCanceledException)
-        {
-            // Our own timeout: no external cancellation token reaches this path.
-            check.Status = "warning";
-            check.Message = $"Device endpoint did not answer within {TelemetryIngestProbeTimeoutSeconds}s";
-            _logger.LogWarning(ex, "Device API health probe got no answer within {TimeoutSeconds}s", TelemetryIngestProbeTimeoutSeconds);
-        }
-        catch (HttpRequestException ex)
-        {
-            // ex.Message can carry the host name, so it stays out of the user-visible text.
-            check.Status = "unhealthy";
-            check.Message = "Device endpoint unreachable (connection failed)";
-            _logger.LogWarning(ex, "Device API health probe could not connect");
-        }
-        catch (Exception ex)
-        {
-            check.Status = "unhealthy";
-            check.Message = "Device endpoint probe failed";
-            _logger.LogError(ex, "Device API health probe failed");
-        }
-
-        return new TelemetryIngestProbe(check, null);
+        return new TelemetryIngestProbe(check, builds);
     }
 
     /// <summary>
-    /// Best-effort read of the build the device API reports in its health body. A missing or
-    /// malformed body is non-fatal: the probe already proved reachability.
+    /// The card's status from the two addresses. A device that cannot use the device endpoint
+    /// reports to the previous one, so a failing device endpoint is a warning while the previous
+    /// endpoint answers. In every other case the worse of the two counts: behind a failing
+    /// previous endpoint there is nothing.
     /// </summary>
-    private async Task<HealthCheckResponse?> TryReadDeviceApiBuildAsync(HttpResponseMessage response)
+    private static string RateDeviceEndpoints(string device, string previous)
+    {
+        if (previous == "healthy")
+            return device == "healthy" ? "healthy" : "warning";
+
+        return device == "unhealthy" || previous == "unhealthy" ? "unhealthy" : "warning";
+    }
+
+    /// <summary>
+    /// One address on its own: <c>healthy</c> = the backend answered with 200, or with 429 (the
+    /// anonymous health route is rate limited per client address, and a refusal still comes from
+    /// a running host); <c>warning</c> = no answer inside the budget, which one slow sample
+    /// cannot tell from an outage; <c>unhealthy</c> = anything else.
+    /// </summary>
+    private async Task<DeviceEndpointState> AskDeviceEndpointAsync(string label, string baseUrl)
     {
         try
         {
-            var body = await response.Content.ReadAsStringAsync();
-            var build = System.Text.Json.JsonSerializer.Deserialize<HealthCheckResponse>(body, HealthBodyJson);
-            return string.IsNullOrWhiteSpace(build?.Version) ? null : build;
+            // No token: this path has no caller that cancels, the budget of the probe ends the wait.
+            var answer = await _deviceApiProbe.AskAsync(baseUrl, CancellationToken.None);
+            var (status, row) = answer switch
+            {
+                { Reachable: true } => ("healthy", DeviceEndpointReachableRow(answer.ElapsedMs)),
+                { Status: null, Failure: DeviceApiAvailabilityProbe.TimeoutFailure } => ("warning", NoAnswerInBudgetRow),
+                // One row for every class of failure (name resolution, TLS, connect): the class is in the log.
+                { Status: null } => ("unhealthy", "unreachable (connection failed)"),
+                { FromBackend: false, Status: >= 200 and < 300 } => ("unhealthy", "answered, but not from the backend"),
+                _ => ("unhealthy", $"returned {answer.Status}"),
+            };
+
+            if (status != "healthy")
+                _logger.LogWarning("Device API health probe: {Host}: {Answer}", answer.Host, answer.Describe());
+
+            return new DeviceEndpointState(label, baseUrl, status, row, answer.Build);
         }
         catch (Exception ex)
         {
-            _logger.LogDebug(ex, "Could not parse the device API health body");
-            return null;
+            // ex.Message can carry the host name, so it stays out of the user-visible text.
+            _logger.LogError(ex, "Device API health probe failed ({Label})", label);
+            return new DeviceEndpointState(label, baseUrl, "unhealthy", "probe failed", Build: null);
         }
     }
-
-    private static readonly System.Text.Json.JsonSerializerOptions HealthBodyJson =
-        new(System.Text.Json.JsonSerializerDefaults.Web);
 
     /// <summary>
     /// Reads the same SignalR ConnectionCount + MessageCount metrics that the Ops watcher
@@ -765,7 +788,7 @@ public class HealthCheckResult
 }
 
 /// <summary>
-/// Outcome of the device API probe: the card, and the build the device API reported about
-/// itself (null when it sent no usable health body).
+/// Outcome of the probe of the device addresses: the card, and for each address that sent a
+/// usable health body the build it reported about itself.
 /// </summary>
-public sealed record TelemetryIngestProbe(HealthCheck Check, HealthCheckResponse? Build);
+public sealed record TelemetryIngestProbe(HealthCheck Check, IReadOnlyList<IngestEndpointBuild> Builds);

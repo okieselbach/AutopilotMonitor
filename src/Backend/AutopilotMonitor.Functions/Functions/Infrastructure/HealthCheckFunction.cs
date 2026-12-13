@@ -170,9 +170,9 @@ namespace AutopilotMonitor.Functions.Functions.Infrastructure
 
         /// <summary>
         /// GET /api/health/ingest
-        /// Reachability of the device API, probed from the app that answers (visible to all
-        /// authenticated users). On its own endpoint for the reason health/mcp is: the probe
-        /// can take seconds and must not hold back the other cards.
+        /// Reachability of the addresses devices report to, probed from the app that answers
+        /// (visible to all authenticated users). On its own endpoint for the reason health/mcp
+        /// is: the probe can take seconds and must not hold back the other cards.
         /// </summary>
         [Function("IngestHealthCheck")]
         public async Task<HttpResponseData> GetIngestHealthCheck(
@@ -180,21 +180,18 @@ namespace AutopilotMonitor.Functions.Functions.Infrastructure
             FunctionContext context)
         {
             // Authentication enforced by PolicyEnforcementMiddleware (AuthenticatedUser).
-            // The endpoint URL follows the rule of the other cards: Global Admins only. The build
-            // is what the device API's anonymous health route tells anyone.
+            // The endpoint URLs follow the rule of the other cards: Global Admins only. A build
+            // is what the health route of that address tells every caller it answers.
             var requestCtx = context.GetRequestContext();
             var isGlobalAdmin = await _globalAdminService.IsGlobalAdminAsync(AdminIdentity.FromRequestContext(requestCtx));
-            var probe = await _healthCheckService.CheckTelemetryIngestAsync(includeEndpointUrl: isGlobalAdmin);
+            var probe = await _healthCheckService.CheckTelemetryIngestAsync(includeEndpointUrls: isGlobalAdmin);
 
             var response = req.CreateResponse(HttpStatusCode.OK);
             await response.WriteAsJsonAsync(new IngestHealthCheckResponse
             {
                 Timestamp = DateTime.UtcNow,
                 Check = probe.Check,
-                Version = probe.Build?.Version,
-                CommitHash = probe.Build?.CommitHash,
-                // A health body without the field deserializes to the default date: omit it.
-                BuildUtc = probe.Build?.BuildUtc is { } built && built != default ? built : (DateTime?)null
+                Builds = probe.Builds
             });
 
             return response;

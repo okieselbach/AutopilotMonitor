@@ -4,32 +4,40 @@ using System.Net.Http;
 using System.Threading;
 using System.Threading.Tasks;
 using AutopilotMonitor.Functions.Services;
+using AutopilotMonitor.Functions.Tests.Push;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace AutopilotMonitor.Functions.Tests;
 
 /// <summary>
 /// Builds a <see cref="HealthCheckService"/> wired only with what its outbound probes touch
-/// (the HTTP client factory and the configuration); every other dependency is null.
+/// (the HTTP client factory, the probe of the device addresses over that factory, and the
+/// configuration); every other dependency is null.
 /// </summary>
 internal static class HealthProbeFixture
 {
     internal static HealthCheckService BuildService(
         IHttpClientFactory factory,
-        Dictionary<string, string?>? settings = null)
+        Dictionary<string, string?>? settings = null,
+        ILogger<HealthCheckService>? logger = null)
     {
         var config = new ConfigurationBuilder()
             .AddInMemoryCollection(settings ?? new Dictionary<string, string?>())
             .Build();
 
         return new HealthCheckService(
-            NullLogger<HealthCheckService>.Instance,
+            logger ?? NullLogger<HealthCheckService>.Instance,
             adminConfigService: null!,
             httpClientFactory: factory,
             metricsReader: null!,
             poisonQueueProbe: null!,
-            configuration: config);
+            configuration: config,
+            deviceApiProbe: new DeviceApiAvailabilityProbe(
+                factory,
+                PushDeliveryServiceTests.Telemetry(new PushDeliveryServiceTests.CapturingChannel()),
+                NullLogger<DeviceApiAvailabilityProbe>.Instance));
     }
 }
 

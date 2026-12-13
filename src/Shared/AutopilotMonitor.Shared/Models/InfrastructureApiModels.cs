@@ -180,17 +180,31 @@ namespace AutopilotMonitor.Shared.Models
     }
 
     /// <summary>
-    /// Response of GET health/ingest: the device API (the app enrolling devices report to), probed
-    /// from the app that answers this call. The three build keys are what the device API reported
-    /// about itself; they are omitted (WhenWritingNull) when the probe got no health body.
+    /// Response of GET health/ingest: the addresses enrolling devices report to, probed from the
+    /// app that answers this call. Builds holds one entry for each address that sent a health
+    /// body, and is empty when none did.
     /// </summary>
     // Declaration order == wire order.
     public class IngestHealthCheckResponse : IApiResponse
     {
         public DateTime Timestamp { get; set; }
         public HealthCheck Check { get; set; } = default!;
-        public string? Version { get; set; }
+        public IReadOnlyList<IngestEndpointBuild> Builds { get; set; } = default!;
+    }
+
+    /// <summary>
+    /// The build one device address reported about itself in its health body (inside GET
+    /// health/ingest).
+    /// </summary>
+    // Declaration order == wire order.
+    public class IngestEndpointBuild
+    {
+        /// <summary>The address by its name on the card, e.g. "Device endpoint".</summary>
+        public string Endpoint { get; set; } = string.Empty;
+        public string Version { get; set; } = string.Empty;
+        /// <summary>Omitted (WhenWritingNull) when the health body named none.</summary>
         public string? CommitHash { get; set; }
+        /// <summary>Omitted (WhenWritingNull) when the health body named none.</summary>
         public DateTime? BuildUtc { get; set; }
     }
 

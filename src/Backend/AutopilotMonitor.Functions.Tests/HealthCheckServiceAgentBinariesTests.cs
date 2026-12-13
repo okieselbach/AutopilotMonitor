@@ -105,6 +105,7 @@ public class HealthCheckServiceAgentBinariesTests
             httpClientFactory: new StubHttpClientFactory(handler),
             metricsReader: null!,
             poisonQueueProbe: null!,
-            configuration: config);
+            configuration: config,
+            deviceApiProbe: null!);
     }
 }

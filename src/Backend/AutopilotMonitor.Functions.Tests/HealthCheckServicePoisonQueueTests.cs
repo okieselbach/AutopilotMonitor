@@ -181,7 +181,8 @@ public class HealthCheckServicePoisonQueueTests
             httpClientFactory: null!,
             metricsReader: null!,
             poisonQueueProbe: probe,
-            configuration: config);
+            configuration: config,
+            deviceApiProbe: null!);
     }
 
     private sealed class FakePoisonQueueProbe : IPoisonQueueProbe
