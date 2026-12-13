@@ -89,7 +89,7 @@ public class RegisterSessionStartedAtClampTests
             "ClampStartedAt must be invoked inside ProcessRegisterAsync before StoreSessionAsync.");
     }
 
-    private static string FindSource(string relative)
+    internal static string FindSource(string relative)
     {
         var dir = new DirectoryInfo(AppContext.BaseDirectory);
         while (dir != null)

@@ -84,6 +84,7 @@ public class SessionIndexFieldManifestTests
         ["CompletionSource"] = "esp_exit",
         ["ValidatedBy"] = "AutopilotV1",
         ["DeviceEndpoint"] = "devices.example.net",
+        ["EndpointFallbackReason"] = "timeout",
         ["AutopilotDeviceId"] = "ap-1",
         ["AutopilotGroupTag"] = "TEST",
         ["AutopilotPurchaseOrderId"] = "PO-7",
@@ -204,6 +205,28 @@ public class SessionIndexFieldManifestTests
             "Manifest fields whose value does NOT surface in MapToSessionSummary — either the reader "
             + "ignores the column (dead projection) or the sample value needs adjusting:\n  - "
             + string.Join("\n  - ", silent));
+    }
+
+    [Fact]
+    public void The_mapped_summary_names_the_address_of_the_row_and_the_reason_beside_it()
+    {
+        var entity = ClockFreeIndexEntity();
+        entity["DeviceEndpoint"] = "fallback.example.net";
+        entity["EndpointFallbackReason"] = "timeout";
+
+        var summary = NewMapperService().MapIndexEntityToSessionSummary(entity);
+
+        Assert.Equal("fallback.example.net", summary.DeviceEndpoint);
+        Assert.Equal("timeout", summary.EndpointFallbackReason);
+    }
+
+    [Fact]
+    public void The_mapped_summary_of_a_row_without_address_and_reason_names_neither()
+    {
+        var summary = NewMapperService().MapIndexEntityToSessionSummary(ClockFreeIndexEntity());
+
+        Assert.Null(summary.DeviceEndpoint);
+        Assert.Null(summary.EndpointFallbackReason);
     }
 
     // ── Merge guard ──────────────────────────────────────────────────────────────

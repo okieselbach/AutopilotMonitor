@@ -72,6 +72,7 @@ namespace AutopilotMonitor.Functions.Services
             "CompletionSource",
             "ValidatedBy",
             "DeviceEndpoint",
+            "EndpointFallbackReason",
             "AutopilotDeviceId",
             "AutopilotGroupTag",
             "AutopilotPurchaseOrderId",

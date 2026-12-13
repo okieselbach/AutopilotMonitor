@@ -3350,6 +3350,7 @@ export interface LocationSessionRow {
   adminMarkedAction?: string;
   validatedBy: string;
   deviceEndpoint?: string;
+  endpointFallbackReason?: string;
   autopilotGroupTag?: string;
   autopilotPurchaseOrderId?: string;
   autopilotDisplayName?: string;
@@ -5313,6 +5314,8 @@ export interface SessionSummary {
   validatedBy: string;
   /** Host name of the backend address the device registered this session through, as the backend saw it on the request (never taken from the agent's body). The latest registration wins: an agent that restarts and reaches the backend through another address moves the value. Absent for sessions that predate the field — the key is omitted when null. */
   deviceEndpoint?: string;
+  /** Why the device registered this session through its fallback backend address instead of the preferred one, in the agent's word for it ("dns", "timeout", "tls", ...; the set is open). It belongs to the registration that set DeviceEndpoint and moves with it: a later registration through the preferred address removes it. Absent when the device used its preferred address or its agent names no reason — the key is omitted when null. */
+  endpointFallbackReason?: string;
   /** Group tag of the device's Windows Autopilot registration in Intune, as the Autopilot device validation read it from Microsoft Graph at session registration. Absent when that validation did not admit the device, the tag is empty, or the session predates the field — the key is omitted when null. */
   autopilotGroupTag?: string;
   /** Purchase order identifier of the Autopilot registration — same source and absence rules as AutopilotGroupTag. */

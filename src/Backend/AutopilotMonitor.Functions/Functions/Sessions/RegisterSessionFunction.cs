@@ -1,5 +1,7 @@
 ﻿using AutopilotMonitor.Shared;
 using System.Net;
+using System.Text.RegularExpressions;
+using AutopilotMonitor.Functions.Functions.Ingest;
 using AutopilotMonitor.Functions.Helpers;
 using AutopilotMonitor.Functions.Security;
 using AutopilotMonitor.Functions.Services;
@@ -172,6 +174,9 @@ namespace AutopilotMonitor.Functions.Functions.Sessions
             // never become a retention candidate. Same skew policy as event timestamps
             // (EventTimestampValidator: +24h / -168h, clamped to server time, not rejected).
             ClampStartedAt(registration, DateTime.UtcNow, _logger);
+
+            // Agent-supplied as well: only a well-formed reason word reaches the stored row.
+            AcceptEndpointFallbackReason(req, registration);
 
             // Cascade-delete guard (Codex F2/F3 + bootstrap follow-up): live HERE in the shared
             // core so BOTH the cert-auth /agent/register-session entry AND the bootstrap wrapper
@@ -489,6 +494,33 @@ namespace AutopilotMonitor.Functions.Functions.Sessions
                 "Session {SessionId} (tenant {TenantId}): registration StartedAt {OriginalStartedAt:o} is outside the plausible window around server time {UtcNow:o} — clamped to server time",
                 registration.SessionId, registration.TenantId, original, utcNow);
             registration.StartedAt = sanitized;
+        }
+
+        /// <summary>Longest reason word that is kept; the longest one an agent sends today has 31 characters.</summary>
+        internal const int MaxEndpointFallbackReasonLength = 40;
+
+        /// <summary>Lower-case words joined by single underscores: <c>dns</c>, <c>server_error</c>.</summary>
+        internal static readonly Regex EndpointFallbackReasonPattern = new Regex(@"^[a-z]+(_[a-z]+)*\z", RegexOptions.Compiled);
+
+        /// <summary>
+        /// Takes the agent's reason for registering at its fallback address
+        /// (<see cref="SessionRegistration.EndpointFallbackReason"/>). A well-formed word stays on
+        /// the registration, which carries it into the stored row, and lands on the request row.
+        /// Anything else is removed from the registration, and the request row says that a value
+        /// was dropped. Only the shape is checked: the set of words is open, a newer agent may
+        /// send one this build does not list. Runs in the shared core so the cert-auth and the
+        /// bootstrap entry are covered alike.
+        /// </summary>
+        internal static void AcceptEndpointFallbackReason(HttpRequestData req, SessionRegistration registration)
+        {
+            var sent = registration.EndpointFallbackReason;
+            var word = ReportDistressFunction.SanitizeToken(sent, MaxEndpointFallbackReasonLength, EndpointFallbackReasonPattern);
+            registration.EndpointFallbackReason = word;
+
+            if (word != null)
+                RequestRowMarkers.Stamp(req, RequestRowMarkers.EndpointFallbackReasonKey, word);
+            else if (!string.IsNullOrWhiteSpace(sent))
+                RequestRowMarkers.Stamp(req, RequestRowMarkers.EndpointFallbackReasonKey, RequestRowMarkers.EndpointFallbackReasonInvalid);
         }
 
         /// <summary>

@@ -371,6 +371,16 @@ namespace AutopilotMonitor.Shared.Models
         public string? DeviceEndpoint { get; set; }
 
         /// <summary>
+        /// Why the device registered this session through its fallback backend address instead
+        /// of the preferred one, in the agent's word for it ("dns", "timeout", "tls", ...; the
+        /// set is open). It belongs to the registration that set <see cref="DeviceEndpoint"/>
+        /// and moves with it: a later registration through the preferred address removes it.
+        /// Absent when the device used its preferred address or its agent names no reason — the
+        /// key is omitted when null.
+        /// </summary>
+        public string? EndpointFallbackReason { get; set; }
+
+        /// <summary>
         /// Group tag of the device's Windows Autopilot registration in Intune, as the Autopilot
         /// device validation read it from Microsoft Graph at session registration. Absent when that
         /// validation did not admit the device, the tag is empty, or the session predates the

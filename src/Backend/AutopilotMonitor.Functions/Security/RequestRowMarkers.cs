@@ -85,6 +85,17 @@ namespace AutopilotMonitor.Functions.Security
         }
 
         /// <summary>
+        /// On a session registration: why the agent sends it to its fallback address, as a word of
+        /// <see cref="EndpointFallbackReason"/> (open set), or
+        /// <see cref="EndpointFallbackReasonInvalid"/> when the agent sent something that is no such
+        /// word. Absent on a registration that names no reason, which is the normal case.
+        /// </summary>
+        public const string EndpointFallbackReasonKey = "EndpointFallbackReason";
+
+        /// <summary>Stands for a sent value that was dropped. Capitalized, so it never equals a reason word.</summary>
+        public const string EndpointFallbackReasonInvalid = "Invalid";
+
+        /// <summary>
         /// The agent gate read the stored tenant configuration before refusing a request the cached
         /// copy would have refused (<c>TenantConfigurationService.ConfirmBeforeRefusalAsync</c>).
         /// Absent on requests that pass on the cached copy and within the confirm interval.

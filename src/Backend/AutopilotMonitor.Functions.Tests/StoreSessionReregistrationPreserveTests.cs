@@ -684,6 +684,74 @@ public class StoreSessionReregistrationPreserveTests
         Assert.False(harness.Written!.ContainsKey("DeviceEndpoint"));
     }
 
+    private static SessionRegistration ReregistrationNaming(string? fallbackReason)
+    {
+        var registration = Reregistration();
+        registration.EndpointFallbackReason = fallbackReason;
+        return registration;
+    }
+
+    private static SessionServerFacts Through(string host) => new() { DeviceEndpoint = host };
+
+    [Fact]
+    public async Task StoreSessionAsync_records_why_a_new_session_registered_through_the_fallback_address()
+    {
+        var harness = new Harness(existing: null);
+
+        var ok = await harness.Store(ReregistrationNaming("timeout"), facts: Through("fallback.example.net"));
+
+        Assert.True(ok);
+        Assert.Equal("fallback.example.net", harness.Written!.GetString("DeviceEndpoint"));
+        Assert.Equal("timeout", harness.Written.GetString("EndpointFallbackReason"));
+    }
+
+    [Fact]
+    public async Task StoreSessionAsync_a_registration_through_the_preferred_address_removes_the_stored_reason()
+    {
+        // The agent restarted and reached its preferred address this time.
+        var harness = new Harness(ExistingRow(("DeviceEndpoint", "fallback.example.net"), ("EndpointFallbackReason", "timeout")));
+
+        var ok = await harness.Store(ReregistrationNaming(null), facts: Through("devices.example.net"));
+
+        Assert.True(ok);
+        Assert.Equal("devices.example.net", harness.Written!.GetString("DeviceEndpoint"));
+        Assert.False(harness.Written.ContainsKey("EndpointFallbackReason"));
+    }
+
+    [Fact]
+    public async Task StoreSessionAsync_the_reason_of_the_latest_registration_wins()
+    {
+        var harness = new Harness(ExistingRow(("DeviceEndpoint", "fallback.example.net"), ("EndpointFallbackReason", "timeout")));
+
+        var ok = await harness.Store(ReregistrationNaming("tls"), facts: Through("fallback.example.net"));
+
+        Assert.True(ok);
+        Assert.Equal("tls", harness.Written!.GetString("EndpointFallbackReason"));
+    }
+
+    [Fact]
+    public async Task StoreSessionAsync_a_registration_without_an_address_keeps_the_stored_reason_beside_the_stored_address()
+    {
+        var harness = new Harness(ExistingRow(("DeviceEndpoint", "fallback.example.net"), ("EndpointFallbackReason", "timeout")));
+
+        var ok = await harness.Store(ReregistrationNaming("dns"), facts: new SessionServerFacts());
+
+        Assert.True(ok);
+        Assert.Equal("fallback.example.net", harness.Written!.GetString("DeviceEndpoint"));
+        Assert.Equal("timeout", harness.Written.GetString("EndpointFallbackReason"));
+    }
+
+    [Fact]
+    public async Task StoreSessionAsync_writes_no_reason_column_for_a_registration_that_names_none()
+    {
+        var harness = new Harness(existing: null);
+
+        var ok = await harness.Store(ReregistrationNaming(null), facts: Through("devices.example.net"));
+
+        Assert.True(ok);
+        Assert.False(harness.Written!.ContainsKey("EndpointFallbackReason"));
+    }
+
     private sealed class Harness
     {
         public Mock<TableClient> Sessions { get; }

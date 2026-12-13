@@ -222,10 +222,14 @@ namespace AutopilotMonitor.Functions.Services
             if (!string.IsNullOrEmpty(validatedBy))
                 indexEntity["ValidatedBy"] = validatedBy;
 
-            // Address the session registered through — index-served session reads show it too.
+            // Address the session registered through, and the agent's reason where that was its
+            // fallback address — index-served session reads show both.
             var deviceEndpoint = sessionEntity.GetString("DeviceEndpoint");
             if (!string.IsNullOrEmpty(deviceEndpoint))
                 indexEntity["DeviceEndpoint"] = deviceEndpoint;
+            var endpointFallbackReason = sessionEntity.GetString("EndpointFallbackReason");
+            if (!string.IsNullOrEmpty(endpointFallbackReason))
+                indexEntity["EndpointFallbackReason"] = endpointFallbackReason;
 
             // Autopilot registration read at validation — the session list filters by group tag.
             foreach (var col in AutopilotRegistrationColumns)
@@ -540,7 +544,7 @@ namespace AutopilotMonitor.Functions.Services
             "StartedAt", "Status", "CurrentPhase", "EventCount",
             "PlatformScriptCount", "RemediationScriptCount", "RebootCount",
             "CompletedAt", "FailureReason", "ReconcileReason", "DurationSeconds",
-            "VerdictPath", "PriorStatus", "PriorVerdictPath", "ValidatedBy", "DeviceEndpoint",
+            "VerdictPath", "PriorStatus", "PriorVerdictPath", "ValidatedBy", "DeviceEndpoint", "EndpointFallbackReason",
             "LastEventAt", "ResumedAt", "StalledAt",
             "DiagnosticsBlobName", "DiagnosticsBlobDestination",
             "GeoCountry", "GeoRegion", "GeoCity", "GeoLoc", "ConnectionType",
@@ -670,6 +674,7 @@ namespace AutopilotMonitor.Functions.Services
                 string reconcileReason = string.Empty;
                 string validatedBy = string.Empty;
                 string deviceEndpoint = string.Empty;
+                string endpointFallbackReason = string.Empty;
                 bool isPreProvisioned = registration.IsPreProvisioned;
                 bool isHybridJoin = registration.IsHybridJoin;
                 bool isSelfDeployingProfile = registration.IsSelfDeployingProfile;
@@ -728,6 +733,7 @@ namespace AutopilotMonitor.Functions.Services
                     reconcileReason = existingEntity.GetString("ReconcileReason") ?? string.Empty;
                     validatedBy = existingEntity.GetString("ValidatedBy") ?? string.Empty;
                     deviceEndpoint = existingEntity.GetString("DeviceEndpoint") ?? string.Empty;
+                    endpointFallbackReason = existingEntity.GetString("EndpointFallbackReason") ?? string.Empty;
 
                     // Preserve fields set by Merge-mode updates (SetSessionPreProvisionedAsync,
                     // UpdateSessionStatusAsync, UpdateSessionDiagnosticsBlobAsync) that would
@@ -855,11 +861,18 @@ namespace AutopilotMonitor.Functions.Services
 
                 // The address of the latest registration wins: an agent that restarts and reaches
                 // the backend through another address moves the value. A registration that names
-                // none keeps what an earlier one recorded.
+                // none keeps what an earlier one recorded. The agent's reason for using its
+                // fallback address belongs to the registration that named the address and moves
+                // with it: a registration with an address and no reason removes the stored one.
                 if (!string.IsNullOrWhiteSpace(serverFacts.DeviceEndpoint))
+                {
                     deviceEndpoint = serverFacts.DeviceEndpoint;
+                    endpointFallbackReason = registration.EndpointFallbackReason ?? string.Empty;
+                }
                 if (!string.IsNullOrWhiteSpace(deviceEndpoint))
                     entity["DeviceEndpoint"] = deviceEndpoint;
+                if (!string.IsNullOrWhiteSpace(endpointFallbackReason))
+                    entity["EndpointFallbackReason"] = endpointFallbackReason;
 
                 if (lastEventAt.HasValue)
                     entity["LastEventAt"] = EnsureUtc(lastEventAt.Value);
@@ -3812,6 +3825,7 @@ namespace AutopilotMonitor.Functions.Services
                 PriorVerdictPath = entity.GetString("PriorVerdictPath"),
                 ValidatedBy = entity.GetString("ValidatedBy") ?? string.Empty,
                 DeviceEndpoint = entity.GetString("DeviceEndpoint"),
+                EndpointFallbackReason = entity.GetString("EndpointFallbackReason"),
                 AutopilotGroupTag = entity.GetString("AutopilotGroupTag"),
                 AutopilotPurchaseOrderId = entity.GetString("AutopilotPurchaseOrderId"),
                 AutopilotDisplayName = entity.GetString("AutopilotDisplayName"),

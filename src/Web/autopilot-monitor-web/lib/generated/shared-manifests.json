@@ -15831,6 +15831,14 @@
           "optional": true
         },
         {
+          "name": "endpointFallbackReason",
+          "type": {
+            "kind": "primitive",
+            "name": "string"
+          },
+          "optional": true
+        },
+        {
           "name": "autopilotGroupTag",
           "type": {
             "kind": "primitive",
@@ -24480,6 +24488,15 @@
           },
           "optional": true,
           "doc": "Host name of the backend address the device registered this session through, as the backend saw it on the request (never taken from the agent's body). The latest registration wins: an agent that restarts and reaches the backend through another address moves the value. Absent for sessions that predate the field — the key is omitted when null."
+        },
+        {
+          "name": "endpointFallbackReason",
+          "type": {
+            "kind": "primitive",
+            "name": "string"
+          },
+          "optional": true,
+          "doc": "Why the device registered this session through its fallback backend address instead of the preferred one, in the agent's word for it (\"dns\", \"timeout\", \"tls\", ...; the set is open). It belongs to the registration that set DeviceEndpoint and moves with it: a later registration through the preferred address removes it. Absent when the device used its preferred address or its agent names no reason — the key is omitted when null."
         },
         {
           "name": "autopilotGroupTag",
