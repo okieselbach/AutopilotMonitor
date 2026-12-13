@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http;
+using System.Net.Sockets;
 using System.Security.Authentication;
 using AutopilotMonitor.Agent.V2.Core.Transport;
 
@@ -66,5 +67,21 @@ namespace AutopilotMonitor.Agent.V2.Core.Tests.Transport
             new HttpRequestException(
                 "An error occurred while sending the request.",
                 new WebException("The remote name could not be resolved: 'backend.example'", WebExceptionStatus.NameResolutionFailure));
+
+        /// <summary>A connection the remote host refused.</summary>
+        public static HttpRequestException ConnectionRefused() =>
+            new HttpRequestException(
+                "An error occurred while sending the request.",
+                new WebException(
+                    "Unable to connect to the remote server",
+                    new SocketException((int)SocketError.ConnectionRefused),
+                    WebExceptionStatus.ConnectFailure,
+                    null));
+
+        /// <summary>A TLS handshake that ends before a server certificate is judged.</summary>
+        public static HttpRequestException HandshakeFailure() =>
+            new HttpRequestException(
+                "An error occurred while sending the request.",
+                new WebException("The request was aborted: Could not create SSL/TLS secure channel.", WebExceptionStatus.SecureChannelFailure));
     }
 }

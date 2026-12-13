@@ -1,0 +1,45 @@
+using AutopilotMonitor.Agent.V2.Core.Configuration;
+using Xunit;
+
+namespace AutopilotMonitor.Agent.V2.Core.Tests.Configuration
+{
+    /// <summary>
+    /// <see cref="BackendAddresses"/>: which addresses a run has. The hosts are written out here
+    /// on purpose: they are built into every released agent and named in customer firewalls, so a
+    /// change of a constant has to show up as a failing test.
+    /// </summary>
+    public sealed class BackendAddressesTests
+    {
+        private const string DeviceAddress = "https://agent.autopilotmonitor.com";
+        private const string PreviousAddress = "https://autopilotmonitor-api-eu.azurewebsites.net";
+
+        [Fact]
+        public void A_device_with_a_certificate_uses_the_device_address_and_falls_back_to_the_previous_one()
+        {
+            var addresses = BackendAddresses.Resolve(overrideUrl: null, useBootstrapTokenAuth: false);
+
+            Assert.Equal(DeviceAddress, addresses.BaseUrl);
+            Assert.Equal(PreviousAddress, addresses.FallbackBaseUrl);
+        }
+
+        [Fact]
+        public void A_bootstrap_token_never_goes_to_the_device_address()
+        {
+            var addresses = BackendAddresses.Resolve(overrideUrl: null, useBootstrapTokenAuth: true);
+
+            Assert.Equal(PreviousAddress, addresses.BaseUrl);
+            Assert.Null(addresses.FallbackBaseUrl);
+        }
+
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public void An_address_from_the_command_line_is_the_only_address(bool useBootstrapTokenAuth)
+        {
+            var addresses = BackendAddresses.Resolve("https://lab.example", useBootstrapTokenAuth);
+
+            Assert.Equal("https://lab.example", addresses.BaseUrl);
+            Assert.Null(addresses.FallbackBaseUrl);
+        }
+    }
+}

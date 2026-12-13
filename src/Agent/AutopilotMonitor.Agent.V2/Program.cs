@@ -238,10 +238,12 @@ namespace AutopilotMonitor.Agent.V2
             if (runtimeConfig.PendingMigrationTarget != null)
             {
                 logger.Warning(
-                    $"Endpoint migration: backend re-homed this agent from {bootstrap.AgentConfig.ApiBaseUrl} " +
+                    $"Endpoint migration: backend re-homed this agent from {auth.Endpoints.Current} " +
                     $"to {runtimeConfig.PendingMigrationTarget} — rebuilding backend clients.");
 
+                // The target is the only address of the rebuilt clients: a re-homed run has no fallback.
                 bootstrap.AgentConfig.ApiBaseUrl = runtimeConfig.PendingMigrationTarget;
+                bootstrap.AgentConfig.ApiFallbackBaseUrl = null;
 
                 // Best-effort disposal of the old-URL client stack before it goes out of scope.
                 try { auth.BackendApiClient?.Dispose(); } catch { }
@@ -326,7 +328,7 @@ namespace AutopilotMonitor.Agent.V2
             BootstrapConfigFile bootstrapConfig,
             AwaitEnrollmentConfigFile awaitConfig)
         {
-            var apiBaseUrl = GetArgValue(args, "--api-url", "--backend-api") ?? Constants.ApiBaseUrl;
+            var apiUrlOverride = GetArgValue(args, "--api-url", "--backend-api");
             var imeLogPathOverride = GetArgValue(args, "--ime-log-path");
             var imeMatchLogPath = GetArgValue(args, "--ime-match-log");
             var gatherDebugLogPath = GetArgValue(args, "--gather-debug-log");
@@ -375,6 +377,7 @@ namespace AutopilotMonitor.Agent.V2
                 tenantIdWaitSeconds = bootstrapConfig.TenantIdWaitSeconds.Value;
 
             var useBootstrapTokenAuth = !string.IsNullOrEmpty(bootstrapToken);
+            var backendAddresses = BackendAddresses.Resolve(apiUrlOverride, useBootstrapTokenAuth);
 
             var cliLogLevel = GetArgValue(args, "--log-level");
             var logLevel = AgentLogLevel.Info;
@@ -383,7 +386,8 @@ namespace AutopilotMonitor.Agent.V2
 
             return new AgentConfiguration
             {
-                ApiBaseUrl = apiBaseUrl,
+                ApiBaseUrl = backendAddresses.BaseUrl,
+                ApiFallbackBaseUrl = backendAddresses.FallbackBaseUrl,
                 SessionId = sessionId,
                 TenantId = tenantId,
                 SpoolDirectory = Environment.ExpandEnvironmentVariables(Constants.SpoolDirectory),

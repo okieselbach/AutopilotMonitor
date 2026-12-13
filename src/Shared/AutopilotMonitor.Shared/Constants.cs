@@ -86,7 +86,10 @@ namespace AutopilotMonitor.Shared
         public const string ScheduledTaskName = "AutopilotMonitor-Agent";
 
         /// <summary>
-        /// Default backend API base URL (overridable via AUTOPILOT_MONITOR_API env var or --api-url CLI arg)
+        /// The backend address built into every agent released before the device address existed,
+        /// and the address a newer agent falls back to when <see cref="DeviceApiBaseUrl"/> does not
+        /// work for a device. Its value cannot change while such agents enroll: nothing would
+        /// answer them. An agent uses another address only with the --api-url CLI argument.
         /// </summary>
         public const string ApiBaseUrl = "https://autopilotmonitor-api-eu.azurewebsites.net";
 

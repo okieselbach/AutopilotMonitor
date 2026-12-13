@@ -42,7 +42,8 @@ namespace AutopilotMonitor.Agent.V2.Core.Transport
         /// <summary>Settings now, what changed, route now. Raised outside the lock, on the caller's thread.</summary>
         internal event Action<ProxySettings, string, string>? SettingsChanged;
 
-        public ProxyObserver(string baseUrl, AgentLogger logger, IClock clock)
+        /// <param name="baseUrl">The backend address in use. Read for every route lookup: a run can change it.</param>
+        public ProxyObserver(Func<string> baseUrl, AgentLogger logger, IClock clock)
             : this(
                 ProxySettingsReader.Read,
                 RouteReaderFor(baseUrl),
@@ -66,10 +67,12 @@ namespace AutopilotMonitor.Agent.V2.Core.Transport
             _routeBound = routeBound;
         }
 
-        private static Func<string> RouteReaderFor(string baseUrl)
+        private static Func<string> RouteReaderFor(Func<string> baseUrl)
         {
-            if (!Uri.TryCreate(baseUrl, UriKind.Absolute, out var target)) return () => RouteUnknown;
-            return () => ProxySettingsReader.ReadRoute(target);
+            if (baseUrl == null) throw new ArgumentNullException(nameof(baseUrl));
+            return () => Uri.TryCreate(baseUrl(), UriKind.Absolute, out var target)
+                ? ProxySettingsReader.ReadRoute(target)
+                : RouteUnknown;
         }
 
         /// <summary>Logs the state to compare against. Runs before the first request of the agent.</summary>

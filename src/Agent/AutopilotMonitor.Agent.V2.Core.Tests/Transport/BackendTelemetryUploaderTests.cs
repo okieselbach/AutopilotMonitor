@@ -622,6 +622,27 @@ namespace AutopilotMonitor.Agent.V2.Core.Tests.Transport
                 rig.Sut.UploadBatchAsync(new[] { NewEventItem(1) }, cts.Token));
         }
 
+        // ============================================================ The address in use
+
+        [Fact]
+        public async Task UploadBatchAsync_sends_each_batch_to_the_address_the_process_uses_at_that_moment()
+        {
+            var handler = new RecordingHttpMessageHandler();
+            using var http = new HttpClient(handler);
+            var endpoints = new BackendEndpointSelector("https://device.test/", "https://legacy.test");
+            var sut = new BackendTelemetryUploader(http, endpoints, "T1");
+            handler.QueueStatus(HttpStatusCode.OK);
+            handler.QueueStatus(HttpStatusCode.OK);
+
+            endpoints.SettleOnPreferred();
+            await sut.UploadBatchAsync(new[] { NewEventItem(1) }, CancellationToken.None);
+            Assert.True(endpoints.SwitchToFallbackMidRun("connect", null));
+            await sut.UploadBatchAsync(new[] { NewEventItem(2) }, CancellationToken.None);
+
+            Assert.Equal("https://device.test/api/agent/telemetry", handler.Captured[0].RequestUri!.ToString());
+            Assert.Equal("https://legacy.test/api/agent/telemetry", handler.Captured[1].RequestUri!.ToString());
+        }
+
         // ============================================================ Misuse
 
         [Fact]
@@ -634,6 +655,8 @@ namespace AutopilotMonitor.Agent.V2.Core.Tests.Transport
                 new BackendTelemetryUploader(http, "", "T1"));
             Assert.Throws<ArgumentException>(() =>
                 new BackendTelemetryUploader(http, BaseUrl, ""));
+            Assert.Throws<ArgumentNullException>(() =>
+                new BackendTelemetryUploader(http, (BackendEndpointSelector)null!, "T1"));
         }
 
         [Fact]

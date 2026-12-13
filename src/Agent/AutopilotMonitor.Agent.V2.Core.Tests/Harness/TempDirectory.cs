@@ -21,6 +21,19 @@ namespace AutopilotMonitor.Agent.V2.Core.Tests.Harness
 
         public string File(string name) => System.IO.Path.Combine(Path, name);
 
+        /// <summary>The text of every log file beneath this directory, also while a logger still writes to it.</summary>
+        public string ReadLogs()
+        {
+            var text = new System.Text.StringBuilder();
+            foreach (var file in Directory.EnumerateFiles(Path, "*.log", SearchOption.AllDirectories))
+            {
+                using var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+                using var reader = new StreamReader(stream);
+                text.AppendLine(reader.ReadToEnd());
+            }
+            return text.ToString();
+        }
+
         public void Dispose()
         {
             try

@@ -17,6 +17,12 @@ namespace AutopilotMonitor.Agent.V2.Core.Configuration
         public string ApiBaseUrl { get; set; }
 
         /// <summary>
+        /// The address the run falls back to when <see cref="ApiBaseUrl"/> does not work. Null =
+        /// the run has a single address (<see cref="BackendAddresses"/>).
+        /// </summary>
+        public string ApiFallbackBaseUrl { get; set; }
+
+        /// <summary>
         /// Session identifier for this enrollment
         /// </summary>
         public string SessionId { get; set; }

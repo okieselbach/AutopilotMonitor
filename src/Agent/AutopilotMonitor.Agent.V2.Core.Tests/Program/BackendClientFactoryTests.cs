@@ -84,6 +84,47 @@ namespace AutopilotMonitor.Agent.V2.Core.Tests.Program
         }
 
         [Fact]
+        public void BuildAuthClients_with_two_addresses_leaves_the_choice_to_the_first_config_fetch()
+        {
+            using var tmp = new TempDirectory();
+            var config = MinimalBootstrapTokenConfig();
+            config.ApiBaseUrl = "https://device.invalid";
+            config.ApiFallbackBaseUrl = "https://previous.invalid";
+
+            var bundle = BackendClientFactory.BuildAuthClients(config, agentVersion: "1.2.3.4", logger: NewLogger(tmp.Path));
+
+            Assert.True(bundle.Endpoints.AwaitsStartDecision);
+            Assert.Equal("https://device.invalid", bundle.Endpoints.Current);
+            Assert.Equal("https://previous.invalid", bundle.Endpoints.FallbackBaseUrl);
+        }
+
+        [Fact]
+        public void BuildAuthClients_with_a_single_address_has_nothing_to_choose()
+        {
+            using var tmp = new TempDirectory();
+
+            var bundle = BackendClientFactory.BuildAuthClients(MinimalBootstrapTokenConfig(), agentVersion: "1.2.3.4", logger: NewLogger(tmp.Path));
+
+            Assert.False(bundle.Endpoints.AwaitsStartDecision);
+            Assert.Equal("https://example.invalid", bundle.Endpoints.Current);
+            Assert.Null(bundle.Endpoints.FallbackBaseUrl);
+            Assert.Equal("https://example.invalid/api/agent/distress", bundle.DistressReporter.DistressUrl);
+        }
+
+        [Fact]
+        public void BuildAuthClients_with_two_addresses_sends_distress_reports_to_the_address_that_takes_them_without_a_certificate()
+        {
+            using var tmp = new TempDirectory();
+            var config = MinimalBootstrapTokenConfig();
+            config.ApiBaseUrl = "https://device.invalid";
+            config.ApiFallbackBaseUrl = "https://previous.invalid";
+
+            var bundle = BackendClientFactory.BuildAuthClients(config, agentVersion: "1.2.3.4", logger: NewLogger(tmp.Path));
+
+            Assert.Equal("https://previous.invalid/api/agent/distress", bundle.DistressReporter.DistressUrl);
+        }
+
+        [Fact]
         public void BuildBackendApiHttpClient_installs_the_observing_callback_on_the_inner_handler()
         {
             var observer = new ServerCertificateObserver();

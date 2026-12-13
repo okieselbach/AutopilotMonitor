@@ -27,6 +27,11 @@ namespace AutopilotMonitor.Agent.V2.Runtime
     /// share <c>agent_metrics_snapshot.net_total_requests</c> would only reflect the few
     /// BackendApiClient calls and undercount by ~25-30x.
     /// </para>
+    /// <para>
+    /// <b>Address ownership</b>: the bundle owns one <see cref="BackendEndpointSelector"/>. The
+    /// API client, the telemetry uploader and the proxy observer ask it for every call, so the
+    /// address chosen at start, and a later move to the fallback address, hold for all of them.
+    /// </para>
     /// </summary>
     internal static class BackendClientFactory
     {
@@ -52,8 +57,11 @@ namespace AutopilotMonitor.Agent.V2.Runtime
             // outbound call (legacy BackendApiClient calls + dominant /api/agent/telemetry POSTs).
             var networkMetrics = new NetworkMetrics();
 
+            var endpoints = new BackendEndpointSelector(
+                agentConfig.ApiBaseUrl, agentConfig.ApiFallbackBaseUrl, SystemClock.Instance);
+
             // Before the first request, so a registration that fails has the route in the log too.
-            var proxyObserver = new ProxyObserver(agentConfig.ApiBaseUrl, logger, SystemClock.Instance);
+            var proxyObserver = new ProxyObserver(() => endpoints.Current, logger, SystemClock.Instance);
             proxyObserver.CaptureBaseline();
 
             var hardware = HardwareInfo.GetHardwareInfo(logger);
@@ -90,7 +98,7 @@ namespace AutopilotMonitor.Agent.V2.Runtime
 
             var backendApiClient = new BackendApiClient(
                 httpClient: apiHttpClient,
-                baseUrl: agentConfig.ApiBaseUrl,
+                endpoints: endpoints,
                 manufacturer: hardware.Manufacturer,
                 model: hardware.Model,
                 serialNumber: hardware.SerialNumber,
@@ -105,8 +113,10 @@ namespace AutopilotMonitor.Agent.V2.Runtime
             // an initial AuthCertificateMissing distress when the MDM cert was expected but
             // not found (Legacy parity — surfaces pre-MDM-enrollment dead-ends to the backend
             // via the cert-less distress channel).
+            // The distress channel carries no client certificate, and the device address takes no
+            // request without one: with two addresses the report goes to the fallback address.
             var distressReporter = new DistressReporter(
-                baseUrl: agentConfig.ApiBaseUrl,
+                baseUrl: agentConfig.ApiFallbackBaseUrl ?? agentConfig.ApiBaseUrl,
                 tenantId: agentConfig.TenantId,
                 manufacturer: hardware.Manufacturer,
                 model: hardware.Model,
@@ -155,6 +165,7 @@ namespace AutopilotMonitor.Agent.V2.Runtime
                 authFailureTracker: authFailureTracker,
                 serverCertificates: serverCertificates,
                 proxyObserver: proxyObserver,
+                endpoints: endpoints,
                 clientCertificateThumbprint: clientCertificate?.Thumbprint);
         }
 
@@ -196,7 +207,7 @@ namespace AutopilotMonitor.Agent.V2.Runtime
             {
                 uploader = new BackendTelemetryUploader(
                     httpClient: mtlsHttpClient,
-                    baseUrl: agentConfig.ApiBaseUrl,
+                    endpoints: auth.Endpoints,
                     tenantId: agentConfig.TenantId,
                     manufacturer: auth.Manufacturer,
                     model: auth.Model,
@@ -300,6 +311,9 @@ namespace AutopilotMonitor.Agent.V2.Runtime
         /// <summary>Shared by the telemetry uploader built in Phase 5 and the collector host.</summary>
         public ProxyObserver ProxyObserver { get; }
 
+        /// <summary>The backend address of the run, shared by every backend client.</summary>
+        public BackendEndpointSelector Endpoints { get; }
+
         /// <summary>
         /// Thumbprint of the client certificate this run uses; null without one. Kept beside a
         /// failed run's record so the next successful start can tell whether the certificate changed.
@@ -318,6 +332,7 @@ namespace AutopilotMonitor.Agent.V2.Runtime
             AuthFailureTracker authFailureTracker,
             ServerCertificateObserver serverCertificates,
             ProxyObserver proxyObserver,
+            BackendEndpointSelector endpoints,
             string clientCertificateThumbprint = null)
         {
             BackendApiClient = backendApiClient;
@@ -331,6 +346,7 @@ namespace AutopilotMonitor.Agent.V2.Runtime
             AuthFailureTracker = authFailureTracker;
             ServerCertificates = serverCertificates;
             ProxyObserver = proxyObserver;
+            Endpoints = endpoints;
             ClientCertificateThumbprint = clientCertificateThumbprint;
         }
     }

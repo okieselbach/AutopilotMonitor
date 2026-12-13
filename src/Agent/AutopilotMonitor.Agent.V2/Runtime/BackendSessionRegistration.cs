@@ -80,7 +80,7 @@ namespace AutopilotMonitor.Agent.V2.Runtime
                     ex, auth, startedUtc, startContext,
                     new TlsProbeTarget
                     {
-                        BaseUrl = agentConfig.ApiBaseUrl,
+                        BaseUrl = auth.Endpoints.Current,
                         TenantId = agentConfig.TenantId,
                         Manufacturer = auth.Manufacturer,
                         Model = auth.Model,

@@ -1,7 +1,9 @@
 using System;
+using System.Globalization;
 using System.Linq;
 using System.Net;
 using System.Net.Http;
+using System.Runtime.ExceptionServices;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -30,11 +32,25 @@ namespace AutopilotMonitor.Agent.V2.Core.Monitoring.Transport
     /// the legacy semantics where <c>EnsureSuccessStatusCode</c> would have triggered the
     /// failed branch.
     /// </para>
+    /// <para>
+    /// The address of every call comes from a <see cref="BackendEndpointSelector"/>. With two
+    /// addresses the first config fetch of the process chooses between them
+    /// (<see cref="ChooseEndpointAsync"/>).
+    /// </para>
     /// </summary>
     public class BackendApiClient : IDisposable
     {
+        /// <summary>
+        /// Time limit of the call that tries the preferred address at start. It covers a cold
+        /// start of the backend with a margin; a device that cannot use the address waits this
+        /// long once per process start before the fallback address is tried.
+        /// </summary>
+        internal static readonly TimeSpan DefaultEndpointProbeTimeout = TimeSpan.FromSeconds(10);
+
+        private static readonly TimeSpan DefaultEndpointProbeAbortGrace = TimeSpan.FromSeconds(2);
+
         private readonly HttpClient _httpClient;
-        private readonly string _baseUrl;
+        private readonly BackendEndpointSelector _endpoints;
         private readonly string _manufacturer;
         private readonly string _model;
         private readonly string _serialNumber;
@@ -44,6 +60,12 @@ namespace AutopilotMonitor.Agent.V2.Core.Monitoring.Transport
         private readonly Logging.AgentLogger _logger;
         private readonly ServerCertificateObserver _serverCertificates;
 
+        /// <summary>Test seams for the time limit of the first call to the preferred address.</summary>
+        internal TimeSpan EndpointProbeTimeout { get; set; } = DefaultEndpointProbeTimeout;
+
+        /// <summary>How long a call may take to notice its abort before the wait for it ends anyway.</summary>
+        internal TimeSpan EndpointProbeAbortGrace { get; set; } = DefaultEndpointProbeAbortGrace;
+
         /// <summary>
         /// Protected ctor for testability — <c>SessionRegistrationHelperTests.FakeApiClient</c>
         /// subclasses this and overrides <see cref="RegisterSessionAsync"/> without spinning up
@@ -51,6 +73,7 @@ namespace AutopilotMonitor.Agent.V2.Core.Monitoring.Transport
         /// </summary>
         protected BackendApiClient() { }
 
+        /// <summary>A client with a single address.</summary>
         /// <param name="serverCertificates">
         /// Observer installed on the <paramref name="httpClient"/>'s handler; its issuer becomes
         /// evidence on a 401/403 that did not come from the backend. Null = no evidence.
@@ -66,10 +89,42 @@ namespace AutopilotMonitor.Agent.V2.Core.Monitoring.Transport
             string agentVersion,
             Logging.AgentLogger logger,
             ServerCertificateObserver serverCertificates = null)
+            : this(
+                httpClient,
+                SingleEndpoint(httpClient, baseUrl),
+                manufacturer,
+                model,
+                serialNumber,
+                useBootstrapTokenAuth,
+                bootstrapToken,
+                agentVersion,
+                logger,
+                serverCertificates)
+        {
+        }
+
+        /// <param name="endpoints">
+        /// The address of each call. Shared with the other backend clients of the process, so the
+        /// address this client chooses at start holds for all of them.
+        /// </param>
+        /// <param name="serverCertificates">
+        /// Observer installed on the <paramref name="httpClient"/>'s handler; its issuer becomes
+        /// evidence on a 401/403 that did not come from the backend. Null = no evidence.
+        /// </param>
+        public BackendApiClient(
+            HttpClient httpClient,
+            BackendEndpointSelector endpoints,
+            string manufacturer,
+            string model,
+            string serialNumber,
+            bool useBootstrapTokenAuth,
+            string bootstrapToken,
+            string agentVersion,
+            Logging.AgentLogger logger,
+            ServerCertificateObserver serverCertificates = null)
         {
             _httpClient = httpClient ?? throw new ArgumentNullException(nameof(httpClient));
-            if (string.IsNullOrEmpty(baseUrl)) throw new ArgumentException("baseUrl is mandatory.", nameof(baseUrl));
-            _baseUrl = baseUrl.TrimEnd('/');
+            _endpoints = endpoints ?? throw new ArgumentNullException(nameof(endpoints));
             _manufacturer = manufacturer;
             _model = model;
             _serialNumber = serialNumber;
@@ -78,6 +133,14 @@ namespace AutopilotMonitor.Agent.V2.Core.Monitoring.Transport
             _agentVersion = agentVersion;
             _logger = logger;
             _serverCertificates = serverCertificates;
+        }
+
+        // Keeps the argument checks of the single-address constructor in their order.
+        private static BackendEndpointSelector SingleEndpoint(HttpClient httpClient, string baseUrl)
+        {
+            if (httpClient == null) throw new ArgumentNullException(nameof(httpClient));
+            if (string.IsNullOrEmpty(baseUrl)) throw new ArgumentException("baseUrl is mandatory.", nameof(baseUrl));
+            return new BackendEndpointSelector(baseUrl);
         }
 
         /// <summary>
@@ -94,53 +157,58 @@ namespace AutopilotMonitor.Agent.V2.Core.Monitoring.Transport
             var endpoint = _useBootstrapTokenAuth
                 ? Constants.ApiEndpoints.BootstrapRegisterSession
                 : Constants.ApiEndpoints.RegisterSession;
-            var url = $"{_baseUrl}{endpoint}";
 
-            return await PostAsync<RegisterSessionRequest, RegisterSessionResponse>(url, request).ConfigureAwait(false);
+            return await PostAsync<RegisterSessionRequest, RegisterSessionResponse>(endpoint, request).ConfigureAwait(false);
         }
 
         /// <summary>
         /// Fetches the agent configuration (collector toggles + gather rules) from the backend.
         /// Retries up to 3 times on 503 (with Retry-After honored, capped at 120s).
+        /// <para>
+        /// With two addresses the first fetch of the process also chooses between them
+        /// (<see cref="ChooseEndpointAsync"/>). Its answer is the configuration: there is no
+        /// second fetch.
+        /// </para>
         /// </summary>
         public async Task<AgentConfigResponse> GetAgentConfigAsync(string tenantId)
         {
             var configEndpoint = _useBootstrapTokenAuth
                 ? Constants.ApiEndpoints.BootstrapGetAgentConfig
                 : Constants.ApiEndpoints.GetAgentConfig;
-            var url = $"{_baseUrl}{configEndpoint}?tenantId={Uri.EscapeDataString(tenantId)}";
+            var pathAndQuery = $"{configEndpoint}?tenantId={Uri.EscapeDataString(tenantId)}";
+            Func<string, HttpRequestMessage> build =
+                baseUrl => new HttpRequestMessage(HttpMethod.Get, baseUrl + pathAndQuery);
 
             const int maxAttempts = 3;
             const int maxRetryAfterSeconds = 120;
             for (int attempt = 1; attempt <= maxAttempts; attempt++)
             {
-                using (var httpRequest = new HttpRequestMessage(HttpMethod.Get, url))
+                _logger?.Debug($"GetAgentConfigAsync: GET {pathAndQuery} (attempt {attempt}/{maxAttempts})");
+
+                using (var exchange = _endpoints.AwaitsStartDecision
+                    ? await ChooseEndpointAsync(build, "GetAgentConfigAsync").ConfigureAwait(false)
+                    : await ExchangeAsync(build, "GetAgentConfigAsync").ConfigureAwait(false))
                 {
-                    var correlationId = AddSecurityHeaders(httpRequest);
-                    _logger?.Debug($"GetAgentConfigAsync: GET {url} (attempt {attempt}/{maxAttempts})");
-
-                    using (var response = await SendAsync(httpRequest, $"GetAgentConfigAsync GET {url}").ConfigureAwait(false))
+                    var response = exchange.ResponseOrThrow();
+                    if (response.StatusCode == System.Net.HttpStatusCode.ServiceUnavailable && attempt < maxAttempts)
                     {
-                        if (response.StatusCode == System.Net.HttpStatusCode.ServiceUnavailable && attempt < maxAttempts)
+                        var retryAfterSeconds = 30;
+                        if (response.Headers.TryGetValues("Retry-After", out var retryValues) &&
+                            int.TryParse(retryValues.FirstOrDefault(), out var parsedRetry))
                         {
-                            var retryAfterSeconds = 30;
-                            if (response.Headers.TryGetValues("Retry-After", out var retryValues) &&
-                                int.TryParse(retryValues.FirstOrDefault(), out var parsedRetry))
-                            {
-                                retryAfterSeconds = Math.Min(parsedRetry, maxRetryAfterSeconds);
-                            }
-
-                            _logger?.Warning($"GetAgentConfigAsync: 503 Service Unavailable (attempt {attempt}/{maxAttempts}). Retrying in {retryAfterSeconds}s...");
-                            await Task.Delay(retryAfterSeconds * 1000).ConfigureAwait(false);
-                            continue;
+                            retryAfterSeconds = Math.Min(parsedRetry, maxRetryAfterSeconds);
                         }
 
-                        await ThrowOnAuthFailureAsync(response, correlationId).ConfigureAwait(false);
-                        response.EnsureSuccessStatusCode();
-
-                        var responseJson = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
-                        return JsonConvert.DeserializeObject<AgentConfigResponse>(responseJson);
+                        _logger?.Warning($"GetAgentConfigAsync: 503 Service Unavailable (attempt {attempt}/{maxAttempts}). Retrying in {retryAfterSeconds}s...");
+                        await Task.Delay(retryAfterSeconds * 1000).ConfigureAwait(false);
+                        continue;
                     }
+
+                    await ThrowOnAuthFailureAsync(response, exchange.CorrelationId).ConfigureAwait(false);
+                    response.EnsureSuccessStatusCode();
+
+                    var responseJson = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
+                    return JsonConvert.DeserializeObject<AgentConfigResponse>(responseJson);
                 }
             }
 
@@ -154,14 +222,14 @@ namespace AutopilotMonitor.Agent.V2.Core.Monitoring.Transport
         public async Task<GetDiagnosticsUploadUrlResponse> GetDiagnosticsUploadUrlAsync(
             string tenantId, string sessionId, string fileName)
         {
-            var url = $"{_baseUrl}{Constants.ApiEndpoints.GetDiagnosticsUploadUrl}";
             var request = new GetDiagnosticsUploadUrlRequest
             {
                 TenantId = tenantId,
                 SessionId = sessionId,
                 FileName = fileName
             };
-            return await PostAsync<GetDiagnosticsUploadUrlRequest, GetDiagnosticsUploadUrlResponse>(url, request).ConfigureAwait(false);
+            return await PostAsync<GetDiagnosticsUploadUrlRequest, GetDiagnosticsUploadUrlResponse>(
+                Constants.ApiEndpoints.GetDiagnosticsUploadUrl, request).ConfigureAwait(false);
         }
 
         /// <summary>
@@ -175,6 +243,11 @@ namespace AutopilotMonitor.Agent.V2.Core.Monitoring.Transport
         /// every report it receives), <c>false</c> on timeout/transport failure or when a
         /// 401/403 came from something other than the backend (the report never arrived) — the
         /// caller-side anti-flood layer uses this to decide whether the report counts as delivered.
+        /// <para>
+        /// A report that does not arrive at the preferred address is sent once to the fallback
+        /// address, whatever has been decided: the report of the session-age break runs before any
+        /// config fetch has chosen an address.
+        /// </para>
         /// Virtual for tests.
         /// </summary>
         public virtual async Task<bool> ReportAgentErrorAsync(AgentErrorReport report, TimeSpan? timeout = null)
@@ -184,16 +257,35 @@ namespace AutopilotMonitor.Agent.V2.Core.Monitoring.Transport
                 var errorEndpoint = _useBootstrapTokenAuth
                     ? Constants.ApiEndpoints.BootstrapReportError
                     : Constants.ApiEndpoints.ReportAgentError;
-                var url = $"{_baseUrl}{errorEndpoint}";
                 var json = JsonConvert.SerializeObject(report);
 
-                using (var httpRequest = new HttpRequestMessage(HttpMethod.Post, url)
+                var baseUrl = _endpoints.Current;
+                if (await TryReportAgentErrorAsync(baseUrl, errorEndpoint, json, report.TenantId, timeout).ConfigureAwait(false))
+                    return true;
+
+                var fallbackUrl = _endpoints.FallbackFor(baseUrl);
+                return fallbackUrl != null
+                    && await TryReportAgentErrorAsync(fallbackUrl, errorEndpoint, json, report.TenantId, timeout).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                _logger?.Debug($"ReportAgentErrorAsync: emergency channel failed: {ex.Message}");
+                return false;
+            }
+        }
+
+        private async Task<bool> TryReportAgentErrorAsync(
+            string baseUrl, string errorEndpoint, string json, string tenantId, TimeSpan? timeout)
+        {
+            try
+            {
+                using (var httpRequest = new HttpRequestMessage(HttpMethod.Post, baseUrl + errorEndpoint)
                 {
                     Content = new StringContent(json, Encoding.UTF8, "application/json")
                 })
                 {
                     // Backend security validation requires tenant id before parsing the body.
-                    httpRequest.Headers.Add("X-Tenant-Id", report.TenantId);
+                    httpRequest.Headers.Add("X-Tenant-Id", tenantId);
                     var correlationId = AddSecurityHeaders(httpRequest);
 
                     using (var cts = new CancellationTokenSource(timeout ?? TimeSpan.FromSeconds(5)))
@@ -210,7 +302,7 @@ namespace AutopilotMonitor.Agent.V2.Core.Monitoring.Transport
                             return true;
 
                         _logger?.Debug(
-                            $"ReportAgentErrorAsync: http {(int)response.StatusCode} did not come from the backend " +
+                            $"ReportAgentErrorAsync: http {(int)response.StatusCode} from {httpRequest.RequestUri?.Host} did not come from the backend " +
                             $"({classification.ForeignReason}) — report not delivered.");
                         return false;
                     }
@@ -218,33 +310,145 @@ namespace AutopilotMonitor.Agent.V2.Core.Monitoring.Transport
             }
             catch (Exception ex)
             {
-                _logger?.Debug($"ReportAgentErrorAsync: emergency channel failed: {ex.Message}");
+                _logger?.Debug($"ReportAgentErrorAsync: emergency channel failed at {baseUrl}: {ex.Message}");
                 return false;
             }
         }
 
-        private async Task<TResponse> PostAsync<TRequest, TResponse>(string url, TRequest data)
+        private async Task<TResponse> PostAsync<TRequest, TResponse>(string path, TRequest data)
         {
             var json = JsonConvert.SerializeObject(data);
-
-            using (var httpRequest = new HttpRequestMessage(HttpMethod.Post, url)
+            Func<string, HttpRequestMessage> build = baseUrl => new HttpRequestMessage(HttpMethod.Post, baseUrl + path)
             {
                 Content = new StringContent(json, Encoding.UTF8, "application/json")
-            })
+            };
+
+            using (var exchange = await ExchangeAsync(build, "PostAsync").ConfigureAwait(false))
             {
-                var correlationId = AddSecurityHeaders(httpRequest);
+                var response = exchange.ResponseOrThrow();
+                await ThrowOnAuthFailureAsync(response, exchange.CorrelationId).ConfigureAwait(false);
+                await ThrowOnCodedConflictAsync(response).ConfigureAwait(false);
+                ThrowOnSessionGone(response, exchange.CorrelationId);
+                response.EnsureSuccessStatusCode();
 
-                using (var response = await SendAsync(httpRequest, $"PostAsync POST {url}").ConfigureAwait(false))
-                {
-                    await ThrowOnAuthFailureAsync(response, correlationId).ConfigureAwait(false);
-                    await ThrowOnCodedConflictAsync(response).ConfigureAwait(false);
-                    ThrowOnSessionGone(response, correlationId);
-                    response.EnsureSuccessStatusCode();
-
-                    var responseJson = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
-                    return JsonConvert.DeserializeObject<TResponse>(responseJson);
-                }
+                var responseJson = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
+                return JsonConvert.DeserializeObject<TResponse>(responseJson);
             }
+        }
+
+        /// <summary>One call and its outcome: a response, or the failure that ended the call.</summary>
+        private sealed class Exchange : IDisposable
+        {
+            private readonly HttpRequestMessage _request;
+            private readonly Exception _failure;
+
+            public Exchange(
+                HttpRequestMessage request,
+                string correlationId,
+                HttpResponseMessage response,
+                Exception failure,
+                EndpointAnswer answer)
+            {
+                _request = request;
+                _failure = failure;
+                CorrelationId = correlationId;
+                Response = response;
+                Answer = answer;
+            }
+
+            public string CorrelationId { get; }
+
+            /// <summary>Null when the call got no response.</summary>
+            public HttpResponseMessage Response { get; }
+
+            /// <summary>What the call showed about its address.</summary>
+            public EndpointAnswer Answer { get; }
+
+            /// <summary>The response; rethrows the failure of a call that got none, with its stack.</summary>
+            public HttpResponseMessage ResponseOrThrow()
+            {
+                if (_failure != null) ExceptionDispatchInfo.Capture(_failure).Throw();
+                return Response;
+            }
+
+            public void Dispose()
+            {
+                Response?.Dispose();
+                _request.Dispose();
+            }
+        }
+
+        /// <summary>One call to the address in use.</summary>
+        private Task<Exchange> ExchangeAsync(Func<string, HttpRequestMessage> build, string operationName)
+            => ExchangeOnceAsync(_endpoints.Current, build, operationName);
+
+        /// <summary>
+        /// The call that chooses between the two addresses at start: the preferred address first,
+        /// within <see cref="EndpointProbeTimeout"/>, then the fallback address. The first address
+        /// whose answer proves it (<see cref="EndpointAnswer.ProvesEndpoint"/>) holds, and a verdict
+        /// of the backend on the device is never retried at the other address. When neither
+        /// proves itself the outcome at the fallback address is returned and the choice stays
+        /// open for the next round.
+        /// <para>
+        /// The failure at the preferred address is expected on some networks: it is logged
+        /// quietly, counted by no failure tracker and reported by no error channel.
+        /// </para>
+        /// </summary>
+        private async Task<Exchange> ChooseEndpointAsync(Func<string, HttpRequestMessage> build, string operationName)
+        {
+            var preferred = _endpoints.Preferred;
+            var fallback = _endpoints.FallbackBaseUrl;
+
+            var probe = await ExchangeOnceAsync(preferred, build, operationName, EndpointProbeTimeout, quiet: true).ConfigureAwait(false);
+            if (probe.Answer.ProvesEndpoint || fallback == null)
+            {
+                if (probe.Answer.ProvesEndpoint) _endpoints.SettleOnPreferred();
+                return probe;
+            }
+
+            using (probe)
+            {
+                _logger?.Debug(
+                    $"Backend address {preferred} did not prove usable ({probe.Answer.FailureReason}: {probe.Answer.Detail}); trying {fallback}.");
+
+                var second = await ExchangeOnceAsync(fallback, build, operationName).ConfigureAwait(false);
+                if (!second.Answer.ProvesEndpoint)
+                {
+                    _endpoints.RememberFailedStartRound(probe.Answer.FailureReason, second.Answer.FailureReason);
+                }
+                else if (_endpoints.SettleOnFallback(probe.Answer.FailureReason, probe.Answer.Detail))
+                {
+                    _logger?.Warning(
+                        $"Backend address {preferred} is not usable ({probe.Answer.FailureReason}: {probe.Answer.Detail}). " +
+                        $"Using {fallback} for this run.");
+                }
+                return second;
+            }
+        }
+
+        private async Task<Exchange> ExchangeOnceAsync(
+            string baseUrl,
+            Func<string, HttpRequestMessage> build,
+            string operationName,
+            TimeSpan? timeLimit = null,
+            bool quiet = false)
+        {
+            var request = build(baseUrl);
+            var correlationId = AddSecurityHeaders(request);
+
+            HttpResponseMessage response;
+            try
+            {
+                response = await SendAsync(
+                    request, $"{operationName} {request.Method} {request.RequestUri}", timeLimit, quiet).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                return new Exchange(request, correlationId, response: null, failure: ex, answer: EndpointAnswer.ForFailure(ex));
+            }
+
+            var answer = await EndpointAnswer.ForResponseAsync(response, correlationId).ConfigureAwait(false);
+            return new Exchange(request, correlationId, response, failure: null, answer: answer);
         }
 
         /// <summary>
@@ -254,20 +458,54 @@ namespace AutopilotMonitor.Agent.V2.Core.Monitoring.Transport
         /// <c>ex.Message</c>, so the retry lines, the final registration line and the failed-run
         /// record name who issued the certificate instead of a generic send error.
         /// </summary>
-        private async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, string operation)
+        /// <param name="timeLimit">Null = the client's own timeout.</param>
+        /// <param name="quiet">The chain of a failure goes to Debug: the caller handles it.</param>
+        private async Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request, string operation, TimeSpan? timeLimit = null, bool quiet = false)
         {
             try
             {
-                return await _httpClient.SendAsync(request).ConfigureAwait(false);
+                return timeLimit.HasValue
+                    ? await SendWithinAsync(request, timeLimit.Value).ConfigureAwait(false)
+                    : await _httpClient.SendAsync(request).ConfigureAwait(false);
             }
             catch (Exception ex)
             {
                 var rejection = _serverCertificates?.RejectionBehind(ex);
                 var finding = rejection?.Describe(request.RequestUri?.Host ?? "(unknown host)");
-                LogTransportFailure(operation, ex, finding);
+                LogTransportFailure(operation, ex, finding, quiet);
                 if (finding != null)
                     throw new BackendServerCertificateException(finding, ex, rejection);
                 throw;
+            }
+        }
+
+        /// <summary>
+        /// Sends with a time limit that holds whatever the network stack does. The token aborts
+        /// the request, but an abort is not guaranteed to end the call at once (it can sit in name
+        /// resolution or in the TLS stack), so the wait for the call is bounded as well.
+        /// </summary>
+        private async Task<HttpResponseMessage> SendWithinAsync(HttpRequestMessage request, TimeSpan timeLimit)
+        {
+            using (var cts = new CancellationTokenSource(timeLimit))
+            {
+                var send = Task.Run(() => _httpClient.SendAsync(request, cts.Token));
+                var finished = await Task.WhenAny(send, Task.Delay(timeLimit + EndpointProbeAbortGrace)).ConfigureAwait(false);
+                if (finished != send)
+                {
+                    // Abandoned: observe its outcome and release a response that arrives late.
+                    _ = send.ContinueWith(
+                        late =>
+                        {
+                            if (late.Status == TaskStatus.RanToCompletion) late.Result?.Dispose();
+                            else { var observed = late.Exception; }
+                        },
+                        TaskContinuationOptions.ExecuteSynchronously);
+                    throw new TimeoutException(
+                        $"No answer within {timeLimit.TotalSeconds.ToString("0.#", CultureInfo.InvariantCulture)} s.");
+                }
+
+                return await send.ConfigureAwait(false);
             }
         }
 
@@ -280,7 +518,7 @@ namespace AutopilotMonitor.Agent.V2.Core.Monitoring.Transport
         /// this was originally added for. <paramref name="finding"/>, when the cause is known,
         /// closes the block.
         /// </summary>
-        private void LogTransportFailure(string operation, Exception ex, string finding)
+        private void LogTransportFailure(string operation, Exception ex, string finding, bool quiet = false)
         {
             try
             {
@@ -306,7 +544,8 @@ namespace AutopilotMonitor.Agent.V2.Core.Monitoring.Transport
                 {
                     sb.AppendLine($"  => {finding}");
                 }
-                _logger?.Error(sb.ToString());
+                if (quiet) _logger?.Debug(sb.ToString());
+                else _logger?.Error(sb.ToString());
             }
             catch
             {
@@ -507,7 +746,7 @@ namespace AutopilotMonitor.Agent.V2.Core.Monitoring.Transport
             // traceable — and so the echo on a 401/403 proves which request the backend answered.
             var correlationId = Guid.NewGuid().ToString("N");
             request.Headers.Add(ResponseOriginClassifier.CorrelationIdHeader, correlationId);
-            _logger?.Debug($"BackendApiClient: {request.Method} {request.RequestUri?.AbsolutePath} (corr={correlationId})");
+            _logger?.Debug($"BackendApiClient: {request.Method} {request.RequestUri?.Host}{request.RequestUri?.AbsolutePath} (corr={correlationId})");
 
             if (_useBootstrapTokenAuth && !string.IsNullOrEmpty(_bootstrapToken))
                 request.Headers.Add("X-Bootstrap-Token", _bootstrapToken);

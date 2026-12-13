@@ -7,6 +7,7 @@ using AutopilotMonitor.Agent.V2.Core.Logging;
 using AutopilotMonitor.Agent.V2.Core.Monitoring.Runtime;
 using AutopilotMonitor.Agent.V2.Core.Monitoring.Transport;
 using AutopilotMonitor.Agent.V2.Core.Security;
+using AutopilotMonitor.Agent.V2.Core.Transport;
 using AutopilotMonitor.Shared.Models;
 
 namespace AutopilotMonitor.Agent.V2.Runtime
@@ -27,6 +28,26 @@ namespace AutopilotMonitor.Agent.V2.Runtime
     /// </summary>
     internal static class AgentRuntimeConfig
     {
+        /// <summary>
+        /// Ends the choice between two addresses after the first config fetch. With two addresses
+        /// the fetch chose one; when neither answered in any round the run stays with the fallback
+        /// address, because every later call needs one address and that is the one every earlier
+        /// agent used.
+        /// </summary>
+        internal static void SettleBackendAddress(BackendEndpointSelector endpoints, AgentLogger logger)
+        {
+            if (endpoints.SettleUnreachable())
+            {
+                logger.Warning(
+                    $"No backend address answered at start ({endpoints.Fallback?.Detail ?? "no detail"}). " +
+                    $"Staying with {endpoints.Current} for this run.");
+            }
+            else
+            {
+                logger.Info($"Backend address for this run: {endpoints.Current}");
+            }
+        }
+
         public static RuntimeConfigBundle Resolve(
             AgentConfiguration agentConfig,
             BackendAuthBundle auth,
@@ -50,6 +71,8 @@ namespace AutopilotMonitor.Agent.V2.Runtime
                 .FetchConfigAsync(retryOnTransientErrors: true)
                 .GetAwaiter().GetResult();
 
+            SettleBackendAddress(auth.Endpoints, logger);
+
             // Endpoint migration (config-channel re-home): decided BEFORE merge / binary-
             // integrity / bootstrap-cleanup so none of those side effects run against a config
             // from the backend being abandoned — a migration stub may advertise stale agent
@@ -60,7 +83,7 @@ namespace AutopilotMonitor.Agent.V2.Runtime
             if (allowEndpointMigration)
             {
                 var migrationTarget = EndpointMigration.ResolveTarget(
-                    remoteConfig, remoteConfigService.LastFetchOutcome, agentConfig.ApiBaseUrl, logger);
+                    remoteConfig, remoteConfigService.LastFetchOutcome, auth.Endpoints.Current, logger);
                 if (migrationTarget != null)
                 {
                     return new RuntimeConfigBundle(

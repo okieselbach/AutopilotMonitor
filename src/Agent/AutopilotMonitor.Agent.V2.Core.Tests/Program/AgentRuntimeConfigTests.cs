@@ -3,6 +3,7 @@ using System.IO;
 using AutopilotMonitor.Agent.V2.Core.Configuration;
 using AutopilotMonitor.Agent.V2.Core.Logging;
 using AutopilotMonitor.Agent.V2.Core.Tests.Harness;
+using AutopilotMonitor.Agent.V2.Core.Transport;
 using AutopilotMonitor.Agent.V2.Runtime;
 using AutopilotMonitor.Shared.Models;
 using Xunit;
@@ -85,6 +86,44 @@ namespace AutopilotMonitor.Agent.V2.Core.Tests.Program
 
             Assert.Throws<ArgumentNullException>(
                 () => AgentRuntimeConfig.Resolve(MinimalConfig(), auth, "1.0", consoleMode: false, logger: null));
+        }
+
+        // ============================================================ SettleBackendAddress
+
+        [Fact]
+        public void SettleBackendAddress_keeps_a_run_without_an_answer_at_the_fallback_address_and_warns()
+        {
+            using var tmp = new TempDirectory();
+            var endpoints = new BackendEndpointSelector("https://device.invalid", "https://previous.invalid");
+            endpoints.RememberFailedStartRound("timeout", "dns");
+
+            AgentRuntimeConfig.SettleBackendAddress(endpoints, NewLogger(tmp.Path));
+
+            Assert.False(endpoints.AwaitsStartDecision);
+            Assert.Equal("https://previous.invalid", endpoints.Current);
+            Assert.Equal("unreachable", endpoints.Fallback!.Reason);
+            Assert.Contains(
+                "[WARN] No backend address answered at start (preferred: timeout; fallback: dns). Staying with https://previous.invalid for this run.",
+                tmp.ReadLogs());
+        }
+
+        [Theory]
+        [InlineData(false, "https://device.invalid")]
+        [InlineData(true, "https://previous.invalid")]
+        public void SettleBackendAddress_names_the_address_the_fetch_chose_and_changes_nothing(bool fellBack, string expected)
+        {
+            using var tmp = new TempDirectory();
+            var endpoints = new BackendEndpointSelector("https://device.invalid", "https://previous.invalid");
+            if (fellBack) endpoints.SettleOnFallback("connect", null);
+            else endpoints.SettleOnPreferred();
+
+            AgentRuntimeConfig.SettleBackendAddress(endpoints, NewLogger(tmp.Path));
+
+            Assert.Equal(expected, endpoints.Current);
+            Assert.Equal(fellBack ? "connect" : null, endpoints.Fallback?.Reason);
+            var log = tmp.ReadLogs();
+            Assert.Contains($"[INFO] Backend address for this run: {expected}", log);
+            Assert.DoesNotContain("[WARN]", log);
         }
     }
 }

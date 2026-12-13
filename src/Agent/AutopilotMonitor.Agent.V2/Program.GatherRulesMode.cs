@@ -9,6 +9,7 @@ using AutopilotMonitor.Agent.V2.Core.Monitoring.Telemetry.Gather;
 using AutopilotMonitor.Agent.V2.Core.Monitoring.Transport;
 using AutopilotMonitor.Agent.V2.Core.Orchestration;
 using AutopilotMonitor.Agent.V2.Core.Security;
+using AutopilotMonitor.Agent.V2.Core.Transport;
 using AutopilotMonitor.Agent.V2.Core.Transport.Telemetry;
 using AutopilotMonitor.Shared;
 using AutopilotMonitor.Shared.Models;
@@ -56,11 +57,16 @@ namespace AutopilotMonitor.Agent.V2
                 // Always use a fresh ephemeral session id — keeps the gather-rules run out of
                 // any active enrollment session's spool / journal.
                 var sessionId = Guid.NewGuid().ToString();
-                var apiBaseUrl = GetArgValue(args, "--api-url", "--backend-api") ?? Constants.ApiBaseUrl;
+                var backendAddresses = BackendAddresses.Resolve(
+                    GetArgValue(args, "--api-url", "--backend-api"), useBootstrapTokenAuth: false);
+                // One selector for the API client and the uploader: the config fetch chooses the
+                // address for both.
+                var endpoints = new BackendEndpointSelector(backendAddresses.BaseUrl, backendAddresses.FallbackBaseUrl);
 
                 var config = new AgentConfiguration
                 {
-                    ApiBaseUrl = apiBaseUrl,
+                    ApiBaseUrl = backendAddresses.BaseUrl,
+                    ApiFallbackBaseUrl = backendAddresses.FallbackBaseUrl,
                     SessionId = sessionId,
                     TenantId = tenantId,
                     LogDirectory = logDir,
@@ -76,7 +82,7 @@ namespace AutopilotMonitor.Agent.V2
                 {
                     Console.WriteLine($"Session ID: {sessionId}  (new, ephemeral)");
                     Console.WriteLine($"Tenant ID:  {tenantId}");
-                    Console.WriteLine($"API URL:    {apiBaseUrl}");
+                    Console.WriteLine($"API URL:    {backendAddresses.BaseUrl}");
                     Console.WriteLine();
                 }
 
@@ -94,7 +100,7 @@ namespace AutopilotMonitor.Agent.V2
                 // own Dispose() — no outer using needed.
                 using (var apiClient = new BackendApiClient(
                     httpClient: Runtime.BackendClientFactory.BuildBackendApiHttpClient(new NetworkMetrics(), clientCert, agentVersion),
-                    baseUrl: apiBaseUrl,
+                    endpoints: endpoints,
                     manufacturer: hardwareInfo.Manufacturer,
                     model: hardwareInfo.Model,
                     serialNumber: hardwareInfo.SerialNumber,
@@ -144,6 +150,14 @@ namespace AutopilotMonitor.Agent.V2
                     {
                         logger.Warning($"Remote config fetch failed (continuing): {ex.Message}");
                         if (consoleMode) Console.WriteLine($"WARNING: Remote config fetch failed: {ex.Message}");
+                    }
+
+                    // The registration and the upload below need one address, whatever the fetch found.
+                    endpoints.SettleUnreachable();
+                    if (endpoints.Fallback != null)
+                    {
+                        logger.Warning($"Using the fallback address {endpoints.Current} ({endpoints.Fallback.Reason}).");
+                        if (consoleMode) Console.WriteLine($"API URL:    {endpoints.Current}  (fallback, {endpoints.Fallback.Reason})");
                     }
 
                     var rules = remoteConfig?.GatherRules;
@@ -283,7 +297,7 @@ namespace AutopilotMonitor.Agent.V2
                     if (eventsToUpload.Count > 0)
                     {
                         UploadGatheredEvents(
-                            apiBaseUrl: apiBaseUrl,
+                            endpoints: endpoints,
                             tenantId: tenantId,
                             sessionId: sessionId,
                             agentVersion: agentVersion,
@@ -321,7 +335,7 @@ namespace AutopilotMonitor.Agent.V2
         /// in this process anyway).
         /// </summary>
         private static void UploadGatheredEvents(
-            string apiBaseUrl,
+            BackendEndpointSelector endpoints,
             string tenantId,
             string sessionId,
             string agentVersion,
@@ -366,7 +380,7 @@ namespace AutopilotMonitor.Agent.V2
                 {
                     var uploader = new BackendTelemetryUploader(
                         httpClient: httpClient,
-                        baseUrl: apiBaseUrl,
+                        endpoints: endpoints,
                         tenantId: tenantId,
                         manufacturer: hardware.Manufacturer,
                         model: hardware.Model,

@@ -41,6 +41,9 @@ namespace AutopilotMonitor.Agent.V2.Core.Monitoring.Transport
         private readonly string _agentVersion;
         private readonly AgentLogger _logger;
 
+        /// <summary>Where the reports go. For tests of the wiring.</summary>
+        internal string DistressUrl => _distressUrl;
+
         // Cert context captured once at construction. Used to enrich every outgoing distress
         // report with the agent's view of the client cert (UNVERIFIED on the backend; corroborates
         // / contradicts the server-side cert chain it actually saw). All-null when the agent

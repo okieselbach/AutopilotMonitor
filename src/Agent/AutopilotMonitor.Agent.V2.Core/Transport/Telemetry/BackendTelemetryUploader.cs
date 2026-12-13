@@ -41,7 +41,7 @@ namespace AutopilotMonitor.Agent.V2.Core.Transport.Telemetry
     public sealed class BackendTelemetryUploader : IBackendTelemetryUploader
     {
         private readonly HttpClient _httpClient;
-        private readonly string _endpointUrl;
+        private readonly BackendEndpointSelector _endpoints;
         private readonly string _tenantId;
         private readonly string? _manufacturer;
         private readonly string? _model;
@@ -54,6 +54,7 @@ namespace AutopilotMonitor.Agent.V2.Core.Transport.Telemetry
         private readonly NetworkMetrics? _networkMetrics;
         private readonly ProxyObserver? _proxy;
 
+        /// <summary>An uploader with a single address.</summary>
         /// <param name="serverCertificates">
         /// Observer installed on the <paramref name="httpClient"/>'s handler; its issuer becomes
         /// evidence on an intercepted upload. Null = no evidence.
@@ -78,12 +79,56 @@ namespace AutopilotMonitor.Agent.V2.Core.Transport.Telemetry
             ServerCertificateObserver? serverCertificates = null,
             NetworkMetrics? networkMetrics = null,
             ProxyObserver? proxy = null)
+            : this(
+                httpClient,
+                SingleEndpoint(httpClient, baseUrl),
+                tenantId,
+                manufacturer,
+                model,
+                serialNumber,
+                bootstrapToken,
+                agentVersion,
+                authFailureTracker,
+                logger,
+                serverCertificates,
+                networkMetrics,
+                proxy)
+        {
+        }
+
+        /// <param name="endpoints">
+        /// The address of each upload: the one the process chose at start, and the fallback
+        /// address from the moment a client moves the run there.
+        /// </param>
+        /// <param name="serverCertificates">
+        /// Observer installed on the <paramref name="httpClient"/>'s handler; its issuer becomes
+        /// evidence on an intercepted upload. Null = no evidence.
+        /// </param>
+        /// <param name="networkMetrics">
+        /// Counts 2xx answers without the correlation echo (<c>agent_metrics_snapshot</c>). Null = not counted.
+        /// </param>
+        /// <param name="proxy">
+        /// Names the route in the failure lines and hears how each upload ended. Null = neither.
+        /// </param>
+        public BackendTelemetryUploader(
+            HttpClient httpClient,
+            BackendEndpointSelector endpoints,
+            string tenantId,
+            string? manufacturer = null,
+            string? model = null,
+            string? serialNumber = null,
+            string? bootstrapToken = null,
+            string? agentVersion = null,
+            AuthFailureTracker? authFailureTracker = null,
+            Logging.AgentLogger? logger = null,
+            ServerCertificateObserver? serverCertificates = null,
+            NetworkMetrics? networkMetrics = null,
+            ProxyObserver? proxy = null)
         {
             _httpClient = httpClient ?? throw new ArgumentNullException(nameof(httpClient));
-            if (string.IsNullOrEmpty(baseUrl)) throw new ArgumentException("BaseUrl is mandatory.", nameof(baseUrl));
+            _endpoints = endpoints ?? throw new ArgumentNullException(nameof(endpoints));
             if (string.IsNullOrEmpty(tenantId)) throw new ArgumentException("TenantId is mandatory.", nameof(tenantId));
 
-            _endpointUrl = baseUrl.TrimEnd('/') + Constants.ApiEndpoints.IngestTelemetry;
             _tenantId = tenantId;
             _manufacturer = manufacturer;
             _model = model;
@@ -95,6 +140,14 @@ namespace AutopilotMonitor.Agent.V2.Core.Transport.Telemetry
             _serverCertificates = serverCertificates;
             _networkMetrics = networkMetrics;
             _proxy = proxy;
+        }
+
+        // Keeps the argument checks of the single-address constructor in their order.
+        private static BackendEndpointSelector SingleEndpoint(HttpClient httpClient, string baseUrl)
+        {
+            if (httpClient == null) throw new ArgumentNullException(nameof(httpClient));
+            if (string.IsNullOrEmpty(baseUrl)) throw new ArgumentException("BaseUrl is mandatory.", nameof(baseUrl));
+            return new BackendEndpointSelector(baseUrl);
         }
 
         public async Task<UploadResult> UploadBatchAsync(
@@ -131,7 +184,7 @@ namespace AutopilotMonitor.Agent.V2.Core.Transport.Telemetry
                 $"BackendTelemetryUploader: flushing {items.Count} item(s) (corr={correlationId}, bytes={compressedBody.Length}, firstId={items[0].TelemetryItemId}, lastId={items[items.Count - 1].TelemetryItemId}).");
             var sw = System.Diagnostics.Stopwatch.StartNew();
 
-            using (var request = new HttpRequestMessage(HttpMethod.Post, _endpointUrl))
+            using (var request = new HttpRequestMessage(HttpMethod.Post, _endpoints.Current + Constants.ApiEndpoints.IngestTelemetry))
             {
                 request.Content = new ByteArrayContent(compressedBody);
                 request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
