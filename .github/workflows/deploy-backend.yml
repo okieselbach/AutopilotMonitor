@@ -243,6 +243,13 @@ jobs:
           EXPECTED_VERSION: ${{ needs.reserve.outputs.version }}
         run: ./.github/scripts/Wait-BackendLive.ps1 -BaseUrl $env:AGENT_API_BASE_URL -ExpectedVersion $env:EXPECTED_VERSION -ExpectedCommit $env:GITHUB_SHA
 
+      # Asserted on the live app: no setting is synced to this one, so nothing else in this
+      # run notices a role set here by mistake or a device route that lost its certificate
+      # requirement.
+      - name: Verify the agent API serves device routes
+        shell: pwsh
+        run: ./.github/scripts/Assert-BackendRole.ps1 -BaseUrl $env:AGENT_API_BASE_URL -Role all
+
       # Only now: until an app served this build, its previous package could still contain a
       # function that this build no longer has.
       - name: Remove switch-off entries of functions that are gone (portal API)

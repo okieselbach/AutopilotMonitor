@@ -1,11 +1,11 @@
 <#
 .SYNOPSIS
-    Fails unless a role-bound backend app answers as its role says, asked from outside.
+    Fails unless a backend app answers as its role says, asked from outside.
 
 .DESCRIPTION
     One build runs as more than one Function App; the setting BackendRole tells each which routes
     are its own. With a wrong or missing role an app would serve what its platform cannot protect,
-    so every backend deploy asks the live app:
+    or refuse what only it serves, so every backend deploy asks the live app:
 
       portal  A route a device authenticates at with its client certificate is refused with 421:
               nothing in front of this app verifies such a certificate.
@@ -17,6 +17,16 @@
               - With one, a route that authenticates another way is refused with 421: one
                 that needs no sign-in, and one that needs a portal sign-in, asked without
                 it. The refusal comes before any sign-in is looked at.
+
+      all     The app without the setting, whose address every shipped agent has built in.
+              It serves every route, the device routes behind its platform's demand for a
+              client certificate:
+              - Without a client certificate the platform refuses a device route (403)
+                before the backend sees it.
+              - With one, a device route is served: the same question as at the app for
+                devices.
+              - No route is refused by role: one that needs a portal sign-in, asked
+                without it, gets as far as the sign-in (401).
 
     An answer that has to come from the backend is checked for the echo of the request's
     X-Correlation-ID: the backend returns it on every response it writes, the platform's own
@@ -30,11 +40,14 @@
 
 .EXAMPLE
     ./Assert-BackendRole.ps1 -BaseUrl $env:DEVICE_API_BASE_URL -Role device
+
+.EXAMPLE
+    ./Assert-BackendRole.ps1 -BaseUrl $env:AGENT_API_BASE_URL -Role all
 #>
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)][ValidatePattern('^https://')][string]$BaseUrl,
-    [Parameter(Mandatory = $true)][ValidateSet('portal', 'device')][string]$Role
+    [Parameter(Mandatory = $true)][ValidateSet('portal', 'device', 'all')][string]$Role
 )
 
 $ErrorActionPreference = 'Stop'
@@ -74,6 +87,13 @@ function Assert-Answer {
     }
 }
 
+# One question for both apps that serve devices, so that they cannot be asked differently.
+function Assert-DeviceRouteServed {
+    param([Parameter(Mandatory = $true)][System.Security.Cryptography.X509Certificates.X509Certificate2]$Certificate)
+    $deviceRoute = Invoke-Probe -Method Get -Path '/api/agent/config' -Certificate $Certificate
+    Assert-Answer $deviceRoute 400 $true 'the config route asked without a tenant'
+}
+
 switch ($Role) {
     'portal' {
         $deviceRoute = Invoke-Probe -Method Post -Path '/api/agent/telemetry' -Body '{}'
@@ -86,8 +106,7 @@ switch ($Role) {
         $bare = Invoke-Probe -Method Get -Path '/api/health'
         Assert-Answer $bare 403 $false 'a request without a client certificate'
 
-        $deviceRoute = Invoke-Probe -Method Get -Path '/api/agent/config' -Certificate $certificate
-        Assert-Answer $deviceRoute 400 $true 'the config route asked without a tenant'
+        Assert-DeviceRouteServed -Certificate $certificate
 
         $otherRoute = Invoke-Probe -Method Get -Path '/api/stats/platform' -Certificate $certificate
         Assert-Answer $otherRoute 421 $true 'a route no client certificate authenticates'
@@ -96,5 +115,18 @@ switch ($Role) {
         Assert-Answer $signedInRoute 421 $true 'a route that needs a portal sign-in, asked without one'
 
         Write-Host "$BaseUrl takes no request without a client certificate (403), serves device routes and refuses every other route (421)."
+    }
+    'all' {
+        $certificate = & "$PSScriptRoot/New-ThrowawayClientCertificate.ps1"
+
+        $bare = Invoke-Probe -Method Get -Path '/api/agent/config'
+        Assert-Answer $bare 403 $false 'a device route asked without a client certificate'
+
+        Assert-DeviceRouteServed -Certificate $certificate
+
+        $signedInRoute = Invoke-Probe -Method Get -Path '/api/health/detailed'
+        Assert-Answer $signedInRoute 401 $true 'a route that needs a portal sign-in, asked without one'
+
+        Write-Host "$BaseUrl takes no device route without a client certificate (403), serves device routes and refuses no route by role."
     }
 }
