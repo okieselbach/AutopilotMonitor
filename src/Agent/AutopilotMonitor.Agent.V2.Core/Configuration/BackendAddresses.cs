@@ -41,7 +41,7 @@ namespace AutopilotMonitor.Agent.V2.Core.Configuration
             // A bootstrap token never goes to the device address: that address takes requests
             // with a client certificate only, and a token there would be a second key to it.
             if (useBootstrapTokenAuth)
-                return new BackendAddresses(Constants.ApiBaseUrl, null, Constants.PortalApiBaseUrl);
+                return new BackendAddresses(Constants.PortalApiBaseUrl, Constants.ApiBaseUrl, Constants.PortalApiBaseUrl);
 
             return new BackendAddresses(Constants.DeviceApiBaseUrl, Constants.ApiBaseUrl, Constants.PortalApiBaseUrl);
         }

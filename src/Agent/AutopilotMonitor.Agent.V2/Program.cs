@@ -43,9 +43,9 @@ namespace AutopilotMonitor.Agent.V2
     ///   <item><see cref="CheckEnrollmentCompleteMarker"/> — file-based enrollment-complete-marker detection + cleanup retry</item>
     ///   <item><see cref="CheckSessionAgeEmergencyBreak"/> — absolute session-age watchdog</item>
     ///   <item>(Optional) Wait for MDM certificate in <c>--await-enrollment</c> mode</item>
+    ///   <item><see cref="Runtime.BootstrapTokenStart"/> — with a bootstrap token: token or MDM certificate for this process</item>
     ///   <item>Build <see cref="BackendApiClient"/> + <see cref="RemoteConfigService"/> → fetch config</item>
-    ///   <item><see cref="BootstrapConfigCleanup.TryDeleteIfCertReadyAsync"/> — H-2 mitigation post-cert</item>
-    ///   <item>Build mTLS <see cref="HttpClient"/> → <see cref="BackendTelemetryUploader"/></item>
+    ///   <item>Build the telemetry <see cref="HttpClient"/> (mTLS; no client certificate in token mode) → <see cref="BackendTelemetryUploader"/></item>
     ///   <item>Build <see cref="DefaultComponentFactory"/> + <see cref="EnrollmentOrchestrator"/></item>
     ///   <item><c>orchestrator.Start()</c> → emit <see cref="VersionCheckEventBuilder"/>-derived event</item>
     ///   <item>Wait for Ctrl+C / ProcessExit / EnrollmentTerminated</item>
@@ -207,12 +207,21 @@ namespace AutopilotMonitor.Agent.V2
                 return bootstrap.ExitCode;
             }
 
+            // A process that holds a bootstrap token decides here whether it authenticates
+            // with the token or with the MDM certificate. Before Phase 3: every backend
+            // client is built for one of the two. See Runtime/BootstrapTokenStart.cs.
+            var tokenStart = Runtime.BootstrapTokenStart.Run(bootstrap.AgentConfig, args, dataDirectory, GetAgentVersion(), logger);
+            if (tokenStart.ShouldExit)
+            {
+                return tokenStart.ExitCode;
+            }
+
             // Phase 3 (BackendApiClient + reporters + auth-failure tracker) is encapsulated
             // in BackendClientFactory; see Runtime/BackendClientFactory.cs.
             var auth = Runtime.BackendClientFactory.BuildAuthClients(bootstrap.AgentConfig, GetAgentVersion(), logger);
 
             // Phase 4 (RemoteConfig fetch + Merge + tracker/logger refresh + binary-integrity
-            // verification + bootstrap-config cleanup) is encapsulated in AgentRuntimeConfig.
+            // verification) is encapsulated in AgentRuntimeConfig.
             // See Runtime/AgentRuntimeConfig.cs.
             var runtimeConfig = Runtime.AgentRuntimeConfig.Resolve(bootstrap.AgentConfig, auth, GetAgentVersion(), consoleMode, logger);
 
@@ -252,9 +261,10 @@ namespace AutopilotMonitor.Agent.V2
                 }
             }
 
-            // Phase 5 (mTLS HttpClient + BackendTelemetryUploader) is encapsulated in
-            // BackendClientFactory. Construction failures map to V1-parity exit codes
-            // (4 = mTLS, 5 = uploader). See Runtime/BackendClientFactory.cs.
+            // Phase 5 (telemetry HttpClient + BackendTelemetryUploader) is encapsulated in
+            // BackendClientFactory: mTLS in certificate mode, no client certificate in token
+            // mode. Construction failures map to V1-parity exit codes (4 = mTLS,
+            // 5 = uploader). See Runtime/BackendClientFactory.cs.
             var telemetry = Runtime.BackendClientFactory.BuildTelemetryClients(bootstrap.AgentConfig, auth, GetAgentVersion(), logger);
             if (telemetry.ShouldExit)
             {
@@ -299,6 +309,7 @@ namespace AutopilotMonitor.Agent.V2
                 runtimeConfig: runtimeConfig,
                 telemetry: telemetry,
                 registration: registration,
+                tokenStart: tokenStart,
                 dataDirectory: dataDirectory,
                 stateSubdir: stateSubdir,
                 transportDir: transportDir,
@@ -316,7 +327,7 @@ namespace AutopilotMonitor.Agent.V2
             BootstrapConfigFile bootstrapConfig,
             AwaitEnrollmentConfigFile awaitConfig)
         {
-            var apiUrlOverride = GetArgValue(args, "--api-url", "--backend-api");
+            var apiUrlOverride = GetApiUrlOverride(args);
             var imeLogPathOverride = GetArgValue(args, "--ime-log-path");
             var imeMatchLogPath = GetArgValue(args, "--ime-match-log");
             var gatherDebugLogPath = GetArgValue(args, "--gather-debug-log");
@@ -364,19 +375,13 @@ namespace AutopilotMonitor.Agent.V2
             else if (bootstrapConfig?.TenantIdWaitSeconds != null)
                 tenantIdWaitSeconds = bootstrapConfig.TenantIdWaitSeconds.Value;
 
-            var useBootstrapTokenAuth = !string.IsNullOrEmpty(bootstrapToken);
-            var backendAddresses = BackendAddresses.Resolve(apiUrlOverride, useBootstrapTokenAuth);
-
             var cliLogLevel = GetArgValue(args, "--log-level");
             var logLevel = AgentLogLevel.Info;
             if (!string.IsNullOrEmpty(cliLogLevel) && Enum.TryParse<AgentLogLevel>(cliLogLevel, ignoreCase: true, out var parsedLevel))
                 logLevel = parsedLevel;
 
-            return new AgentConfiguration
+            var agentConfig = new AgentConfiguration
             {
-                ApiBaseUrl = backendAddresses.BaseUrl,
-                ApiFallbackBaseUrl = backendAddresses.FallbackBaseUrl,
-                DistressBaseUrl = backendAddresses.DistressBaseUrl,
                 SessionId = sessionId,
                 TenantId = tenantId,
                 SpoolDirectory = Environment.ExpandEnvironmentVariables(Constants.SpoolDirectory),
@@ -384,9 +389,6 @@ namespace AutopilotMonitor.Agent.V2
                 UploadIntervalSeconds = Constants.DefaultUploadIntervalSeconds,
                 MaxBatchSize = Constants.MaxBatchSize,
                 LogLevel = logLevel,
-                UseClientCertAuth = !useBootstrapTokenAuth,
-                BootstrapToken = bootstrapToken,
-                UseBootstrapTokenAuth = useBootstrapTokenAuth,
                 AwaitEnrollment = awaitEnrollment,
                 AwaitEnrollmentTimeoutMinutes = awaitTimeoutMinutes,
                 TenantIdWaitSeconds = tenantIdWaitSeconds,
@@ -400,7 +402,12 @@ namespace AutopilotMonitor.Agent.V2
                 ReplayLogDir = replayLogDir,
                 ReplaySpeedFactor = replaySpeedFactor,
             };
+            agentConfig.AuthenticateWith(bootstrapToken, apiUrlOverride);
+            return agentConfig;
         }
+
+        /// <summary>The backend address given on the command line; null when there is none.</summary>
+        internal static string GetApiUrlOverride(string[] args) => GetArgValue(args, "--api-url", "--backend-api");
 
         internal static string GetArgValue(string[] args, params string[] names)
         {

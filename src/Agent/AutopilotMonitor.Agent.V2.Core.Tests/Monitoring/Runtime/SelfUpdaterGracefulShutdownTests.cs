@@ -21,7 +21,9 @@ namespace AutopilotMonitor.Agent.V2.Core.Tests.Monitoring.Runtime
     /// </summary>
     public sealed class SelfUpdaterGracefulShutdownTests : IDisposable
     {
-        private readonly Func<bool> _savedHook;
+        private const string Reason = "certificate_handoff_restart";
+
+        private readonly Func<string, bool> _savedHook;
 
         public SelfUpdaterGracefulShutdownTests()
         {
@@ -35,25 +37,38 @@ namespace AutopilotMonitor.Agent.V2.Core.Tests.Monitoring.Runtime
         public void No_hook_wired_returns_false_immediate_exit_path()
         {
             // Startup-phase updates: no orchestrator exists, direct Environment.Exit is safe.
-            Assert.False(SelfUpdater.TryInitiateGracefulShutdown(log: null));
+            Assert.False(SelfUpdater.TryInitiateGracefulShutdown(Reason, log: null));
         }
 
         [Fact]
         public void Hook_returning_true_initiates_graceful_path()
         {
             var invoked = false;
-            SelfUpdater.RequestGracefulShutdown = () => { invoked = true; return true; };
+            SelfUpdater.RequestGracefulShutdown = _ => { invoked = true; return true; };
 
-            Assert.True(SelfUpdater.TryInitiateGracefulShutdown(log: null));
+            Assert.True(SelfUpdater.TryInitiateGracefulShutdown(Reason, log: null));
             Assert.True(invoked);
+        }
+
+        [Theory]
+        [InlineData(SelfUpdater.SelfUpdateRestartReason)]
+        [InlineData(Reason)]
+        public void The_hook_gets_the_reason_of_the_restart(string reason)
+        {
+            string? seen = null;
+            SelfUpdater.RequestGracefulShutdown = given => { seen = given; return true; };
+
+            Assert.True(SelfUpdater.TryInitiateGracefulShutdown(reason, log: null));
+
+            Assert.Equal(reason, seen);
         }
 
         [Fact]
         public void Hook_returning_false_falls_back_to_immediate_exit()
         {
-            SelfUpdater.RequestGracefulShutdown = () => false;
+            SelfUpdater.RequestGracefulShutdown = _ => false;
 
-            Assert.False(SelfUpdater.TryInitiateGracefulShutdown(log: null));
+            Assert.False(SelfUpdater.TryInitiateGracefulShutdown(Reason, log: null));
         }
 
         [Fact]
@@ -64,10 +79,10 @@ namespace AutopilotMonitor.Agent.V2.Core.Tests.Monitoring.Runtime
             // fallback (safe once the host is gone) instead of crashing the update thread.
             var logLines = new List<string>();
             SelfUpdater.RequestGracefulShutdown =
-                () => throw new ObjectDisposedException("shutdown");
+                _ => throw new ObjectDisposedException("shutdown");
 
-            Assert.False(SelfUpdater.TryInitiateGracefulShutdown(logLines.Add));
-            Assert.Contains(logLines, l => l.Contains("graceful-shutdown hook threw"));
+            Assert.False(SelfUpdater.TryInitiateGracefulShutdown(Reason, logLines.Add));
+            Assert.Contains(logLines, l => l.StartsWith("Agent restart (" + Reason + "): graceful-shutdown hook threw"));
         }
 
         [Fact]

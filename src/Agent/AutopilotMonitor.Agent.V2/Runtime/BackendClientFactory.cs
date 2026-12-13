@@ -16,8 +16,8 @@ namespace AutopilotMonitor.Agent.V2.Runtime
 {
     /// <summary>
     /// Phase 3 + Phase 5 of <see cref="Program"/>'s <c>RunAgent</c>: backend HTTP-clients
-    /// (BackendApiClient + reporters + auth-failure tracker) and the mTLS-backed telemetry
-    /// uploader. Phase 4 (RemoteConfig fetch + merge + binary-integrity check) lives in
+    /// (BackendApiClient + reporters + auth-failure tracker) and the telemetry uploader
+    /// (mTLS-backed, except in token mode). Phase 4 (RemoteConfig fetch + merge + binary-integrity check) lives in
     /// <c>RunAgent</c> between the two factory calls and consumes Phase 3's clients to
     /// produce the merged <see cref="AgentConfigResponse"/>.
     /// <para>
@@ -177,43 +177,59 @@ namespace AutopilotMonitor.Agent.V2.Runtime
         }
 
         /// <summary>
-        /// Phase 5 — construct the mTLS-backed <see cref="HttpClient"/> and the
-        /// <see cref="BackendTelemetryUploader"/>. Reads the bundle's shared
+        /// Phase 5 — construct the telemetry <see cref="HttpClient"/> and the
+        /// <see cref="BackendTelemetryUploader"/>. In certificate mode the client carries the
+        /// MDM certificate; in token mode it carries none. Reads the bundle's shared
         /// <see cref="NetworkMetrics"/> so the agent_metrics_snapshot
-        /// net_total_requests reflects the dominant <c>/api/agent/telemetry</c> POST stream.
+        /// net_total_requests reflects the dominant telemetry POST stream.
         /// </summary>
+        /// <param name="certificateResolver">Test seam; null = the Windows certificate store.</param>
         public static TelemetryClientResult BuildTelemetryClients(
             AgentConfiguration agentConfig,
             BackendAuthBundle auth,
             string agentVersion,
-            AgentLogger logger)
+            AgentLogger logger,
+            ICertificateResolver certificateResolver = null)
         {
             if (agentConfig == null) throw new ArgumentNullException(nameof(agentConfig));
             if (auth == null) throw new ArgumentNullException(nameof(auth));
             if (logger == null) throw new ArgumentNullException(nameof(logger));
 
-            HttpClient mtlsHttpClient;
-            try
+            HttpClient telemetryHttpClient;
+            if (agentConfig.UseBootstrapTokenAuth)
             {
-                // Telemetry path is cert-mandatory: MtlsHttpClientFactory.Create throws on
-                // missing cert which surfaces here as Exit 4 (V1 parity).
-                mtlsHttpClient = MtlsHttpClientFactory.Create(
-                    resolver: new DefaultCertificateResolver(),
-                    logger: logger,
-                    metrics: auth.NetworkMetrics,
+                // The token routes take no client certificate, and a device that is not
+                // enrolled yet has none.
+                telemetryHttpClient = BuildBackendApiHttpClient(
+                    networkMetrics: auth.NetworkMetrics,
+                    clientCertificate: null,
+                    agentVersion: agentVersion,
                     serverCertificates: auth.ServerCertificates);
             }
-            catch (InvalidOperationException ex)
+            else
             {
-                logger.Error("mTLS HttpClient creation failed — cannot upload telemetry.", ex);
-                return TelemetryClientResult.Exit(4);
+                try
+                {
+                    // Cert-mandatory: MtlsHttpClientFactory.Create throws on a missing cert,
+                    // which surfaces here as Exit 4 (V1 parity).
+                    telemetryHttpClient = MtlsHttpClientFactory.Create(
+                        resolver: certificateResolver ?? new DefaultCertificateResolver(),
+                        logger: logger,
+                        metrics: auth.NetworkMetrics,
+                        serverCertificates: auth.ServerCertificates);
+                }
+                catch (InvalidOperationException ex)
+                {
+                    logger.Error("mTLS HttpClient creation failed — cannot upload telemetry.", ex);
+                    return TelemetryClientResult.Exit(4);
+                }
             }
 
             BackendTelemetryUploader uploader;
             try
             {
                 uploader = new BackendTelemetryUploader(
-                    httpClient: mtlsHttpClient,
+                    httpClient: telemetryHttpClient,
                     endpoints: auth.Endpoints,
                     tenantId: agentConfig.TenantId,
                     manufacturer: auth.Manufacturer,
@@ -233,7 +249,7 @@ namespace AutopilotMonitor.Agent.V2.Runtime
                 return TelemetryClientResult.Exit(5);
             }
 
-            return TelemetryClientResult.Continue(mtlsHttpClient, uploader);
+            return TelemetryClientResult.Continue(telemetryHttpClient, uploader);
         }
 
         /// <summary>
@@ -360,8 +376,9 @@ namespace AutopilotMonitor.Agent.V2.Runtime
 
     /// <summary>
     /// Phase 5 outcome — either an early exit (V1 parity: 4 = mTLS construction failure,
-    /// 5 = uploader construction failure) or a Continue payload carrying the live mTLS
-    /// <see cref="HttpClient"/> and <see cref="BackendTelemetryUploader"/>.
+    /// 5 = uploader construction failure) or a Continue payload carrying the live telemetry
+    /// <see cref="HttpClient"/> and <see cref="BackendTelemetryUploader"/>. The client carries
+    /// the MDM certificate, except in token mode.
     /// </summary>
     internal sealed class TelemetryClientResult
     {

@@ -21,14 +21,19 @@ namespace AutopilotMonitor.Agent.V2.Core.Security
         /// <summary>
         /// Polls the certificate store until a valid MDM certificate is found or the timeout expires.
         /// </summary>
+        /// <param name="logLabel">
+        /// Prefix of the log lines. The wait has callers beyond <c>--await-enrollment</c>; a log
+        /// that names that mode in a run of another one misleads.
+        /// </param>
         public static async Task<X509Certificate2> WaitForMdmCertificateAsync(
             string thumbprint = null,
             int timeoutMinutes = 480,
             AgentLogger logger = null,
-            CancellationToken cancellationToken = default)
+            CancellationToken cancellationToken = default,
+            string logLabel = "Await-enrollment")
         {
             var timeoutDisplay = timeoutMinutes > 0 ? $"{timeoutMinutes}min" : "unlimited";
-            logger?.Info($"Await-enrollment: Waiting for MDM certificate (timeout: {timeoutDisplay}, poll interval: {PollInterval.TotalSeconds}s)");
+            logger?.Info($"{logLabel}: Waiting for MDM certificate (timeout: {timeoutDisplay}, poll interval: {PollInterval.TotalSeconds}s)");
 
             var startTime = DateTime.UtcNow;
             var timeout = timeoutMinutes > 0 ? TimeSpan.FromMinutes(timeoutMinutes) : TimeSpan.MaxValue;
@@ -46,7 +51,7 @@ namespace AutopilotMonitor.Agent.V2.Core.Security
                     // a NotBefore slightly in the future due to clock skew between device and CA.
                     // The cert existing in the store with correct issuer+EKU is sufficient.
                     var elapsed = DateTime.UtcNow - startTime;
-                    logger?.Info($"Await-enrollment: MDM certificate found after {FormatElapsed(elapsed)} — " +
+                    logger?.Info($"{logLabel}: MDM certificate found after {FormatElapsed(elapsed)} — " +
                                 $"Issuer={cert.Issuer}, Thumbprint={cert.Thumbprint}, " +
                                 $"Valid={cert.NotBefore:yyyy-MM-dd HH:mm:ss}..{cert.NotAfter:yyyy-MM-dd HH:mm:ss}");
                     return cert;
@@ -56,18 +61,18 @@ namespace AutopilotMonitor.Agent.V2.Core.Security
 
                 if (totalElapsed >= timeout)
                 {
-                    logger?.Warning($"Await-enrollment: Timeout after {FormatElapsed(totalElapsed)} — no MDM certificate found");
-                    LogCertificateStoreDetails(logger);
+                    logger?.Warning($"{logLabel}: Timeout after {FormatElapsed(totalElapsed)} — no MDM certificate found");
+                    LogCertificateStoreDetails(logger, logLabel);
                     return null;
                 }
 
                 // Periodic status with cert counts (every 1 minute)
                 if (DateTime.UtcNow - lastLogTime >= LogInterval)
                 {
-                    var remaining = timeout - totalElapsed;
+                    var remaining = timeoutMinutes > 0 ? FormatElapsed(timeout - totalElapsed) : "unlimited";
                     var storeSummary = GetCertificateStoreSummary();
-                    logger?.Debug($"Await-enrollment: Waiting for MDM certificate... " +
-                                $"(elapsed: {FormatElapsed(totalElapsed)}, remaining: {FormatElapsed(remaining)}, {storeSummary})");
+                    logger?.Debug($"{logLabel}: Waiting for MDM certificate... " +
+                                $"(elapsed: {FormatElapsed(totalElapsed)}, remaining: {remaining}, {storeSummary})");
                     lastLogTime = DateTime.UtcNow;
                 }
 
@@ -81,7 +86,7 @@ namespace AutopilotMonitor.Agent.V2.Core.Security
                 }
             }
 
-            logger?.Info("Await-enrollment: Cancelled");
+            logger?.Info($"{logLabel}: Cancelled");
             return null;
         }
 
@@ -117,7 +122,7 @@ namespace AutopilotMonitor.Agent.V2.Core.Security
         /// <summary>
         /// Full cert store dump — only on timeout to help diagnose why no MDM cert was matched.
         /// </summary>
-        private static void LogCertificateStoreDetails(AgentLogger logger)
+        private static void LogCertificateStoreDetails(AgentLogger logger, string logLabel)
         {
             if (logger == null) return;
 
@@ -136,7 +141,7 @@ namespace AutopilotMonitor.Agent.V2.Core.Security
                         store.Open(OpenFlags.ReadOnly);
                         var certs = store.Certificates.OfType<X509Certificate2>().ToList();
 
-                        logger.Info($"Await-enrollment: {storeInfo.Location}\\{storeInfo.Name} — {certs.Count} certificate(s):");
+                        logger.Info($"{logLabel}: {storeInfo.Location}\\{storeInfo.Name} — {certs.Count} certificate(s):");
 
                         foreach (var cert in certs)
                         {
@@ -154,7 +159,7 @@ namespace AutopilotMonitor.Agent.V2.Core.Security
             }
             catch (Exception ex)
             {
-                logger.Warning($"Await-enrollment: Could not read certificate store: {ex.Message}");
+                logger.Warning($"{logLabel}: Could not read certificate store: {ex.Message}");
             }
         }
 

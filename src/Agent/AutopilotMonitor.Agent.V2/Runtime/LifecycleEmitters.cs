@@ -684,7 +684,9 @@ namespace AutopilotMonitor.Agent.V2.Runtime
         /// <param name="reason">Discriminator stored in <c>data["reason"]</c>. Allowed values:
         /// <c>ctrl_c</c>, <c>process_exit</c>, <c>unhandled_exception</c>,
         /// <c>runtime_host_exit</c>, <c>self_update_restart</c> (runtime hash-mismatch
-        /// update routing through the graceful shutdown, session b9b92d89 hardening). Other
+        /// update routing through the graceful shutdown, session b9b92d89 hardening),
+        /// <c>certificate_handoff_restart</c> (a run that started with a bootstrap token
+        /// restarts to go on with the MDM certificate). Other
         /// reasons (auth_failure / decision_terminal / max_lifetime) are emitted by their
         /// own dedicated paths.</param>
         /// <param name="agentStartTimeUtc">Used to compute uptime for the event payload.</param>

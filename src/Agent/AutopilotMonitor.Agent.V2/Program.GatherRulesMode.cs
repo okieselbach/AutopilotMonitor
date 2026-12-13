@@ -57,8 +57,7 @@ namespace AutopilotMonitor.Agent.V2
                 // Always use a fresh ephemeral session id — keeps the gather-rules run out of
                 // any active enrollment session's spool / journal.
                 var sessionId = Guid.NewGuid().ToString();
-                var backendAddresses = BackendAddresses.Resolve(
-                    GetArgValue(args, "--api-url", "--backend-api"), useBootstrapTokenAuth: false);
+                var backendAddresses = BackendAddresses.Resolve(GetApiUrlOverride(args), useBootstrapTokenAuth: false);
                 // One selector for the API client and the uploader: the config fetch chooses the
                 // address for both.
                 var endpoints = new BackendEndpointSelector(backendAddresses.BaseUrl, backendAddresses.FallbackBaseUrl);

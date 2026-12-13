@@ -230,6 +230,26 @@ namespace AutopilotMonitor.Agent.V2.Core.Configuration
         public bool UseBootstrapTokenAuth { get; set; }
 
         /// <summary>
+        /// Sets how this process proves itself to the backend together with the addresses that
+        /// go with it: the bootstrap token when one is given, else the MDM certificate. Set
+        /// together, so a bootstrap token never meets the address for certificates.
+        /// </summary>
+        /// <param name="bootstrapToken">Null or empty: the process uses the MDM certificate.</param>
+        /// <param name="apiUrlOverride">An address given on the command line; null when there is none.</param>
+        public void AuthenticateWith(string bootstrapToken, string apiUrlOverride)
+        {
+            var useBootstrapToken = !string.IsNullOrEmpty(bootstrapToken);
+            var addresses = BackendAddresses.Resolve(apiUrlOverride, useBootstrapToken);
+
+            ApiBaseUrl = addresses.BaseUrl;
+            ApiFallbackBaseUrl = addresses.FallbackBaseUrl;
+            DistressBaseUrl = addresses.DistressBaseUrl;
+            UseClientCertAuth = !useBootstrapToken;
+            BootstrapToken = useBootstrapToken ? bootstrapToken : null;
+            UseBootstrapTokenAuth = useBootstrapToken;
+        }
+
+        /// <summary>
         /// Whether to show a visual enrollment summary dialog to the end user.
         /// </summary>
         public bool ShowEnrollmentSummary { get; set; } = false;

@@ -16,14 +16,12 @@ namespace AutopilotMonitor.Agent.V2.Runtime
     /// Phase 4 of <see cref="Program"/>'s <c>RunAgent</c>: fetch the tenant's
     /// <see cref="AgentConfigResponse"/>, merge it into the runtime
     /// <see cref="AgentConfiguration"/> via <see cref="RemoteConfigMerger"/>, refresh tracker
-    /// ceilings + log level, propagate the backend-expected SHA, run the post-config binary-
-    /// integrity check, and best-effort delete the persisted bootstrap-config (H-2 mitigation
-    /// once the MDM cert proves it can authenticate).
+    /// ceilings + log level, propagate the backend-expected SHA, and run the post-config
+    /// binary-integrity check.
     /// <para>
     /// No early-exit paths — Phase 4 always returns a populated bundle. Failures inside the
-    /// integrity check or bootstrap-config-cleanup are surfaced as fire-and-forget distress
-    /// reports / log entries; the agent must keep starting on a stale config rather than
-    /// abort, matching V1 behaviour.
+    /// integrity check are surfaced as fire-and-forget distress reports / log entries; the
+    /// agent must keep starting on a stale config rather than abort, matching V1 behaviour.
     /// </para>
     /// </summary>
     internal static class AgentRuntimeConfig
@@ -73,7 +71,7 @@ namespace AutopilotMonitor.Agent.V2.Runtime
             SettleBackendAddress(auth.Endpoints, logger);
 
             // Endpoint migration (config-channel re-home): detected BEFORE merge / binary-
-            // integrity / bootstrap-cleanup, so none of those side effects run against the config
+            // integrity, so none of those side effects run against the config
             // of a backend the run then leaves — a backend that hands its devices on may
             // advertise stale agent hashes, and a spurious IntegrityCheckFailed + force-update
             // against them would be actively harmful. RunAgent checks the kill signal on this
@@ -156,7 +154,7 @@ namespace AutopilotMonitor.Agent.V2.Runtime
 
         /// <summary>
         /// Applies a live-fetched config to the runtime: merge, tracker ceilings, log level,
-        /// integrity SHA + check, bootstrap-config cleanup. Shared by the Phase 4 startup path,
+        /// integrity SHA + check. Shared by the Phase 4 startup path,
         /// the post-registration recovery path and the live <c>rotate_config</c> ServerAction
         /// (<see cref="ServerControlPlane.BuildDispatcher"/>) so all three apply identical semantics.
         /// </summary>
@@ -187,8 +185,6 @@ namespace AutopilotMonitor.Agent.V2.Runtime
                 SelfUpdater.BackendExpectedSha256 = remoteConfig.LatestAgentSha256;
 
             VerifyBinaryIntegrity(remoteConfig, auth.EmergencyReporter, agentVersion, consoleMode, logger);
-
-            TryCleanupBootstrapConfig(agentConfig, agentVersion, logger);
 
             return configMergeResult;
         }
@@ -236,27 +232,6 @@ namespace AutopilotMonitor.Agent.V2.Runtime
                     $"Running exe SHA-256 differs from backend-advertised hash. actual={integrityResult.ActualSha256}, expected={integrityResult.ExpectedSha256}");
             }
         }
-
-        /// <summary>
-        /// H-2 mitigation: delete the persisted bootstrap-config.json once the MDM cert
-        /// proves it can authenticate. Non-blocking — any failure leaves the file for retry.
-        /// </summary>
-        private static void TryCleanupBootstrapConfig(
-            AgentConfiguration agentConfig,
-            string agentVersion,
-            AgentLogger logger)
-        {
-            try
-            {
-                BootstrapConfigCleanup
-                    .TryDeleteIfCertReadyAsync(agentConfig, logger, agentVersion)
-                    .GetAwaiter().GetResult();
-            }
-            catch (Exception ex)
-            {
-                logger.Debug($"BootstrapConfigCleanup outer exception: {ex.Message}");
-            }
-        }
     }
 
     /// <summary>
@@ -267,7 +242,7 @@ namespace AutopilotMonitor.Agent.V2.Runtime
     /// <para>
     /// When <see cref="PendingMigrationTarget"/> is non-null the bundle is a partial result:
     /// the fetch found a live endpoint-migration signal and Resolve returned before merge /
-    /// integrity / bootstrap-cleanup (<see cref="MergeResult"/> is null). RunAgent must
+    /// integrity (<see cref="MergeResult"/> is null). RunAgent must
     /// pass it to <see cref="AgentRuntimeConfig.ResolveAtMigrationTarget"/>.
     /// </para>
     /// </summary>

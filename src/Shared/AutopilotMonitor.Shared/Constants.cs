@@ -108,7 +108,7 @@ namespace AutopilotMonitor.Shared
         /// <summary>
         /// The Function App for the portal and the MCP server under its own domain. No route on
         /// it asks for a client certificate, so it also takes what a device sends without one:
-        /// the distress report.
+        /// the distress report and every call with a bootstrap token.
         /// </summary>
         public const string PortalApiBaseUrl = "https://api.autopilotmonitor.com";
 
@@ -721,10 +721,14 @@ namespace AutopilotMonitor.Shared
             public const string SearchSessionsByEvent   = "/api/search/sessions-by-event";
             public const string SearchSessionsByCve     = "/api/search/sessions-by-cve";
             public const string MetricsSummary          = "/api/metrics/summary";
-            // Bootstrap agent endpoints (cert-free, token-auth for pre-enrollment agents)
+            // Bootstrap agent endpoints (cert-free, token-auth for pre-enrollment agents). An
+            // agent that authenticates with the bootstrap token sends each authenticated call
+            // to its route here and never to a certificate route.
             public const string BootstrapRegisterSession = "/api/bootstrap/register-session";
             public const string BootstrapGetAgentConfig  = "/api/bootstrap/config";
             public const string BootstrapReportError     = "/api/bootstrap/error";
+            public const string BootstrapIngestTelemetry = "/api/bootstrap/telemetry";
+            public const string BootstrapGetDiagnosticsUploadUrl = "/api/bootstrap/upload-url";
 
             // Pre-auth distress channel (no authentication required)
             public const string ReportDistress           = "/api/agent/distress";

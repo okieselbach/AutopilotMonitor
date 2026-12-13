@@ -200,6 +200,17 @@ namespace AutopilotMonitor.Agent.V2.Core.Tests.Transport
         }
 
         [Fact]
+        public async Task With_the_bootstrap_token_a_batch_goes_to_the_token_route()
+        {
+            using var rig = new Rig(bootstrap: "bs-abc");
+            rig.Handler.QueueStatus(HttpStatusCode.OK);
+
+            await rig.Sut.UploadBatchAsync(new[] { NewEventItem(1) }, CancellationToken.None);
+
+            Assert.Equal("https://backend.test/api/bootstrap/telemetry", rig.Handler.Captured[0].RequestUri!.ToString());
+        }
+
+        [Fact]
         public async Task Hardware_headers_are_omitted_when_values_are_null()
         {
             using var rig = new Rig(manufacturer: null, model: null, serial: null);

@@ -36,6 +36,10 @@ namespace AutopilotMonitor.Agent.V2.Core.Monitoring.Transport
     /// addresses the first config fetch of the process chooses between them
     /// (<see cref="ChooseEndpointAsync"/>).
     /// </para>
+    /// <para>
+    /// A client that authenticates with the bootstrap token sends each of the four calls to its
+    /// <c>/api/bootstrap</c> route: a token is never sent to a certificate route.
+    /// </para>
     /// </summary>
     public class BackendApiClient : IDisposable
     {
@@ -253,13 +257,7 @@ namespace AutopilotMonitor.Agent.V2.Core.Monitoring.Transport
             string notUsable;
             try
             {
-                var pathAndQuery = ConfigPathAndQuery(tenantId);
-                using (var exchange = await ExchangeOnceAsync(
-                    target,
-                    baseUrl => new HttpRequestMessage(HttpMethod.Get, baseUrl + pathAndQuery),
-                    "GetAgentConfigAsync",
-                    EndpointProbeTimeout,
-                    quiet: true).ConfigureAwait(false))
+                using (var exchange = await FetchConfigOnceAtAsync(tenantId, target).ConfigureAwait(false))
                 {
                     notUsable = DescribeUnusableTarget(exchange);
                     if (notUsable == null)
@@ -291,9 +289,59 @@ namespace AutopilotMonitor.Agent.V2.Core.Monitoring.Transport
         }
 
         /// <summary>
-        /// Why the answer at a named address cannot be the backend's config; null when it can.
-        /// Stricter than the choice at start: the run would leave an address that works, so of
-        /// the 2xx answers only one with the backend's echo counts.
+        /// Asks <paramref name="address"/> for the config once, within
+        /// <see cref="EndpointProbeTimeout"/>, and says what the answer means for the way this
+        /// client authenticates. The address of the run stays as it is. Never throws; counted by
+        /// no failure tracker and reported by no error channel.
+        /// <para>
+        /// The request is the config fetch of a start, built by the same code: what the backend
+        /// accepts here it accepts from a start of this client too.
+        /// </para>
+        /// </summary>
+        public async Task<AuthenticationProbe> ProbeAuthenticationAsync(string tenantId, string address)
+        {
+            try
+            {
+                using (var exchange = await FetchConfigOnceAtAsync(tenantId, address).ConfigureAwait(false))
+                {
+                    var notAccepted = DescribeUnusableTarget(exchange);
+                    if (notAccepted == null) return AuthenticationProbe.Accepted;
+
+                    // The address proved itself without sending a config: the backend refused
+                    // the client or asked it to come back later.
+                    if (exchange.Answer.ProvesEndpoint && !exchange.Response.IsSuccessStatusCode)
+                    {
+                        return IsAuthFailureStatus(exchange.Response.StatusCode)
+                            ? AuthenticationProbe.Refused(notAccepted)
+                            : AuthenticationProbe.Busy(notAccepted);
+                    }
+
+                    return AuthenticationProbe.NoAnswer(notAccepted);
+                }
+            }
+            catch (Exception ex)
+            {
+                return AuthenticationProbe.NoAnswer($"{ex.GetType().Name}: {ex.Message}");
+            }
+        }
+
+        /// <summary>One config fetch at an address the run does not stand on.</summary>
+        private Task<Exchange> FetchConfigOnceAtAsync(string tenantId, string address)
+        {
+            var pathAndQuery = ConfigPathAndQuery(tenantId);
+            return ExchangeOnceAsync(
+                address,
+                baseUrl => new HttpRequestMessage(HttpMethod.Get, baseUrl + pathAndQuery),
+                "GetAgentConfigAsync",
+                EndpointProbeTimeout,
+                quiet: true);
+        }
+
+        /// <summary>
+        /// Why the answer of <see cref="FetchConfigOnceAtAsync"/> cannot be the backend's config;
+        /// null when it can. Stricter than the choice at start, because a caller gives something
+        /// up on a config (the address that works, or the bootstrap token): of the 2xx answers
+        /// only one with the backend's echo counts.
         /// </summary>
         private static string DescribeUnusableTarget(Exchange exchange)
         {
@@ -322,8 +370,11 @@ namespace AutopilotMonitor.Agent.V2.Core.Monitoring.Transport
                 SessionId = sessionId,
                 FileName = fileName
             };
-            return await PostAsync<GetDiagnosticsUploadUrlRequest, GetDiagnosticsUploadUrlResponse>(
-                Constants.ApiEndpoints.GetDiagnosticsUploadUrl, request).ConfigureAwait(false);
+            var endpoint = _useBootstrapTokenAuth
+                ? Constants.ApiEndpoints.BootstrapGetDiagnosticsUploadUrl
+                : Constants.ApiEndpoints.GetDiagnosticsUploadUrl;
+
+            return await PostAsync<GetDiagnosticsUploadUrlRequest, GetDiagnosticsUploadUrlResponse>(endpoint, request).ConfigureAwait(false);
         }
 
         /// <summary>

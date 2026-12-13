@@ -18,7 +18,7 @@ namespace AutopilotMonitor.Agent.V2.Core.Tests.Orchestration
 {
     public sealed class MtlsHttpClientFactoryTests
     {
-        private sealed class FakeCertificateResolver : ICertificateResolver
+        internal sealed class FakeCertificateResolver : ICertificateResolver
         {
             private readonly X509Certificate2? _cert;
             public int CallCount { get; private set; }

@@ -51,6 +51,7 @@ namespace AutopilotMonitor.Agent.V2.Runtime
             RuntimeConfigBundle runtimeConfig,
             TelemetryClientResult telemetry,
             SessionRegistrationOutcomeResult registration,
+            BootstrapTokenStartResult tokenStart,
             string dataDirectory,
             string stateSubdir,
             string transportDir,
@@ -314,10 +315,12 @@ namespace AutopilotMonitor.Agent.V2.Runtime
                     // hook routes it through the normal graceful shutdown (emit + loop
                     // signal + finally→TerminationPipeline). SelfUpdater hard-exits after
                     // 15s if this pipeline ever hangs (restart script Wait-Process caps at 30s).
-                    SelfUpdater.RequestGracefulShutdown = () =>
+                    // The certificate handoff of a run that started with a bootstrap token
+                    // restarts through the same hook, with its own reason.
+                    SelfUpdater.RequestGracefulShutdown = restartReason =>
                     {
-                        logger.Info("Self-update restart requested — initiating graceful shutdown.");
-                        TryEmitAgentShuttingDownGap(reason: "self_update_restart");
+                        logger.Info($"Agent restart requested ({restartReason}) — initiating graceful shutdown.");
+                        TryEmitAgentShuttingDownGap(reason: restartReason);
                         shutdown.Set();
                         return true;
                     };
@@ -334,6 +337,10 @@ namespace AutopilotMonitor.Agent.V2.Runtime
                         previousExitType: previousExit?.ExitType,
                         isWhiteGloveResume: isWhiteGloveResume,
                         logger: logger);
+
+                    // Cancelled first thing in the finally below. Never disposed: the certificate
+                    // handoff watcher may read its token after this method has returned.
+                    var certificateHandoffEnded = new CancellationTokenSource();
 
                     try
                     {
@@ -620,6 +627,13 @@ namespace AutopilotMonitor.Agent.V2.Runtime
                         if (consoleMode)
                             Console.Out.WriteLine("AutopilotMonitor.Agent.V2 running. Press Ctrl+C to stop.");
 
+                        if (tokenStart.WatchForCertificate)
+                        {
+                            StartCertificateHandoffWatcher(
+                                tokenStart, agentConfig, auth, dataDirectory, agentVersion,
+                                shutdown, certificateHandoffEnded.Token, logger);
+                        }
+
                         shutdown.Wait();
                     }
                     catch (Exception runtimeEx)
@@ -639,7 +653,12 @@ namespace AutopilotMonitor.Agent.V2.Runtime
                     }
                     finally
                     {
-                        // Clear the self-update restart hook FIRST: past this point the
+                        // The run is over: the certificate handoff watcher changes nothing any
+                        // more and starts no restart.
+                        try { certificateHandoffEnded.Cancel(); }
+                        catch (Exception ex) { logger.Warning($"Certificate handoff watcher: cancel threw: {ex.Message}"); }
+
+                        // Clear the restart hook before the teardown below: past this point the
                         // shutdown machinery (shutdown MRES, emit gate) is being torn down,
                         // so a late-finishing updater must take the immediate-exit path —
                         // which is safe again once the orchestrator below has stopped. A
@@ -685,6 +704,55 @@ namespace AutopilotMonitor.Agent.V2.Runtime
 
             logger.Info("AutopilotMonitor.Agent.V2 stopped cleanly.");
             return 0;
+        }
+
+        /// <summary>
+        /// Starts the watcher of a run that authenticates with a bootstrap token: it waits for
+        /// the MDM certificate, asks the backend, and on a yes takes the token off the disk and
+        /// restarts the agent. The host never waits for it; <paramref name="runEnded"/> ends it.
+        /// </summary>
+        private static void StartCertificateHandoffWatcher(
+            BootstrapTokenStartResult tokenStart,
+            AgentConfiguration agentConfig,
+            BackendAuthBundle auth,
+            string dataDirectory,
+            string agentVersion,
+            ManualResetEventSlim shutdown,
+            CancellationToken runEnded,
+            AgentLogger logger)
+        {
+            var agentDir = System.IO.Path.GetDirectoryName(System.Reflection.Assembly.GetExecutingAssembly().Location) ?? string.Empty;
+
+            // A client of its own per question: the run's clients carry the token and no certificate.
+            var probe = new CertificateHandoffProbe(
+                certificate => BackendClientFactory.BuildBackendApiHttpClient(auth.NetworkMetrics, certificate, agentVersion),
+                tokenStart.CertificateAddresses.BaseUrl,
+                tokenStart.CertificateAddresses.FallbackBaseUrl,
+                agentConfig.TenantId,
+                auth.Manufacturer,
+                auth.Model,
+                auth.SerialNumber,
+                agentVersion,
+                logger);
+
+            var watcher = new CertificateHandoffWatcher(
+                waitForCertificate: ended => EnrollmentAwaiter.WaitForMdmCertificateAsync(
+                    timeoutMinutes: 0, logger: logger, cancellationToken: ended, logLabel: "Certificate handoff"),
+                askBackend: probe.AskAsync,
+                removeToken: () => Program.RemovePersistedBootstrapToken(dataDirectory, logger),
+                restart: () =>
+                {
+                    // A run that is ending is not restarted: its end decides what follows.
+                    if (runEnded.IsCancellationRequested || shutdown.IsSet)
+                    {
+                        logger.Info("Certificate handoff: the run is ending, no restart. The next start uses the certificate.");
+                        return;
+                    }
+                    SelfUpdater.RestartAgent(agentDir, CertificateHandoffWatcher.RestartReason, message => logger.Info(message));
+                },
+                logger: logger);
+
+            _ = Task.Run(() => watcher.RunAsync(tokenStart.AskedAtStart, runEnded));
         }
 
         private static int ClampUploadIntervalSeconds(int requested)

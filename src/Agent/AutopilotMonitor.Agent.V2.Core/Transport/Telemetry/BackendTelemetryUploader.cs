@@ -47,6 +47,9 @@ namespace AutopilotMonitor.Agent.V2.Core.Transport.Telemetry
         private readonly string? _model;
         private readonly string? _serialNumber;
         private readonly string? _bootstrapToken;
+        // With the bootstrap token a batch goes to the token route: a token is never sent to a
+        // certificate route.
+        private readonly string _ingestPath;
         private readonly string? _agentVersion;
         private readonly AuthFailureTracker? _authFailureTracker;
         private readonly Logging.AgentLogger? _logger;
@@ -134,6 +137,9 @@ namespace AutopilotMonitor.Agent.V2.Core.Transport.Telemetry
             _model = model;
             _serialNumber = serialNumber;
             _bootstrapToken = bootstrapToken;
+            _ingestPath = string.IsNullOrEmpty(bootstrapToken)
+                ? Constants.ApiEndpoints.IngestTelemetry
+                : Constants.ApiEndpoints.BootstrapIngestTelemetry;
             _agentVersion = agentVersion;
             _authFailureTracker = authFailureTracker;
             _logger = logger;
@@ -232,7 +238,7 @@ namespace AutopilotMonitor.Agent.V2.Core.Transport.Telemetry
                 $"BackendTelemetryUploader: flushing {items.Count} item(s) (corr={correlationId}, bytes={compressedBody.Length}, firstId={items[0].TelemetryItemId}, lastId={items[items.Count - 1].TelemetryItemId}).");
             var sw = System.Diagnostics.Stopwatch.StartNew();
 
-            using (var request = new HttpRequestMessage(HttpMethod.Post, baseUrl + Constants.ApiEndpoints.IngestTelemetry))
+            using (var request = new HttpRequestMessage(HttpMethod.Post, baseUrl + _ingestPath))
             {
                 // Read before the send: the handler rewrites the request's URI to the target of a
                 // redirect, and the observer keeps a certificate under the host the request was made for.

@@ -24,12 +24,22 @@ namespace AutopilotMonitor.Agent.V2.Core.Tests.Configuration
         }
 
         [Fact]
+        public void A_device_with_a_bootstrap_token_uses_the_address_without_certificates_and_falls_back_to_the_previous_one()
+        {
+            var addresses = BackendAddresses.Resolve(overrideUrl: null, useBootstrapTokenAuth: true);
+
+            Assert.Equal(ReportAddress, addresses.BaseUrl);
+            Assert.Equal(PreviousAddress, addresses.FallbackBaseUrl);
+        }
+
+        [Fact]
         public void A_bootstrap_token_never_goes_to_the_device_address()
         {
             var addresses = BackendAddresses.Resolve(overrideUrl: null, useBootstrapTokenAuth: true);
 
-            Assert.Equal(PreviousAddress, addresses.BaseUrl);
-            Assert.Null(addresses.FallbackBaseUrl);
+            Assert.DoesNotContain(
+                DeviceAddress,
+                new[] { addresses.BaseUrl, addresses.FallbackBaseUrl, addresses.DistressBaseUrl });
         }
 
         [Theory]

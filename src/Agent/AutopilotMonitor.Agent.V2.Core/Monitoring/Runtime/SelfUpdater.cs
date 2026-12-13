@@ -124,12 +124,16 @@ namespace AutopilotMonitor.Agent.V2.Core.Monitoring.Runtime
         /// exit on its own rather than hard-exiting.
         /// </para>
         /// <para>
-        /// Contract: returns <c>true</c> when a graceful shutdown was initiated (host loop
-        /// signalled); <c>false</c> to request the immediate-exit fallback. Must be cheap
-        /// and non-blocking. Exceptions are treated as <c>false</c>.
+        /// Contract: gets the reason of the restart, which the host puts on its
+        /// <c>agent_shutting_down</c> event. Returns <c>true</c> when a graceful shutdown was
+        /// initiated (host loop signalled); <c>false</c> to request the immediate-exit
+        /// fallback. Must be cheap and non-blocking. Exceptions are treated as <c>false</c>.
         /// </para>
         /// </summary>
-        public static Func<bool> RequestGracefulShutdown { get; set; }
+        public static Func<string, bool> RequestGracefulShutdown { get; set; }
+
+        /// <summary>The restart reason of a self-update.</summary>
+        public const string SelfUpdateRestartReason = "self_update_restart";
 
         /// <summary>
         /// Upper bound for the graceful-shutdown wait in <see cref="RestartAgent"/>. MUST
@@ -434,7 +438,7 @@ namespace AutopilotMonitor.Agent.V2.Core.Monitoring.Runtime
 
                 // Step 9: Restart via PowerShell Wait-Process
                 log($"Self-update: files swapped successfully, restarting agent (v{latestVersion})...");
-                RestartAgent(agentDir, log);
+                RestartAgent(agentDir, SelfUpdateRestartReason, log);
 
                 // RestartAgent calls Environment.Exit — we should never reach here
             }
@@ -801,8 +805,15 @@ namespace AutopilotMonitor.Agent.V2.Core.Monitoring.Runtime
         /// shutdown pipeline ever hangs. Startup-phase updates (hook not set) keep the
         /// original immediate exit — no orchestrator exists yet, nothing to drain.
         /// </para>
+        /// <para>
+        /// Two callers: the self-update, and the certificate handoff of a run that started with
+        /// a bootstrap token. The new process gets no command-line arguments.
+        /// </para>
         /// </summary>
-        private static void RestartAgent(string agentDir, Action<string> log)
+        /// <param name="shutdownReason">
+        /// Goes to <see cref="RequestGracefulShutdown"/> and into the log lines.
+        /// </param>
+        public static void RestartAgent(string agentDir, string shutdownReason, Action<string> log)
         {
             var pid = Process.GetCurrentProcess().Id;
             var agentExePath = Path.Combine(agentDir, "AutopilotMonitor.Agent.exe");
@@ -829,9 +840,9 @@ namespace AutopilotMonitor.Agent.V2.Core.Monitoring.Runtime
             };
             Process.Start(psi);
 
-            if (TryInitiateGracefulShutdown(log))
+            if (TryInitiateGracefulShutdown(shutdownReason, log))
             {
-                log($"Self-update: restart script launched — graceful shutdown initiated, " +
+                log($"Agent restart ({shutdownReason}): restart script launched — graceful shutdown initiated, " +
                     $"hard-exit fallback in {GracefulExitFallbackMs / 1000}s.");
 
                 // Normal path: the host loop unblocks, its finally runs the full
@@ -839,11 +850,11 @@ namespace AutopilotMonitor.Agent.V2.Core.Monitoring.Runtime
                 // exits before this sleep completes — Wait-Process picks that up instantly.
                 // The sleep only ever finishes when the shutdown pipeline hangs.
                 System.Threading.Thread.Sleep(GracefulExitFallbackMs);
-                log("Self-update: graceful shutdown did not complete in time — forcing exit.");
+                log($"Agent restart ({shutdownReason}): graceful shutdown did not complete in time — forcing exit.");
             }
             else
             {
-                log("Self-update: restart script launched, exiting current process");
+                log($"Agent restart ({shutdownReason}): restart script launched, exiting current process");
             }
 
             Environment.Exit(0);
@@ -855,7 +866,7 @@ namespace AutopilotMonitor.Agent.V2.Core.Monitoring.Runtime
         /// <c>Environment.Exit</c>. Returns <c>true</c> only when the hook exists, did not
         /// throw, and reported that a graceful shutdown was initiated.
         /// </summary>
-        internal static bool TryInitiateGracefulShutdown(Action<string> log)
+        internal static bool TryInitiateGracefulShutdown(string shutdownReason, Action<string> log)
         {
             var requestShutdown = RequestGracefulShutdown;
             if (requestShutdown == null)
@@ -865,13 +876,13 @@ namespace AutopilotMonitor.Agent.V2.Core.Monitoring.Runtime
 
             try
             {
-                return requestShutdown();
+                return requestShutdown(shutdownReason);
             }
             catch (Exception ex)
             {
                 // Hook may race the host's own shutdown (cleared/disposed machinery) —
                 // fall back to the immediate exit, which is safe once the host is gone.
-                log?.Invoke($"Self-update: graceful-shutdown hook threw ({ex.Message}) — falling back to immediate exit.");
+                log?.Invoke($"Agent restart ({shutdownReason}): graceful-shutdown hook threw ({ex.Message}) — falling back to immediate exit.");
                 return false;
             }
         }

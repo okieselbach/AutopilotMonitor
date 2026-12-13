@@ -1,6 +1,8 @@
 using System.IO;
+using System.Linq;
 using System.Net.Http;
 using System.Net.Security;
+using System.Security.Cryptography.X509Certificates;
 using AutopilotMonitor.Agent.V2.Core.Configuration;
 using AutopilotMonitor.Agent.V2.Core.Logging;
 using AutopilotMonitor.Agent.V2.Core.Monitoring.Transport;
@@ -205,6 +207,90 @@ namespace AutopilotMonitor.Agent.V2.Core.Tests.Program
         // Pipeline: NetworkMetricsRecordingHandler → HttpClientHandler.
         private static HttpClientHandler InnerHandler(HttpClient client) =>
             (HttpClientHandler)((DelegatingHandler)MtlsHttpClientFactoryTests.GetPipelineHead(client)).InnerHandler;
+
+        // ======================================================= BuildTelemetryClients
+
+        // The bundle of a token run: building one in certificate mode reads the certificate
+        // store of the machine and sends a report when it finds none.
+        private static BackendAuthBundle TokenRunBundle(AgentLogger logger) =>
+            BackendClientFactory.BuildAuthClients(MinimalBootstrapTokenConfig(), agentVersion: "1.2.3.4", logger: logger);
+
+        private static AgentConfiguration CertificateRunConfig()
+        {
+            var config = MinimalBootstrapTokenConfig();
+            config.AuthenticateWith(bootstrapToken: null, apiUrlOverride: "https://example.invalid");
+            return config;
+        }
+
+        [Fact]
+        public void BuildTelemetryClients_of_a_token_run_needs_no_certificate_and_asks_no_store()
+        {
+            using var tmp = new TempDirectory();
+            var logger = NewLogger(tmp.Path);
+            using var certificate = ServerCertificateObserverTests.SelfSigned("CN=Example Device");
+            var store = new MtlsHttpClientFactoryTests.FakeCertificateResolver(certificate);
+
+            var result = BackendClientFactory.BuildTelemetryClients(
+                MinimalBootstrapTokenConfig(), TokenRunBundle(logger), agentVersion: "1.2.3.4", logger: logger, certificateResolver: store);
+
+            Assert.False(result.ShouldExit);
+            using var client = result.MtlsHttpClient;
+            Assert.NotNull(result.Uploader);
+            Assert.Empty(InnerHandler(client).ClientCertificates);
+            Assert.Equal(0, store.CallCount);
+        }
+
+        [Fact]
+        public void BuildTelemetryClients_of_a_token_run_watches_the_server_certificates_like_the_api_client()
+        {
+            using var tmp = new TempDirectory();
+            var logger = NewLogger(tmp.Path);
+            var bundle = TokenRunBundle(logger);
+            using var seen = ServerCertificateObserverTests.SelfSigned("CN=Example Inspection CA");
+
+            var result = BackendClientFactory.BuildTelemetryClients(
+                MinimalBootstrapTokenConfig(), bundle, agentVersion: "1.2.3.4", logger: logger);
+
+            using var client = result.MtlsHttpClient;
+            var callback = InnerHandler(client).ServerCertificateCustomValidationCallback;
+            Assert.NotNull(callback);
+            using var request = new HttpRequestMessage(HttpMethod.Post, "https://backend.example/");
+            Assert.True(callback!(request, seen, null!, SslPolicyErrors.None));
+            Assert.Equal(seen.Issuer, bundle.ServerCertificates.IssuerFor("backend.example"));
+        }
+
+        [Fact]
+        public void BuildTelemetryClients_of_a_certificate_run_without_a_certificate_exits_with_4()
+        {
+            using var tmp = new TempDirectory();
+            var logger = NewLogger(tmp.Path);
+            var store = new MtlsHttpClientFactoryTests.FakeCertificateResolver(null);
+
+            var result = BackendClientFactory.BuildTelemetryClients(
+                CertificateRunConfig(), TokenRunBundle(logger), agentVersion: "1.2.3.4", logger: logger, certificateResolver: store);
+
+            Assert.True(result.ShouldExit);
+            Assert.Equal(4, result.ExitCode);
+            Assert.Equal(1, store.CallCount);
+        }
+
+        [Fact]
+        public void BuildTelemetryClients_of_a_certificate_run_sends_with_the_certificate_of_the_store()
+        {
+            using var tmp = new TempDirectory();
+            var logger = NewLogger(tmp.Path);
+            using var certificate = ServerCertificateObserverTests.SelfSigned("CN=Example Device");
+            var store = new MtlsHttpClientFactoryTests.FakeCertificateResolver(certificate);
+
+            var result = BackendClientFactory.BuildTelemetryClients(
+                CertificateRunConfig(), TokenRunBundle(logger), agentVersion: "1.2.3.4", logger: logger, certificateResolver: store);
+
+            Assert.False(result.ShouldExit);
+            using var client = result.MtlsHttpClient;
+            Assert.NotNull(result.Uploader);
+            var sent = Assert.Single(InnerHandler(client).ClientCertificates.Cast<X509Certificate>());
+            Assert.Same(certificate, sent);
+        }
 
         // =========================================================== TelemetryClientResult
 

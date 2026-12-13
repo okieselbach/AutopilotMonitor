@@ -504,6 +504,41 @@ namespace AutopilotMonitor.Agent.V2
         }
 
         /// <summary>
+        /// Takes the bootstrap token out of <c>bootstrap-config.json</c>. The tenant id and the
+        /// tenant-id wait stay in the file: the process that starts next may run before the
+        /// registry names the tenant. Returns true when no token is left on the disk.
+        /// </summary>
+        internal static bool RemovePersistedBootstrapToken(string dataDirectory, AgentLogger logger)
+        {
+            try
+            {
+                var path = Path.Combine(dataDirectory, BootstrapConfigFileName);
+                if (!File.Exists(path)) return true;
+
+                var persisted = TryReadBootstrapConfig(dataDirectory, logger);
+                if (persisted == null
+                    || (string.IsNullOrEmpty(persisted.TenantId) && persisted.TenantIdWaitSeconds == null))
+                {
+                    // Unreadable, or nothing in it but the token.
+                    File.Delete(path);
+                    return true;
+                }
+
+                if (string.IsNullOrEmpty(persisted.BootstrapToken)) return true;
+
+                persisted.BootstrapToken = null;
+                File.WriteAllText(path, Newtonsoft.Json.JsonConvert.SerializeObject(persisted));   // as --install writes it
+                return true;
+            }
+            catch (Exception ex)
+            {
+                logger.Warning(
+                    $"Bootstrap token: could not take the token out of {BootstrapConfigFileName} ({ex.GetType().Name}: {ex.Message}).");
+                return false;
+            }
+        }
+
+        /// <summary>
         /// Reads a persisted <c>await-enrollment.json</c> (if present). Returns <c>null</c> on
         /// miss or corrupt file.
         /// </summary>
