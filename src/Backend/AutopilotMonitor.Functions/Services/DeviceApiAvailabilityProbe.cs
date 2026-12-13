@@ -42,10 +42,16 @@ public sealed class DeviceApiAvailabilityProbe
     /// <summary>Name of the HttpClient whose handler presents the client certificate.</summary>
     internal const string HttpClientName = "device-api-availability";
 
-    /// <summary>Name of the availability results, in line with the platform's tests of the other apps.</summary>
+    /// <summary>
+    /// Name of the availability results, in line with the platform's tests of the other apps. Alert
+    /// rules in the operator tooling filter on it: a rename silences them.
+    /// </summary>
     internal const string TestName = "device-api-autopilotmonitor-availability";
 
-    /// <summary>Name of the results of the certificate check, next to <see cref="TestName"/>.</summary>
+    /// <summary>
+    /// Name of the results of the certificate check, next to <see cref="TestName"/>, and like it the
+    /// filter of alert rules in the operator tooling.
+    /// </summary>
     internal const string CertificateTestName = "device-api-autopilotmonitor-client-certificate";
 
     /// <summary>
@@ -270,7 +276,10 @@ public sealed class DeviceApiAvailabilityProbe
             : HandedCertificate.Other;
     }
 
-    /// <summary>Stable lower-case name for the properties of the result.</summary>
+    /// <summary>
+    /// Stable lower-case name for the properties of the result. The alert on a certificate that a
+    /// request header carried filters on <c>handed</c> being <c>header</c>.
+    /// </summary>
     private static string NameOf(HandedCertificate handed) => handed switch
     {
         HandedCertificate.Connection => "connection",
