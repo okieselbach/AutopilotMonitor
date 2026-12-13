@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       agent_only:
-        description: 'Emergency: deploy only the agent API. The portal API and the device API keep their build until the next normal run.'
+        description: 'Emergency: deploy only the apps devices report to (the device API and the agent API). The portal API keeps its build until the next normal run.'
         type: boolean
         default: false
 
@@ -24,7 +24,9 @@ permissions:
 # role: it serves devices, runs every timer and queue trigger, and owns the settings. The portal
 # API serves everything that needs no device certificate. The device API serves only the routes
 # a device authenticates at with its client certificate; its platform takes no request without
-# one. Hosts (APIs, versions container) come from .github/scripts/Get-Endpoints.ps1.
+# one. It also runs the queue polling workers, so every run deploys it: it must never stay on
+# an older build than an app that puts work on their queues. Hosts (APIs, versions container)
+# come from .github/scripts/Get-Endpoints.ps1.
 env:
   AGENT_FUNCTION_APP: autopilotmonitor-api-eu
   PORTAL_FUNCTION_APP: autopilotmonitor-portal-api-eu
@@ -176,7 +178,6 @@ jobs:
             -FunctionsMetadataPath "$env:RUNNER_TEMP/publish/functions.metadata"
 
       - name: Sync device API settings
-        if: ${{ !inputs.agent_only }}
         shell: pwsh
         run: |
           ./.github/scripts/Sync-RoleAppState.ps1 -SourceApp $env:AGENT_FUNCTION_APP -TargetApp $env:DEVICE_FUNCTION_APP -Role device `
@@ -210,14 +211,12 @@ jobs:
           ./.github/scripts/Assert-BackendRole.ps1 -BaseUrl $env:PORTAL_API_BASE_URL -Role portal
 
       - name: Deploy to the device API
-        if: ${{ !inputs.agent_only }}
         uses: Azure/functions-action@c5060b3b8bb1ebbcb531abd00c822ecbaa8ea656 # v1.5.7
         with:
           app-name: ${{ env.DEVICE_FUNCTION_APP }}
           package: ${{ runner.temp }}/publish
 
       - name: Verify the device API serves the build
-        if: ${{ !inputs.agent_only }}
         shell: pwsh
         env:
           EXPECTED_VERSION: ${{ needs.reserve.outputs.version }}
@@ -226,7 +225,6 @@ jobs:
       # Asserted on the live app as well: every background function of this build disabled, no
       # request without a client certificate, device routes served, every other route refused.
       - name: Verify the device API keeps to its role
-        if: ${{ !inputs.agent_only }}
         shell: pwsh
         run: |
           ./.github/scripts/Sync-RoleAppState.ps1 -SourceApp $env:AGENT_FUNCTION_APP -TargetApp $env:DEVICE_FUNCTION_APP -Role device `
@@ -247,12 +245,16 @@ jobs:
 
       # Only now: until an app served this build, its previous package could still contain a
       # function that this build no longer has.
-      - name: Remove switch-off entries of functions that are gone
+      - name: Remove switch-off entries of functions that are gone (portal API)
         if: ${{ !inputs.agent_only }}
         shell: pwsh
         run: |
           ./.github/scripts/Sync-RoleAppState.ps1 -SourceApp $env:AGENT_FUNCTION_APP -TargetApp $env:PORTAL_FUNCTION_APP -Role portal `
             -FunctionsMetadataPath "$env:RUNNER_TEMP/publish/functions.metadata" -RemoveStaleDisabled
+
+      - name: Remove switch-off entries of functions that are gone (device API)
+        shell: pwsh
+        run: |
           ./.github/scripts/Sync-RoleAppState.ps1 -SourceApp $env:AGENT_FUNCTION_APP -TargetApp $env:DEVICE_FUNCTION_APP -Role device `
             -FunctionsMetadataPath "$env:RUNNER_TEMP/publish/functions.metadata" -RemoveStaleDisabled
 
