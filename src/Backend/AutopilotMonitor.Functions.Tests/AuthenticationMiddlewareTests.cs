@@ -51,6 +51,8 @@ public class AuthenticationMiddlewareTests
     [InlineData("POST", "/api/bootstrap/register-session")]
     [InlineData("GET", "/api/bootstrap/config")]
     [InlineData("POST", "/api/bootstrap/error")]
+    [InlineData("POST", "/api/bootstrap/telemetry")]
+    [InlineData("POST", "/api/bootstrap/upload-url")]
     public void SkipsJwtValidation_public_and_device_routes_are_exempt(string method, string path)
     {
         Assert.True(AuthenticationMiddleware.SkipsJwtValidation(method, path));

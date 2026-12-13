@@ -1772,6 +1772,8 @@ public partial class PolicyEnforcementMiddlewareTests
     [InlineData("POST", "/api/bootstrap/register-session")]
     [InlineData("GET", "/api/bootstrap/config")]
     [InlineData("POST", "/api/bootstrap/error")]
+    [InlineData("POST", "/api/bootstrap/telemetry")]
+    [InlineData("POST", "/api/bootstrap/upload-url")]
     public async Task DeviceRoute_WithoutJwt_PublishesEmptyUpn(string method, string path)
     {
         var h = BuildHarness();

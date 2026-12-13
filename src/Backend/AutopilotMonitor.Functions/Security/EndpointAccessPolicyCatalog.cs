@@ -282,6 +282,8 @@ public static class EndpointAccessPolicyCatalog
         new("POST",   "bootstrap/register-session", EndpointPolicy.DeviceOrBootstrapAuth),
         new("GET",    "bootstrap/config",          EndpointPolicy.DeviceOrBootstrapAuth),
         new("POST",   "bootstrap/error",           EndpointPolicy.DeviceOrBootstrapAuth),
+        new("POST",   "bootstrap/telemetry",       EndpointPolicy.DeviceOrBootstrapAuth),
+        new("POST",   "bootstrap/upload-url",      EndpointPolicy.DeviceOrBootstrapAuth),
 
         // ── AuthenticatedUser ───────────────────────────────────────────
         new("GET",    "auth/me",                   EndpointPolicy.AuthenticatedUser),

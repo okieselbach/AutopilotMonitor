@@ -10,6 +10,7 @@ public class NoStoreCacheMiddlewareTests
     [InlineData("/api/agent/config")]
     [InlineData("/api/agent/upload-url")]
     [InlineData("/api/bootstrap/config")]
+    [InlineData("/api/bootstrap/upload-url")]
     // Prefix-match routes — Bearer token (bootstrap/validate), tenant config, sessions
     [InlineData("/api/bootstrap/validate/ABC123")]
     [InlineData("/api/config/contoso-tenant-id")]

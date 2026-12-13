@@ -21,9 +21,10 @@ internal static class EndpointHarness
 {
     /// <param name="requestContext">Overrides the default tenant-admin context (e.g. a Global Admin); the
     /// request then also carries an authenticated principal with that context's tenant as <c>tid</c>.</param>
+    /// <param name="path">The request path, for code that decides by it.</param>
     public static (HttpRequestData Req, FunctionContext Context) Request(
         string tenantId, string upn = "admin@contoso.com", string? jsonBody = null, string queryString = "",
-        IDictionary<string, string>? headers = null, RequestContext? requestContext = null)
+        IDictionary<string, string>? headers = null, RequestContext? requestContext = null, string path = "/api/test")
     {
         var services = new ServiceCollection();
         services.AddOptions();
@@ -56,7 +57,7 @@ internal static class EndpointHarness
             headerCollection.Add(name, value);
         req.SetupGet(r => r.Headers).Returns(headerCollection);
         // Query parses the Url in the base class (a bare mock would hand back null).
-        req.SetupGet(r => r.Url).Returns(new Uri("https://localhost/api/test" + queryString));
+        req.SetupGet(r => r.Url).Returns(new Uri("https://localhost" + path + queryString));
         req.SetupGet(r => r.Query).CallBase();
         req.SetupGet(r => r.Body).Returns(new MemoryStream(Encoding.UTF8.GetBytes(jsonBody ?? "")));
         req.Setup(r => r.CreateResponse()).Returns(() => new FakeResponse(context.Object));

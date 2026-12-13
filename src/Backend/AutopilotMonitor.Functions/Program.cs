@@ -530,6 +530,8 @@ builder.Services.AddSingleton<EventIngestProcessor>();
 builder.Services.AddSingleton<RegisterSessionFunction>();
 builder.Services.AddSingleton<GetAgentConfigFunction>();
 builder.Services.AddSingleton<ReportAgentErrorFunction>();
+builder.Services.AddSingleton<IngestTelemetryFunction>();
+builder.Services.AddSingleton<AutopilotMonitor.Functions.Functions.Diagnostics.GetDiagnosticsUploadUrlFunction>();
 builder.Services.AddSingleton<AutopilotMonitor.Functions.Security.EntraAppRegistry>();
 builder.Services.AddSingleton<
     AutopilotMonitor.Functions.Security.IGraphAccessHealthRecorder,

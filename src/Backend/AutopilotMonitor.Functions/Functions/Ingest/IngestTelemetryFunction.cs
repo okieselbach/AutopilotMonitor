@@ -103,8 +103,19 @@ namespace AutopilotMonitor.Functions.Functions.Ingest
         }
 
         [Function("IngestTelemetry")]
-        public async Task<IngestEventsOutput> Run(
+        public Task<IngestEventsOutput> Run(
             [HttpTrigger(AuthorizationLevel.Anonymous, "post", Route = "agent/telemetry")] HttpRequestData req)
+            => IngestAsync(req);
+
+        /// <summary>
+        /// One upload, on the certificate route above or on <c>bootstrap/telemetry</c>
+        /// (<see cref="Bootstrap.BootstrapIngestTelemetryFunction"/>). The route decides the
+        /// credential: on a bootstrap route <see cref="SecurityValidator"/> accepts the token and
+        /// nothing else. Everything behind the validation is one path for both, so the kill
+        /// switches, the session guard, the owner binding and the answers the agent's uploader
+        /// acts on cannot drift apart between the two.
+        /// </summary>
+        internal async Task<IngestEventsOutput> IngestAsync(HttpRequestData req)
         {
             try
             {
@@ -115,6 +126,11 @@ namespace AutopilotMonitor.Functions.Functions.Ingest
                 if (string.IsNullOrEmpty(tenantIdHeader))
                 {
                     return AsOutput(await WriteErrorAsync(req, HttpStatusCode.BadRequest, "X-Tenant-Id header is required"));
+                }
+
+                if (await BootstrapFeatureGate.RefusesAsync(req, _configService, tenantIdHeader))
+                {
+                    return AsOutput(req.CreateResponse(HttpStatusCode.NotFound));
                 }
 
                 var (validation, errorResponse) = await req.ValidateSecurityAsync(

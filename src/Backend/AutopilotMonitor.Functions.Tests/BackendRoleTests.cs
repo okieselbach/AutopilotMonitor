@@ -213,6 +213,39 @@ public class BackendRoleTests
         Assert.Equal(CertificateRoutes.OrderBy(s => s, StringComparer.Ordinal).ToArray(), actual);
     }
 
+    /// <summary>
+    /// The routes the bootstrap token authenticates and nothing else does: what a session needs
+    /// before its device has a certificate. The app for devices answers each with 421.
+    /// </summary>
+    private static readonly string[] BootstrapTokenRoutes =
+    {
+        "POST bootstrap/register-session",
+        "GET bootstrap/config",
+        "POST bootstrap/error",
+        "POST bootstrap/telemetry",
+        "POST bootstrap/upload-url",
+    };
+
+    [Fact]
+    public void The_routes_a_bootstrap_token_authenticates_are_exactly_the_five_bootstrap_routes()
+    {
+        var actual = EndpointAccessPolicyCatalog.Entries
+            .Where(e => e.Policy == EndpointPolicy.DeviceOrBootstrapAuth && !e.AuthenticatesByClientCertificate)
+            .Select(e => $"{e.HttpMethod} {e.RouteTemplate}")
+            .OrderBy(s => s, StringComparer.Ordinal)
+            .ToArray();
+
+        Assert.Equal(BootstrapTokenRoutes.OrderBy(s => s, StringComparer.Ordinal).ToArray(), actual);
+    }
+
+    public static TheoryData<string> BootstrapTokenRoutePaths()
+    {
+        var data = new TheoryData<string>();
+        foreach (var route in BootstrapTokenRoutes)
+            data.Add("/api/" + route.Split(' ')[1]);
+        return data;
+    }
+
     [Fact]
     public void The_catalogue_and_the_validator_agree_on_what_a_bootstrap_route_is()
     {
@@ -267,6 +300,8 @@ public class BackendRoleTests
     [InlineData("POST", "/api/bootstrap/register-session")]
     [InlineData("GET", "/api/bootstrap/config")]
     [InlineData("POST", "/api/bootstrap/error")]
+    [InlineData("POST", "/api/bootstrap/telemetry")]
+    [InlineData("POST", "/api/bootstrap/upload-url")]
     [InlineData("GET", "/api/bootstrap/validate/ABC123")]
     [InlineData("POST", "/api/agent/distress")]
     [InlineData("GET", "/api/health")]
@@ -318,6 +353,8 @@ public class BackendRoleTests
     [InlineData("POST", "/api/bootstrap/register-session", EndpointPolicy.DeviceOrBootstrapAuth)]
     [InlineData("GET", "/api/bootstrap/config", EndpointPolicy.DeviceOrBootstrapAuth)]
     [InlineData("POST", "/api/bootstrap/error", EndpointPolicy.DeviceOrBootstrapAuth)]
+    [InlineData("POST", "/api/bootstrap/telemetry", EndpointPolicy.DeviceOrBootstrapAuth)]
+    [InlineData("POST", "/api/bootstrap/upload-url", EndpointPolicy.DeviceOrBootstrapAuth)]
     [InlineData("GET", "/api/bootstrap/validate/ABC123", EndpointPolicy.PublicAnonymous)]
     [InlineData("POST", "/api/agent/distress", EndpointPolicy.PublicAnonymous)]
     [InlineData("GET", "/api/stats/platform", EndpointPolicy.PublicAnonymous)]
@@ -522,6 +559,21 @@ public class BackendRoleTests
         Assert.Equal(HttpStatusCode.Unauthorized, result.StatusCode);
         Assert.Equal("X-Bootstrap-Token header is required", result.ErrorMessage);
         rig.ConfigService.Verify(c => c.TryGetConfigurationAsync(TenantId), Times.Once);
+    }
+
+    [Theory]
+    [MemberData(nameof(BootstrapTokenRoutePaths))]
+    public async Task Under_the_portal_role_the_token_admits_the_request_on_every_bootstrap_route(string path)
+    {
+        // What a session runs on before its device has a certificate.
+        var rig = new ValidatorRig(BackendRole.Portal, acceptedBootstrapToken: BootstrapToken);
+
+        var result = await rig.Validator.ValidateRequestAsync(
+            BuildRequest("https://example.invalid" + path, BootstrapToken), TenantId);
+
+        Assert.True(result.IsValid);
+        Assert.True(result.IsBootstrapAuth);
+        Assert.Equal("ABC123", result.BootstrapShortCode);
     }
 
     [Fact]

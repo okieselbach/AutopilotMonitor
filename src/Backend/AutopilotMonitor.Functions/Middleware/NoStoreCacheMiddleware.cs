@@ -31,6 +31,7 @@ public class NoStoreCacheMiddleware : IFunctionsWorkerMiddleware
         "/api/agent/config",
         "/api/agent/upload-url",     // returns long-lived diagnostics SAS URL
         "/api/bootstrap/config",
+        "/api/bootstrap/upload-url", // the same SAS URL for a device before its enrollment
         // Session list / search / diagnostic-download surfaces — PII session payloads
         "/api/sessions",
         "/api/diagnostics/download-url",       // proxies diagnostics ZIP content

@@ -105,6 +105,7 @@ public class RequestRowMarkersTests
     [InlineData(ConfigPath)]
     [InlineData("/api/agent/upload-url")]
     [InlineData("/api/bootstrap/register-session")]
+    [InlineData("/api/bootstrap/upload-url")]
     public void ResolveTenantId_HeaderIsIgnoredOnRoutesThatDoNotValidateIt(string path)
     {
         // Without a stamp from the validator (the request never passed the gate) a client-sent
@@ -118,6 +119,7 @@ public class RequestRowMarkersTests
         var none = new Dictionary<object, object>();
         Assert.Equal(OtherTenant, RequestTelemetryMiddleware.ResolveTenantId(null, none, TelemetryPath, OtherTenant));
         Assert.Equal(OtherTenant, RequestTelemetryMiddleware.ResolveTenantId(null, none, "/api/agent/distress", OtherTenant));
+        Assert.Equal(OtherTenant, RequestTelemetryMiddleware.ResolveTenantId(null, none, "/api/bootstrap/telemetry", OtherTenant));
         Assert.Null(RequestTelemetryMiddleware.ResolveTenantId(null, none, TelemetryPath, "not-a-guid"));
         Assert.Null(RequestTelemetryMiddleware.ResolveTenantId(null, none, TelemetryPath, null));
     }

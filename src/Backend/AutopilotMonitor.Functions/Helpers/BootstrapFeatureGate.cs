@@ -1,4 +1,6 @@
+using AutopilotMonitor.Functions.Security;
 using AutopilotMonitor.Functions.Services;
+using Microsoft.Azure.Functions.Worker.Http;
 
 namespace AutopilotMonitor.Functions.Helpers;
 
@@ -21,4 +23,13 @@ internal static class BootstrapFeatureGate
         var stored = await configService.ConfirmBeforeRefusalAsync(tenantId);
         return stored != null && TenantEntitlementService.IsBootstrapEnabled(stored, DateTime.UtcNow);
     }
+
+    /// <summary>
+    /// The switch for a handler that serves a certificate route and its bootstrap twin: true only
+    /// for a request on a bootstrap route of a tenant without the feature. Read from the request
+    /// path like the token rule (<see cref="SecurityValidator.IsBootstrapRoute"/>), so the
+    /// certificate route never pays the lookup and never answers for the feature.
+    /// </summary>
+    public static async Task<bool> RefusesAsync(HttpRequestData req, TenantConfigurationService configService, string tenantId)
+        => SecurityValidator.IsBootstrapRoute(req) && !await IsEnabledAsync(configService, tenantId);
 }

@@ -28,7 +28,8 @@ namespace AutopilotMonitor.Functions.Functions.Diagnostics
     ///         silent.</item>
     /// </list>
     /// Called by the agent just before uploading — never at startup, never cached.
-    /// Uses device authentication (client certificate), not JWT.
+    /// Uses device authentication, not JWT: the client certificate on <c>agent/upload-url</c>, the
+    /// bootstrap token on <c>bootstrap/upload-url</c> (a device before its MDM enrollment).
     ///
     /// SECURITY NOTE — CustomerSas mode accepts a long-lived, container-scoped SAS as a
     /// design trade-off (customer self-hosts their storage; we can't run MI-delegated SAS
@@ -36,10 +37,11 @@ namespace AutopilotMonitor.Functions.Functions.Diagnostics
     /// blob-scoped, and write-only.
     ///
     /// Mitigations regardless of mode:
-    /// - Device authentication required (client certificate validated against Intune CA)
+    /// - Device authentication required (client certificate validated against Intune CA, or the
+    ///   tenant's bootstrap token on the bootstrap route)
     /// - SAS URL never persisted on device (memory-only, discarded after upload)
     /// - SAS URL never logged
-    /// - Rate-limited and hardware-whitelisted
+    /// - Rate-limited; a certificate caller also passes the hardware whitelist
     /// - Upload endpoint not accessible to web users (device auth only)
     /// </summary>
     public class GetDiagnosticsUploadUrlFunction
@@ -97,8 +99,18 @@ namespace AutopilotMonitor.Functions.Functions.Diagnostics
         }
 
         [Function("GetDiagnosticsUploadUrl")]
-        public async Task<HttpResponseData> Run(
+        public Task<HttpResponseData> Run(
             [HttpTrigger(AuthorizationLevel.Anonymous, "post", Route = "agent/upload-url")] HttpRequestData req)
+            => IssueUploadUrlAsync(req);
+
+        /// <summary>
+        /// One request for an upload URL, on the certificate route above or on
+        /// <c>bootstrap/upload-url</c> (<see cref="Bootstrap.BootstrapGetDiagnosticsUploadUrlFunction"/>).
+        /// The route decides the credential: on a bootstrap route <see cref="SecurityValidator"/>
+        /// accepts the token and nothing else. The destination rules and the owner binding of the
+        /// hosted slot are one path for both.
+        /// </summary>
+        internal async Task<HttpResponseData> IssueUploadUrlAsync(HttpRequestData req)
         {
             try
             {
@@ -130,6 +142,11 @@ namespace AutopilotMonitor.Functions.Functions.Diagnostics
                         Success = false,
                         Message = "tenantId is required"
                     });
+                }
+
+                if (await BootstrapFeatureGate.RefusesAsync(req, _configService, requestBody.TenantId))
+                {
+                    return req.CreateResponse(HttpStatusCode.NotFound);
                 }
 
                 // Validate request security (certificate, rate limit, hardware whitelist)

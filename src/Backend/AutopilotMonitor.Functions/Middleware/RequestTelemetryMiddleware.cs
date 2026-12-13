@@ -30,7 +30,8 @@ public class RequestTelemetryMiddleware : IFunctionsWorkerMiddleware
     // TenantId tag from the header. A prefix match (/api/agent/* or /api/bootstrap/*) would also
     // catch routes that never validate the header — agent/config (takes ?tenantId=),
     // agent/register-session + agent/upload-url (tenant from body), bootstrap/validate/{code},
-    // bootstrap/sessions{,/{code}}, bootstrap/config, bootstrap/register-session — where a client
+    // bootstrap/sessions{,/{code}}, bootstrap/config, bootstrap/register-session,
+    // bootstrap/upload-url (tenant from body) — where a client
     // could send X-Tenant-Id:<valid-guid> and pollute tenant attribution in telemetry.
     // Those routes get their TenantId from RequestRowMarkers.ValidatedTenantKey instead, which
     // SecurityValidator stamps only once the tenant is proven (see ResolveTenantId). The list
@@ -41,6 +42,7 @@ public class RequestTelemetryMiddleware : IFunctionsWorkerMiddleware
         "/api/agent/error",
         "/api/agent/distress",
         "/api/bootstrap/error",
+        "/api/bootstrap/telemetry",
     };
 
     /// <summary>
