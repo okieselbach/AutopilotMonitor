@@ -52,15 +52,17 @@ namespace AutopilotMonitor.Agent.V2.Core.Transport
         public string? Detail { get; }
 
         /// <summary>The call ended without a response.</summary>
-        public static EndpointAnswer ForFailure(Exception failure)
+        /// <param name="describedAs">The caller's own description of the failure; null = derived here.</param>
+        public static EndpointAnswer ForFailure(Exception failure, string? describedAs = null)
         {
             if (failure == null) throw new ArgumentNullException(nameof(failure));
 
             // A rejected server certificate is described with its issuer, which is the evidence
             // for TLS inspection; every other failure with its status and native code.
-            var detail = failure is BackendServerCertificateException
-                ? failure.Message
-                : TransportErrorCodes.DescribeSendFailure(failure);
+            var detail = describedAs
+                ?? (failure is BackendServerCertificateException
+                    ? failure.Message
+                    : TransportErrorCodes.DescribeSendFailure(failure));
             return new EndpointAnswer(backendAnswered: false, provesEndpoint: false, ReasonFor(failure), Cap(detail));
         }
 

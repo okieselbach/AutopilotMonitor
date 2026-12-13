@@ -59,6 +59,9 @@ namespace AutopilotMonitor.Agent.V2.Runtime
 
             var endpoints = new BackendEndpointSelector(
                 agentConfig.ApiBaseUrl, agentConfig.ApiFallbackBaseUrl, SystemClock.Instance);
+            endpoints.SwitchedMidRun += moved => logger.Warning(
+                $"Backend address {endpoints.Preferred} stopped answering ({moved.Reason}: {moved.Detail}). " +
+                $"Using {endpoints.Current} for the rest of this run.");
 
             // Before the first request, so a registration that fails has the route in the log too.
             var proxyObserver = new ProxyObserver(() => endpoints.Current, logger, SystemClock.Instance);

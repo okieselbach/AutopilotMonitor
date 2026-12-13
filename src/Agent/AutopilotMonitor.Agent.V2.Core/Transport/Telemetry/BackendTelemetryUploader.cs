@@ -168,6 +168,54 @@ namespace AutopilotMonitor.Agent.V2.Core.Transport.Telemetry
             var body = SerializeBatch(items);
             var compressedBody = CompressWithGzip(body);
 
+            // While the run stands on the preferred address and has a fallback address, a batch
+            // the backend did not answer there is no verdict: it stays transient, counted by no
+            // failure tracker. Once the backend has not answered there for the outage time
+            // (BackendEndpointSelector.NoteNoBackendAnswer) the same batch goes to the fallback
+            // address. An answer of the backend there moves the run for good; anything else is
+            // returned as it is, handled like every answer at that address.
+            var baseUrl = _endpoints.Current;
+            var first = await SendBatchAsync(
+                baseUrl, items, compressedBody, _endpoints.CanFallBackFrom(baseUrl), cancellationToken).ConfigureAwait(false);
+            if (first.Answer.BackendAnswered)
+            {
+                _endpoints.NoteBackendAnswer(baseUrl);
+                return first.Result;
+            }
+
+            var fallbackUrl = _endpoints.NoteNoBackendAnswer(baseUrl);
+            if (fallbackUrl == null) return first.Result;
+
+            var second = await SendBatchAsync(
+                fallbackUrl, items, compressedBody, noVerdictWithoutBackend: false, cancellationToken).ConfigureAwait(false);
+            if (second.Answer.BackendAnswered)
+                _endpoints.SwitchToFallbackMidRun(first.Answer.FailureReason!, first.Answer.Detail);
+            return second.Result;
+        }
+
+        /// <summary>One send of a batch: what the caller gets, and what the send showed about the address.</summary>
+        private readonly struct BatchSend
+        {
+            public BatchSend(UploadResult result, EndpointAnswer answer)
+            {
+                Result = result;
+                Answer = answer;
+            }
+
+            public UploadResult Result { get; }
+            public EndpointAnswer Answer { get; }
+        }
+
+        /// <param name="noVerdictWithoutBackend">
+        /// A response the backend did not write is a transient failure, whatever its status.
+        /// </param>
+        private async Task<BatchSend> SendBatchAsync(
+            string baseUrl,
+            IReadOnlyList<TelemetryItem> items,
+            byte[] compressedBody,
+            bool noVerdictWithoutBackend,
+            CancellationToken cancellationToken)
+        {
             // Per-request correlation id for end-to-end tracing. The backend's
             // CorrelationIdMiddleware reads X-Correlation-ID; without it the backend mints a
             // fresh id per inbound request, so a single logical upload that fans out into
@@ -184,7 +232,7 @@ namespace AutopilotMonitor.Agent.V2.Core.Transport.Telemetry
                 $"BackendTelemetryUploader: flushing {items.Count} item(s) (corr={correlationId}, bytes={compressedBody.Length}, firstId={items[0].TelemetryItemId}, lastId={items[items.Count - 1].TelemetryItemId}).");
             var sw = System.Diagnostics.Stopwatch.StartNew();
 
-            using (var request = new HttpRequestMessage(HttpMethod.Post, _endpoints.Current + Constants.ApiEndpoints.IngestTelemetry))
+            using (var request = new HttpRequestMessage(HttpMethod.Post, baseUrl + Constants.ApiEndpoints.IngestTelemetry))
             {
                 request.Content = new ByteArrayContent(compressedBody);
                 request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
@@ -216,7 +264,7 @@ namespace AutopilotMonitor.Agent.V2.Core.Transport.Telemetry
                     _proxy?.OnSendFailed(sw.Elapsed);
                     // HttpClient timeout (not caller cancellation) surfaces as TaskCanceledException
                     // with cancellationToken.IsCancellationRequested == false.
-                    return UploadResult.Transient($"timeout: {ex.Message}");
+                    return new BatchSend(UploadResult.Transient($"timeout: {ex.Message}"), EndpointAnswer.ForFailure(ex));
                 }
                 catch (HttpRequestException ex)
                 {
@@ -228,11 +276,26 @@ namespace AutopilotMonitor.Agent.V2.Core.Transport.Telemetry
                     _logger?.Warning($"BackendTelemetryUploader: ingest NETWORK fail after {sw.ElapsedMilliseconds}ms (corr={correlationId}, items={items.Count}{RouteSuffix()}): {cause}");
                     _proxy?.OnSendFailed(sw.Elapsed);
                     // DNS failure, socket error, etc. — network-layer is retryable.
-                    return UploadResult.Transient($"network: {cause}");
+                    return new BatchSend(UploadResult.Transient($"network: {cause}"), EndpointAnswer.ForFailure(ex, cause));
                 }
 
                 using (response)
                 {
+                    var answer = await EndpointAnswer.ForResponseAsync(response, correlationId).ConfigureAwait(false);
+                    if (noVerdictWithoutBackend && !answer.BackendAnswered)
+                    {
+                        sw.Stop();
+                        // The issuer is the evidence for TLS inspection, as in the INTERCEPTED line.
+                        _logger?.Warning(
+                            $"BackendTelemetryUploader: ingest UNANSWERED by the backend after {sw.ElapsedMilliseconds}ms " +
+                            $"(corr={correlationId}, items={items.Count}, host={request.RequestUri?.Host}, " +
+                            $"serverCertIssuer=\"{_serverCertificates?.LastIssuer ?? "(unknown)"}\"{RouteSuffix()}): " +
+                            $"{answer.FailureReason}: {answer.Detail}");
+                        _proxy?.OnSendFailed(sw.Elapsed);
+                        return new BatchSend(
+                            UploadResult.Transient($"no answer of the backend: {answer.Detail} ({answer.FailureReason})"), answer);
+                    }
+
                     var result = await MapResponseAsync(response, correlationId).ConfigureAwait(false);
                     sw.Stop();
 
@@ -271,7 +334,7 @@ namespace AutopilotMonitor.Agent.V2.Core.Transport.Telemetry
                         _logger?.Error($"BackendTelemetryUploader: ingest PERMANENT fail (corr={correlationId}, items={items.Count}, durationMs={sw.ElapsedMilliseconds}, status={(int)response.StatusCode}): {result.ErrorReason}");
                     }
 
-                    return result;
+                    return new BatchSend(result, answer);
                 }
             }
         }

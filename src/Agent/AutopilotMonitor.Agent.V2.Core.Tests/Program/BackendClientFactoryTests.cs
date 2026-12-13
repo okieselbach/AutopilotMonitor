@@ -125,6 +125,24 @@ namespace AutopilotMonitor.Agent.V2.Core.Tests.Program
         }
 
         [Fact]
+        public void BuildAuthClients_warns_when_the_run_moves_to_the_fallback_address()
+        {
+            using var tmp = new TempDirectory();
+            var config = MinimalBootstrapTokenConfig();
+            config.ApiBaseUrl = "https://device.invalid";
+            config.ApiFallbackBaseUrl = "https://previous.invalid";
+            var bundle = BackendClientFactory.BuildAuthClients(config, agentVersion: "1.2.3.4", logger: NewLogger(tmp.Path));
+            bundle.Endpoints.SettleOnPreferred();
+
+            bundle.Endpoints.SwitchToFallbackMidRun("connect", "status=ConnectFailure");
+
+            Assert.Contains(
+                "[WARN] Backend address https://device.invalid stopped answering (connect: status=ConnectFailure). " +
+                "Using https://previous.invalid for the rest of this run.",
+                tmp.ReadLogs());
+        }
+
+        [Fact]
         public void BuildBackendApiHttpClient_installs_the_observing_callback_on_the_inner_handler()
         {
             var observer = new ServerCertificateObserver();

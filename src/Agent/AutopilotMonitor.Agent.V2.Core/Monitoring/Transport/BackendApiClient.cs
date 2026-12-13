@@ -371,6 +371,21 @@ namespace AutopilotMonitor.Agent.V2.Core.Monitoring.Transport
                 return Response;
             }
 
+            /// <summary>
+            /// The same call as one that failed in transit: a response the backend did not write
+            /// is released and replaced by a failure that names what answered instead.
+            /// </summary>
+            public Exchange WithoutVerdict()
+            {
+                if (Response == null) return this;
+
+                var host = _request.RequestUri?.Host ?? "(unknown host)";
+                var failure = new HttpRequestException(
+                    $"No answer of the backend at {host}: {Answer.Detail} ({Answer.FailureReason}).");
+                Response.Dispose();
+                return new Exchange(_request, CorrelationId, response: null, failure: failure, answer: Answer);
+            }
+
             public void Dispose()
             {
                 Response?.Dispose();
@@ -378,9 +393,41 @@ namespace AutopilotMonitor.Agent.V2.Core.Monitoring.Transport
             }
         }
 
-        /// <summary>One call to the address in use.</summary>
-        private Task<Exchange> ExchangeAsync(Func<string, HttpRequestMessage> build, string operationName)
-            => ExchangeOnceAsync(_endpoints.Current, build, operationName);
+        /// <summary>
+        /// One call to the address in use.
+        /// <para>
+        /// While the run stands on the preferred address and has a fallback address, a call the
+        /// backend did not answer there is no verdict on the device: a platform or proxy page
+        /// surfaces as a failed send, counted by no failure tracker. Once the backend has not
+        /// answered there for the outage time (<see cref="BackendEndpointSelector.NoteNoBackendAnswer"/>)
+        /// the same call is repeated at the fallback address. An answer of the backend there moves
+        /// the run for good; anything else is returned as it is and handled like every answer at
+        /// that address.
+        /// </para>
+        /// </summary>
+        private async Task<Exchange> ExchangeAsync(Func<string, HttpRequestMessage> build, string operationName)
+        {
+            var baseUrl = _endpoints.Current;
+            var first = await ExchangeOnceAsync(baseUrl, build, operationName).ConfigureAwait(false);
+            if (first.Answer.BackendAnswered)
+            {
+                _endpoints.NoteBackendAnswer(baseUrl);
+                return first;
+            }
+
+            if (!_endpoints.CanFallBackFrom(baseUrl)) return first;
+
+            var fallback = _endpoints.NoteNoBackendAnswer(baseUrl);
+            if (fallback == null) return first.WithoutVerdict();
+
+            using (first)
+            {
+                var second = await ExchangeOnceAsync(fallback, build, operationName).ConfigureAwait(false);
+                if (second.Answer.BackendAnswered)
+                    _endpoints.SwitchToFallbackMidRun(first.Answer.FailureReason, first.Answer.Detail);
+                return second;
+            }
+        }
 
         /// <summary>
         /// The call that chooses between the two addresses at start: the preferred address first,

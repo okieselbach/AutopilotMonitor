@@ -1,11 +1,8 @@
 #nullable enable
 using System;
-using System.Collections.Generic;
 using System.Linq;
 using System.Net;
 using System.Net.Http;
-using System.Text;
-using System.Threading;
 using System.Threading.Tasks;
 using AutopilotMonitor.Agent.V2.Core.Configuration;
 using AutopilotMonitor.Agent.V2.Core.Logging;
@@ -16,6 +13,7 @@ using AutopilotMonitor.Agent.V2.Core.Transport;
 using AutopilotMonitor.DecisionCore.Engine;
 using AutopilotMonitor.Shared.Models;
 using Xunit;
+using static AutopilotMonitor.Agent.V2.Core.Tests.Harness.HostAnswers;
 
 namespace AutopilotMonitor.Agent.V2.Core.Tests.Transport
 {
@@ -34,10 +32,6 @@ namespace AutopilotMonitor.Agent.V2.Core.Tests.Transport
 
         private const string ConfigPath = "/api/agent/config";
         private const string ErrorPath = "/api/agent/error";
-
-        // Ends a call that nothing aborts or abandons, so a missing time limit fails its test
-        // instead of hanging the run.
-        private static readonly TimeSpan SafetyNet = TimeSpan.FromSeconds(15);
 
         private readonly TempDirectory _tmp = new TempDirectory();
         private readonly AgentLogger _logger;
@@ -68,58 +62,6 @@ namespace AutopilotMonitor.Agent.V2.Core.Tests.Transport
                 bootstrapToken: null,
                 agentVersion: "2.0.0",
                 logger: _logger);
-
-        // ------------------------------------------------------------ answers
-
-        private delegate Task<HttpResponseMessage> Answer(HttpRequestMessage request, CancellationToken abort);
-
-        /// <summary>An answer of the backend: it echoes the request's correlation id.</summary>
-        private static Answer FromBackend(HttpStatusCode status, string? body = null, int? retryAfterSeconds = null) =>
-            (request, _) =>
-            {
-                var response = new HttpResponseMessage(status);
-                if (body != null) response.Content = new StringContent(body, Encoding.UTF8, "application/json");
-                if (request.Headers.TryGetValues(ResponseOriginClassifier.CorrelationIdHeader, out var ids))
-                    response.Headers.TryAddWithoutValidation(ResponseOriginClassifier.CorrelationIdHeader, ids);
-                if (retryAfterSeconds.HasValue)
-                    response.Headers.TryAddWithoutValidation("Retry-After", retryAfterSeconds.Value.ToString());
-                return Task.FromResult(response);
-            };
-
-        /// <summary>An answer of something on the network path or of the platform: no echo.</summary>
-        private static Answer NotFromBackend(HttpStatusCode status, string? body = null, string mediaType = "text/html") =>
-            (_, __) =>
-            {
-                var response = new HttpResponseMessage(status);
-                if (body != null) response.Content = new StringContent(body, Encoding.UTF8, mediaType);
-                return Task.FromResult(response);
-            };
-
-        private static Answer Fails(Exception failure) => (_, __) => Task.FromException<HttpResponseMessage>(failure);
-
-        /// <summary>A call that ends only when it is aborted; <paramref name="aborted"/> hears the abort.</summary>
-        private static Answer HangsUntilAborted(Action? aborted = null) =>
-            async (_, abort) =>
-            {
-                try
-                {
-                    await Task.Delay(SafetyNet, abort).ConfigureAwait(false);
-                }
-                catch (OperationCanceledException)
-                {
-                    aborted?.Invoke();
-                    throw;
-                }
-                throw new InvalidOperationException("The call was never aborted.");
-            };
-
-        /// <summary>The answer arrives after <paramref name="delay"/>.</summary>
-        private static Answer After(TimeSpan delay, Answer answer) =>
-            async (request, abort) =>
-            {
-                await Task.Delay(delay, abort).ConfigureAwait(false);
-                return await answer(request, abort).ConfigureAwait(false);
-            };
 
         // ------------------------------------------------------------ the address that answers
 
@@ -204,7 +146,7 @@ namespace AutopilotMonitor.Agent.V2.Core.Tests.Transport
         /// The preferred address gives <paramref name="atPreferred"/>, the fallback address the
         /// config: the run stands on the fallback address afterwards.
         /// </summary>
-        private async Task<EndpointFallback> FallBackFromAsync(Answer atPreferred)
+        private async Task<EndpointFallback> FallBackFromAsync(HostAnswer atPreferred)
         {
             _handler.At(Device, atPreferred);
             _handler.At(Legacy, FromBackend(HttpStatusCode.OK, ConfigJson));
@@ -674,70 +616,6 @@ namespace AutopilotMonitor.Agent.V2.Core.Tests.Transport
             protected override Task WaitForNetworkLinkAsync() => Task.CompletedTask;
             protected override void CacheConfig(AgentConfigResponse config) { _cached = config; }
             protected override AgentConfigResponse LoadCachedConfig() => _cached!;
-        }
-
-        // ------------------------------------------------------------ harness
-
-        /// <summary>
-        /// Answers by host from a script per host. The last answer of a script repeats; a host
-        /// without a script fails the call, and the call is recorded either way.
-        /// </summary>
-        private sealed class HostRoutingHandler : HttpMessageHandler
-        {
-            private readonly object _gate = new object();
-            private readonly Dictionary<string, Queue<Answer>> _scripts =
-                new Dictionary<string, Queue<Answer>>(StringComparer.OrdinalIgnoreCase);
-            private readonly List<Uri> _calls = new List<Uri>();
-            private readonly TaskCompletionSource<bool> _released = new TaskCompletionSource<bool>();
-
-            /// <summary>Replaces the script of the host of <paramref name="baseUrl"/>.</summary>
-            public void At(string baseUrl, params Answer[] answers)
-            {
-                lock (_gate) _scripts[new Uri(baseUrl).Host] = new Queue<Answer>(answers);
-            }
-
-            public IReadOnlyList<Uri> Calls
-            {
-                get { lock (_gate) return _calls.ToArray(); }
-            }
-
-            public IReadOnlyList<Uri> CallsTo(string baseUrl)
-            {
-                var host = new Uri(baseUrl).Host;
-                lock (_gate) return _calls.Where(call => string.Equals(call.Host, host, StringComparison.OrdinalIgnoreCase)).ToArray();
-            }
-
-            /// <summary>A call that ignores its abort and ends only when the handler is disposed.</summary>
-            public Answer HangsWhateverHappens() =>
-                async (_, __) =>
-                {
-                    await Task.WhenAny(_released.Task, Task.Delay(SafetyNet)).ConfigureAwait(false);
-                    throw new InvalidOperationException("The call was never given up.");
-                };
-
-            protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
-            {
-                Answer? answer = null;
-                lock (_gate)
-                {
-                    _calls.Add(request.RequestUri!);
-                    if (_scripts.TryGetValue(request.RequestUri!.Host, out var script) && script.Count > 0)
-                        answer = script.Count > 1 ? script.Dequeue() : script.Peek();
-                }
-
-                if (answer == null)
-                    throw new InvalidOperationException($"No answer scripted for {request.RequestUri!.Host}.");
-
-                var response = await answer(request, cancellationToken).ConfigureAwait(false);
-                response.RequestMessage = request;   // as HttpClientHandler does
-                return response;
-            }
-
-            protected override void Dispose(bool disposing)
-            {
-                _released.TrySetResult(true);
-                base.Dispose(disposing);
-            }
         }
     }
 }
