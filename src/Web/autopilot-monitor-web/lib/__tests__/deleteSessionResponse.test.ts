@@ -1,4 +1,6 @@
 import { describe, it, expect } from "vitest";
+import fs from "node:fs";
+import path from "node:path";
 import {
   classifyDeleteResponse,
   classifyPollingResponse,
@@ -197,5 +199,39 @@ describe("classifyPollingResponse (PR5 finding 3 fallback)", () => {
     // The GET endpoint returns 200 for a locked session (not 409), but defensively the
     // helper treats anything-not-404 as 'wait'. This pins the contract.
     expect(classifyPollingResponse(409)).toBe("wait");
+  });
+
+  it("treats a 200 whose session carries no cascade as 'released': the row stays, the spinner goes", () => {
+    expect(classifyPollingResponse(200, "None")).toBe("released");
+    // A row from before the column existed.
+    expect(classifyPollingResponse(200, "")).toBe("released");
+  });
+
+  it("keeps waiting on a 200 whose state it does not know", () => {
+    expect(classifyPollingResponse(200, "SomeLaterState")).toBe("wait");
+    expect(classifyPollingResponse(200, "none")).toBe("wait");
+  });
+
+  it("reads the deletion state on a 200 only", () => {
+    expect(classifyPollingResponse(404, "None")).toBe("deleted");
+    expect(classifyPollingResponse(404, "Running")).toBe("deleted");
+    expect(classifyPollingResponse(500, "None")).toBe("wait");
+    expect(classifyPollingResponse(403, "")).toBe("wait");
+  });
+
+  it("agrees with the server's SessionDeletionState: None releases, every lock state waits", () => {
+    const source = fs.readFileSync(
+      path.resolve(__dirname, "../../../../Shared/AutopilotMonitor.Shared/Models/Deletion/SessionDeletion.cs"),
+      "utf8",
+    );
+    const stateClass = source.slice(source.indexOf("public static class SessionDeletionState"), source.indexOf("public static bool IsLocked"));
+    const states = Array.from(stateClass.matchAll(/public const string (\w+)\s*=\s*"([^"]+)";/g), (m) => ({ name: m[1], value: m[2] }));
+    expect(states.map((s) => s.name)).toEqual(["None", "Preparing", "Queued", "Running", "Poisoned"]);
+
+    const lockCheck = source.slice(source.indexOf("public static bool IsLocked"), source.indexOf("public static bool IsValidTransition"));
+    for (const { name, value } of states) {
+      const locks = new RegExp(`state == ${name}\\b`).test(lockCheck);
+      expect(classifyPollingResponse(200, value), name).toBe(locks ? "wait" : "released");
+    }
   });
 });

@@ -2,7 +2,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "@/lib/api";
 import { TokenExpiredError } from "@/lib/authenticatedFetch";
-import { ApiError, apiErrorText, fetchOk } from "@/lib/apiClient";
+import { ApiError, apiErrorText, fetchJson, fetchOk } from "@/lib/apiClient";
+import type { GetSessionResponse } from "@/lib/generated/wire-types.generated";
 import { trackEvent } from "@/lib/appInsights";
 import { NotificationType } from "@/contexts/NotificationContext";
 import { useSignalR } from "@/contexts/SignalRContext";
@@ -13,6 +14,7 @@ import {
   type DeleteResponseAction,
 } from "./deleteSessionResponse";
 import { BULK_CONCURRENCY, runWithConcurrency, summarizeDeleteActions } from "./bulkActions";
+import { readPendingDeletions, writePendingDeletions } from "./pendingDeletionStore";
 
 export interface DeleteTarget {
   sessionId: string;
@@ -35,10 +37,15 @@ export function useDeleteSession(
   // to consumers so the dashboard table can render a per-row spinner (plan §5 PR5: "show
   // 'deletion queued' toast + spinner on the session row until SignalR notification arrives").
   const [pendingDeletions, setPendingDeletions] = useState<Set<string>>(new Set());
-  // Reverse lookup so the SignalR handler can leave the per-session group it joined.
+  // The tenant of every pending session: the per-session group and the poll need it. Changed
+  // only together with pendingDeletions, and mirrored into the tab's storage (storePending).
   const pendingTenantsRef = useRef<Map<string, string>>(new Map());
 
   const { on, off, isConnected, joinGroup, leaveGroup } = useSignalR();
+
+  const storePending = useCallback(() => {
+    writePendingDeletions(Array.from(pendingTenantsRef.current, ([sessionId, tenantId]) => ({ sessionId, tenantId })));
+  }, []);
 
   const removePending = useCallback((sessionId: string) => {
     setPendingDeletions((prev) => {
@@ -47,15 +54,21 @@ export function useDeleteSession(
       next.delete(sessionId);
       return next;
     });
-    const tenantId = pendingTenantsRef.current.get(sessionId);
-    pendingTenantsRef.current.delete(sessionId);
-    if (tenantId) {
-      // Fire-and-forget leave, also while disconnected: it only drops this hook's reference in
-      // the SignalR layer, which no-ops if the group was never joined and otherwise leaves it
-      // once the last holder is gone.
-      leaveGroup(`session-${tenantId}-${sessionId}`).catch(() => { /* best-effort */ });
-    }
-  }, [leaveGroup]);
+    if (pendingTenantsRef.current.delete(sessionId)) storePending();
+  }, [storePending]);
+
+  // One hub group per pending deletion, held while connected. An effect, so that a deletion
+  // restored after a reload or queued while disconnected joins once the hub is up, and so that
+  // every reference taken here is given back when the entry goes, the connection drops or the
+  // dashboard unmounts. pendingDeletions is the trigger; the ref carries the tenants.
+  useEffect(() => {
+    if (!isConnected) return;
+    const groups = Array.from(pendingTenantsRef.current, ([sessionId, tenantId]) => `session-${tenantId}-${sessionId}`);
+    for (const group of groups) joinGroup(group).catch(() => { /* best-effort: the poll covers a missed push */ });
+    return () => {
+      for (const group of groups) leaveGroup(group).catch(() => { /* best-effort */ });
+    };
+  }, [isConnected, pendingDeletions, joinGroup, leaveGroup]);
 
   // Single SignalR subscription that dispatches by sessionId — one listener handles N
   // concurrent pending deletions without registering / unregistering per-session handlers.
@@ -71,11 +84,6 @@ export function useDeleteSession(
     return () => off("sessionDeleted", handleSessionDeleted);
   }, [on, off, onSessionDeleted, removePending]);
 
-  // Polling fallback for missed `sessionDeleted` events (plan §5 PR5 finding 3). SignalR
-  // doesn't replay messages that fire while we're disconnected; the auto-reconnect rejoins
-  // groups but does not back-fill events. Every 60s we re-fetch each pending session and
-  // treat a 404 as "cascade completed". The interval is conservative (≤ 5 reqs/min/user with
-  // a busy admin), well under the rate limit.
   /** The DELETE's outcome for the classifier: the 202 Response, or the ApiError of a refusal (409/503/404). */
   const deleteOutcome = useCallback(
     (sessionId: string, tenantId: string): Promise<Response | ApiError> =>
@@ -86,34 +94,57 @@ export function useDeleteSession(
     [getAccessToken],
   );
 
+  /** Asks every pending session itself what became of its deletion. */
+  const checkPending = useCallback(async () => {
+    for (const [sessionId, tenantId] of Array.from(pendingTenantsRef.current)) {
+      try {
+        const decision = await fetchJson<GetSessionResponse>(api.sessions.get(sessionId, tenantId), getAccessToken).then(
+          (body) => classifyPollingResponse(200, body.session?.deletionState),
+          (err: unknown) => {
+            if (err instanceof ApiError) return classifyPollingResponse(err.status);
+            throw err;
+          },
+        );
+        if (decision === 'deleted') {
+          onSessionDeleted(sessionId);
+          removePending(sessionId);
+        } else if (decision === 'released') {
+          // No cascade runs for this session (any more): the row stays and can be deleted again.
+          removePending(sessionId);
+        }
+        // 'wait' = row still there (cascade in progress or poisoned) — keep waiting.
+        // Auth/rate-limit/5xx are also 'wait'; the next check retries.
+      } catch {
+        // Network / auth blip — ignore, the next check retries. We never want to clear a
+        // pending row on an inconclusive poll because the cascade may still be running.
+      }
+    }
+  }, [getAccessToken, onSessionDeleted, removePending]);
+
+  // After a reload, or on the way back to the dashboard: pick up what this tab was waiting for.
+  // A stored entry is only a claim (the cascade may have finished or been released meanwhile),
+  // so every one is checked right away instead of at the first poll tick.
+  const restoredRef = useRef(false);
+  useEffect(() => {
+    if (restoredRef.current) return;
+    restoredRef.current = true;
+    const stored = readPendingDeletions();
+    if (stored.length === 0) return;
+    for (const { sessionId, tenantId } of stored) pendingTenantsRef.current.set(sessionId, tenantId);
+    setPendingDeletions(new Set(pendingTenantsRef.current.keys()));
+    void checkPending();
+  }, [checkPending]);
+
+  // Polling fallback for missed `sessionDeleted` events (plan §5 PR5 finding 3). SignalR
+  // doesn't replay messages that fire while we're disconnected; the auto-reconnect rejoins
+  // groups but does not back-fill events. Every 60s we ask each pending session what became of
+  // its deletion (checkPending). The interval is conservative (≤ 5 reqs/min/user with a busy
+  // admin), well under the rate limit.
   useEffect(() => {
     if (pendingDeletions.size === 0) return;
-    const intervalId = setInterval(async () => {
-      for (const sessionId of Array.from(pendingTenantsRef.current.keys())) {
-        const tenantId = pendingTenantsRef.current.get(sessionId);
-        if (!tenantId) continue;
-        try {
-          const status = await fetchOk(api.sessions.get(sessionId, tenantId), getAccessToken).then(
-            (r) => r.status,
-            (err: unknown) => {
-              if (err instanceof ApiError) return err.status;
-              throw err;
-            },
-          );
-          if (classifyPollingResponse(status) === 'deleted') {
-            onSessionDeleted(sessionId);
-            removePending(sessionId);
-          }
-          // 'wait' = row still there (cascade in progress or poisoned) — keep waiting.
-          // Auth/rate-limit/5xx are also 'wait'; the next tick retries.
-        } catch {
-          // Network / auth blip — ignore, next tick retries. We never want to clear a
-          // pending row on an inconclusive poll because the cascade may still be running.
-        }
-      }
-    }, 60_000);
+    const intervalId = setInterval(() => { void checkPending(); }, 60_000);
     return () => clearInterval(intervalId);
-  }, [pendingDeletions, getAccessToken, onSessionDeleted, removePending]);
+  }, [pendingDeletions, checkPending]);
 
   /** Open the confirm dialog for one or more sessions. Empty input is a no-op. */
   const deleteSessions = (targets: DeleteTarget[]) => {
@@ -134,9 +165,7 @@ export function useDeleteSession(
           return next;
         });
         pendingTenantsRef.current.set(action.sessionId, action.tenantId);
-        if (isConnected) {
-          joinGroup(`session-${action.tenantId}-${action.sessionId}`).catch(() => { /* best-effort */ });
-        }
+        storePending();
         trackEvent("session_deletion_queued", { inAdminMode: adminMode, manifestId: action.manifestId ?? "" });
         if (notify) {
           addNotification(

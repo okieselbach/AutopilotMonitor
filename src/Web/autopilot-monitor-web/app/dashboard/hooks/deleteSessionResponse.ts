@@ -108,15 +108,22 @@ export function dispatchSessionDeleted(
 }
 
 /**
- * Polling fallback dispatch: given the status code from `GET /api/sessions/{id}`, decide
- * whether to treat the cascade as complete. 404 = row gone → "deleted". Anything else =
- * keep waiting; the next poll tick re-checks. We never clear a pending row on a non-404
- * (auth/rate-limit/transient errors should not trigger a false-positive removal).
+ * Polling fallback dispatch: given the answer of `GET /api/sessions/{id}`, decide what became
+ * of the cascade. 404 = row gone → "deleted". 200 with a deletion state that locks nothing = no
+ * cascade runs (the lock was released, or the session was restored) → "released": stop waiting
+ * and keep the row. Anything else = keep waiting; the next poll tick re-checks. We never clear
+ * a pending row on an inconclusive answer (auth/rate-limit/transient errors, or a 200 whose
+ * state is not known, should not trigger a false-positive removal).
  */
-export type PollingDecision = "deleted" | "wait";
+export type PollingDecision = "deleted" | "released" | "wait";
 
-export function classifyPollingResponse(status: number): PollingDecision {
-  return status === 404 ? "deleted" : "wait";
+/** `SessionDeletionState.None`, and the empty value of a row from before that column existed. */
+const NO_CASCADE_STATES: ReadonlySet<string> = new Set(["", "None"]);
+
+export function classifyPollingResponse(status: number, deletionState?: string): PollingDecision {
+  if (status === 404) return "deleted";
+  if (status === 200 && deletionState !== undefined && NO_CASCADE_STATES.has(deletionState)) return "released";
+  return "wait";
 }
 
 async function safeJson<T>(response: Response): Promise<T | null> {
