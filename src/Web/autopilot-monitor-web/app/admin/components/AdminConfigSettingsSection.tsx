@@ -2,6 +2,9 @@
 
 import type { AdminConfiguration } from "@/types/adminConfig";
 import { SectionCardHeader } from "@/components/SectionCardHeader";
+import { AGENT_API_URL_PROD, DEVICE_API_URL_PROD } from "@/lib/config";
+
+const DEVICE_HOST = new URL(DEVICE_API_URL_PROD).host;
 
 interface AdminConfigSettingsSectionProps {
   loadingConfig: boolean;
@@ -207,10 +210,14 @@ export function AdminConfigSettingsSection({
               <label className="block">
                 <span className="text-indigo-900 dark:text-indigo-100 font-medium">Agent Endpoint Migration Target (Global)</span>
                 <p className="text-sm text-indigo-800 dark:text-gray-300 mb-2">
-                  When set, this backend serves the URL as <code className="text-xs bg-indigo-100 dark:bg-indigo-900 dark:text-indigo-200 px-1 rounded">MigrateToApiBaseUrl</code> on
-                  the agent config channel and agents re-home themselves to the new API at their next start.
+                  When set, the backend names this URL to devices as <code className="text-xs bg-indigo-100 dark:bg-indigo-900 dark:text-indigo-200 px-1 rounded">MigrateToApiBaseUrl</code> on
+                  the agent config channel. The app the URL points to never names it, so no device is sent to where it already is.
+                  Agents newer than 2.0.1513 ask the named address first and move only when this backend answers there; agents up to
+                  2.0.1513 move at their next start without asking.
                   Only <code className="text-xs bg-indigo-100 dark:bg-indigo-900 dark:text-indigo-200 px-1 rounded">https://*.azurewebsites.net</code> base
-                  URLs are accepted (validated server- AND agent-side). Set this on the backend being <strong>abandoned</strong>; clear it after the migration window.
+                  URLs are accepted (validated server- AND agent-side). Way back from{" "}
+                  <code className="text-xs bg-indigo-100 dark:bg-indigo-900 dark:text-indigo-200 px-1 rounded">{DEVICE_HOST}</code> without a release: enter the
+                  previous device address, <code className="text-xs bg-indigo-100 dark:bg-indigo-900 dark:text-indigo-200 px-1 rounded">{AGENT_API_URL_PROD}</code>.
                 </p>
                 <input
                   type="url"
@@ -226,8 +233,8 @@ export function AdminConfigSettingsSection({
               <label className="block">
                 <span className="text-indigo-900 dark:text-indigo-100 font-medium">Agent Endpoint Migration &mdash; Per-Tenant Overrides (JSON)</span>
                 <p className="text-sm text-indigo-800 dark:text-gray-300 mb-2">
-                  JSON object mapping tenantId to a target URL for per-tenant region moves (e.g. one tenant EU&rarr;US).
-                  An entry with an <strong>empty string</strong> value pins that tenant to this backend even while the global target above is set (staged rollout).
+                  JSON object mapping tenantId to a target URL: one tenant back to the previous device address, or a per-tenant region move.
+                  An entry with an <strong>empty string</strong> value exempts that tenant from the global target above.
                   Overrides win over the global target.
                 </p>
                 <textarea
