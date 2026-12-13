@@ -41,9 +41,10 @@ namespace AutopilotMonitor.Agent.V2.Core.Monitoring.Transport
     public class BackendApiClient : IDisposable
     {
         /// <summary>
-        /// Time limit of the call that tries the preferred address at start. It covers a cold
-        /// start of the backend with a margin; a device that cannot use the address waits this
-        /// long once per process start before the fallback address is tried.
+        /// Time limit of a call that tries an address the run does not stand on: the preferred
+        /// address at start, and an address the config named. It covers a cold start of the
+        /// backend with a margin; a device that cannot use the address waits this long once per
+        /// process start.
         /// </summary>
         internal static readonly TimeSpan DefaultEndpointProbeTimeout = TimeSpan.FromSeconds(10);
 
@@ -60,7 +61,7 @@ namespace AutopilotMonitor.Agent.V2.Core.Monitoring.Transport
         private readonly Logging.AgentLogger _logger;
         private readonly ServerCertificateObserver _serverCertificates;
 
-        /// <summary>Test seams for the time limit of the first call to the preferred address.</summary>
+        /// <summary>Test seam for the time limit of a call that tries an address.</summary>
         internal TimeSpan EndpointProbeTimeout { get; set; } = DefaultEndpointProbeTimeout;
 
         /// <summary>How long a call may take to notice its abort before the wait for it ends anyway.</summary>
@@ -172,10 +173,7 @@ namespace AutopilotMonitor.Agent.V2.Core.Monitoring.Transport
         /// </summary>
         public async Task<AgentConfigResponse> GetAgentConfigAsync(string tenantId)
         {
-            var configEndpoint = _useBootstrapTokenAuth
-                ? Constants.ApiEndpoints.BootstrapGetAgentConfig
-                : Constants.ApiEndpoints.GetAgentConfig;
-            var pathAndQuery = $"{configEndpoint}?tenantId={Uri.EscapeDataString(tenantId)}";
+            var pathAndQuery = ConfigPathAndQuery(tenantId);
             Func<string, HttpRequestMessage> build =
                 baseUrl => new HttpRequestMessage(HttpMethod.Get, baseUrl + pathAndQuery);
 
@@ -213,6 +211,97 @@ namespace AutopilotMonitor.Agent.V2.Core.Monitoring.Transport
             }
 
             throw new Exception("GetAgentConfigAsync: backend returned 503 after all retry attempts");
+        }
+
+        private string ConfigPathAndQuery(string tenantId)
+        {
+            var configEndpoint = _useBootstrapTokenAuth
+                ? Constants.ApiEndpoints.BootstrapGetAgentConfig
+                : Constants.ApiEndpoints.GetAgentConfig;
+            return $"{configEndpoint}?tenantId={Uri.EscapeDataString(tenantId)}";
+        }
+
+        /// <summary>
+        /// The config of the address in use named <paramref name="target"/> as this device's
+        /// address. Fetches the config there once, within <see cref="EndpointProbeTimeout"/>, and
+        /// only a config of the backend moves the run to it
+        /// (<see cref="BackendEndpointSelector.UseTarget"/>). Any other outcome returns null and
+        /// changes nothing: the run has an address that works, so a rejection or an outage at
+        /// the named one is no verdict on the device and no reason to leave. Never throws;
+        /// counted by no failure tracker and reported by no error channel.
+        /// <para>
+        /// A client that authenticates with the bootstrap token never tries: the token would go
+        /// to an address that only a config named.
+        /// </para>
+        /// </summary>
+        public async Task<AgentConfigResponse> TryMoveToAsync(string tenantId, string target)
+        {
+            var staying = _endpoints.Current;
+            if (_useBootstrapTokenAuth)
+            {
+                _logger?.Warning(
+                    $"Endpoint migration signal ignored — this device authenticates with the bootstrap token, " +
+                    $"which is never sent to a named address ({target}). Staying with {staying} for this run.");
+                return null;
+            }
+
+            string notUsable;
+            try
+            {
+                var pathAndQuery = ConfigPathAndQuery(tenantId);
+                using (var exchange = await ExchangeOnceAsync(
+                    target,
+                    baseUrl => new HttpRequestMessage(HttpMethod.Get, baseUrl + pathAndQuery),
+                    "GetAgentConfigAsync",
+                    EndpointProbeTimeout,
+                    quiet: true).ConfigureAwait(false))
+                {
+                    notUsable = DescribeUnusableTarget(exchange);
+                    if (notUsable == null)
+                    {
+                        var responseJson = await exchange.Response.Content.ReadAsStringAsync().ConfigureAwait(false);
+                        var config = JsonConvert.DeserializeObject<AgentConfigResponse>(responseJson);
+                        if (config != null)
+                        {
+                            _endpoints.UseTarget(target);
+                            _logger?.Warning(
+                                $"Endpoint migration: {target}, the address the backend named for this device, answered. " +
+                                $"Using it for this run instead of {staying}.");
+                            return config;
+                        }
+
+                        notUsable = "no configuration in the answer";
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                notUsable = $"{ex.GetType().Name}: {ex.Message}";
+            }
+
+            _logger?.Warning(
+                $"Endpoint migration: {target}, the address the backend named for this device, is not usable ({notUsable}). " +
+                $"Staying with {staying} for this run.");
+            return null;
+        }
+
+        /// <summary>
+        /// Why the answer at a named address cannot be the backend's config; null when it can.
+        /// Stricter than the choice at start: the run would leave an address that works, so of
+        /// the 2xx answers only one with the backend's echo counts.
+        /// </summary>
+        private static string DescribeUnusableTarget(Exchange exchange)
+        {
+            var answer = exchange.Answer;
+            if (answer.FailureReason != null) return $"{answer.FailureReason}: {answer.Detail}";
+
+            // The backend answered, or a 2xx came without its echo.
+            var response = exchange.Response;
+            var status = (int)response.StatusCode;
+            if (!response.IsSuccessStatusCode) return $"http {status} from the backend";
+            return ResponseOriginClassifier.EchoesCorrelationId(response, exchange.CorrelationId)
+                ? null
+                : $"http {status} without the backend's echo";
         }
 
         /// <summary>

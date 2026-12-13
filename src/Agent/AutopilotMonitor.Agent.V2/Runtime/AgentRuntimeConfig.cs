@@ -53,8 +53,7 @@ namespace AutopilotMonitor.Agent.V2.Runtime
             BackendAuthBundle auth,
             string agentVersion,
             bool consoleMode,
-            AgentLogger logger,
-            bool allowEndpointMigration = true)
+            AgentLogger logger)
         {
             if (agentConfig == null) throw new ArgumentNullException(nameof(agentConfig));
             if (auth == null) throw new ArgumentNullException(nameof(auth));
@@ -73,28 +72,47 @@ namespace AutopilotMonitor.Agent.V2.Runtime
 
             SettleBackendAddress(auth.Endpoints, logger);
 
-            // Endpoint migration (config-channel re-home): decided BEFORE merge / binary-
-            // integrity / bootstrap-cleanup so none of those side effects run against a config
-            // from the backend being abandoned — a migration stub may advertise stale agent
-            // hashes, and a spurious IntegrityCheckFailed + force-update against them would be
-            // actively harmful. RunAgent rebuilds Phase 3 clients on the new base URL and calls
-            // Resolve again with allowEndpointMigration:false (single hop — the new backend's
-            // config cannot chain another migration).
-            if (allowEndpointMigration)
+            // Endpoint migration (config-channel re-home): detected BEFORE merge / binary-
+            // integrity / bootstrap-cleanup, so none of those side effects run against the config
+            // of a backend the run then leaves — a backend that hands its devices on may
+            // advertise stale agent hashes, and a spurious IntegrityCheckFailed + force-update
+            // against them would be actively harmful. RunAgent checks the kill signal on this
+            // config and then calls ResolveAtMigrationTarget.
+            var migrationTarget = EndpointMigration.ResolveTarget(
+                remoteConfig, remoteConfigService.LastFetchOutcome, auth.Endpoints.Current, logger);
+            if (migrationTarget != null)
             {
-                var migrationTarget = EndpointMigration.ResolveTarget(
-                    remoteConfig, remoteConfigService.LastFetchOutcome, auth.Endpoints.Current, logger);
-                if (migrationTarget != null)
-                {
-                    return new RuntimeConfigBundle(
-                        remoteConfigService, remoteConfig, mergeResult: null,
-                        pendingMigrationTarget: migrationTarget);
-                }
+                return new RuntimeConfigBundle(
+                    remoteConfigService, remoteConfig, mergeResult: null,
+                    pendingMigrationTarget: migrationTarget);
             }
 
             var configMergeResult = ApplyFetchedConfig(agentConfig, remoteConfig, auth, agentVersion, consoleMode, logger);
 
             return new RuntimeConfigBundle(remoteConfigService, remoteConfig, configMergeResult, pendingMigrationTarget: null);
+        }
+
+        /// <summary>
+        /// Second half of <see cref="Resolve"/> when the config named another backend address
+        /// (<see cref="RuntimeConfigBundle.PendingMigrationTarget"/>). That address is tried
+        /// once. The run moves only when the backend answers there with a config, and then that
+        /// config is the one applied; a run that stays applies the config it already has. Single
+        /// hop: a target named by the config of the new address is not followed.
+        /// </summary>
+        public static RuntimeConfigBundle ResolveAtMigrationTarget(
+            AgentConfiguration agentConfig,
+            BackendAuthBundle auth,
+            RuntimeConfigBundle pending,
+            string agentVersion,
+            bool consoleMode,
+            AgentLogger logger)
+        {
+            var service = pending.RemoteConfigService;
+            var config = service.TryMoveToAsync(pending.PendingMigrationTarget).GetAwaiter().GetResult()
+                         ?? pending.RemoteConfig;
+
+            var mergeResult = ApplyFetchedConfig(agentConfig, config, auth, agentVersion, consoleMode, logger);
+            return new RuntimeConfigBundle(service, config, mergeResult);
         }
 
         /// <summary>
@@ -250,7 +268,7 @@ namespace AutopilotMonitor.Agent.V2.Runtime
     /// When <see cref="PendingMigrationTarget"/> is non-null the bundle is a partial result:
     /// the fetch found a live endpoint-migration signal and Resolve returned before merge /
     /// integrity / bootstrap-cleanup (<see cref="MergeResult"/> is null). RunAgent must
-    /// rebuild the backend clients on the target URL and Resolve again.
+    /// pass it to <see cref="AgentRuntimeConfig.ResolveAtMigrationTarget"/>.
     /// </para>
     /// </summary>
     internal sealed class RuntimeConfigBundle

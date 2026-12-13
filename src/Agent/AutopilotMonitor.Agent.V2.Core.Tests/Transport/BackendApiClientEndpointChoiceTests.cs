@@ -568,7 +568,7 @@ namespace AutopilotMonitor.Agent.V2.Core.Tests.Transport
             var distress = new FakeDistressReporter();
             var tracker = new AuthFailureTracker(maxFailures: 5, timeoutMinutes: 0, SystemClock.Instance, _logger, distress);
             var service = new InMemoryConfigService(
-                _client, _logger, new EmergencyReporter(_client, "session-1", TenantId, "2.0.0", _logger), tracker);
+                _client, TenantId, _logger, new EmergencyReporter(_client, "session-1", TenantId, "2.0.0", _logger), tracker);
 
             var config = await service.FetchConfigAsync(retryOnTransientErrors: true);
 
@@ -587,7 +587,7 @@ namespace AutopilotMonitor.Agent.V2.Core.Tests.Transport
         {
             _handler.At(Device, Fails(InterceptionFixtures.ConnectionRefused()));
             _handler.At(Legacy, Fails(InterceptionFixtures.NameResolutionFailure()));
-            var service = new InMemoryConfigService(_client, _logger, emergencyReporter: null, tracker: null);
+            var service = new InMemoryConfigService(_client, TenantId, _logger);
 
             await service.FetchConfigAsync(retryOnTransientErrors: true);
 
@@ -599,23 +599,6 @@ namespace AutopilotMonitor.Agent.V2.Core.Tests.Transport
                 Enumerable.Range(0, rounds).SelectMany(_ => new[] { "device.example", "legacy.example" }).ToArray(),
                 hosts);
             Assert.True(_endpoints.AwaitsStartDecision);
-        }
-
-        /// <summary>The real fetch through the client, without the waits and the cache file of a device.</summary>
-        private sealed class InMemoryConfigService : RemoteConfigService
-        {
-            private AgentConfigResponse? _cached;
-
-            public InMemoryConfigService(
-                BackendApiClient client, AgentLogger logger, EmergencyReporter? emergencyReporter, AuthFailureTracker? tracker)
-                : base(client, TenantId, logger, emergencyReporter, tracker)
-            {
-            }
-
-            protected override Task DelayBetweenAttemptsAsync(TimeSpan delay) => Task.CompletedTask;
-            protected override Task WaitForNetworkLinkAsync() => Task.CompletedTask;
-            protected override void CacheConfig(AgentConfigResponse config) { _cached = config; }
-            protected override AgentConfigResponse LoadCachedConfig() => _cached!;
         }
     }
 }

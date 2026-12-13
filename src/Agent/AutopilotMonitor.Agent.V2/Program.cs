@@ -232,26 +232,14 @@ namespace AutopilotMonitor.Agent.V2
             }
 
             // Endpoint migration (config-channel re-home): the backend served a validated
-            // MigrateToApiBaseUrl on a live fetch. Rebuild Phase 3 clients against the new base
-            // URL and re-run Phase 4 there (single hop — the second Resolve cannot migrate
-            // again), then re-check the kill signal against the NEW backend's config.
+            // MigrateToApiBaseUrl on a live fetch. The agent tries that address once and moves
+            // only when it answers with a config; otherwise the run stays where it is. A run
+            // that moved holds the config of the new address, so the kill signal is checked
+            // again.
             if (runtimeConfig.PendingMigrationTarget != null)
             {
-                logger.Warning(
-                    $"Endpoint migration: backend re-homed this agent from {auth.Endpoints.Current} " +
-                    $"to {runtimeConfig.PendingMigrationTarget} — rebuilding backend clients.");
-
-                // The target is the only address of the rebuilt clients: a re-homed run has no fallback.
-                bootstrap.AgentConfig.ApiBaseUrl = runtimeConfig.PendingMigrationTarget;
-                bootstrap.AgentConfig.ApiFallbackBaseUrl = null;
-
-                // Best-effort disposal of the old-URL client stack before it goes out of scope.
-                try { auth.BackendApiClient?.Dispose(); } catch { }
-
-                auth = Runtime.BackendClientFactory.BuildAuthClients(bootstrap.AgentConfig, GetAgentVersion(), logger);
-                runtimeConfig = Runtime.AgentRuntimeConfig.Resolve(
-                    bootstrap.AgentConfig, auth, GetAgentVersion(), consoleMode, logger,
-                    allowEndpointMigration: false);
+                runtimeConfig = Runtime.AgentRuntimeConfig.ResolveAtMigrationTarget(
+                    bootstrap.AgentConfig, auth, runtimeConfig, GetAgentVersion(), consoleMode, logger);
 
                 if (CheckConfigKillSignal(
                         runtimeConfig.RemoteConfig,

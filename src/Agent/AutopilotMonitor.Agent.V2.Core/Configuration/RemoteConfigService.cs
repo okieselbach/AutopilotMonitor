@@ -159,12 +159,7 @@ namespace AutopilotMonitor.Agent.V2.Core.Configuration
 
                     if (config != null)
                     {
-                        _logger.Info($"Remote config fetched: ConfigVersion={config.ConfigVersion}, " +
-                                     $"GatherRules={config.GatherRules?.Count ?? 0}");
-
-                        LogCollectorSettings(config.Collectors);
-                        SetConfig(config);
-                        CacheConfig(config);
+                        AdoptLiveConfig(config, "fetched");
                         _authFailureTracker?.RecordSuccess();
                         LastFetchOutcome = RemoteConfigFetchOutcome.Succeeded;
                         return config;
@@ -282,11 +277,7 @@ namespace AutopilotMonitor.Agent.V2.Core.Configuration
                     return null;
                 }
 
-                _logger.Info($"Remote config recovered: ConfigVersion={config.ConfigVersion}, " +
-                             $"GatherRules={config.GatherRules?.Count ?? 0}");
-                LogCollectorSettings(config.Collectors);
-                SetConfig(config);
-                CacheConfig(config);
+                AdoptLiveConfig(config, "recovered");
                 _authFailureTracker?.RecordSuccess();
                 RecoveredAfterFetchFailure = true;
                 return config;
@@ -296,6 +287,34 @@ namespace AutopilotMonitor.Agent.V2.Core.Configuration
                 _logger.Warning($"Config recovery fetch failed ({ex.Message}) — keeping fallback config.");
                 return null;
             }
+        }
+
+        /// <summary>
+        /// The live config named another backend address (<see cref="EndpointMigration.ResolveTarget"/>).
+        /// Tries that address once; when it answers with a config the run moves to it and its
+        /// config becomes the current one. Returns null, with nothing changed, when it does not.
+        /// <para>
+        /// The <c>LastFetch*</c> state keeps describing the fetch that delivered the signal: that
+        /// fetch was live and succeeded, or there would be no target. Never throws.
+        /// </para>
+        /// </summary>
+        public async Task<AgentConfigResponse> TryMoveToAsync(string target)
+        {
+            var config = await _apiClient.TryMoveToAsync(_tenantId, target).ConfigureAwait(false);
+            if (config == null) return null;
+
+            AdoptLiveConfig(config, "fetched from the named address");
+            return config;
+        }
+
+        /// <summary>A config of a live fetch becomes the current one and the cached one.</summary>
+        private void AdoptLiveConfig(AgentConfigResponse config, string how)
+        {
+            _logger.Info($"Remote config {how}: ConfigVersion={config.ConfigVersion}, " +
+                         $"GatherRules={config.GatherRules?.Count ?? 0}");
+            LogCollectorSettings(config.Collectors);
+            SetConfig(config);
+            CacheConfig(config);
         }
 
         private void SetConfig(AgentConfigResponse config)
