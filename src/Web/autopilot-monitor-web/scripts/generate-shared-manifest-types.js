@@ -118,6 +118,8 @@ const MCP_VOCABULARIES = [
     doc: "The agent's app failure types, app_install_failed DataJson.failureType (C# Constants.AppFailureTypes)." },
   { section: "tenantActivityStages", constName: "TENANT_ACTIVITY_STAGES", typeName: "TenantActivityStage",
     doc: "Lifecycle stages of the tenant activity, in their test order (C# TenantActivityStages)." },
+  { section: "ingestEndpointKeys", constName: "INGEST_ENDPOINT_KEYS", typeName: "IngestEndpointKey",
+    doc: "Which device address a build in GET health/ingest belongs to (C# IngestEndpointKeys)." },
   // kind "map": a section of string lists keyed by name, emitted as a record of arrays.
   { section: "analyzeRuleEvidenceKeys", constName: "ANALYZE_RULE_EVIDENCE_KEYS", kind: "map",
     doc: "Evidence keys a matched analyze-rule condition writes, per condition source — what a {{signal.key}} token can resolve (C# RuleEvidenceKeys)." },

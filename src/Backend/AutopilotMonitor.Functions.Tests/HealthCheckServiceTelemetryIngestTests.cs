@@ -260,6 +260,8 @@ public class HealthCheckServiceTelemetryIngestTests
         var probe = await rig.Service.CheckTelemetryIngestAsync();
 
         Assert.Equal(new[] { DeviceRow, PreviousRow }, probe.Builds.Select(b => b.Endpoint));
+        // The wire values a caller picks an entry by, whatever the rows are called.
+        Assert.Equal(new[] { "device", "previous" }, probe.Builds.Select(b => b.Key));
         var device = probe.Builds[0];
         Assert.Equal("1.5.1371", device.Version);
         // A body without the two fields leaves them out instead of sending an empty commit or the year 1.

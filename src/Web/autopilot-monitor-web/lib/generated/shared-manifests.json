@@ -1063,6 +1063,10 @@
     "pro-trial",
     "pro-msp"
   ],
+  "ingestEndpointKeys": [
+    "device",
+    "previous"
+  ],
   "diagnosis": {
     "outcomes": [
       "failed",
@@ -14915,6 +14919,14 @@
       "kind": "object",
       "doc": "The build one device address reported about itself in its health body (inside GET health/ingest).",
       "fields": [
+        {
+          "name": "key",
+          "type": {
+            "kind": "primitive",
+            "name": "string"
+          },
+          "doc": "Which address, whatever the card calls it: one of IngestEndpointKeys. A caller that picks an entry matches on this, never on Endpoint."
+        },
         {
           "name": "endpoint",
           "type": {

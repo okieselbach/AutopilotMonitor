@@ -199,6 +199,11 @@ namespace AutopilotMonitor.Shared.Models
     // Declaration order == wire order.
     public class IngestEndpointBuild
     {
+        /// <summary>
+        /// Which address, whatever the card calls it: one of <see cref="IngestEndpointKeys"/>.
+        /// A caller that picks an entry matches on this, never on <see cref="Endpoint"/>.
+        /// </summary>
+        public string Key { get; set; } = string.Empty;
         /// <summary>The address by its name on the card, e.g. "Device endpoint".</summary>
         public string Endpoint { get; set; } = string.Empty;
         public string Version { get; set; } = string.Empty;
@@ -206,6 +211,19 @@ namespace AutopilotMonitor.Shared.Models
         public string? CommitHash { get; set; }
         /// <summary>Omitted (WhenWritingNull) when the health body named none.</summary>
         public DateTime? BuildUtc { get; set; }
+    }
+
+    /// <summary>
+    /// The values of <see cref="IngestEndpointBuild.Key"/>. Wire values: the MCP server picks
+    /// the device endpoint's build by its key.
+    /// </summary>
+    public static class IngestEndpointKeys
+    {
+        /// <summary>The address devices report to.</summary>
+        public const string Device = "device";
+
+        /// <summary>The address every device reported to before that one existed.</summary>
+        public const string Previous = "previous";
     }
 
     /// <summary>

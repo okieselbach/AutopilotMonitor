@@ -392,6 +392,13 @@ export const TENANT_ACTIVITY_STAGES = [
 ] as const;
 export type TenantActivityStage = (typeof TENANT_ACTIVITY_STAGES)[number];
 
+/** Which device address a build in GET health/ingest belongs to (C# IngestEndpointKeys). */
+export const INGEST_ENDPOINT_KEYS = [
+  "device",
+  "previous",
+] as const;
+export type IngestEndpointKey = (typeof INGEST_ENDPOINT_KEYS)[number];
+
 /** Evidence keys a matched analyze-rule condition writes, per condition source — what a {{signal.key}} token can resolve (C# RuleEvidenceKeys). */
 export const ANALYZE_RULE_EVIDENCE_KEYS: Readonly<Record<string, readonly string[]>> = {
   "event_type": ["eventId","sequence","timestamp","eventType","field","value","count","appId","appName","errorPatternId","errorCode","exitCode","status","timeoutHours"],

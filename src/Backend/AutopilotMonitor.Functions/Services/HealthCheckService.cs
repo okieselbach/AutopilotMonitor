@@ -436,7 +436,7 @@ public class HealthCheckService
         $"did not answer within {DeviceApiAvailabilityProbe.TimeoutSeconds}s";
 
     /// <summary>One address on the card: its row, how it rates on its own, and the build it named.</summary>
-    private sealed record DeviceEndpointState(string Label, string BaseUrl, string Status, string Row, HealthCheckResponse? Build);
+    private sealed record DeviceEndpointState(string Key, string Label, string BaseUrl, string Status, string Row, HealthCheckResponse? Build);
 
     /// <summary>
     /// Probes the two addresses enrolling devices report to: the device endpoint
@@ -461,8 +461,8 @@ public class HealthCheckService
     internal async Task<TelemetryIngestProbe> CheckTelemetryIngestAsync(bool includeEndpointUrls = false)
     {
         var endpoints = await Task.WhenAll(
-            AskDeviceEndpointAsync(DeviceEndpointLabel, Constants.DeviceApiBaseUrl),
-            AskDeviceEndpointAsync(PreviousDeviceEndpointLabel, Constants.ApiBaseUrl));
+            AskDeviceEndpointAsync(IngestEndpointKeys.Device, DeviceEndpointLabel, Constants.DeviceApiBaseUrl),
+            AskDeviceEndpointAsync(IngestEndpointKeys.Previous, PreviousDeviceEndpointLabel, Constants.ApiBaseUrl));
         var failing = endpoints.Where(e => e.Status != "healthy").ToArray();
 
         var details = new Dictionary<string, object>();
@@ -494,6 +494,7 @@ public class HealthCheckService
             .Where(e => e.Build != null)
             .Select(e => new IngestEndpointBuild
             {
+                Key = e.Key,
                 Endpoint = e.Label,
                 Version = e.Build!.Version,
                 CommitHash = e.Build.CommitHash,
@@ -525,7 +526,7 @@ public class HealthCheckService
     /// a running host); <c>warning</c> = no answer inside the budget, which one slow sample
     /// cannot tell from an outage; <c>unhealthy</c> = anything else.
     /// </summary>
-    private async Task<DeviceEndpointState> AskDeviceEndpointAsync(string label, string baseUrl)
+    private async Task<DeviceEndpointState> AskDeviceEndpointAsync(string key, string label, string baseUrl)
     {
         try
         {
@@ -544,13 +545,13 @@ public class HealthCheckService
             if (status != "healthy")
                 _logger.LogWarning("Device API health probe: {Host}: {Answer}", answer.Host, answer.Describe());
 
-            return new DeviceEndpointState(label, baseUrl, status, row, answer.Build);
+            return new DeviceEndpointState(key, label, baseUrl, status, row, answer.Build);
         }
         catch (Exception ex)
         {
             // ex.Message can carry the host name, so it stays out of the user-visible text.
             _logger.LogError(ex, "Device API health probe failed ({Label})", label);
-            return new DeviceEndpointState(label, baseUrl, "unhealthy", "probe failed", Build: null);
+            return new DeviceEndpointState(key, label, baseUrl, "unhealthy", "probe failed", Build: null);
         }
     }
 

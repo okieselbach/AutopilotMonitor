@@ -1067,6 +1067,10 @@ export const SHARED_MANIFEST = {
     "pro-trial",
     "pro-msp"
   ],
+  "ingestEndpointKeys": [
+    "device",
+    "previous"
+  ],
   "diagnosis": {
     "outcomes": [
       "failed",

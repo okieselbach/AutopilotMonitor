@@ -169,6 +169,9 @@ public sealed class SharedManifestParityTests
             // the MCP tool's stage filter enumerates them — and the edition names the portal's plan facet uses.
             ["tenantActivityStages"] = TenantActivityStages.All,
             ["tenantEditions"] = TenantEditionNames.All,
+            // Which device address a build in GET health/ingest belongs to. The MCP's get_deployment_state
+            // picks the device endpoint's build by this key.
+            ["ingestEndpointKeys"] = ConstStrings(typeof(IngestEndpointKeys)),
             // Vocabularies of the diagnosis headline (GET sessions/{id}/diagnosis): the portal's verdict
             // texts and culprit labels key on the same values the builder writes.
             ["diagnosis"] = new Dictionary<string, object?>

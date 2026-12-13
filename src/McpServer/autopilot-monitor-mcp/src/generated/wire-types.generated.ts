@@ -3166,6 +3166,8 @@ export interface ImeVersionHistoryLeanEntry {
 
 /** The build one device address reported about itself in its health body (inside GET health/ingest). */
 export interface IngestEndpointBuild {
+  /** Which address, whatever the card calls it: one of IngestEndpointKeys. A caller that picks an entry matches on this, never on Endpoint. */
+  key: string;
   /** The address by its name on the card, e.g. "Device endpoint". */
   endpoint: string;
   version: string;
