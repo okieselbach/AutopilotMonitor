@@ -120,16 +120,7 @@ namespace AutopilotMonitor.Functions.Security
                     };
                 }
 
-                // Azure App Service may URL-encode the X-ARR-ClientCert header value.
-                // Decode before Base64 parsing.
-                if (certificateBase64.Contains('%'))
-                {
-                    certificateBase64 = Uri.UnescapeDataString(certificateBase64);
-                }
-
-                // Parse certificate from Base64
-                var certBytes = Convert.FromBase64String(certificateBase64);
-                var certificate = X509CertificateLoader.LoadCertificate(certBytes);
+                var certificate = HandshakeCertificate.Decode(certificateBase64);
                 var thumbprint = certificate.Thumbprint;
 
                 logger?.LogDebug($"Validating certificate: Subject={certificate.Subject}, Issuer={certificate.Issuer}, Thumbprint={thumbprint}");

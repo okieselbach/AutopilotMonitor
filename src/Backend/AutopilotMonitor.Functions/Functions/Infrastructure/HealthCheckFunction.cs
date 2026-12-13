@@ -35,6 +35,9 @@ namespace AutopilotMonitor.Functions.Functions.Infrastructure
             _globalAdminService = globalAdminService;
         }
 
+        /// <summary>The role of this app. A test sets it on its own instance.</summary>
+        internal BackendRole Role { get; init; } = BackendRoleSetting.Current;
+
         /// <summary>
         /// GET /api/health
         /// Basic health check endpoint (anonymous access, IP-rate-limited)
@@ -77,6 +80,16 @@ namespace AutopilotMonitor.Functions.Functions.Infrastructure
             }
 
             var response = req.CreateResponse(HttpStatusCode.OK);
+            // The app that serves no route without a client certificate: every caller of this
+            // route presented one. It names the certificate it was handed, and the availability
+            // probe compares that with the one its connection presented.
+            if (!Role.ServesRoutesWithoutCertificate())
+            {
+                var handedSha256 = HandshakeCertificate.Sha256Thumbprint(req, _logger);
+                if (handedSha256 != null)
+                    response.Headers.Add(HandshakeCertificate.Sha256ResponseHeader, handedSha256);
+            }
+
             await response.WriteAsJsonAsync(new HealthCheckResponse
             {
                 Status = "healthy",

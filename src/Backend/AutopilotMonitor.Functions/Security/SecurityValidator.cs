@@ -414,14 +414,13 @@ namespace AutopilotMonitor.Functions.Security
             // forwards the handshake certificate as X-ARR-ClientCert; it strips any inbound copy of
             // that header, including on excluded paths (verified 2026-08-29; measured again on
             // 2026-12-12 at the app that requires a certificate on every path, under TLS 1.3 and
-            // TLS 1.2, on the first and on a later request of a connection). The TLS handshake is the
+            // TLS 1.2, on the first and on a later request of a connection; the availability probe
+            // of that app repeats the measurement on every run). The TLS handshake is the
             // proof that the caller holds the private key — the certificate bytes alone are public
             // and would be replayable. That is why NO other header is ever accepted here: a
             // client-writable header decouples the certificate from key possession. Local
             // development sets X-ARR-ClientCert directly (Core Tools does not strip it).
-            var certHeader = req.Headers.Contains("X-ARR-ClientCert")
-                ? req.Headers.GetValues("X-ARR-ClientCert").FirstOrDefault()
-                : null;
+            var certHeader = HandshakeCertificate.HeaderValue(req);
 
             RequestRowMarkers.StampTlsVersion(req);
 

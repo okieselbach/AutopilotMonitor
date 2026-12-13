@@ -8,8 +8,12 @@ using System.Threading.Tasks;
 
 namespace AutopilotMonitor.Functions.Tests;
 
-/// <summary>One request a <see cref="ScriptedProbeHandler"/> saw.</summary>
-internal sealed record SeenProbeRequest(string Url, string? CorrelationId, bool? ConnectionClose);
+/// <summary>
+/// One request a <see cref="ScriptedProbeHandler"/> saw. <see cref="CertificateInHeader"/>: the
+/// value of the header the platform uses to hand the handshake certificate to the backend, when
+/// the request itself carries one.
+/// </summary>
+internal sealed record SeenProbeRequest(string Url, string? CorrelationId, bool? ConnectionClose, string? CertificateInHeader);
 
 /// <summary>
 /// Answers per host, for the probes of the device addresses. Only an answer of the backend echoes
@@ -19,6 +23,10 @@ internal sealed class ScriptedProbeHandler : HttpMessageHandler
 {
     // A literal on purpose: what the probe sends is pinned here, not read from the code under test.
     internal const string CorrelationHeader = "X-Correlation-ID";
+    internal const string CertificateHeader = "X-ARR-ClientCert";
+    internal const string NamedCertificateHeader = "X-Client-Cert-Sha256";
+
+    private ScriptedProbeHandler? _withCertificateInHeader;
 
     private readonly Dictionary<string, Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>> _byHost =
         new(StringComparer.OrdinalIgnoreCase);
@@ -30,9 +38,34 @@ internal sealed class ScriptedProbeHandler : HttpMessageHandler
         get { lock (_requests) return _requests.ToArray(); }
     }
 
+    /// <summary>
+    /// Answers to requests that carry a certificate in the platform's header. A host without one
+    /// here answers such a request like any other.
+    /// </summary>
+    public ScriptedProbeHandler WithCertificateInHeader => _withCertificateInHeader ??= new ScriptedProbeHandler();
+
     /// <summary>An answer of the backend, with <paramref name="body"/> as its content when given.</summary>
     public ScriptedProbeHandler Backend(string host, HttpStatusCode status, string? body = null)
         => Script(host, (request, _) => Task.FromResult(Echoing(request, status, body)));
+
+    /// <summary>
+    /// The health route of the app for devices: 200 from the backend, naming the certificate it
+    /// was handed. <paramref name="named"/> gets the value the request carries in the platform's
+    /// header (null when it carries none) and returns the thumbprint to name, or null for none.
+    /// </summary>
+    public ScriptedProbeHandler BackendNaming(string host, Func<string?, string?> named)
+        => Script(host, (request, _) =>
+        {
+            var response = Echoing(request, HttpStatusCode.OK, body: null);
+            var sha256 = named(CertificateIn(request));
+            if (sha256 != null)
+                response.Headers.Add(NamedCertificateHeader, sha256);
+            return Task.FromResult(response);
+        });
+
+    /// <summary>Any answer, for what the other scripts do not cover.</summary>
+    public ScriptedProbeHandler Answers(string host, Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> answer)
+        => Script(host, answer);
 
     /// <summary>An answer without the echo: a page of the platform, or of somebody else.</summary>
     public ScriptedProbeHandler Platform(string host, HttpStatusCode status, string? body = null)
@@ -72,6 +105,9 @@ internal sealed class ScriptedProbeHandler : HttpMessageHandler
             return Echoing(request, HttpStatusCode.OK, body: null);
         });
 
+    private static string? CertificateIn(HttpRequestMessage request)
+        => request.Headers.TryGetValues(CertificateHeader, out var values) ? string.Join(",", values) : null;
+
     private static HttpResponseMessage Echoing(HttpRequestMessage request, HttpStatusCode status, string? body)
     {
         var response = new HttpResponseMessage(status);
@@ -89,13 +125,23 @@ internal sealed class ScriptedProbeHandler : HttpMessageHandler
 
     protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
+        var certificateInHeader = CertificateIn(request);
         var seen = new SeenProbeRequest(
             request.RequestUri!.ToString(),
             request.Headers.TryGetValues(CorrelationHeader, out var ids) ? string.Join(",", ids) : null,
-            request.Headers.ConnectionClose);
+            request.Headers.ConnectionClose,
+            certificateInHeader);
         lock (_requests) _requests.Add(seen);
-        if (!_byHost.TryGetValue(request.RequestUri.Host, out var answer))
-            throw new InvalidOperationException($"unscripted host {request.RequestUri.Host}");
+        var host = request.RequestUri.Host;
+        if (certificateInHeader != null
+            && _withCertificateInHeader != null
+            && _withCertificateInHeader._byHost.TryGetValue(host, out var answerWithCertificate))
+        {
+            return answerWithCertificate(request, cancellationToken);
+        }
+
+        if (!_byHost.TryGetValue(host, out var answer))
+            throw new InvalidOperationException($"unscripted host {host}");
         return answer(request, cancellationToken);
     }
 }
