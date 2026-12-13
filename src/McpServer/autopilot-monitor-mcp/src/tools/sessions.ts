@@ -163,11 +163,13 @@ export function registerSessionTools(server: McpServer, ga: boolean, delegated: 
           .describe('Active network media during enrollment, indexed for exact match. Last emission wins (a device that ' +
                     'switches media reports the most recent state). Sessions predating the column are excluded.'),
         groupTag: z.string().optional().describe('Autopilot group tag (exact, case-insensitive)'),
+        deviceEndpoint: z.string().optional().describe('Backend host the device reported to (exact, case-insensitive)'),
         fields: z.string().optional()
           .describe('Comma-separated projection keys: sessionId, tenantId, status, serialNumber, manufacturer, model, ' +
                     'deviceName, osBuild, osName, startedAt, completedAt, durationSeconds, currentPhase, failureReason, ' +
                     'eventCount, enrollmentType, isPreProvisioned, isUserDriven, isHybridJoin, isSelfDeployingProfile, ' +
-                    'isCloudPc, agentVersion, imeAgentVersion, geoCountry, rebootCount, connectionType, avgApiLatencyMs, ' +
+                    'isCloudPc, agentVersion, imeAgentVersion, geoCountry, rebootCount, connectionType, deviceEndpoint, ' +
+                    'endpointFallbackReason, avgApiLatencyMs, ' +
                     'apiRequestCount (weight avgApiLatencyMs by it), autopilotGroupTag, autopilotPurchaseOrderId, ' +
                     'autopilotDisplayName, autopilotDeviceId, autopilotUserAssigned. A key newer than the recording agent is null.'),
         deviceProperties: z.record(z.string(), z.string()).optional().describe(

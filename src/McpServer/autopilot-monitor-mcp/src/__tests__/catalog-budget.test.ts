@@ -45,11 +45,14 @@ const ROLES: Role[] = [
   // 97,767 and 81,053 chars). Before: +1,761 each on 2026-11-06 for get_tenant_activity.
   // Raised 2026-12-07 by +15 (GA only): run_maintenance's generated enum gained its 28th task, emailUpdates
   // (measured 97,781 chars).
-  { label: 'global-admin', isGlobalAdmin: true, isGlobalReader: false, maxCatalogChars: 97_790 },
-  { label: 'global-reader', isGlobalAdmin: false, isGlobalReader: true, maxCatalogChars: 81_114 },
+  // Raised 2026-12-13 by +282 (GA, Reader and tenant-admin): search_sessions and query_raw_sessions gained the
+  // deviceEndpoint filter, search_sessions the projection keys deviceEndpoint and endpointFallbackReason — the
+  // address a device reported to is read through MCP only (measured 98,068, 81,340 and 53,675 chars).
+  { label: 'global-admin', isGlobalAdmin: true, isGlobalReader: false, maxCatalogChars: 98_072 },
+  { label: 'global-reader', isGlobalAdmin: false, isGlobalReader: true, maxCatalogChars: 81_396 },
   // Raised 2026-11-04 by +400: search_sessions gained the groupTag filter and five Autopilot
   // projection keys (measured 53,318 chars; the other roles stayed under their ceilings).
-  { label: 'tenant-admin', isGlobalAdmin: false, isGlobalReader: false, tenantRole: 'Admin', maxCatalogChars: 53_400 },
+  { label: 'tenant-admin', isGlobalAdmin: false, isGlobalReader: false, tenantRole: 'Admin', maxCatalogChars: 53_682 },
   // Lowered 2026-10-11: Operators/Viewers and delegated callers without the home Admin role no longer
   // list the two rule dry-runs (measured 49,385 and 53,645 chars).
   { label: 'tenant-user', isGlobalAdmin: false, isGlobalReader: false, maxCatalogChars: 51_000 },
