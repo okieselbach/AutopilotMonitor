@@ -1,6 +1,7 @@
 /**
  * get_session_summary carries the backend verdict (GET sessions/{id}/diagnosis) as `headline`, right
  * after coverage; a failed or missing diagnosis call leaves `headline: null` and the rest intact.
+ * Its overview names the address the device reported to (`deviceEndpoint`), null when the session has none.
  *
  * Pure unit tests: fetch is stubbed per URL and the registered tool handler is invoked directly.
  */
@@ -30,10 +31,10 @@ const headline = {
   culprits: [{ kind: 'app', evidence: 'install_failed', key: '00000000-0000-4000-8000-0000000000a1', name: 'Contoso Notes', installStarts: 4 }],
 };
 
-function stubBackend(diagnosis: { status: number; body?: unknown }) {
+function stubBackend(diagnosis: { status: number; body?: unknown }, sessionFields: Record<string, unknown> = {}) {
   const base = {
     success: true,
-    session: { sessionId: SESSION, tenantId: 't', status: 'Failed', startedAt: '2026-10-13T13:55:00Z' },
+    session: { sessionId: SESSION, tenantId: 't', status: 'Failed', startedAt: '2026-10-13T13:55:00Z', ...sessionFields },
     events: [],
     results: [],
     annotations: [],
@@ -72,5 +73,22 @@ describe('get_session_summary headline', () => {
 
     expect(body.headline).toBeNull();
     expect((body.overview as { status: string }).status).toBe('Failed');
+  });
+});
+
+describe('get_session_summary overview', () => {
+  const deviceEndpoint = async (sessionFields: Record<string, unknown>) => {
+    stubBackend({ status: 404 }, sessionFields);
+    return (await summary()).overview as { deviceEndpoint?: unknown };
+  };
+
+  it('names the address the device reported to', async () => {
+    expect((await deviceEndpoint({ deviceEndpoint: 'devices.example.net' })).deviceEndpoint).toBe('devices.example.net');
+  });
+
+  // The API omits the field on a session that registered before the backend recorded the address.
+  it('says null when the session carries no address', async () => {
+    const overview = await deviceEndpoint({});
+    expect(overview).toHaveProperty('deviceEndpoint', null);
   });
 });

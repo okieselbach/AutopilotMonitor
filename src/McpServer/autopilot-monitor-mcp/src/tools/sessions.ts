@@ -521,6 +521,9 @@ export function registerSessionTools(server: McpServer, ga: boolean, delegated: 
           // "AutopilotV1" | "CorporateIdentifier" | "DeviceAssociation" | "Bootstrap" | "CloudPc".
           // Null for sessions predating the field or tenants with device validation off.
           validatedBy: s.validatedBy || null,
+          // Host name of the backend address the device registered through. Null for sessions
+          // registered before the backend recorded it.
+          deviceEndpoint: s.deviceEndpoint || null,
           // The device's Autopilot registration in Intune as the Autopilot validation read it.
           // Null unless that validation admitted the device (or the session predates the fields).
           autopilotRegistration: (s.autopilotDeviceId || s.autopilotGroupTag || s.autopilotPurchaseOrderId
