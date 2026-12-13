@@ -77,7 +77,8 @@ export const AGENT_API_URL_PROD = "https://autopilotmonitor-api-eu.azurewebsites
 
 /**
  * Production origin of the device API app (Constants.DeviceApiBaseUrl on the C# side). The browser
- * never calls it: it takes no request without a client certificate. The operator views name it.
+ * never calls it: it takes no request without a client certificate. The operator views name it, and
+ * the TLS-inspection list offers it for the exclusion.
  */
 export const DEVICE_API_URL_PROD = "https://agent.autopilotmonitor.com";
 

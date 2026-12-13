@@ -3,7 +3,7 @@
 import { Fragment, useCallback, useEffect, useState } from "react";
 import { api } from "@/lib/api";
 import { fetchJson } from "@/lib/apiClient";
-import { AGENT_API_URL_PROD, DOCS_URL } from "@/lib/config";
+import { AGENT_API_URL_PROD, DEVICE_API_URL_PROD, DOCS_URL } from "@/lib/config";
 import { DOCS_PATHS } from "@/lib/docsPaths";
 import { formatShortDateTime } from "@/lib/formatting";
 import { TLS_INSPECTION_ANCHOR } from "@/lib/routes";
@@ -14,8 +14,11 @@ interface TlsInspectionInsightsProps {
   getAccessToken: () => Promise<string | null>;
 }
 
-/** The host the agents connect to: the exclusion has to name exactly this one. */
-const API_HOST = new URL(AGENT_API_URL_PROD).host;
+/**
+ * The hosts devices report to, by name: the exclusion has to name exactly these. The order carries the
+ * sentence below them: a wildcard rule for the product domain covers the first and not the second.
+ */
+const DEVICE_HOSTS = [new URL(DEVICE_API_URL_PROD).host, new URL(AGENT_API_URL_PROD).host];
 
 const SUBTITLE =
   "A proxy or security client inspected the TLS connection of these devices. The device certificate cannot pass through TLS inspection, so their monitoring stopped.";
@@ -56,8 +59,8 @@ function plural(count: number, noun: string): string {
 
 /**
  * Devices whose connection to Autopilot Monitor went through TLS inspection, grouped by the issuer
- * of the server certificate they saw (GET audit/tls-inspection). The fix is an exclusion of the API
- * host in the inspecting product; reports then stop and age out with the distress retention.
+ * of the server certificate they saw (GET audit/tls-inspection). The fix is an exclusion of the device
+ * hosts in the inspecting product; reports then stop and age out with the distress retention.
  *
  * Like the TPM panel it renders nothing while loading, on error and when no device is affected.
  * It arrives after its fetch, so the browser cannot jump to #tls-inspection on its own: the panel
@@ -134,19 +137,27 @@ export function TlsInspectionPanel({ data }: { data: TlsInspectionResponse }) {
       <div className="px-6 pt-4">
         <div className="bg-amber-50 border border-amber-200 rounded-lg p-3 space-y-2 text-xs text-amber-800">
           <p>
-            Exclude this host from TLS inspection (SSL bypass) in your proxy or security client, including device
+            Exclude these hosts from TLS inspection (SSL bypass) in your proxy or security client, including device
             traffic before sign-in:
           </p>
-          <div className="flex flex-wrap items-center gap-2">
-            <code className="text-sm bg-white text-gray-900 border border-amber-200 rounded px-2 py-0.5">{API_HOST}</code>
-            <button type="button" onClick={() => void copy(API_HOST, "host")} className="text-xs text-green-700 hover:text-green-800">
-              {copied === "host" ? "Copied" : "Copy"}
-            </button>
-          </div>
+          {DEVICE_HOSTS.map((host) => (
+            <div key={host} className="flex flex-wrap items-center gap-2">
+              <code className="text-sm bg-white text-gray-900 border border-amber-200 rounded px-2 py-0.5">{host}</code>
+              <button
+                type="button"
+                onClick={() => void copy(host, host)}
+                // Two buttons with the same text: the name tells them apart for a screen reader.
+                aria-label={`${copied === host ? "Copied" : "Copy"} ${host}`}
+                className="text-xs text-green-700 hover:text-green-800"
+              >
+                {copied === host ? "Copied" : "Copy"}
+              </button>
+            </div>
+          ))}
           <p>
             A rule for{" "}
             <code className="font-mono">*.autopilotmonitor.com</code>
-            {" "}does not cover it. New reports stop once the exclusion works. Values are reported by devices before
+            {" "}covers only the first. New reports stop once the exclusion works. Values are reported by devices before
             authentication and are unverified.{" "}
             <a
               href={`${DOCS_URL}${DOCS_PATHS.tlsInspection}`}

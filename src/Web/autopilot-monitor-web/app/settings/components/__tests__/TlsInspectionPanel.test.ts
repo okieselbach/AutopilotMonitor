@@ -58,13 +58,20 @@ const response = (issuers: TlsInspectionIssuerItem[], deviceCount: number, total
 const render = (data: TlsInspectionResponse) => renderToStaticMarkup(createElement(TlsInspectionPanel, { data }));
 
 describe("TlsInspectionPanel", () => {
-  it("names the host to exclude and the wildcard that does not cover it", () => {
+  it("names both device hosts to exclude, in the order the wildcard sentence relies on", () => {
     const html = render(response([inspection], 2, 3));
-    // The device API host, spelled out: the portal API has its own host, which no device certificate reaches.
-    expect(html).toContain(">autopilotmonitor-api-eu.azurewebsites.net</code>");
-    expect(html).toContain(">Copy</button>");
+    // The two hosts a device certificate travels to, spelled out. The portal API has its own host,
+    // which no device certificate reaches: it is not offered.
+    const deviceHost = html.indexOf(">agent.autopilotmonitor.com</code>");
+    const previousHost = html.indexOf(">autopilotmonitor-api-eu.azurewebsites.net</code>");
+    expect(deviceHost).toBeGreaterThan(-1);
+    expect(previousHost).toBeGreaterThan(deviceHost);
+    expect(html.match(/>Copy<\/button>/g)?.length).toBe(2);
+    expect(html).toContain('aria-label="Copy agent.autopilotmonitor.com"');
+    expect(html).toContain('aria-label="Copy autopilotmonitor-api-eu.azurewebsites.net"');
+    expect(html).toContain("Exclude these hosts from TLS inspection");
     expect(html).toContain("including device traffic before sign-in");
-    expect(html).toContain("A rule for <code class=\"font-mono\">*.autopilotmonitor.com</code> does not cover it.");
+    expect(html).toContain("A rule for <code class=\"font-mono\">*.autopilotmonitor.com</code> covers only the first.");
     expect(html).toContain(`href="${DOCS_URL}/troubleshooting-and-support/tls-inspection-blocks-devices"`);
   });
 
