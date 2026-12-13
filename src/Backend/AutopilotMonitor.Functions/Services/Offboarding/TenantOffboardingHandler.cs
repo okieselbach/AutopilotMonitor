@@ -94,9 +94,10 @@ namespace AutopilotMonitor.Functions.Services.Offboarding
             // are customer-entered notes tied to the tenant's sessions, not product feedback.
             // Rows also die per-session via the deletion manifest; this covers offboarding.
             Constants.TableNames.SessionAnnotations,
-            // Cumulative per-tenant counters (PK=tenantId, RK="current"). The platform row
-            // lives under PK="global", which can never match a tenant GUID, so the exact-PK
-            // wipe removes only the offboarded tenant's partition.
+            // Cumulative per-tenant counters (PK=tenantId, RK="current") and the tenant's device
+            // endpoint rows (RK="endpoint|<host>"). The platform row lives under PK="global", which
+            // can never match a tenant GUID, so the exact-PK wipe removes only the offboarded
+            // tenant's partition.
             Constants.TableNames.PlatformStats,
             // Intune script display-name cache (PK=tenantId). Only had TTL eviction before;
             // tenant script names must not outlive the tenant.

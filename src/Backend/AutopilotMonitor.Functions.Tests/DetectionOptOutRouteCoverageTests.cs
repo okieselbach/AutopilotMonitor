@@ -121,6 +121,7 @@ public class DetectionOptOutRouteCoverageTests
         ["GET global/backups/{backupId}"] = Operational,
         ["GET global/backups/jobs/{jobId}"] = Operational,
         ["GET global/raw/access-probe"] = Operational,
+        ["GET global/metrics/tenant-device-endpoints"] = Operational,
         ["POST global/raw/logs"] = Operational,
 
         // NoSessionData

@@ -1613,6 +1613,8 @@ public partial class PolicyEnforcementMiddlewareTests
     [InlineData("GET", "/api/global/ops-events", TenantScoping.None)]
     // Every tenant's use side by side (names, enrollments, portal users) — an operator view, never an MSP's.
     [InlineData("GET", "/api/global/metrics/tenant-activity", TenantScoping.None)]
+    // The backend address of every tenant's devices side by side — an operator view, never an MSP's.
+    [InlineData("GET", "/api/global/metrics/tenant-device-endpoints", TenantScoping.None)]
     // Operator reads with a ?tenantId= filter: OperatorFilterReads above.
     public void GlobalRoute_DelegatedAccessibility_MatchesContract(string method, string path, TenantScoping expected)
     {

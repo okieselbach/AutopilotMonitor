@@ -2,6 +2,7 @@
 using System.Net;
 using Azure;
 using AutopilotMonitor.Functions.DataAccess.TableStorage;
+using AutopilotMonitor.Functions.Functions.Sessions;
 using AutopilotMonitor.Functions.Helpers;
 using AutopilotMonitor.Functions.Security;
 using AutopilotMonitor.Functions.Services;
@@ -59,6 +60,7 @@ namespace AutopilotMonitor.Functions.Functions.Ingest
         private readonly SessionDeletionGuard _deletionGuard;
         private readonly SessionOwnerBindingObserver _ownerBinding;
         private readonly OpsEventService _opsEventService;
+        private readonly TenantDeviceEndpointRecorder _deviceEndpoints;
 
         public IngestTelemetryFunction(
             ILogger<IngestTelemetryFunction> logger,
@@ -79,7 +81,8 @@ namespace AutopilotMonitor.Functions.Functions.Ingest
             KillSwitchEvaluator killSwitchEvaluator,
             SessionDeletionGuard deletionGuard,
             SessionOwnerBindingObserver ownerBinding,
-            OpsEventService opsEventService)
+            OpsEventService opsEventService,
+            TenantDeviceEndpointRecorder deviceEndpoints)
         {
             _logger = logger;
             _sessionRepo = sessionRepo;
@@ -100,6 +103,7 @@ namespace AutopilotMonitor.Functions.Functions.Ingest
             _deletionGuard = deletionGuard;
             _ownerBinding = ownerBinding;
             _opsEventService = opsEventService;
+            _deviceEndpoints = deviceEndpoints;
         }
 
         [Function("IngestTelemetry")]
@@ -335,6 +339,11 @@ namespace AutopilotMonitor.Functions.Functions.Ingest
                 // pipeline (rule engine / app-install aggregation / SignalR / webhooks / ...);
                 // Signal + Transition go straight to their repositories.
                 var outcome = await PersistItemsAsync(batch, bodyTenantId, sessionId, validation, preFetchedStatus, sentAt);
+
+                // Endpoint row of the tenant (not awaited; the task never faults). Only after the
+                // batch is stored: a refused batch is replayed and would stamp the row twice.
+                _ = _deviceEndpoints.RecordUploadAsync(
+                    bodyTenantId, RegisterSessionFunction.RequestHost(req), agentVersionHeader, batch.Events);
 
                 _logger.LogInformation(
                     "IngestTelemetry: tenant={Tenant} session={Session} events={E} signals={S} transitions={T}",

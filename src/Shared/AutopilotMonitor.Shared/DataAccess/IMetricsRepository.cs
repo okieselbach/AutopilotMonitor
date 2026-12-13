@@ -96,6 +96,20 @@ namespace AutopilotMonitor.Shared.DataAccess
         /// </summary>
         Task<bool> EnsureTenantStatFloorsAsync(string tenantId, IReadOnlyDictionary<string, long> floors);
 
+        // --- Device endpoints per tenant (one row per tenant and backend address) ---
+        /// <summary>
+        /// Notes that a device of the tenant used a backend address: one merge upsert, no read. A null
+        /// <paramref name="agentVersion"/> or <paramref name="fallbackReason"/> leaves what the row holds; a
+        /// reason stamps the fallback with <paramref name="seenAtUtc"/>. Not fail-soft: the caller decides
+        /// what a failed write means.
+        /// </summary>
+        Task RecordTenantDeviceEndpointAsync(string tenantId, string host, DateTime seenAtUtc, string? agentVersion, string? fallbackReason);
+        /// <summary>
+        /// The endpoint rows of every tenant. Not fail-soft: an empty list would read as "no device
+        /// ever reported".
+        /// </summary>
+        Task<List<TenantDeviceEndpointItem>> GetAllTenantDeviceEndpointsAsync();
+
         // --- User Activity ---
         Task RecordUserLoginAsync(string tenantId, string upn, string? displayName, string? objectId);
         Task<UserActivityMetrics> GetUserActivityMetricsAsync(string tenantId);

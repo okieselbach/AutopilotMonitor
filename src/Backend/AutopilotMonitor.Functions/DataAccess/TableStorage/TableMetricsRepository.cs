@@ -78,6 +78,12 @@ namespace AutopilotMonitor.Functions.DataAccess.TableStorage
         public Task<bool> EnsureTenantStatFloorsAsync(string tenantId, IReadOnlyDictionary<string, long> floors)
             => _storage.EnsureTenantStatFloorsAsync(tenantId, floors);
 
+        public Task RecordTenantDeviceEndpointAsync(string tenantId, string host, DateTime seenAtUtc, string? agentVersion, string? fallbackReason)
+            => _storage.RecordTenantDeviceEndpointAsync(tenantId, host, seenAtUtc, agentVersion, fallbackReason);
+
+        public Task<List<TenantDeviceEndpointItem>> GetAllTenantDeviceEndpointsAsync()
+            => _storage.GetAllTenantDeviceEndpointsAsync();
+
         public Task RecordUserLoginAsync(string tenantId, string upn, string? displayName, string? objectId)
             => _storage.RecordUserLoginAsync(tenantId, upn, displayName, objectId);
 

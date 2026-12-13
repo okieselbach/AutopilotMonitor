@@ -43,6 +43,7 @@ namespace AutopilotMonitor.Functions.Functions.Sessions
         private readonly SessionOwnerBindingObserver _ownerBinding;
         private readonly OpsEventService _opsEvents;
         private readonly DetectionOptOutService _optOut;
+        private readonly TenantDeviceEndpointRecorder _deviceEndpoints;
 
         public RegisterSessionFunction(
             ILogger<RegisterSessionFunction> logger,
@@ -62,7 +63,8 @@ namespace AutopilotMonitor.Functions.Functions.Sessions
             SessionDeletionGuard deletionGuard,
             SessionOwnerBindingObserver ownerBinding,
             OpsEventService opsEvents,
-            DetectionOptOutService optOut)
+            DetectionOptOutService optOut,
+            TenantDeviceEndpointRecorder deviceEndpoints)
         {
             _logger = logger;
             _sessionRepo = sessionRepo;
@@ -82,6 +84,7 @@ namespace AutopilotMonitor.Functions.Functions.Sessions
             _ownerBinding = ownerBinding;
             _opsEvents = opsEvents;
             _optOut = optOut;
+            _deviceEndpoints = deviceEndpoints;
         }
 
         [Function("RegisterSession")]
@@ -153,9 +156,12 @@ namespace AutopilotMonitor.Functions.Functions.Sessions
         {
             ValidatedBy = validation.ValidatedBy,
             AutopilotRegistration = validation.AutopilotRegistration,
-            // Uri hands the host out in lower case.
-            DeviceEndpoint = req.Url is { IsAbsoluteUri: true } requestUrl ? requestUrl.Host : null,
+            DeviceEndpoint = RequestHost(req),
         };
+
+        /// <summary>The host of the address a request arrived at; Uri hands it out in lower case.</summary>
+        internal static string? RequestHost(HttpRequestData req)
+            => req.Url is { IsAbsoluteUri: true } requestUrl ? requestUrl.Host : null;
 
         /// <summary>
         /// Core registration logic: store session, emit SignalR notifications.
@@ -258,6 +264,11 @@ namespace AutopilotMonitor.Functions.Functions.Sessions
                 _ = _metricsRepo.IncrementTenantStatAsync(registration.TenantId, nameof(TenantStats.TotalEnrollments))
                     .ContinueWith(t => _logger.LogWarning(t.Exception?.InnerException, "Fire-and-forget IncrementTenantStatAsync failed"), TaskContinuationOptions.OnlyOnFaulted);
             }
+
+            // Endpoint row of the tenant (not awaited; the task never faults). Every registration
+            // counts here: a restart or a resume shows the address in use as well as a fresh one.
+            _ = _deviceEndpoints.RecordRegistrationAsync(
+                registration.TenantId, serverFacts.DeviceEndpoint, registration.AgentVersion, registration.EndpointFallbackReason);
 
             // Retrieve the stored session to include full data in SignalR message
             var session = await _sessionRepo.GetSessionAsync(registration.TenantId, registration.SessionId);

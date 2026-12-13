@@ -1288,6 +1288,19 @@ namespace AutopilotMonitor.Shared
             public const string EnrichErrorCodes = "enrichErrorCodes";
         }
 
+        /// <summary>
+        /// The keys of the <c>endpoint_fallback</c> event data that the backend reads for the endpoint
+        /// row of a tenant. The agent writes further keys beside them.
+        /// </summary>
+        public static class EndpointFallbackDataKeys
+        {
+            /// <summary>Why the agent left its preferred address: a word of <see cref="Models.EndpointFallbackReason"/>.</summary>
+            public const string Reason = "reason";
+
+            /// <summary>Host of the address the agent reports to since it left the preferred one.</summary>
+            public const string FallbackEndpoint = "fallbackEndpoint";
+        }
+
         // -----------------------------------------------------------------------
         // App failure types
         // -----------------------------------------------------------------------

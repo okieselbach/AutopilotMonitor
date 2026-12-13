@@ -1319,6 +1319,68 @@ public class MetricsWireParityTests
         }, TenantActivityResponse(full: false));
     }
 
+    // ---------- GET global/metrics/tenant-device-endpoints ----------
+
+    private static readonly DateTime EndpointSeenAt = new(2026, 12, 13, 5, 0, 0, DateTimeKind.Utc);
+    private static readonly DateTime EndpointFallbackAt = new(2026, 12, 12, 21, 30, 0, DateTimeKind.Utc);
+
+    [Fact]
+    public void GetTenantDeviceEndpointsResponse_matches_the_shape_with_every_optional_key()
+    {
+        AssertParity(new
+        {
+            endpoints = new[]
+            {
+                new
+                {
+                    tenantId = ActivityTenantId,
+                    host = "fallback.example.net",
+                    lastSeenAt = EndpointSeenAt,
+                    lastAgentVersion = "2.0.1600",
+                    lastFallbackAt = EndpointFallbackAt,
+                    lastFallbackReason = "dns",
+                },
+            },
+        }, new GetTenantDeviceEndpointsResponse
+        {
+            Endpoints = new List<TenantDeviceEndpointItem>
+            {
+                new()
+                {
+                    TenantId = ActivityTenantId,
+                    Host = "fallback.example.net",
+                    LastSeenAt = EndpointSeenAt,
+                    LastAgentVersion = "2.0.1600",
+                    LastFallbackAt = EndpointFallbackAt,
+                    LastFallbackReason = "dns",
+                },
+            },
+        });
+    }
+
+    [Fact]
+    public void GetTenantDeviceEndpointsResponse_omits_what_a_row_does_not_hold()
+    {
+        // No device named a version, and none arrived here because another address failed.
+        AssertParity(new
+        {
+            endpoints = new[] { new { tenantId = ActivityTenantId, host = "devices.example.net", lastSeenAt = EndpointSeenAt } },
+        }, new GetTenantDeviceEndpointsResponse
+        {
+            Endpoints = new List<TenantDeviceEndpointItem>
+            {
+                new() { TenantId = ActivityTenantId, Host = "devices.example.net", LastSeenAt = EndpointSeenAt },
+            },
+        });
+    }
+
+    [Fact]
+    public void GetTenantDeviceEndpointsResponse_without_rows_is_an_empty_list()
+    {
+        AssertParity(new { endpoints = Array.Empty<object>() },
+            new GetTenantDeviceEndpointsResponse { Endpoints = new List<TenantDeviceEndpointItem>() });
+    }
+
     private static void AssertParity(object anonymousLiteral, IApiResponse typed)
         => ApiResponseWireParityTests.AssertWireIdentical(anonymousLiteral, typed);
 }

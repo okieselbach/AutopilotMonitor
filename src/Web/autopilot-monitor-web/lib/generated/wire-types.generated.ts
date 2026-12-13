@@ -2690,6 +2690,12 @@ export interface GetTenantDeletionManifestsResponse {
   sessions: TenantDeletionManifestSessionNode[];
 }
 
+/** Response of GET global/metrics/tenant-device-endpoints: for every tenant, each backend address its devices reported to, when that last happened and when a device last arrived there because its preferred address did not work. Operator-only (Global Admin and Global Reader). */
+export interface GetTenantDeviceEndpointsResponse {
+  /** One entry per tenant and address. */
+  endpoints: TenantDeviceEndpointItem[];
+}
+
 /** Tenants that have at least one deletion-manifest blob (GetTenantsWithDeletionManifests). */
 export interface GetTenantsWithDeletionManifestsResponse {
   success: boolean;
@@ -6239,6 +6245,21 @@ export interface TenantDeletionManifestSessionNode {
   /** Newest manifest timestamp under this session, pre-formatted round-trip ("o"). */
   latestManifestUtc: string;
   manifests: TenantDeletionManifestItem[];
+}
+
+/** One backend address the devices of a tenant reported to. The server keeps the entry from what it sees itself: the host a request arrived at. Only the agent version and the fallback reason are words of the device. */
+export interface TenantDeviceEndpointItem {
+  tenantId: string;
+  /** Host name of the address, lower case. */
+  host: string;
+  /** When a device of the tenant last registered a session at this address, or last uploaded the notice that it moved here (UTC). */
+  lastSeenAt: string;
+  /** Agent version of that device; absent when it named none. */
+  lastAgentVersion?: string;
+  /** When a device last arrived at this address because its preferred address did not work (UTC). Absent when that never happened. A run in which no address answered at start is not counted: it says nothing about the preferred address. */
+  lastFallbackAt?: string;
+  /** Why that device left its preferred address: a word of the EndpointFallbackReason class, open set. */
+  lastFallbackReason?: string;
 }
 
 /** One domain of TenantDomainsResponse. */

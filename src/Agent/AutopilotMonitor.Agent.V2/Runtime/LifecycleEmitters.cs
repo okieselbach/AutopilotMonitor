@@ -252,10 +252,10 @@ namespace AutopilotMonitor.Agent.V2.Runtime
 
                 var data = new Dictionary<string, object>
                 {
-                    { "reason", fallback.Reason },
+                    { SharedConstants.EndpointFallbackDataKeys.Reason, fallback.Reason },
                     { "phase", fallback.Phase },
                     { "preferredEndpoint", preferred },
-                    { "fallbackEndpoint", used },
+                    { SharedConstants.EndpointFallbackDataKeys.FallbackEndpoint, used },
                     { "switchedAtUtc", fallback.AtUtc.ToString("o") },
                 };
                 if (!string.IsNullOrEmpty(fallback.Detail))

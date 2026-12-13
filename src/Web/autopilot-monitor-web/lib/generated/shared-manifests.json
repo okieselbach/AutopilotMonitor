@@ -12888,6 +12888,23 @@
         }
       ]
     },
+    "GetTenantDeviceEndpointsResponse": {
+      "kind": "object",
+      "doc": "Response of GET global/metrics/tenant-device-endpoints: for every tenant, each backend address its devices reported to, when that last happened and when a device last arrived there because its preferred address did not work. Operator-only (Global Admin and Global Reader).",
+      "fields": [
+        {
+          "name": "endpoints",
+          "type": {
+            "kind": "array",
+            "element": {
+              "kind": "ref",
+              "name": "TenantDeviceEndpointItem"
+            }
+          },
+          "doc": "One entry per tenant and address."
+        }
+      ]
+    },
     "GetTenantsWithDeletionManifestsResponse": {
       "kind": "object",
       "doc": "Tenants that have at least one deletion-manifest blob (GetTenantsWithDeletionManifests).",
@@ -28518,6 +28535,62 @@
               "name": "TenantDeletionManifestItem"
             }
           }
+        }
+      ]
+    },
+    "TenantDeviceEndpointItem": {
+      "kind": "object",
+      "doc": "One backend address the devices of a tenant reported to. The server keeps the entry from what it sees itself: the host a request arrived at. Only the agent version and the fallback reason are words of the device.",
+      "fields": [
+        {
+          "name": "tenantId",
+          "type": {
+            "kind": "primitive",
+            "name": "string"
+          }
+        },
+        {
+          "name": "host",
+          "type": {
+            "kind": "primitive",
+            "name": "string"
+          },
+          "doc": "Host name of the address, lower case."
+        },
+        {
+          "name": "lastSeenAt",
+          "type": {
+            "kind": "primitive",
+            "name": "string"
+          },
+          "doc": "When a device of the tenant last registered a session at this address, or last uploaded the notice that it moved here (UTC)."
+        },
+        {
+          "name": "lastAgentVersion",
+          "type": {
+            "kind": "primitive",
+            "name": "string"
+          },
+          "optional": true,
+          "doc": "Agent version of that device; absent when it named none."
+        },
+        {
+          "name": "lastFallbackAt",
+          "type": {
+            "kind": "primitive",
+            "name": "string"
+          },
+          "optional": true,
+          "doc": "When a device last arrived at this address because its preferred address did not work (UTC). Absent when that never happened. A run in which no address answered at start is not counted: it says nothing about the preferred address."
+        },
+        {
+          "name": "lastFallbackReason",
+          "type": {
+            "kind": "primitive",
+            "name": "string"
+          },
+          "optional": true,
+          "doc": "Why that device left its preferred address: a word of the EndpointFallbackReason class, open set."
         }
       ]
     },

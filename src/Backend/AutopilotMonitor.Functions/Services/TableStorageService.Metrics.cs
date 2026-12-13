@@ -1361,6 +1361,56 @@ namespace AutopilotMonitor.Functions.Services
             }
         }
 
+        // ===== TENANT DEVICE ENDPOINT ROWS =====
+        // One row per tenant and backend address in the PlatformStats table, beside the tenant's
+        // counter row (PartitionKey: tenantId, RowKey: "endpoint|<host>"). Every reader of the
+        // counter rows selects RowKey "current", and the offboarding wipes the tenant partition.
+        // The rows are written with a merge upsert and never read first. They are rows of their
+        // own because the counter row is ETag-bound: a blind writer on it would cost every
+        // registration a CAS round.
+
+        internal const string TenantDeviceEndpointRowKeyPrefix = "endpoint|";
+
+        // '}' follows '|' in the key order, so the range holds exactly the keys with the prefix.
+        private const string TenantDeviceEndpointRowsFilter = "RowKey ge 'endpoint|' and RowKey lt 'endpoint}'";
+
+        public async Task RecordTenantDeviceEndpointAsync(string tenantId, string host, DateTime seenAtUtc, string? agentVersion, string? fallbackReason)
+        {
+            if (!TenantDeviceEndpointRecorder.IsHostName(host))
+                throw new ArgumentException("Not a host name.", nameof(host));
+
+            // A merge leaves a column alone whose value is null: a sighting changes only what it names.
+            var row = new TableEntity(tenantId, TenantDeviceEndpointRowKeyPrefix + host)
+            {
+                [nameof(TenantDeviceEndpointItem.LastSeenAt)] = seenAtUtc,
+                [nameof(TenantDeviceEndpointItem.LastAgentVersion)] = agentVersion,
+                [nameof(TenantDeviceEndpointItem.LastFallbackAt)] = fallbackReason == null ? (DateTime?)null : seenAtUtc,
+                [nameof(TenantDeviceEndpointItem.LastFallbackReason)] = fallbackReason,
+            };
+
+            var tableClient = _tableServiceClient.GetTableClient(Constants.TableNames.PlatformStats);
+            await tableClient.UpsertEntityAsync(row, TableUpdateMode.Merge).ConfigureAwait(false);
+        }
+
+        public async Task<List<TenantDeviceEndpointItem>> GetAllTenantDeviceEndpointsAsync()
+        {
+            var tableClient = _tableServiceClient.GetTableClient(Constants.TableNames.PlatformStats);
+            var result = new List<TenantDeviceEndpointItem>();
+            await foreach (var row in tableClient.QueryAsync<TableEntity>(filter: TenantDeviceEndpointRowsFilter).ConfigureAwait(false))
+            {
+                result.Add(new TenantDeviceEndpointItem
+                {
+                    TenantId = row.PartitionKey,
+                    Host = row.RowKey.Substring(TenantDeviceEndpointRowKeyPrefix.Length),
+                    LastSeenAt = row.GetDateTimeOffset(nameof(TenantDeviceEndpointItem.LastSeenAt))?.UtcDateTime ?? DateTime.MinValue,
+                    LastAgentVersion = row.GetString(nameof(TenantDeviceEndpointItem.LastAgentVersion)),
+                    LastFallbackAt = row.GetDateTimeOffset(nameof(TenantDeviceEndpointItem.LastFallbackAt))?.UtcDateTime,
+                    LastFallbackReason = row.GetString(nameof(TenantDeviceEndpointItem.LastFallbackReason)),
+                });
+            }
+            return result;
+        }
+
         // ===== USER ACTIVITY METHODS =====
 
         /// <summary>
