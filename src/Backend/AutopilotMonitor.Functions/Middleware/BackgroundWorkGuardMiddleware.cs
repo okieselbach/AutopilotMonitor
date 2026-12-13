@@ -9,7 +9,7 @@ namespace AutopilotMonitor.Functions.Middleware;
 /// Second line behind the per-function switch-off entries of an app that does no background work
 /// (<see cref="BackendRole.Portal"/>, <see cref="BackendRole.Device"/>): the deploy disables every timer and queue trigger there, and
 /// this step catches one that runs anyway (an entry removed by hand, a function added between two
-/// deploys). HTTP invocations and the app without a role pass untouched.
+/// deploys). HTTP invocations and an app that does the background work pass untouched.
 /// </summary>
 public sealed class BackgroundWorkGuardMiddleware : IFunctionsWorkerMiddleware
 {

@@ -42,9 +42,9 @@ namespace AutopilotMonitor.Functions.Tests
         }
 
         [Theory]
-        [InlineData(BackendRole.Portal, "portal")]
-        [InlineData(BackendRole.Device, "device")]
-        public async Task ApplicationStarted_EmitsStartupAndTableInitMetrics(BackendRole role, string roleName)
+        [InlineData(BackendRole.Portal, "portal", 0)]
+        [InlineData(BackendRole.Device, "device", 4)]
+        public async Task ApplicationStarted_EmitsStartupAndTableInitMetrics(BackendRole role, string roleName, int queuePollingWorkers)
         {
             var channel = new CapturingChannel();
             var telemetry = new TelemetryClient(new TelemetryConfiguration { TelemetryChannel = channel, ConnectionString = "InstrumentationKey=00000000-0000-0000-0000-000000000000" });
@@ -67,7 +67,7 @@ namespace AutopilotMonitor.Functions.Tests
 
             var lifetime = new Lifetime();
             var sut = new StartupTelemetryService(lifetime, telemetry, storage, new BackendBuildInfo(), clock,
-                new BackendProcessShape(role, 0), NullLogger<StartupTelemetryService>.Instance);
+                new BackendProcessShape(role, queuePollingWorkers), NullLogger<StartupTelemetryService>.Instance);
             await sut.StartAsync(CancellationToken.None);
             Assert.Empty(channel.Items);
 
@@ -82,8 +82,9 @@ namespace AutopilotMonitor.Functions.Tests
             Assert.Equal("True", startup.Properties["tableInitFullPass"]);
             Assert.False(string.IsNullOrEmpty(startup.Properties["version"]));
             // The process shape: which app this is and how many queue polling workers it registered.
+            // A deploy reads the count to prove which app runs them.
             Assert.Equal(roleName, startup.Properties["role"]);
-            Assert.Equal("0", startup.Properties["queuePollingWorkers"]);
+            Assert.Equal(queuePollingWorkers.ToString(System.Globalization.CultureInfo.InvariantCulture), startup.Properties["queuePollingWorkers"]);
             Assert.Equal(roleName, tableInit.Properties["role"]);
             Assert.True(startup.Sum >= tableInit.Sum);
         }

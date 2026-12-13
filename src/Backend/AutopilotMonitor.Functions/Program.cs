@@ -203,8 +203,8 @@ builder.Services.AddSingleton<AutopilotMonitor.Functions.Services.Deletion.Sessi
 builder.Services.AddSingleton<AutopilotMonitor.Functions.Services.Deletion.CascadeVerificationService>();
 builder.Services.AddSingleton<AutopilotMonitor.Functions.Services.Deletion.SessionDeletionHandler>();
 // The queue polling workers (session deletion, deletion maintenance trigger, tenant offboarding, manual
-// table backup) are registered here in one call, by role: an app without background work runs none of
-// them. The producers below and above stay registered in every role.
+// table backup) are registered here in one call, by role: exactly one app of a deployment runs them.
+// The producers below and above stay registered in every role.
 var queuePollingWorkers = AutopilotMonitor.Functions.Services.Queueing.QueuePollingWorkerRegistration
     .AddQueuePollingWorkers(builder.Services, backendRole);
 builder.Services.AddSingleton(new BackendProcessShape(backendRole, queuePollingWorkers));
@@ -308,6 +308,12 @@ builder.Services.AddSingleton<AutopilotMonitor.Functions.Services.PrincipalRenam
     AutopilotMonitor.Functions.Services.PrincipalRename.PrincipalRenameService>();
 builder.Services.AddSingleton<AutopilotMonitor.Functions.Security.TenantMemberRoleResolver>();
 builder.Services.AddSingleton<HealthCheckService>();
+// The availability probe of the app for devices. Its HttpClient presents a client certificate that
+// exists only in this process; one handler for the life of the process, so the key is made once.
+builder.Services.AddHttpClient(DeviceApiAvailabilityProbe.HttpClientName)
+    .ConfigurePrimaryHttpMessageHandler(DeviceApiAvailabilityProbe.CreateHandler)
+    .SetHandlerLifetime(Timeout.InfiniteTimeSpan);
+builder.Services.AddSingleton<DeviceApiAvailabilityProbe>();
 builder.Services.AddSingleton<BackendBuildInfo>();
 builder.Services.AddSingleton<GatherRuleService>();
 builder.Services.AddSingleton<AnalyzeRuleService>();

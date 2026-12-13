@@ -97,7 +97,14 @@ if (!existsSync(path.join(outputDir, "functions.metadata"))) {
   fail(`No build output in ${outputDir}.`);
 }
 
-console.log("Local backend on http://localhost:7071 against Azurite. Ctrl+C stops it.");
+// A local host is the whole backend. Without a role it is the production app that leaves the queue
+// polling workers to the app for devices: no deletion, offboarding or manual backup would ever run.
+// The environment wins over local.settings.json in the Core Tools, so the default is set only where
+// neither names a role.
+const role = process.env.BackendRole ?? values.BackendRole ?? "standalone";
+const env = { ...process.env, BackendRole: role };
+
+console.log(`Local backend on http://localhost:7071 against Azurite (BackendRole "${role}"). Ctrl+C stops it.`);
 const funcCmd = path.join(here, "node_modules", ".bin", isWindows ? "func.cmd" : "func");
-const child = spawn(funcCmd, ["host", "start", "--port", "7071"], { cwd: outputDir, stdio: "inherit", shell: isWindows });
+const child = spawn(funcCmd, ["host", "start", "--port", "7071"], { cwd: outputDir, env, stdio: "inherit", shell: isWindows });
 child.on("exit", (code) => process.exit(code ?? 0));

@@ -23,10 +23,12 @@ namespace AutopilotMonitor.Functions.Tests;
 /// is its own. These tests pin what the app behind the portal (<see cref="BackendRole.Portal"/>)
 /// leaves alone: the device routes a TLS client certificate authenticates (nothing in front of it
 /// verifies such a handshake), the queue polling workers, timers, and the reconcile of the built-in
-/// rule catalogues. And what the app for devices (<see cref="BackendRole.Device"/>) leaves alone:
-/// every route no client certificate authenticates except the health probe, the bootstrap token,
-/// and the same background work. Each also has its control under <see cref="BackendRole.All"/>, the
-/// app without a role, where everything stays as it was.
+/// rule catalogues. What the app for devices (<see cref="BackendRole.Device"/>) leaves alone: every
+/// route no client certificate authenticates except the health probe, the bootstrap token, timers
+/// and the reconcile; it is the one that runs the queue polling workers. And what the app without
+/// a role (<see cref="BackendRole.All"/>) keeps next to them: every route, the timers and the
+/// reconcile, which makes it the control of most tests here. <see cref="BackendRole.Standalone"/>
+/// is the whole backend as one app.
 /// </summary>
 public class BackendRoleTests
 {
@@ -36,11 +38,12 @@ public class BackendRoleTests
     // ── what each role answers ─────────────────────────────────────────────────────────────
 
     /// <summary>One row per role. A new role needs its row here and its answers in <see cref="BackendRoleSetting"/>.</summary>
-    private static readonly (BackendRole Role, string Name, bool BackgroundWork, bool QueueWorkers, bool CertificateRoutes, bool OtherRoutes, bool BootstrapToken)[] RoleRows =
+    private static readonly (BackendRole Role, string Name, bool BackgroundWork, bool QueueWorkers, bool DeviceApiProbe, bool CertificateRoutes, bool OtherRoutes, bool BootstrapToken)[] RoleRows =
     {
-        (BackendRole.All,    "all",    true,  true,  true,  true,  true),
-        (BackendRole.Portal, "portal", false, false, false, true,  true),
-        (BackendRole.Device, "device", false, false, true,  false, false),
+        (BackendRole.All,        "all",        true,  false, true,  true,  true,  true),
+        (BackendRole.Portal,     "portal",     false, false, false, false, true,  true),
+        (BackendRole.Device,     "device",     false, true,  false, true,  false, false),
+        (BackendRole.Standalone, "standalone", true,  true,  false, true,  true,  true),
     };
 
     public static TheoryData<BackendRole> EveryRole()
@@ -61,6 +64,7 @@ public class BackendRoleTests
         Assert.Equal(row.Name, role.Name());
         Assert.Equal(row.BackgroundWork, role.DoesBackgroundWork());
         Assert.Equal(row.QueueWorkers, role.RunsQueuePollingWorkers());
+        Assert.Equal(row.DeviceApiProbe, role.ProbesDeviceApi());
         Assert.Equal(row.CertificateRoutes, role.ServesCertificateRoutes());
         Assert.Equal(row.OtherRoutes, role.ServesRoutesWithoutCertificate());
         Assert.Equal(row.BootstrapToken, role.EvaluatesBootstrapToken());
@@ -76,12 +80,39 @@ public class BackendRoleTests
         Assert.Throws<ArgumentOutOfRangeException>(() => unknown.DoesBackgroundWork());
     }
 
+    /// <summary>
+    /// The roles of a deployment that runs as several apps. <see cref="BackendRole.Standalone"/> is
+    /// the whole backend as one app and never runs next to one of them.
+    /// </summary>
+    private static BackendRole[] RolesThatRunSideBySide() =>
+        Enum.GetValues<BackendRole>().Where(r => r != BackendRole.Standalone).ToArray();
+
     [Fact]
-    public void Exactly_one_role_does_the_background_work_and_exactly_one_runs_the_queue_polling_workers()
+    public void Among_the_apps_that_run_side_by_side_exactly_one_does_the_background_work_and_exactly_one_runs_the_queue_polling_workers()
     {
         // Timers without a lease would run twice, and a worker deletes a message its build cannot read.
-        Assert.Single(Enum.GetValues<BackendRole>(), r => r.DoesBackgroundWork());
-        Assert.Single(Enum.GetValues<BackendRole>(), r => r.RunsQueuePollingWorkers());
+        Assert.Single(RolesThatRunSideBySide(), r => r.DoesBackgroundWork());
+        Assert.Single(RolesThatRunSideBySide(), r => r.RunsQueuePollingWorkers());
+    }
+
+    [Fact]
+    public void The_app_that_is_the_whole_backend_does_every_part_of_the_background_work()
+    {
+        // Nothing runs next to it: no other app would start a timer, drain a queue or reconcile a catalogue.
+        Assert.True(BackendRole.Standalone.DoesBackgroundWork());
+        Assert.True(BackendRole.Standalone.RunsQueuePollingWorkers());
+    }
+
+    [Fact]
+    public void Exactly_one_role_probes_the_device_api_and_it_runs_the_timers_but_not_the_queue_polling_workers()
+    {
+        // The probe is a timer, so it needs an app that does the background work: anywhere else the
+        // guard skips it. And it asks the other app, the one that runs the queue polling workers: the
+        // probe is what starts a process there when no device reports.
+        var prober = Assert.Single(Enum.GetValues<BackendRole>(), r => r.ProbesDeviceApi());
+
+        Assert.True(prober.DoesBackgroundWork());
+        Assert.False(prober.RunsQueuePollingWorkers());
     }
 
     // ── the setting ────────────────────────────────────────────────────────────────────────
@@ -117,11 +148,20 @@ public class BackendRoleTests
         Assert.Equal("device", BackendRoleSetting.DeviceValue);
     }
 
+    [Fact]
+    public void The_standalone_value_selects_the_role_that_is_the_whole_backend()
+    {
+        Assert.Equal(BackendRole.Standalone, BackendRoleSetting.Parse(BackendRoleSetting.StandaloneValue));
+        Assert.Equal("standalone", BackendRoleSetting.StandaloneValue);
+    }
+
     [Theory]
     [InlineData("Portal")]      // exact value only: a near miss must not mean "everything"
     [InlineData("portal ")]
     [InlineData("Device")]
     [InlineData(" device")]
+    [InlineData("Standalone")]
+    [InlineData("standalone ")]
     [InlineData(" ")]
     [InlineData("agent")]
     [InlineData("all")]
@@ -131,7 +171,8 @@ public class BackendRoleTests
 
         Assert.Contains(BackendRoleSetting.EnvironmentVariable, ex.Message, StringComparison.Ordinal);
         // The message names the known values; a near miss of one of them is not told apart from that.
-        var nearMiss = raw.Contains("portal", StringComparison.OrdinalIgnoreCase) || raw.Contains("device", StringComparison.OrdinalIgnoreCase);
+        var nearMiss = raw.Contains("portal", StringComparison.OrdinalIgnoreCase) || raw.Contains("device", StringComparison.OrdinalIgnoreCase)
+            || raw.Contains("standalone", StringComparison.OrdinalIgnoreCase);
         if (!string.IsNullOrWhiteSpace(raw) && !nearMiss)
             Assert.DoesNotContain(raw, ex.Message, StringComparison.Ordinal);
     }
@@ -429,6 +470,7 @@ public class BackendRoleTests
     [Theory]
     [InlineData(BackendRole.All, true)]
     [InlineData(BackendRole.Portal, true)]
+    [InlineData(BackendRole.Standalone, true)]
     [InlineData(BackendRole.Device, false)]
     public void Only_an_app_that_looks_at_the_token_lets_it_decide_the_configuration_gate(BackendRole role, bool refusedByConfiguration)
     {
@@ -536,12 +578,14 @@ public class BackendRoleTests
         .OrderBy(t => t.FullName, StringComparer.Ordinal)
         .ToArray();
 
-    [Fact]
-    public void Without_a_role_every_queue_polling_worker_is_registered()
+    [Theory]
+    [InlineData(BackendRole.Device)]
+    [InlineData(BackendRole.Standalone)]
+    public void The_app_for_devices_and_the_app_that_is_the_whole_backend_register_every_queue_polling_worker(BackendRole role)
     {
         var services = new ServiceCollection();
 
-        var count = services.AddQueuePollingWorkers(BackendRole.All);
+        var count = services.AddQueuePollingWorkers(role);
 
         var registered = services.Where(d => d.ServiceType == typeof(IHostedService))
             .Select(d => d.ImplementationType!)
@@ -552,9 +596,9 @@ public class BackendRoleTests
     }
 
     [Theory]
+    [InlineData(BackendRole.All)]
     [InlineData(BackendRole.Portal)]
-    [InlineData(BackendRole.Device)]
-    public void An_app_with_a_role_registers_no_queue_polling_worker(BackendRole role)
+    public void An_app_next_to_the_app_for_devices_registers_no_queue_polling_worker(BackendRole role)
     {
         var services = new ServiceCollection();
 
@@ -592,6 +636,8 @@ public class BackendRoleTests
     [InlineData(BackendRole.Device, true, "httpTrigger", nameof(BackgroundWorkGuardMiddleware.Verdict.Run))]
     [InlineData(BackendRole.Device, false, "timerTrigger", nameof(BackgroundWorkGuardMiddleware.Verdict.Skip))]
     [InlineData(BackendRole.Device, false, "queueTrigger", nameof(BackgroundWorkGuardMiddleware.Verdict.RunAndReport))]
+    [InlineData(BackendRole.Standalone, false, "timerTrigger", nameof(BackgroundWorkGuardMiddleware.Verdict.Run))]
+    [InlineData(BackendRole.Standalone, false, "queueTrigger", nameof(BackgroundWorkGuardMiddleware.Verdict.Run))]
     public void The_guard_skips_a_timer_and_reports_a_message_trigger_in_an_app_without_background_work(
         BackendRole role, bool isHttp, string binding, string expected)
     {
@@ -627,7 +673,8 @@ public class BackendRoleTests
     [InlineData(BackendRole.Portal, false)]
     [InlineData(BackendRole.Device, false)]
     [InlineData(BackendRole.All, true)]
-    public async Task Only_the_app_without_a_role_reconciles_the_gather_rules(BackendRole role, bool reconciles)
+    [InlineData(BackendRole.Standalone, true)]
+    public async Task Only_an_app_that_does_the_background_work_reconciles_the_gather_rules(BackendRole role, bool reconciles)
     {
         var embedded = BuiltInGatherRules.GetAll();
         var table = embedded.Skip(1).ToList();
@@ -654,7 +701,8 @@ public class BackendRoleTests
     [InlineData(BackendRole.Portal, false)]
     [InlineData(BackendRole.Device, false)]
     [InlineData(BackendRole.All, true)]
-    public async Task Only_the_app_without_a_role_reconciles_the_analyze_rules(BackendRole role, bool reconciles)
+    [InlineData(BackendRole.Standalone, true)]
+    public async Task Only_an_app_that_does_the_background_work_reconciles_the_analyze_rules(BackendRole role, bool reconciles)
     {
         var embedded = BuiltInAnalyzeRules.GetAll();
         var table = embedded.Skip(1).ToList();
@@ -677,7 +725,8 @@ public class BackendRoleTests
     [InlineData(BackendRole.Portal, false)]
     [InlineData(BackendRole.Device, false)]
     [InlineData(BackendRole.All, true)]
-    public async Task Only_the_app_without_a_role_reconciles_the_ime_patterns(BackendRole role, bool reconciles)
+    [InlineData(BackendRole.Standalone, true)]
+    public async Task Only_an_app_that_does_the_background_work_reconciles_the_ime_patterns(BackendRole role, bool reconciles)
     {
         var embedded = BuiltInImeLogPatterns.GetAll();
         var table = embedded.Skip(1).Select(p => p.Clone()).ToList();

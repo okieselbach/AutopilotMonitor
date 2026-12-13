@@ -123,6 +123,8 @@ public class AuthenticationMiddlewareTests
     [InlineData(BackendRole.Portal, "GET", "/api/sessions", false)]
     [InlineData(BackendRole.All, "GET", "/api/health/detailed", false)]
     [InlineData(BackendRole.All, "GET", "/api/sessions", false)]
+    [InlineData(BackendRole.Standalone, "GET", "/api/health/detailed", false)]
+    [InlineData(BackendRole.Standalone, "GET", "/api/sessions", false)]
     public void SkipsJwtValidation_a_signed_in_route_passes_unvalidated_only_under_the_role_that_refuses_it(
         BackendRole role, string method, string path, bool expected)
     {
@@ -133,6 +135,7 @@ public class AuthenticationMiddlewareTests
     [InlineData(BackendRole.All)]
     [InlineData(BackendRole.Portal)]
     [InlineData(BackendRole.Device)]
+    [InlineData(BackendRole.Standalone)]
     public void SkipsJwtValidation_an_unregistered_route_is_exempt_under_no_role(BackendRole role)
     {
         Assert.False(AuthenticationMiddleware.SkipsJwtValidation("GET", "/api/does-not-exist", role));

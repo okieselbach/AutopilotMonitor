@@ -56,6 +56,7 @@ public class CacheSignalsTests
     [InlineData(BackendRole.All, "all")]
     [InlineData(BackendRole.Portal, "portal")]
     [InlineData(BackendRole.Device, "device")]
+    [InlineData(BackendRole.Standalone, "standalone")]
     public async Task A_signal_is_stored_at_once_with_the_origin_and_the_role_of_its_process(BackendRole role, string storedRole)
     {
         var rig = new Rig(role);

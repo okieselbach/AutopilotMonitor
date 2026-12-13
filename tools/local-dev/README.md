@@ -33,6 +33,12 @@ Then sign in at `http://localhost:3000`. Your tenant is onboarded through the pr
 
 The top navigation shows which backend the web talks to: **Local backend · Azurite** (green) or **Production API** (amber, every change writes live data).
 
+## The role of the local host
+
+`backend` starts the host as the whole backend (`BackendRole=standalone`): every route, the timers, and the workers behind session deletion, tenant offboarding and manual backups. A `BackendRole` from the shell or from `local.settings.json` wins.
+
+The settings template carries `"BackendRole": "standalone"` for a host you start another way (`func start`, a debugger); add the line to a `local.settings.json` copied before the template had it. Without a role the host behaves like the production app that leaves those workers to the app for devices, and a deletion stays queued.
+
 ## Safety
 
 - `backend` refuses to start unless every storage setting points at Azurite and SignalR at `localhost`. Never set `AzureStorageAccountName` in `local.settings.json`: with it the host uses a cloud storage account through your Azure login.

@@ -14,7 +14,7 @@ namespace AutopilotMonitor.Functions.Middleware;
 /// </summary>
 public class CorrelationIdMiddleware : IFunctionsWorkerMiddleware
 {
-    private const string HeaderName = "X-Correlation-ID";
+    internal const string HeaderName = "X-Correlation-ID";
     private const string ItemsKey = "CorrelationId";
 
     /// <summary>

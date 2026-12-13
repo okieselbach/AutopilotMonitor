@@ -8,6 +8,9 @@
 
     "// Local run": "tools/local-dev starts this host against Azurite (npm --prefix tools/local-dev run backend) and refuses every storage setting that is not the emulator. Never set AzureStorageAccountName here: with it the host uses a cloud storage account through your Azure login.",
 
+    "// BackendRole": "A local host is the whole backend as one app. tools/local-dev sets this role by itself; the line is here for a host started another way (func start, a debugger). Without a role the host is the production app that leaves the queue polling workers to the app for devices: a session deletion, a tenant offboarding or a manual backup would stay queued.",
+    "BackendRole": "standalone",
+
     "// EntraId:ClientId": "Required. The API app whose audience the web requests a token for (NEXT_PUBLIC_ENTRA_API_CLIENT_ID in the web's .env.local). Use the same value so one sign-in works against the deployed and the local backend. Without EntraId:ClientSecret the Graph-backed features (device validation, tenant lookups) stay off locally.",
     "EntraId:ClientId": "",
 

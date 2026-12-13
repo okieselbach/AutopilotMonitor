@@ -7,8 +7,9 @@ namespace AutopilotMonitor.Functions.Helpers;
 public enum BackendRole
 {
     /// <summary>
-    /// No role set: every route and all background work. The app that owns the settings, the
-    /// address every shipped agent has built in, and local development.
+    /// No role set: every route, the timers, the queue triggers and the reconcile of the built-in
+    /// rule catalogues. The app that owns the settings and whose address every shipped agent has
+    /// built in. It runs next to the app for devices, which runs the queue polling workers.
     /// </summary>
     All = 0,
 
@@ -23,15 +24,22 @@ public enum BackendRole
     /// The app the devices report to: only the routes a TLS client certificate authenticates, plus
     /// the health probe. Its platform asks for a client certificate on every request, so it can
     /// serve no caller without one, and it never takes a bootstrap token in place of the
-    /// certificate.
+    /// certificate. It runs the queue polling workers.
     /// </summary>
     Device = 2,
+
+    /// <summary>
+    /// The whole backend as one app: every route and all background work, the queue polling
+    /// workers included. Local development. Never set at an app that runs next to another one:
+    /// both would do the same background work.
+    /// </summary>
+    Standalone = 3,
 }
 
 /// <summary>
 /// What one process of the backend runs, decided once in <c>Program.cs</c>: its role and the number
 /// of queue polling workers it registered. Written to the startup metrics, which is how a deploy
-/// proves that the app without background work started none.
+/// proves which app runs them.
 /// </summary>
 public sealed record BackendProcessShape(BackendRole Role, int QueuePollingWorkers);
 
@@ -51,6 +59,9 @@ public static class BackendRoleSetting
     /// <summary>The one value that selects <see cref="BackendRole.Device"/>. Exact: no trimming, no case folding.</summary>
     public const string DeviceValue = "device";
 
+    /// <summary>The one value that selects <see cref="BackendRole.Standalone"/>. Exact: no trimming, no case folding.</summary>
+    public const string StandaloneValue = "standalone";
+
     private static readonly Lazy<BackendRole> Lazy =
         new(() => Parse(Environment.GetEnvironmentVariable(EnvironmentVariable)));
 
@@ -69,11 +80,13 @@ public static class BackendRoleSetting
             return BackendRole.Portal;
         if (string.Equals(raw, DeviceValue, StringComparison.Ordinal))
             return BackendRole.Device;
+        if (string.Equals(raw, StandaloneValue, StringComparison.Ordinal))
+            return BackendRole.Standalone;
 
         // The value itself stays out of the message: app setting values never reach a log.
         throw new InvalidOperationException(
-            $"{EnvironmentVariable} has an unknown value. Known: \"{PortalValue}\", \"{DeviceValue}\". " +
-            "Remove the setting for the app that serves everything.");
+            $"{EnvironmentVariable} has an unknown value. Known: \"{PortalValue}\", \"{DeviceValue}\", \"{StandaloneValue}\". " +
+            "Remove the setting for the app that owns the settings.");
     }
 
     /// <summary>
@@ -85,6 +98,7 @@ public static class BackendRoleSetting
         string Name,
         bool BackgroundWork,
         bool QueuePollingWorkers,
+        bool DeviceApiProbe,
         bool CertificateRoutes,
         bool RoutesWithoutCertificate,
         bool BootstrapToken);
@@ -94,7 +108,8 @@ public static class BackendRoleSetting
         BackendRole.All => new(
             Name: "all",
             BackgroundWork: true,
-            QueuePollingWorkers: true,
+            QueuePollingWorkers: false,
+            DeviceApiProbe: true,
             CertificateRoutes: true,
             RoutesWithoutCertificate: true,
             BootstrapToken: true),
@@ -102,31 +117,49 @@ public static class BackendRoleSetting
             Name: PortalValue,
             BackgroundWork: false,
             QueuePollingWorkers: false,
+            DeviceApiProbe: false,
             CertificateRoutes: false,
             RoutesWithoutCertificate: true,
             BootstrapToken: true),
         BackendRole.Device => new(
             Name: DeviceValue,
             BackgroundWork: false,
-            QueuePollingWorkers: false,
+            QueuePollingWorkers: true,
+            DeviceApiProbe: false,
             CertificateRoutes: true,
             RoutesWithoutCertificate: false,
             BootstrapToken: false),
+        BackendRole.Standalone => new(
+            Name: StandaloneValue,
+            BackgroundWork: true,
+            QueuePollingWorkers: true,
+            DeviceApiProbe: false,
+            CertificateRoutes: true,
+            RoutesWithoutCertificate: true,
+            BootstrapToken: true),
         _ => throw new ArgumentOutOfRangeException(nameof(role), role, null),
     };
 
     /// <summary>
-    /// Timers, queue triggers and the reconcile of the built-in rule catalogues with their tables
-    /// run in exactly one app. Run twice, timers without a lease would send mail twice, and two
+    /// Timers, queue triggers and the reconcile of the built-in rule catalogues run in exactly one
+    /// app of a deployment. Run twice, timers without a lease would send mail twice, and two
     /// builds would keep rewriting each other's catalogue.
     /// </summary>
     public static bool DoesBackgroundWork(this BackendRole role) => Of(role).BackgroundWork;
 
     /// <summary>
-    /// Whether this app starts the queue polling workers. Exactly one app does: a worker deletes a
-    /// message its build cannot read, so two apps on different builds would lose work.
+    /// Whether this app starts the queue polling workers. Exactly one app of a deployment does: a
+    /// worker deletes a message its build cannot read, so two apps on different builds would lose
+    /// work. It is not the app that runs the timers: next to an app for devices, that one runs them.
     /// </summary>
     public static bool RunsQueuePollingWorkers(this BackendRole role) => Of(role).QueuePollingWorkers;
+
+    /// <summary>
+    /// Whether this app asks the app for devices for its health on a timer
+    /// (<c>DeviceApiAvailabilityTimer</c>). Only the app that runs the timers next to an app for
+    /// devices does; a deployment that is one app has no other app to ask.
+    /// </summary>
+    public static bool ProbesDeviceApi(this BackendRole role) => Of(role).DeviceApiProbe;
 
     /// <summary>
     /// Whether the device routes that authenticate with a TLS client certificate are served.

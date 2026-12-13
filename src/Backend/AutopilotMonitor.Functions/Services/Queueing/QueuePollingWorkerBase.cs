@@ -17,8 +17,10 @@ namespace AutopilotMonitor.Functions.Services.Queueing
     /// owns lease renewal, poison-move and, on Flex Consumption, the scale signal that wakes an
     /// instance for a message. This base serves the cascade workers whose per-message lifecycle
     /// the host cannot express — lease/CAS state machines, a poison-move veto, a kill-switch pause
-    /// and an in-flight heartbeat. Their accepted limit: after a scale-in the cascade resumes on the
-    /// next instance, at the latest when the next timer wakes one. The loop reproduces the
+    /// and an in-flight heartbeat. Their accepted limit: no message starts an instance. After a
+    /// scale-in the cascade resumes on the next instance of the app that runs them, and only a
+    /// request starts one: a device's, or at the latest the availability probe's
+    /// (<c>DeviceApiAvailabilityTimer</c>, every two minutes). The loop reproduces the
     /// platform's retry semantics:
     /// </para>
     /// <list type="bullet">

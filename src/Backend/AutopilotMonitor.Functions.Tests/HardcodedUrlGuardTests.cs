@@ -29,6 +29,8 @@ public class HardcodedUrlGuardTests
         "go.autopilotmonitor.com",
         "mcp.autopilotmonitor.com",
         "autopilotmonitor-api-eu.azurewebsites.net",
+        "agent.autopilotmonitor.com",
+        "autopilotmonitor-device-api-eu.azurewebsites.net",
         "autopilotmonitor.blob.core.windows.net",
         "autopilotmonitoreu.blob.core.windows.net",
         "graph.microsoft.com",
