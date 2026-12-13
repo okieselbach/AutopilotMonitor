@@ -776,7 +776,8 @@ namespace AutopilotMonitor.Functions.Services
             return new RawPage<SessionSummary>(sessions, nextRawToken);
         }
 
-        private static string? BuildSearchScanFilter(string? tenantId, SessionSearchFilter filter)
+        // internal (not private) so the tests can pin what is pushed to OData.
+        internal static string? BuildSearchScanFilter(string? tenantId, SessionSearchFilter filter)
         {
             var parts = new List<string>();
             if (!string.IsNullOrEmpty(tenantId))
@@ -838,6 +839,11 @@ namespace AutopilotMonitor.Functions.Services
             // carry no connection data, which is the intended result).
             if (!string.IsNullOrEmpty(filter.ConnectionType))
                 parts.Add($"ConnectionType eq '{ODataSanitizer.EscapeValue(filter.ConnectionType)}'");
+            // DeviceEndpoint exact match pushed to OData. The registration stores the host of the
+            // request, which Uri hands out in lower case, so the filter value is lowered to meet
+            // it. Rows without the column are excluded by the eq.
+            if (!string.IsNullOrWhiteSpace(filter.DeviceEndpoint))
+                parts.Add($"DeviceEndpoint eq '{ODataSanitizer.EscapeValue(filter.DeviceEndpoint.Trim().ToLowerInvariant())}'");
             return parts.Count == 0 ? null : string.Join(" and ", parts);
         }
 
@@ -864,6 +870,17 @@ namespace AutopilotMonitor.Functions.Services
         {
             if (string.IsNullOrEmpty(filter.ConnectionType)) return true;
             return string.Equals(session.ConnectionType, filter.ConnectionType, StringComparison.OrdinalIgnoreCase);
+        }
+
+        /// <summary>
+        /// Client-side DeviceEndpoint predicate — same backstop role as
+        /// <see cref="MatchesConnectionType"/>, on the scan paths and on the device-snapshot path.
+        /// Sessions without a recorded address (null) never match a set filter.
+        /// </summary>
+        internal static bool MatchesDeviceEndpoint(SessionSummary session, SessionSearchFilter filter)
+        {
+            if (string.IsNullOrWhiteSpace(filter.DeviceEndpoint)) return true;
+            return string.Equals(session.DeviceEndpoint, filter.DeviceEndpoint.Trim(), StringComparison.OrdinalIgnoreCase);
         }
 
         /// <summary>
@@ -904,7 +921,8 @@ namespace AutopilotMonitor.Functions.Services
         internal static bool MatchesFreeText(SessionSummary session, string? q)
             => SessionSearchQuery.Parse(q).Matches(session);
 
-        private static bool MatchesScanClientFilters(SessionSummary session, SessionSearchFilter filter, SessionSearchQuery query)
+        // internal (not private) so the tests can pin which filters the scan paths apply.
+        internal static bool MatchesScanClientFilters(SessionSummary session, SessionSearchFilter filter, SessionSearchQuery query)
         {
             if (!query.Matches(session)) return false;
             if (!string.IsNullOrEmpty(filter.SerialNumber) &&
@@ -919,10 +937,11 @@ namespace AutopilotMonitor.Functions.Services
                 return false;
             if (filter.StartedAfter.HasValue && session.StartedAt < filter.StartedAfter.Value) return false;
             if (filter.StartedBefore.HasValue && session.StartedAt > filter.StartedBefore.Value) return false;
-            // RebootCount / ConnectionType are also pushed to OData in BuildSearchScanFilter;
+            // RebootCount / ConnectionType / DeviceEndpoint are also pushed to OData in BuildSearchScanFilter;
             // these are defensive backstops so the bound holds even if that push-down is ever weakened.
             if (!MatchesRebootCountBounds(session, filter)) return false;
             if (!MatchesConnectionType(session, filter)) return false;
+            if (!MatchesDeviceEndpoint(session, filter)) return false;
             if (!MatchesGroupTag(session, filter)) return false;
             // AgentVersion / ImeAgentVersion (exact + prefix) are pushed to OData
             // in BuildSearchScanFilter — the server has already filtered them out
@@ -1063,7 +1082,8 @@ namespace AutopilotMonitor.Functions.Services
         /// The device-snapshot path's filter over point-read sessions: every column filter the scan
         /// path applies, pushed-down ones included, so both paths answer a filter the same way.
         /// </summary>
-        private List<SessionSummary> ApplyBasicFilters(List<SessionSummary> sessions, SessionSearchFilter filter)
+        // internal static (not private) so the tests can pin which filters this path applies.
+        internal static List<SessionSummary> ApplyBasicFilters(List<SessionSummary> sessions, SessionSearchFilter filter)
         {
             var query = SessionSearchQuery.Parse(filter.Q);
             return sessions.Where(s =>
@@ -1094,11 +1114,12 @@ namespace AutopilotMonitor.Functions.Services
                     && (s.ImeAgentVersion == null
                         || !s.ImeAgentVersion.StartsWith(filter.ImeAgentVersionPrefix!, StringComparison.OrdinalIgnoreCase)))
                     return false;
-                // Device-snapshot path has no RebootCount/ConnectionType OData push-down —
-                // enforce them here so a deviceProperties + rebootCountMin/connectionType
-                // query can't return non-matching sessions.
+                // Device-snapshot path has no RebootCount/ConnectionType/DeviceEndpoint OData
+                // push-down — enforce them here so a deviceProperties query combined with one of
+                // them can't return non-matching sessions.
                 if (!MatchesRebootCountBounds(s, filter)) return false;
                 if (!MatchesConnectionType(s, filter)) return false;
+                if (!MatchesDeviceEndpoint(s, filter)) return false;
                 if (!query.Matches(s)) return false;
                 return true;
             }).ToList();

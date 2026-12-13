@@ -154,6 +154,7 @@ public class SearchSessionsFunction
             ImeAgentVersionPrefix = query["imeAgentVersionPrefix"],
             ConnectionType = query["connectionType"],
             GroupTag = string.IsNullOrWhiteSpace(query["groupTag"]) ? null : query["groupTag"]!.Trim(),
+            DeviceEndpoint = string.IsNullOrWhiteSpace(query["deviceEndpoint"]) ? null : query["deviceEndpoint"]!.Trim(),
             // Free-text search (dashboard search box); trimmed, empty → null.
             Q = string.IsNullOrWhiteSpace(query["q"]) ? null : query["q"]!.Trim(),
         };
@@ -186,11 +187,11 @@ public class SearchSessionsFunction
     }
 
     /// <summary>
-    /// Projects SessionSummary objects down to the comma-separated field set.
-    /// Mirrors the projection table from QueryRawSessionsFunction — kept in sync
-    /// so the same field names work on both endpoints. If no field name matches,
-    /// returns a sensible default subset so callers passing typos still get
-    /// useful data instead of empty objects.
+    /// Projects SessionSummary objects down to the comma-separated field set. If no
+    /// field name matches, returns a sensible default subset so callers passing typos
+    /// still get useful data instead of empty objects. The MCP tool search_sessions names
+    /// these keys in the description of its fields argument; a test of the MCP server
+    /// compares the two lists.
     /// </summary>
     private static List<Dictionary<string, object?>> ProjectSessionFields(
         IReadOnlyList<SessionSummary> sessions, string fieldsParam)
@@ -230,6 +231,8 @@ public class SearchSessionsFunction
             if (fields.Contains("avgApiLatencyMs")) dict["avgApiLatencyMs"] = s.AvgApiLatencyMs;
             if (fields.Contains("apiRequestCount")) dict["apiRequestCount"] = s.ApiRequestCount;
             if (fields.Contains("connectionType")) dict["connectionType"] = s.ConnectionType;
+            if (fields.Contains("deviceEndpoint")) dict["deviceEndpoint"] = s.DeviceEndpoint;
+            if (fields.Contains("endpointFallbackReason")) dict["endpointFallbackReason"] = s.EndpointFallbackReason;
             if (fields.Contains("autopilotGroupTag")) dict["autopilotGroupTag"] = s.AutopilotGroupTag;
             if (fields.Contains("autopilotPurchaseOrderId")) dict["autopilotPurchaseOrderId"] = s.AutopilotPurchaseOrderId;
             if (fields.Contains("autopilotDisplayName")) dict["autopilotDisplayName"] = s.AutopilotDisplayName;

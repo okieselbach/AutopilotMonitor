@@ -133,6 +133,8 @@ namespace AutopilotMonitor.Functions.Functions.Raw
             if (!string.IsNullOrEmpty(connectionType)) filter.ConnectionType = connectionType;
             var groupTag = query["groupTag"];
             if (!string.IsNullOrWhiteSpace(groupTag)) filter.GroupTag = groupTag.Trim();
+            var deviceEndpoint = query["deviceEndpoint"];
+            if (!string.IsNullOrWhiteSpace(deviceEndpoint)) filter.DeviceEndpoint = deviceEndpoint.Trim();
 
             var callerTenantId = TenantHelper.GetTenantId(req);
 

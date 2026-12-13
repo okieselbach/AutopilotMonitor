@@ -98,6 +98,62 @@ public class SearchSessionsPaginationTests
         Assert.Equal("cross_tenant", reason);
     }
 
+    private static IEnumerable<string> WritableFilterProperties()
+        => typeof(SessionSearchFilter).GetProperties().Where(p => p.CanWrite).Select(p => p.Name);
+
+    public static TheoryData<string> FilterProperties()
+    {
+        var names = new TheoryData<string>();
+        foreach (var property in WritableFilterProperties())
+            names.Add(property);
+        return names;
+    }
+
+    /// <summary>A filter with exactly this property set; every property of one type gets the same value.</summary>
+    private static SessionSearchFilter FilterWithOnly(string property)
+    {
+        var info = typeof(SessionSearchFilter).GetProperty(property)!;
+        var type = Nullable.GetUnderlyingType(info.PropertyType) ?? info.PropertyType;
+        object sample =
+            type == typeof(string) ? "sample"
+            : type == typeof(bool) ? true
+            : type == typeof(int) ? 3
+            : type == typeof(DateTime) ? new DateTime(2026, 1, 2, 3, 4, 5, DateTimeKind.Utc)
+            : type == typeof(Dictionary<string, string>) ? new Dictionary<string, string> { ["tpm_status.specVersion"] = "2.0" }
+            : throw new InvalidOperationException($"No sample value for {info.PropertyType}: extend this test.");
+        var filter = new SessionSearchFilter();
+        info.SetValue(filter, sample);
+        return filter;
+    }
+
+    private static string FingerprintOf(SessionSearchFilter filter)
+        => SearchSessionsPagination.Fingerprint("search:tenant", TenantA, null, filter);
+
+    /// <summary>
+    /// A cursor is bound to the whole filter. A filter property the fingerprint leaves out
+    /// lets a cursor be replayed under another value of it.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(FilterProperties))]
+    public void Every_filter_property_changes_the_fingerprint(string property)
+        => Assert.NotEqual(FingerprintOf(new SessionSearchFilter()), FingerprintOf(FilterWithOnly(property)));
+
+    /// <summary>
+    /// Two properties bound under one name would let a cursor of one filter be replayed under
+    /// the other with the same value.
+    /// </summary>
+    [Fact]
+    public void No_two_filter_properties_share_a_fingerprint()
+    {
+        var shared = WritableFilterProperties()
+            .GroupBy(property => FingerprintOf(FilterWithOnly(property)))
+            .Where(group => group.Count() > 1)
+            .Select(group => string.Join(" = ", group))
+            .ToList();
+
+        Assert.Empty(shared);
+    }
+
     [Fact]
     public void TryAcceptContinuation_rejects_token_when_status_changes()
     {

@@ -74,7 +74,7 @@ public class RegisterSessionServerFactsTests
         Assert.NotNull(typeof(SessionServerFacts).GetProperty(nameof(SessionServerFacts.DeviceEndpoint)));
     }
 
-    private static HttpRequestData Request(Uri? url)
+    internal static HttpRequestData Request(Uri? url)
     {
         var context = new Mock<FunctionContext>();
         context.SetupGet(c => c.Items).Returns(new Dictionary<object, object>());

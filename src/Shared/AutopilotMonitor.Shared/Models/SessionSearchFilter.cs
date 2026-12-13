@@ -48,6 +48,11 @@ namespace AutopilotMonitor.Shared.Models
         // the casing of a tag. Sessions without a recorded tag never match a set filter.
         public string? GroupTag { get; set; }
 
+        // Host the device reported to (DeviceEndpoint), as the registration stored it. Exact
+        // match on the host name, case ignored. Sessions without a recorded address never
+        // match a set filter.
+        public string? DeviceEndpoint { get; set; }
+
         // Free-text search (dashboard search box). Case-insensitive substring match,
         // applied server-side AFTER the OData scan, across the same field set the web
         // dashboard's client-side filter uses (device name, serial, manufacturer, model,
