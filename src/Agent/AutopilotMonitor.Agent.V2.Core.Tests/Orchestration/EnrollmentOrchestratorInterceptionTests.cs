@@ -76,14 +76,20 @@ namespace AutopilotMonitor.Agent.V2.Core.Tests.Orchestration
 
                 var data = (JObject)Parse(blocked!.PayloadJson)["Data"]!;
                 Assert.Equal(
-                    new[] { "firstBlockedAtUtc", "operation", "pageTitle", "reason", "serverCertIssuer", "statusCode" },
+                    new[] { "firstBlockedAtUtc", "operation", "pageTitle", "reason", "serverCertIssuer", "serverHost", "statusCode" },
                     data.Properties().Select(p => p.Name).OrderBy(n => n, StringComparer.Ordinal));
                 Assert.Equal("client_certificate_required", (string?)data["reason"]);
                 Assert.Equal("agent/telemetry", (string?)data["operation"]);
                 Assert.Equal(JTokenType.Integer, data["statusCode"]!.Type);
                 Assert.Equal(403, (int)data["statusCode"]!);
                 Assert.Equal(InterceptionFixtures.PlatformPageTitle, (string?)data["pageTitle"]);
+                Assert.Equal(InterceptionFixtures.InspectedHost, (string?)data["serverHost"]);
                 Assert.Equal(InterceptionFixtures.InspectionIssuer, (string?)data["serverCertIssuer"]);
+                Assert.Contains(
+                    "telemetry upload intercepted on the network path (client_certificate_required, http 403, " +
+                    $"host={InterceptionFixtures.InspectedHost}, pageTitle=\"{InterceptionFixtures.PlatformPageTitle}\", " +
+                    $"serverCertIssuer=\"{InterceptionFixtures.InspectionIssuer}\")",
+                    rig.Tmp.ReadLogs());
                 Assert.Equal(
                     EnrollmentOrchestratorRig.DefaultClockStart.ToString("o", CultureInfo.InvariantCulture),
                     (string?)data["firstBlockedAtUtc"]);

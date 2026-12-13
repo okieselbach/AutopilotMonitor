@@ -1,11 +1,13 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Net.Security;
 using AutopilotMonitor.Agent.V2.Core.Configuration;
 using AutopilotMonitor.Agent.V2.Core.Logging;
 using AutopilotMonitor.Agent.V2.Core.Orchestration;
 using AutopilotMonitor.Agent.V2.Core.Tests.Harness;
 using AutopilotMonitor.Agent.V2.Core.Tests.Orchestration;
+using AutopilotMonitor.Agent.V2.Core.Tests.Transport;
 using AutopilotMonitor.Agent.V2.Core.Transport;
 using AutopilotMonitor.Agent.V2.Runtime;
 using AutopilotMonitor.DecisionCore.Engine;
@@ -110,6 +112,24 @@ namespace AutopilotMonitor.Agent.V2.Core.Tests.Program
             var (_, data) = SingleEvent();
             Assert.Equal("timeout", data["reason"]);
             Assert.False(data.ContainsKey("detail"));
+            // No certificate was seen at the preferred address: no issuer either.
+            Assert.False(data.ContainsKey("serverCertIssuer"));
+        }
+
+        [Fact]
+        public void A_fallback_names_the_issuer_the_preferred_address_presented()
+        {
+            var observer = new ServerCertificateObserver();
+            using (var certificate = ServerCertificateObserverTests.SelfSigned("CN=Example Inspection CA"))
+                observer.Validate("device.example", certificate, null, SslPolicyErrors.RemoteCertificateChainErrors);
+            var endpoints = new BackendEndpointSelector(Device, Legacy, _clock, observer);
+            Assert.True(endpoints.SettleOnFallback(EndpointFallbackReason.ServerCertificate, "TLS trust failure"));
+
+            LifecycleEmitters.ReportEndpointFallback(_post, _agentConfig, endpoints, _logger);
+
+            var (_, data) = SingleEvent();
+            Assert.Equal("device.example", data["preferredEndpoint"]);
+            Assert.Equal("CN=Example Inspection CA", data["serverCertIssuer"]);
         }
 
         [Fact]

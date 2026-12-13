@@ -48,8 +48,8 @@ namespace AutopilotMonitor.Shared.Models
         /// request's <c>X-Correlation-ID</c>. It is the platform's "Client Certificate Required"
         /// page or a proxy's own page, so the device certificate never reached the backend —
         /// typically TLS inspection on the network path. <see cref="DistressReport.Message"/>
-        /// carries the operation, the status, the page title and the issuer of the server
-        /// certificate the agent saw.
+        /// carries the operation, the status, the host, the page title and the issuer of the
+        /// server certificate the agent saw there.
         /// </summary>
         ClientCertificateNotReceived = 9,
 

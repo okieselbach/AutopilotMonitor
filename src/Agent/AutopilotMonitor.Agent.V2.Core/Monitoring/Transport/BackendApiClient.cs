@@ -207,7 +207,7 @@ namespace AutopilotMonitor.Agent.V2.Core.Monitoring.Transport
                         continue;
                     }
 
-                    await ThrowOnAuthFailureAsync(response, exchange.CorrelationId).ConfigureAwait(false);
+                    await ThrowOnAuthFailureAsync(response, exchange.CorrelationId, exchange.Host).ConfigureAwait(false);
                     response.EnsureSuccessStatusCode();
 
                     var responseJson = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
@@ -420,7 +420,7 @@ namespace AutopilotMonitor.Agent.V2.Core.Monitoring.Transport
             using (var exchange = await ExchangeAsync(build, "PostAsync").ConfigureAwait(false))
             {
                 var response = exchange.ResponseOrThrow();
-                await ThrowOnAuthFailureAsync(response, exchange.CorrelationId).ConfigureAwait(false);
+                await ThrowOnAuthFailureAsync(response, exchange.CorrelationId, exchange.Host).ConfigureAwait(false);
                 await ThrowOnCodedConflictAsync(response).ConfigureAwait(false);
                 ThrowOnSessionGone(response, exchange.CorrelationId);
                 response.EnsureSuccessStatusCode();
@@ -439,6 +439,7 @@ namespace AutopilotMonitor.Agent.V2.Core.Monitoring.Transport
             public Exchange(
                 HttpRequestMessage request,
                 string correlationId,
+                string host,
                 HttpResponseMessage response,
                 Exception failure,
                 EndpointAnswer answer)
@@ -446,11 +447,18 @@ namespace AutopilotMonitor.Agent.V2.Core.Monitoring.Transport
                 _request = request;
                 _failure = failure;
                 CorrelationId = correlationId;
+                Host = host;
                 Response = response;
                 Answer = answer;
             }
 
             public string CorrelationId { get; }
+
+            /// <summary>
+            /// Host the call was made for, read before the send: the handler rewrites the request's
+            /// URI to the target of a redirect once the response is there.
+            /// </summary>
+            public string Host { get; }
 
             /// <summary>Null when the call got no response.</summary>
             public HttpResponseMessage Response { get; }
@@ -473,11 +481,10 @@ namespace AutopilotMonitor.Agent.V2.Core.Monitoring.Transport
             {
                 if (Response == null) return this;
 
-                var host = _request.RequestUri?.Host ?? "(unknown host)";
                 var failure = new HttpRequestException(
-                    $"No answer of the backend at {host}: {Answer.Detail} ({Answer.FailureReason}).");
+                    $"No answer of the backend at {Host ?? "(unknown host)"}: {Answer.Detail} ({Answer.FailureReason}).");
                 Response.Dispose();
-                return new Exchange(_request, CorrelationId, response: null, failure: failure, answer: Answer);
+                return new Exchange(_request, CorrelationId, Host, response: null, failure: failure, answer: Answer);
             }
 
             public void Dispose()
@@ -576,6 +583,7 @@ namespace AutopilotMonitor.Agent.V2.Core.Monitoring.Transport
         {
             var request = build(baseUrl);
             var correlationId = AddSecurityHeaders(request);
+            var host = request.RequestUri?.Host;
 
             HttpResponseMessage response;
             try
@@ -585,11 +593,11 @@ namespace AutopilotMonitor.Agent.V2.Core.Monitoring.Transport
             }
             catch (Exception ex)
             {
-                return new Exchange(request, correlationId, response: null, failure: ex, answer: EndpointAnswer.ForFailure(ex));
+                return new Exchange(request, correlationId, host, response: null, failure: ex, answer: EndpointAnswer.ForFailure(ex));
             }
 
             var answer = await EndpointAnswer.ForResponseAsync(response, correlationId).ConfigureAwait(false);
-            return new Exchange(request, correlationId, response, failure: null, answer: answer);
+            return new Exchange(request, correlationId, host, response, failure: null, answer: answer);
         }
 
         /// <summary>
@@ -604,6 +612,7 @@ namespace AutopilotMonitor.Agent.V2.Core.Monitoring.Transport
         private async Task<HttpResponseMessage> SendAsync(
             HttpRequestMessage request, string operation, TimeSpan? timeLimit = null, bool quiet = false)
         {
+            var host = request.RequestUri?.Host;
             try
             {
                 return timeLimit.HasValue
@@ -612,8 +621,8 @@ namespace AutopilotMonitor.Agent.V2.Core.Monitoring.Transport
             }
             catch (Exception ex)
             {
-                var rejection = _serverCertificates?.RejectionBehind(ex);
-                var finding = rejection?.Describe(request.RequestUri?.Host ?? "(unknown host)");
+                var rejection = _serverCertificates?.RejectionBehind(ex, host);
+                var finding = rejection?.Describe(host ?? "(unknown host)");
                 LogTransportFailure(operation, ex, finding, quiet);
                 if (finding != null)
                     throw new BackendServerCertificateException(finding, ex, rejection);
@@ -679,7 +688,7 @@ namespace AutopilotMonitor.Agent.V2.Core.Monitoring.Transport
         /// exception carries the classification.
         /// </para>
         /// </summary>
-        private async Task ThrowOnAuthFailureAsync(HttpResponseMessage response, string correlationId)
+        private async Task ThrowOnAuthFailureAsync(HttpResponseMessage response, string correlationId, string host)
         {
             if (!IsAuthFailureStatus(response.StatusCode))
                 return;
@@ -688,7 +697,7 @@ namespace AutopilotMonitor.Agent.V2.Core.Monitoring.Transport
             var statusText = $"{statusCode} {response.StatusCode}";
             var body = await ResponseOriginClassifier.ReadBodyPrefixAsync(response).ConfigureAwait(false);
             var classification = ResponseOriginClassifier.Classify(
-                response, correlationId, body, _serverCertificates?.LastIssuer);
+                response, correlationId, body, _serverCertificates?.IssuerFor(host), host);
 
             if (classification.Origin != ResponseOrigin.Backend)
             {

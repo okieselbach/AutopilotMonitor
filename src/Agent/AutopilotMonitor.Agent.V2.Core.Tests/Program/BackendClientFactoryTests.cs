@@ -161,6 +161,23 @@ namespace AutopilotMonitor.Agent.V2.Core.Tests.Program
         }
 
         [Fact]
+        public void BuildAuthClients_gives_the_address_choice_the_certificates_its_handlers_see()
+        {
+            using var tmp = new TempDirectory();
+            using var certificate = ServerCertificateObserverTests.SelfSigned("CN=Example Inspection CA");
+            var config = MinimalBootstrapTokenConfig();
+            config.ApiBaseUrl = "https://device.invalid";
+            config.ApiFallbackBaseUrl = "https://previous.invalid";
+            var bundle = BackendClientFactory.BuildAuthClients(config, agentVersion: "1.2.3.4", logger: NewLogger(tmp.Path));
+            bundle.ServerCertificates.Validate("device.invalid", certificate, null, SslPolicyErrors.None);
+            bundle.Endpoints.SettleOnPreferred();
+
+            bundle.Endpoints.SwitchToFallbackMidRun("client_certificate_not_received", "http 403");
+
+            Assert.Equal(certificate.Issuer, bundle.Endpoints.Fallback!.ServerCertIssuer);
+        }
+
+        [Fact]
         public void BuildBackendApiHttpClient_installs_the_observing_callback_on_the_inner_handler()
         {
             var observer = new ServerCertificateObserver();
@@ -171,9 +188,10 @@ namespace AutopilotMonitor.Agent.V2.Core.Tests.Program
             var callback = inner.ServerCertificateCustomValidationCallback;
 
             Assert.NotNull(callback);
-            Assert.False(callback!(null!, cert, null!, SslPolicyErrors.RemoteCertificateNameMismatch));
-            Assert.True(callback(null!, cert, null!, SslPolicyErrors.None));
-            Assert.Equal(cert.Issuer, observer.LastIssuer);
+            using var request = new HttpRequestMessage(HttpMethod.Get, "https://backend.example/");
+            Assert.False(callback!(request, cert, null!, SslPolicyErrors.RemoteCertificateNameMismatch));
+            Assert.True(callback(request, cert, null!, SslPolicyErrors.None));
+            Assert.Equal(cert.Issuer, observer.IssuerFor("backend.example"));
         }
 
         [Fact]

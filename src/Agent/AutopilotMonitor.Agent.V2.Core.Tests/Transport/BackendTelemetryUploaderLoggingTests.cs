@@ -215,8 +215,9 @@ namespace AutopilotMonitor.Agent.V2.Core.Tests.Transport
             Assert.Contains("BackendTelemetryUploader: ingest INTERCEPTED", logContent);
             Assert.Contains($"corr={corr}", logContent);
             Assert.Contains("status=403", logContent);
-            Assert.Contains("reason=client_certificate_required", logContent);
-            Assert.Contains($"pageTitle=\"{InterceptionFixtures.PlatformPageTitle}\"", logContent);
+            Assert.Contains(
+                $"reason=client_certificate_required, host=backend.test, pageTitle=\"{InterceptionFixtures.PlatformPageTitle}\"",
+                logContent);
             Assert.Contains("serverCertIssuer=\"(unknown)\"", logContent);
             Assert.DoesNotContain("ingest PERMANENT", logContent);
         }
@@ -274,7 +275,7 @@ namespace AutopilotMonitor.Agent.V2.Core.Tests.Transport
             var logger = new AgentLogger(tmp.Path, AgentLogLevel.Info);
             using var certificate = ServerCertificateObserverTests.SelfSigned("CN=Example Inspection CA");
             var observer = new ServerCertificateObserver();
-            observer.Validate(certificate, null, SslPolicyErrors.RemoteCertificateChainErrors);
+            observer.Validate("backend.test", certificate, null, SslPolicyErrors.RemoteCertificateChainErrors);
 
             var handler = new RecordingHttpMessageHandler();
             handler.QueueThrow(InterceptionFixtures.TrustFailure());
@@ -291,29 +292,37 @@ namespace AutopilotMonitor.Agent.V2.Core.Tests.Transport
             var logContent = ReadLogs(tmp.Path);
             Assert.Contains("ingest NETWORK fail after", logContent);
             Assert.Contains(
-                "TLS trust failure: backend.test presented a server certificate issued by \"CN=Example Inspection CA\" (RemoteCertificateChainErrors), not by Microsoft.",
+                "TLS trust failure: backend.test presented a server certificate issued by \"CN=Example Inspection CA\" (RemoteCertificateChainErrors). If that issuer",
                 logContent);
             Assert.DoesNotContain("status=TrustFailure", logContent);
         }
 
-        [Fact]
-        public async Task A_trust_failure_without_a_seen_certificate_keeps_the_status_line()
+        [Theory]
+        [InlineData(null)]           // no certificate seen at all
+        [InlineData("other.test")]   // a certificate rejected at another address
+        public async Task A_trust_failure_no_certificate_of_its_host_explains_keeps_the_status_line(string? rejectedAt)
         {
             using var tmp = new TempDirectory();
             var logger = new AgentLogger(tmp.Path, AgentLogLevel.Info);
+            using var certificate = ServerCertificateObserverTests.SelfSigned("CN=Example Inspection CA");
+            var observer = new ServerCertificateObserver();
+            if (rejectedAt != null)
+                observer.Validate(rejectedAt, certificate, null, SslPolicyErrors.RemoteCertificateChainErrors);
 
             var handler = new RecordingHttpMessageHandler();
             handler.QueueThrow(InterceptionFixtures.TrustFailure());
             using var http = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(30) };
 
             var sut = new BackendTelemetryUploader(
-                httpClient: http, baseUrl: "https://backend.test", tenantId: "T1", logger: logger, serverCertificates: new ServerCertificateObserver());
+                httpClient: http, baseUrl: "https://backend.test", tenantId: "T1", logger: logger, serverCertificates: observer);
 
             await sut.UploadBatchAsync(new[] { NewEventItem(1) }, CancellationToken.None);
 
+            var logContent = ReadLogs(tmp.Path);
             Assert.Contains(
                 "status=TrustFailure: The remote certificate is invalid according to the validation procedure.",
-                ReadLogs(tmp.Path));
+                logContent);
+            Assert.DoesNotContain("TLS trust failure", logContent);
         }
 
         [Fact]

@@ -18,12 +18,13 @@ namespace AutopilotMonitor.Agent.V2.Core.Transport
     /// <summary>The agent uses its fallback address: why, in which phase it switched, and when.</summary>
     public sealed class EndpointFallback
     {
-        public EndpointFallback(string reason, string phase, string? detail, DateTime atUtc)
+        public EndpointFallback(string reason, string phase, string? detail, DateTime atUtc, string? serverCertIssuer = null)
         {
             Reason = reason;
             Phase = phase;
             Detail = detail;
             AtUtc = atUtc;
+            ServerCertIssuer = serverCertIssuer;
         }
 
         /// <summary>A value of <see cref="EndpointFallbackReason"/>.</summary>
@@ -36,6 +37,13 @@ namespace AutopilotMonitor.Agent.V2.Core.Transport
         public string? Detail { get; }
 
         public DateTime AtUtc { get; }
+
+        /// <summary>
+        /// Issuer of the server certificate presented last on the way to the preferred address,
+        /// whatever the verdict on it; null when the agent saw none there. Together with the
+        /// preferred address it lets the reader of the record judge whether something else answered.
+        /// </summary>
+        public string? ServerCertIssuer { get; }
     }
 
     /// <summary>
@@ -65,6 +73,7 @@ namespace AutopilotMonitor.Agent.V2.Core.Transport
         private readonly IClock _clock;
         private readonly string _preferred;
         private readonly string? _fallbackBaseUrl;
+        private readonly ServerCertificateObserver? _serverCertificates;
 
         private string _current;
         private bool _settled;
@@ -83,7 +92,15 @@ namespace AutopilotMonitor.Agent.V2.Core.Transport
         /// The address to use when the preferred one does not work; null for a single address,
         /// which is settled from the start.
         /// </param>
-        public BackendEndpointSelector(string preferredBaseUrl, string? fallbackBaseUrl = null, IClock? clock = null)
+        /// <param name="serverCertificates">
+        /// The observer of the backend handlers; with it a fallback record names the issuer the
+        /// preferred address presented.
+        /// </param>
+        public BackendEndpointSelector(
+            string preferredBaseUrl,
+            string? fallbackBaseUrl = null,
+            IClock? clock = null,
+            ServerCertificateObserver? serverCertificates = null)
         {
             if (string.IsNullOrEmpty(preferredBaseUrl))
                 throw new ArgumentException("baseUrl is mandatory.", nameof(preferredBaseUrl));
@@ -92,6 +109,7 @@ namespace AutopilotMonitor.Agent.V2.Core.Transport
             var fallback = string.IsNullOrEmpty(fallbackBaseUrl) ? null : Normalize(fallbackBaseUrl!);
             _fallbackBaseUrl = fallback != null && !SameAddress(fallback, _preferred) ? fallback : null;
             _clock = clock ?? SystemClock.Instance;
+            _serverCertificates = serverCertificates;
             _current = _preferred;
             _settled = _fallbackBaseUrl == null;
         }
@@ -159,7 +177,7 @@ namespace AutopilotMonitor.Agent.V2.Core.Transport
                 if (_settled || _fallbackBaseUrl == null) return false;
                 _settled = true;
                 _current = _fallbackBaseUrl;
-                _fallback = new EndpointFallback(reason, EndpointFallbackPhase.Startup, detail, _clock.UtcNow);
+                _fallback = new EndpointFallback(reason, EndpointFallbackPhase.Startup, detail, _clock.UtcNow, PreferredIssuer());
                 return true;
             }
         }
@@ -260,7 +278,7 @@ namespace AutopilotMonitor.Agent.V2.Core.Transport
 
                 _current = _fallbackBaseUrl;
                 _settled = true;
-                _fallback = moved = new EndpointFallback(reason, EndpointFallbackPhase.MidRun, detail, _clock.UtcNow);
+                _fallback = moved = new EndpointFallback(reason, EndpointFallbackPhase.MidRun, detail, _clock.UtcNow, PreferredIssuer());
             }
 
             try { SwitchedMidRun?.Invoke(moved); }
@@ -281,6 +299,11 @@ namespace AutopilotMonitor.Agent.V2.Core.Transport
             && _settled
             && SameAddress(baseUrl, _preferred)
             && SameAddress(_current, _preferred);
+
+        private string? PreferredIssuer() =>
+            _serverCertificates != null && Uri.TryCreate(_preferred, UriKind.Absolute, out var preferred)
+                ? _serverCertificates.IssuerFor(preferred.Host)
+                : null;
 
         private static string Normalize(string baseUrl) => baseUrl.Trim().TrimEnd('/');
 

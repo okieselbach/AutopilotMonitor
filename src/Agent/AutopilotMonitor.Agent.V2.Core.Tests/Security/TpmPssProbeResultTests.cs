@@ -36,6 +36,17 @@ namespace AutopilotMonitor.Agent.V2.Core.Tests.Security
         }
 
         [Fact]
+        public void The_longest_probe_token_leaves_room_for_the_schannel_events_provider_and_key()
+        {
+            var token = "tls12,-,io(0x80090326),i=" + new string('I', TlsHandshakeProbe.MaxIssuerLength)
+                + ",h=" + new string('h', TlsHandshakeProbe.MaxHostLength);
+
+            var message = BrokenPcp().ToDistressMessage("0x80090326", "36888:40/1205,36887:116", token);
+
+            Assert.EndsWith(" tlsp=" + token + " sch=36888:40/1205,36887:116 prov=PCP key=2048", message);
+        }
+
+        [Fact]
         public void Message_never_carries_the_localized_error_text()
         {
             var message = BrokenPcp().ToDistressMessage();

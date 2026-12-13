@@ -330,20 +330,66 @@ namespace AutopilotMonitor.Agent.V2.Core.Tests.Transport
             Assert.Contains("a response without the backend's correlation echo", ex.Message);
         }
 
-        [Fact]
-        public async Task Foreign_answer_carries_the_observed_server_certificate_issuer()
+        /// <summary>An observer that saw <paramref name="issuerByHost"/>: (host, issuer CN) pairs, in that order.</summary>
+        private static ServerCertificateObserver ObserverThatSaw(params (string Host, string Issuer)[] issuerByHost)
         {
             var observer = new ServerCertificateObserver();
-            using (var cert = ServerCertificateObserverTests.SelfSigned("CN=Example Inspection CA"))
+            foreach (var (host, issuer) in issuerByHost)
             {
-                observer.Validate(cert, null, System.Net.Security.SslPolicyErrors.None);
+                using var cert = ServerCertificateObserverTests.SelfSigned(issuer);
+                observer.Validate(host, cert, null, System.Net.Security.SslPolicyErrors.None);
             }
+            return observer;
+        }
+
+        [Fact]
+        public async Task Foreign_answer_carries_its_host_and_the_issuer_that_host_presented()
+        {
+            // What another address presented later is no evidence about this answer.
+            var observer = ObserverThatSaw(("backend.example", "CN=Example Inspection CA"), ("other.example", "CN=Example Other CA"));
             using var client = BuildClient(
                 Answer(HttpStatusCode.Forbidden, InterceptionFixtures.CertificateRequiredPage, "text/html", fromBackend: false),
                 observer);
 
             var ex = await Assert.ThrowsAsync<BackendAuthException>(() => client.GetAgentConfigAsync("tenant-1"));
 
+            Assert.Equal("backend.example", ex.Classification.ServerHost);
+            Assert.Equal("CN=Example Inspection CA", ex.Classification.ServerCertIssuer);
+        }
+
+        [Fact]
+        public async Task Foreign_answer_from_a_host_without_a_seen_certificate_names_the_host_alone()
+        {
+            var observer = ObserverThatSaw(("other.example", "CN=Example Other CA"));
+            using var client = BuildClient(
+                Answer(HttpStatusCode.Forbidden, InterceptionFixtures.CertificateRequiredPage, "text/html", fromBackend: false),
+                observer);
+
+            var ex = await Assert.ThrowsAsync<BackendAuthException>(() => client.GetAgentConfigAsync("tenant-1"));
+
+            Assert.Equal("backend.example", ex.Classification.ServerHost);
+            Assert.Null(ex.Classification.ServerCertIssuer);
+        }
+
+        [Fact]
+        public async Task Foreign_answer_behind_a_redirect_carries_the_host_the_call_was_made_for()
+        {
+            var observer = ObserverThatSaw(("backend.example", "CN=Example Inspection CA"), ("elsewhere.example", "CN=Example Other CA"));
+            // .NET Framework has rewritten the request's URI to the target of a redirect by the
+            // time the response is there; the observer kept the certificate under the first host.
+            var handler = new StubHandler(request =>
+            {
+                request.RequestUri = new Uri("https://elsewhere.example/blocked");
+                return new HttpResponseMessage(HttpStatusCode.Forbidden)
+                {
+                    Content = new StringContent(InterceptionFixtures.CertificateRequiredPage, Encoding.UTF8, "text/html"),
+                };
+            });
+            using var client = BuildClient(handler, observer);
+
+            var ex = await Assert.ThrowsAsync<BackendAuthException>(() => client.GetAgentConfigAsync("tenant-1"));
+
+            Assert.Equal("backend.example", ex.Classification.ServerHost);
             Assert.Equal("CN=Example Inspection CA", ex.Classification.ServerCertIssuer);
         }
 

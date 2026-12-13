@@ -18,6 +18,7 @@ namespace AutopilotMonitor.Agent.V2.Core.Tests.Transport
         public const string PlatformPageTitle = "Web App - Unavailable";
         public const string ProxyPageTitle = "Example Gateway - Notification";
         public const string InspectionIssuer = "CN=Example Inspection CA, O=Example Security Ltd, C=US";
+        public const string InspectedHost = "backend.example";
 
         private const string PlatformPageHead =
             "<!DOCTYPE html PUBLIC \"-//W3C//DTD XHTML 1.0 Strict//EN\" \"http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd\">\r\n" +
@@ -44,7 +45,8 @@ namespace AutopilotMonitor.Agent.V2.Core.Tests.Transport
 
         /// <summary>The platform's "Client Certificate Required" page seen through an inspecting proxy.</summary>
         public static ResponseClassification CertificateRequired(int statusCode = 403) =>
-            ResponseClassification.ForForeign(statusCode, ResponseClassification.ClientCertificateRequired, PlatformPageTitle, isHtml: true, InspectionIssuer);
+            ResponseClassification.ForForeign(
+                statusCode, ResponseClassification.ClientCertificateRequired, PlatformPageTitle, isHtml: true, InspectionIssuer, InspectedHost);
 
         public static ResponseClassification StoppedApp(int statusCode = 403) =>
             ResponseClassification.ForPlatformStopped(statusCode, PlatformPageTitle, isHtml: true, serverCertIssuer: null);

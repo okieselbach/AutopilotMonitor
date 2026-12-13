@@ -42,8 +42,10 @@ namespace AutopilotMonitor.Agent.V2.Core.Security
     /// <c>b&lt;status&gt;</c> (the backend answered: the certificate arrived), <c>cc&lt;status&gt;</c>
     /// (the platform's "Client Certificate Required" page: it did not), <c>st&lt;status&gt;</c>
     /// (stopped app), <c>x&lt;status&gt;</c> (someone else), <c>io(0x…)</c> / <c>io</c> (the
-    /// exchange failed, e.g. during renegotiation). A server certificate not issued by Microsoft
-    /// (TLS inspection on the path) appends <c>,i=&lt;issuer CN&gt;</c>.
+    /// exchange failed, e.g. during renegotiation). A server certificate, whoever issued it,
+    /// appends <c>,i=&lt;issuer CN&gt;</c>, and the token of every valid address ends with
+    /// <c>,h=&lt;host&gt;</c>: a run knows two addresses, and which issuer a host should have
+    /// is judged by the reader of the report, not on the device.
     /// </para>
     /// </summary>
     internal static class TlsHandshakeProbe
@@ -51,6 +53,7 @@ namespace AutopilotMonitor.Agent.V2.Core.Security
         internal const string Unreachable = "unreachable";
         internal const int MaxResponseBytes = 16 * 1024;
         internal const int MaxIssuerLength = 32;
+        internal const int MaxHostLength = 48;
 
         /// <summary>Runs the probe within <paramref name="timeout"/> per network step. Never throws.</summary>
         public static string Run(TlsProbeTarget target, X509Certificate2 clientCertificate, TimeSpan timeout, AgentLogger logger = null)
@@ -60,6 +63,13 @@ namespace AutopilotMonitor.Agent.V2.Core.Security
             catch { return Unreachable; }
             var host = baseUri.Host;
             var port = baseUri.IsDefaultPort ? 443 : baseUri.Port;
+
+            return Probe(target, host, port, clientCertificate, timeout, logger) + HostSuffix(host);
+        }
+
+        private static string Probe(
+            TlsProbeTarget target, string host, int port, X509Certificate2 clientCertificate, TimeSpan timeout, AgentLogger logger)
+        {
             var timeoutMs = (int)timeout.TotalMilliseconds;
 
             try
@@ -81,11 +91,11 @@ namespace AutopilotMonitor.Agent.V2.Core.Security
                     }
 
                     var serverCertificateRejected = false;
-                    string foreignIssuer = null;
+                    string issuer = null;
                     using (var ssl = new SslStream(tcp.GetStream(), leaveInnerStreamOpen: false,
                         userCertificateValidationCallback: (sender, certificate, chain, errors) =>
                         {
-                            foreignIssuer = ForeignIssuer(certificate);
+                            issuer = IssuerName(certificate);
                             serverCertificateRejected = errors != SslPolicyErrors.None;
                             return !serverCertificateRejected;
                         }))
@@ -95,6 +105,7 @@ namespace AutopilotMonitor.Agent.V2.Core.Security
                         var certificates = new X509CertificateCollection();
                         if (clientCertificate != null) certificates.Add(clientCertificate);
 
+                        string outcome = null;
                         try
                         {
                             ssl.AuthenticateAsClient(host, certificates, SslProtocols.None, checkCertificateRevocation: false);
@@ -102,29 +113,11 @@ namespace AutopilotMonitor.Agent.V2.Core.Security
                         catch (Exception ex)
                         {
                             logger?.Debug($"TlsHandshakeProbe: handshake failed: {ex.GetBaseException().Message}");
-                            return (serverCertificateRejected ? "hs(srvcert)" : "hs" + CodeSuffix(ex)) + IssuerSuffix(foreignIssuer);
+                            outcome = serverCertificateRejected ? "hs(srvcert)" : "hs" + CodeSuffix(ex);
                         }
 
-                        var protocol = ProtocolToken(ssl.SslProtocol);
-                        string answer;
-                        try
-                        {
-                            var correlationId = Guid.NewGuid().ToString("N");
-                            var request = Encoding.ASCII.GetBytes(BuildRequest(target, host, correlationId));
-                            ssl.Write(request, 0, request.Length);
-                            ssl.Flush();
-                            answer = ClassifyAnswer(ReadResponse(ssl), correlationId);
-                        }
-                        catch (Exception ex)
-                        {
-                            logger?.Debug($"TlsHandshakeProbe: exchange failed: {ex.GetBaseException().Message}");
-                            answer = "io" + CodeSuffix(ex);
-                        }
-
-                        bool mutual;
-                        try { mutual = ssl.IsMutuallyAuthenticated; }
-                        catch { mutual = false; }
-                        return $"{protocol},{(mutual ? "m" : "-")},{answer}{IssuerSuffix(foreignIssuer)}";
+                        // The issuer is appended here for every outcome after the certificate was seen.
+                        return (outcome ?? Exchange(ssl, target, host, logger)) + IssuerSuffix(issuer);
                     }
                 }
             }
@@ -133,6 +126,31 @@ namespace AutopilotMonitor.Agent.V2.Core.Security
                 logger?.Debug($"TlsHandshakeProbe: failed: {ex.Message}");
                 return Unreachable;
             }
+        }
+
+        /// <summary>The request after a completed handshake: <c>&lt;protocol&gt;,&lt;m|-&gt;,&lt;answer&gt;</c>.</summary>
+        private static string Exchange(SslStream ssl, TlsProbeTarget target, string host, AgentLogger logger)
+        {
+            var protocol = ProtocolToken(ssl.SslProtocol);
+            string answer;
+            try
+            {
+                var correlationId = Guid.NewGuid().ToString("N");
+                var request = Encoding.ASCII.GetBytes(BuildRequest(target, host, correlationId));
+                ssl.Write(request, 0, request.Length);
+                ssl.Flush();
+                answer = ClassifyAnswer(ReadResponse(ssl), correlationId);
+            }
+            catch (Exception ex)
+            {
+                logger?.Debug($"TlsHandshakeProbe: exchange failed: {ex.GetBaseException().Message}");
+                answer = "io" + CodeSuffix(ex);
+            }
+
+            bool mutual;
+            try { mutual = ssl.IsMutuallyAuthenticated; }
+            catch { mutual = false; }
+            return $"{protocol},{(mutual ? "m" : "-")},{answer}";
         }
 
         internal static string BuildRequest(TlsProbeTarget target, string host, string correlationId)
@@ -249,28 +267,18 @@ namespace AutopilotMonitor.Agent.V2.Core.Security
         }
 
         /// <summary>
-        /// The issuer CN of a server certificate that Microsoft did not issue (the backend's comes
-        /// from a Microsoft CA), else null: <c>[A-Za-z0-9.-]</c>, others as <c>_</c>, at most
-        /// <see cref="MaxIssuerLength"/>.
+        /// The issuer CN of a server certificate as a token (<see cref="NameToken"/>, at most
+        /// <see cref="MaxIssuerLength"/>); null without a certificate.
         /// </summary>
-        internal static string ForeignIssuer(X509Certificate certificate)
+        internal static string IssuerName(X509Certificate certificate)
         {
             if (certificate == null) return null;
             try
             {
-                if (Shared.Models.ServerCertificateIssuer.IsMicrosoft(certificate.Issuer))
-                    return null;
                 string cn;
                 using (var cert2 = new X509Certificate2(certificate))
                     cn = cert2.GetNameInfo(X509NameType.SimpleName, forIssuer: true);
-                if (string.IsNullOrEmpty(cn)) return "unknown";
-                var sb = new StringBuilder(Math.Min(cn.Length, MaxIssuerLength));
-                foreach (var c in cn)
-                {
-                    if (sb.Length == MaxIssuerLength) break;
-                    sb.Append((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '-' ? c : '_');
-                }
-                return sb.ToString();
+                return string.IsNullOrEmpty(cn) ? "unknown" : NameToken(cn, MaxIssuerLength);
             }
             catch
             {
@@ -278,8 +286,22 @@ namespace AutopilotMonitor.Agent.V2.Core.Security
             }
         }
 
-        private static string IssuerSuffix(string foreignIssuer) =>
-            foreignIssuer == null ? string.Empty : ",i=" + foreignIssuer;
+        /// <summary><c>[A-Za-z0-9.-]</c>, others as <c>_</c>, cut at <paramref name="maxLength"/>: a name never breaks the token.</summary>
+        internal static string NameToken(string value, int maxLength)
+        {
+            var sb = new StringBuilder(Math.Min(value.Length, maxLength));
+            foreach (var c in value)
+            {
+                if (sb.Length == maxLength) break;
+                sb.Append((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '-' ? c : '_');
+            }
+            return sb.ToString();
+        }
+
+        private static string IssuerSuffix(string issuer) =>
+            issuer == null ? string.Empty : ",i=" + issuer;
+
+        internal static string HostSuffix(string host) => ",h=" + NameToken(host, MaxHostLength);
 
         private static string CodeSuffix(Exception ex)
         {

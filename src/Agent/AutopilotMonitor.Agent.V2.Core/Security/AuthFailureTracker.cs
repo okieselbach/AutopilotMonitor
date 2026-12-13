@@ -209,7 +209,8 @@ namespace AutopilotMonitor.Agent.V2.Core.Security
         private void RecordForeignResponse(int statusCode, string operation, ResponseClassification classification)
         {
             var finding = ClientCertificateNotReceivedMessage.Format(
-                operation, statusCode, classification.ForeignReason, classification.PageTitle, classification.ServerCertIssuer);
+                operation, statusCode, classification.ForeignReason, classification.ServerHost,
+                classification.PageTitle, classification.ServerCertIssuer);
             _logger.Info($"AuthFailureTracker: answer did not come from the backend — not an authentication failure, not counted ({finding}).", repeatKey: "AuthFailureTracker.notBackend");
 
             if (_distressReporter == null || Interlocked.CompareExchange(ref _foreignDistressDispatched, 1, 0) != 0)

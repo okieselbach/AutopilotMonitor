@@ -1291,7 +1291,8 @@ namespace AutopilotMonitor.Agent.V2.Core.Orchestration
             var interception = report.Interception;
             _logger.Warning(
                 $"EnrollmentOrchestrator: telemetry upload intercepted on the network path ({interception.ForeignReason}, " +
-                $"http {interception.StatusCode}, pageTitle=\"{interception.PageTitle ?? "(none)"}\", " +
+                $"http {interception.StatusCode}, host={interception.ServerHost ?? "(unknown)"}, " +
+                $"pageTitle=\"{interception.PageTitle ?? "(none)"}\", " +
                 $"serverCertIssuer=\"{interception.ServerCertIssuer ?? "(unknown)"}\") — uploads pause with backoff; " +
                 "the agent keeps observing.");
 
@@ -1318,6 +1319,7 @@ namespace AutopilotMonitor.Agent.V2.Core.Orchestration
                         ["operation"] = "agent/telemetry",
                         ["statusCode"] = interception.StatusCode,
                         ["pageTitle"] = interception.PageTitle ?? string.Empty,
+                        ["serverHost"] = interception.ServerHost ?? string.Empty,
                         ["serverCertIssuer"] = interception.ServerCertIssuer ?? string.Empty,
                         ["firstBlockedAtUtc"] = report.FirstBlockedAtUtc.ToString("o", CultureInfo.InvariantCulture),
                     },

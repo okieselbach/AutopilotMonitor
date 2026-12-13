@@ -122,9 +122,10 @@ namespace AutopilotMonitor.Agent.V2.Core.Tests.Orchestration
             var callback = handler.ServerCertificateCustomValidationCallback;
 
             Assert.NotNull(callback);
-            Assert.False(callback!(null!, cert, null!, SslPolicyErrors.RemoteCertificateChainErrors));
-            Assert.True(callback(null!, cert, null!, SslPolicyErrors.None));
-            Assert.Equal(cert.Issuer, observer.LastIssuer);
+            using var request = new HttpRequestMessage(HttpMethod.Get, "https://backend.example/");
+            Assert.False(callback!(request, cert, null!, SslPolicyErrors.RemoteCertificateChainErrors));
+            Assert.True(callback(request, cert, null!, SslPolicyErrors.None));
+            Assert.Equal(cert.Issuer, observer.IssuerFor("backend.example"));
         }
 
         [Fact]

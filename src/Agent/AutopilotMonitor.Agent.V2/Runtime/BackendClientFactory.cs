@@ -57,8 +57,14 @@ namespace AutopilotMonitor.Agent.V2.Runtime
             // outbound call (legacy BackendApiClient calls + dominant /api/agent/telemetry POSTs).
             var networkMetrics = new NetworkMetrics();
 
+            // One observer for both backend handler stacks (the API client's and the mTLS
+            // telemetry stack in BuildTelemetryClients) and for the address choice: host and
+            // issuer of a server certificate are the evidence for an answer that did not come
+            // from the backend.
+            var serverCertificates = new ServerCertificateObserver();
+
             var endpoints = new BackendEndpointSelector(
-                agentConfig.ApiBaseUrl, agentConfig.ApiFallbackBaseUrl, SystemClock.Instance);
+                agentConfig.ApiBaseUrl, agentConfig.ApiFallbackBaseUrl, SystemClock.Instance, serverCertificates);
             endpoints.SwitchedMidRun += moved => logger.Warning(
                 $"Backend address {endpoints.Preferred} stopped answering ({moved.Reason}: {moved.Detail}). " +
                 $"Using {endpoints.Current} for the rest of this run.");
@@ -91,11 +97,6 @@ namespace AutopilotMonitor.Agent.V2.Runtime
             {
                 logger.Debug("Client certificate authentication disabled.");
             }
-
-            // One observer for both backend handler stacks (this one and the mTLS telemetry stack
-            // in BuildTelemetryClients): the issuer of the last validated server certificate is
-            // the evidence for a 401/403 that something on the network path answered.
-            var serverCertificates = new ServerCertificateObserver();
 
             var apiHttpClient = BuildBackendApiHttpClient(networkMetrics, clientCertificate, agentVersion, serverCertificates);
 

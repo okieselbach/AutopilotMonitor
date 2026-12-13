@@ -371,8 +371,11 @@ namespace AutopilotMonitor.Agent.V2.Core.Tests.Transport
                     new AgentLogger(_tmp.Path, AgentLogLevel.Info), Distress);
                 var serverCertificates = new ServerCertificateObserver();
                 using (var cert = ServerCertificateObserverTests.SelfSigned("CN=Example Inspection CA"))
+                using (var other = ServerCertificateObserverTests.SelfSigned("CN=Example Other CA"))
                 {
-                    serverCertificates.Validate(cert, null, System.Net.Security.SslPolicyErrors.None);
+                    serverCertificates.Validate("backend.test", cert, null, System.Net.Security.SslPolicyErrors.None);
+                    // What another address presented later is no evidence about an answer of this one.
+                    serverCertificates.Validate("other.test", other, null, System.Net.Security.SslPolicyErrors.None);
                 }
                 Upload = new Rig(tracker: Tracker, serverCertificates: serverCertificates);
             }
@@ -459,11 +462,13 @@ namespace AutopilotMonitor.Agent.V2.Core.Tests.Transport
             Assert.Equal(403, result.Interception!.StatusCode);
             Assert.Equal(ResponseClassification.ClientCertificateRequired, result.Interception.ForeignReason);
             Assert.Equal(InterceptionFixtures.PlatformPageTitle, result.Interception.PageTitle);
+            Assert.Equal("backend.test", result.Interception.ServerHost);
             Assert.Equal("CN=Example Inspection CA", result.Interception.ServerCertIssuer);
             Assert.Equal(0, rig.Tracker.ConsecutiveFailures);
             var distress = Assert.Single(rig.Distress.Calls);
             Assert.Equal(DistressErrorType.ClientCertificateNotReceived, distress.ErrorType);
             Assert.Contains("agent/telemetry http 403 client_certificate_required", distress.Message);
+            Assert.Contains("host \"backend.test\"", distress.Message);
             Assert.Contains("CN=Example Inspection CA", distress.Message);
         }
 

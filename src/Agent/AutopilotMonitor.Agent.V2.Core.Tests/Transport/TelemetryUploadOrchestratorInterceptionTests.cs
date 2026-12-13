@@ -255,6 +255,7 @@ namespace AutopilotMonitor.Agent.V2.Core.Tests.Transport
             Assert.Equal(Start, report.FirstBlockedAtUtc);
             Assert.Equal(ResponseClassification.ClientCertificateRequired, report.Interception.ForeignReason);
             Assert.Equal(403, report.Interception.StatusCode);
+            Assert.Equal(InterceptionFixtures.InspectedHost, report.Interception.ServerHost);
             Assert.Equal(InterceptionFixtures.InspectionIssuer, report.Interception.ServerCertIssuer);
             Assert.Equal(0, blocked);
         }

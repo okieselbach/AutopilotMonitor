@@ -234,6 +234,9 @@ namespace AutopilotMonitor.Agent.V2.Core.Transport.Telemetry
 
             using (var request = new HttpRequestMessage(HttpMethod.Post, baseUrl + Constants.ApiEndpoints.IngestTelemetry))
             {
+                // Read before the send: the handler rewrites the request's URI to the target of a
+                // redirect, and the observer keeps a certificate under the host the request was made for.
+                var host = request.RequestUri?.Host;
                 request.Content = new ByteArrayContent(compressedBody);
                 request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
                 request.Content.Headers.ContentEncoding.Add("gzip");
@@ -271,7 +274,7 @@ namespace AutopilotMonitor.Agent.V2.Core.Transport.Telemetry
                     sw.Stop();
                     // A rejected server certificate is named with its issuer; every other failure
                     // keeps the status and native code.
-                    var cause = _serverCertificates?.RejectionBehind(ex)?.Describe(request.RequestUri?.Host ?? "(unknown host)")
+                    var cause = _serverCertificates?.RejectionBehind(ex, host)?.Describe(host ?? "(unknown host)")
                         ?? TransportErrorCodes.DescribeSendFailure(ex);
                     _logger?.Warning($"BackendTelemetryUploader: ingest NETWORK fail after {sw.ElapsedMilliseconds}ms (corr={correlationId}, items={items.Count}{RouteSuffix()}): {cause}");
                     _proxy?.OnSendFailed(sw.Elapsed);
@@ -288,15 +291,15 @@ namespace AutopilotMonitor.Agent.V2.Core.Transport.Telemetry
                         // The issuer is the evidence for TLS inspection, as in the INTERCEPTED line.
                         _logger?.Warning(
                             $"BackendTelemetryUploader: ingest UNANSWERED by the backend after {sw.ElapsedMilliseconds}ms " +
-                            $"(corr={correlationId}, items={items.Count}, host={request.RequestUri?.Host}, " +
-                            $"serverCertIssuer=\"{_serverCertificates?.LastIssuer ?? "(unknown)"}\"{RouteSuffix()}): " +
+                            $"(corr={correlationId}, items={items.Count}, host={host}, " +
+                            $"serverCertIssuer=\"{_serverCertificates?.IssuerFor(host) ?? "(unknown)"}\"{RouteSuffix()}): " +
                             $"{answer.FailureReason}: {answer.Detail}");
                         _proxy?.OnSendFailed(sw.Elapsed);
                         return new BatchSend(
                             UploadResult.Transient($"no answer of the backend: {answer.Detail} ({answer.FailureReason})"), answer);
                     }
 
-                    var result = await MapResponseAsync(response, correlationId).ConfigureAwait(false);
+                    var result = await MapResponseAsync(response, correlationId, host).ConfigureAwait(false);
                     sw.Stop();
 
                     if (result.Success)
@@ -316,7 +319,8 @@ namespace AutopilotMonitor.Agent.V2.Core.Transport.Telemetry
                         _logger?.Warning(
                             $"BackendTelemetryUploader: ingest INTERCEPTED — the answer did not come from the backend " +
                             $"(corr={correlationId}, items={items.Count}, durationMs={sw.ElapsedMilliseconds}, status={interception.StatusCode}, " +
-                            $"reason={interception.ForeignReason}, pageTitle=\"{interception.PageTitle ?? "(none)"}\", " +
+                            $"reason={interception.ForeignReason}, host={interception.ServerHost ?? "(unknown)"}, " +
+                            $"pageTitle=\"{interception.PageTitle ?? "(none)"}\", " +
                             $"serverCertIssuer=\"{interception.ServerCertIssuer ?? "(unknown)"}\"{RouteSuffix()}).");
                         _proxy?.OnSendFailed(sw.Elapsed);
                     }
@@ -341,7 +345,7 @@ namespace AutopilotMonitor.Agent.V2.Core.Transport.Telemetry
 
         private string RouteSuffix() => _proxy == null ? string.Empty : $", route={_proxy.RouteText()}";
 
-        private async Task<UploadResult> MapResponseAsync(HttpResponseMessage response, string correlationId)
+        private async Task<UploadResult> MapResponseAsync(HttpResponseMessage response, string correlationId, string? host)
         {
             var statusCode = (int)response.StatusCode;
 
@@ -376,7 +380,7 @@ namespace AutopilotMonitor.Agent.V2.Core.Transport.Telemetry
                     // what the backend (or the platform page of a stopped endpoint) answered; an
                     // answer from the network path is reported once and never counted.
                     var classification = ResponseOriginClassifier.Classify(
-                        response, correlationId, body, _serverCertificates?.LastIssuer);
+                        response, correlationId, body, _serverCertificates?.IssuerFor(host), host);
                     // The tenant's Graph access is confirmed lost: no verdict on this device, so
                     // not counted — the session ends through its own path.
                     if (BackendApiClient.IsTenantGraphAccessLost(

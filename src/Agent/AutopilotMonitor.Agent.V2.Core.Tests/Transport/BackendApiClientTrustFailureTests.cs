@@ -4,9 +4,6 @@ using System.IO;
 using System.Net;
 using System.Net.Http;
 using System.Net.Security;
-using System.Net.Sockets;
-using System.Security.Authentication;
-using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Threading.Tasks;
 using AutopilotMonitor.Agent.V2.Core.Logging;
@@ -26,6 +23,8 @@ namespace AutopilotMonitor.Agent.V2.Core.Tests.Transport
     /// </summary>
     public sealed class BackendApiClientTrustFailureTests
     {
+        private const string Host = "backend.example";
+
         private static BackendApiClient BuildClient(
             HttpMessageHandler handler, ServerCertificateObserver? serverCertificates, AgentLogger? logger = null, string baseUrl = "https://backend.example") =>
             new BackendApiClient(
@@ -40,10 +39,10 @@ namespace AutopilotMonitor.Agent.V2.Core.Tests.Transport
                 logger: logger,
                 serverCertificates: serverCertificates);
 
-        private static ServerCertificateObserver ObserverThatRejected(X509Certificate2 certificate)
+        private static ServerCertificateObserver ObserverThatRejected(X509Certificate2 certificate, string host = Host)
         {
             var observer = new ServerCertificateObserver();
-            observer.Validate(certificate, null, SslPolicyErrors.RemoteCertificateChainErrors);
+            observer.Validate(host, certificate, null, SslPolicyErrors.RemoteCertificateChainErrors);
             return observer;
         }
 
@@ -60,7 +59,7 @@ namespace AutopilotMonitor.Agent.V2.Core.Tests.Transport
             Assert.Same(failure, ex.InnerException);
             Assert.Equal(certificate.Issuer, ex.Rejection.Issuer);
             Assert.StartsWith(
-                "TLS trust failure: backend.example presented a server certificate issued by \"CN=Example Inspection CA\" (RemoteCertificateChainErrors), not by Microsoft.",
+                "TLS trust failure: backend.example presented a server certificate issued by \"CN=Example Inspection CA\" (RemoteCertificateChainErrors). ",
                 ex.Message);
             // Still the transport failure it wraps: whatever walks the chain finds the status.
             Assert.True(TransportErrorCodes.HasWebStatus(ex, WebExceptionStatus.TrustFailure));
@@ -88,6 +87,35 @@ namespace AutopilotMonitor.Agent.V2.Core.Tests.Transport
                 () => client.RegisterSessionAsync(new SessionRegistration()));
 
             Assert.Same(failure, thrown);
+        }
+
+        [Fact]
+        public async Task A_certificate_rejected_at_another_address_does_not_explain_the_failure()
+        {
+            using var certificate = ServerCertificateObserverTests.SelfSigned("CN=Example Inspection CA");
+            var failure = InterceptionFixtures.TrustFailure();
+            using var client = BuildClient(
+                new RecordingHttpMessageHandler().QueueThrow(failure), ObserverThatRejected(certificate, "device.example"));
+
+            var thrown = await Assert.ThrowsAsync<HttpRequestException>(
+                () => client.RegisterSessionAsync(new SessionRegistration()));
+
+            Assert.Same(failure, thrown);
+        }
+
+        [Fact]
+        public async Task The_rejection_is_looked_up_under_the_host_the_call_was_made_for()
+        {
+            using var certificate = ServerCertificateObserverTests.SelfSigned("CN=Example Inspection CA");
+            var handler = new HostRoutingHandler();
+            handler.At(
+                "https://backend.example",
+                HostAnswers.RedirectedTo("https://elsewhere.example/blocked", HostAnswers.Fails(InterceptionFixtures.TrustFailure())));
+            using var client = BuildClient(handler, ObserverThatRejected(certificate));
+
+            var ex = await Assert.ThrowsAsync<BackendServerCertificateException>(() => client.GetAgentConfigAsync("tenant-1"));
+
+            Assert.StartsWith("TLS trust failure: backend.example presented a server certificate issued by", ex.Message);
         }
 
         [Fact]
@@ -150,120 +178,63 @@ namespace AutopilotMonitor.Agent.V2.Core.Tests.Transport
             Assert.DoesNotContain("TLS trust failure", log);
         }
 
-        /// <summary>
-        /// The whole path against a real handshake: a loopback TLS listener presents a self-signed
-        /// certificate, Windows rejects it, and the client names its issuer. Only a real handshake
-        /// proves that the validation callback gets the chain status and that the rejection
-        /// surfaces as <see cref="WebExceptionStatus.TrustFailure"/> — a hand-built exception
-        /// chain carries what its author believed.
-        /// </summary>
-        [Fact]
-        public async Task A_real_handshake_with_an_untrusted_certificate_names_its_issuer()
+        // ── against a real handshake ──
+        //
+        // A loopback TLS server presents a certificate Windows does not trust. Only a real
+        // handshake proves what the framework hands the validation callback (the request with its
+        // host, the chain status) and that the rejection surfaces as TrustFailure.
+
+        /// <summary>One config fetch from <paramref name="server"/>: the failure, what the observer kept, and the agent log.</summary>
+        private static async Task<(Exception? Failure, ServerCertificateObserver Observer, string Log)> FetchConfigFromAsync(LoopbackTlsServer server)
         {
             using var tmp = new TempDirectory();
-            using var identity = new ServerIdentity("CN=Example Inspection CA");
-            var serverCertificate = identity.Certificate;
-            var listener = new TcpListener(IPAddress.Loopback, 0);
-            listener.Start();
-            try
-            {
-                var port = ((IPEndPoint)listener.LocalEndpoint).Port;
-                var server = ServeOneHandshakeAsync(listener, serverCertificate);
+            var observer = new ServerCertificateObserver();
+            var handler = new HttpClientHandler { UseProxy = false };
+            observer.Attach(handler);
+            using var client = BuildClient(handler, observer, new AgentLogger(tmp.Path, AgentLogLevel.Info), baseUrl: server.BaseUrl);
 
-                var observer = new ServerCertificateObserver();
-                var handler = new HttpClientHandler { UseProxy = false };
-                observer.Attach(handler);
-                using var client = BuildClient(
-                    handler, observer, new AgentLogger(tmp.Path, AgentLogLevel.Info), baseUrl: $"https://127.0.0.1:{port}");
+            var failure = await Record.ExceptionAsync(() => client.GetAgentConfigAsync("tenant-1"));
+            await server.EndedAsync();
 
-                var failure = await Record.ExceptionAsync(() => client.GetAgentConfigAsync("tenant-1"));
-                // The server side ends with the handshake; the bound only keeps a surprise from hanging the suite.
-                Assert.Same(server, await Task.WhenAny(server, Task.Delay(TimeSpan.FromSeconds(30))));
-                // A server that could not present its certificate fails here, with its own reason.
-                await server;
-
-                var ex = Assert.IsType<BackendServerCertificateException>(failure);
-                Assert.True(TransportErrorCodes.HasWebStatus(ex, WebExceptionStatus.TrustFailure));
-                Assert.Equal(serverCertificate.Issuer, ex.Rejection.Issuer);
-                Assert.False(ex.Rejection.IssuedByMicrosoft);
-                Assert.True(ex.Rejection.PolicyErrors.HasFlag(SslPolicyErrors.RemoteCertificateChainErrors));
-                Assert.True(ex.Rejection.ChainStatus.HasFlag(X509ChainStatusFlags.UntrustedRoot));
-                Assert.StartsWith(
-                    "TLS trust failure: 127.0.0.1 presented a server certificate issued by \"CN=Example Inspection CA\" (",
-                    ex.Message);
-                Assert.Contains("UntrustedRoot", ex.Message);
-                Assert.EndsWith("Exclude 127.0.0.1 from TLS inspection.", ex.Message);
-                Assert.Contains("  => TLS trust failure: 127.0.0.1 presented a server certificate issued by", File.ReadAllText(Path.Combine(tmp.Path, "agent.log")));
-            }
-            finally
-            {
-                listener.Stop();
-            }
+            return (failure, observer, File.ReadAllText(Path.Combine(tmp.Path, "agent.log")));
         }
 
-        /// <summary>
-        /// A self-signed server certificate whose key Schannel can use: a named software key,
-        /// removed again by <see cref="IDisposable.Dispose"/>. Nothing is added to a certificate
-        /// store, so the certificate stays untrusted.
-        /// </summary>
-        private sealed class ServerIdentity : IDisposable
+        [Fact]
+        public async Task A_real_handshake_with_an_untrusted_issuer_names_host_and_issuer()
         {
-            private readonly CngKey _key;
+            using var server = new LoopbackTlsServer("CN=Example Inspection CA", namesItsAddress: true);
 
-            public ServerIdentity(string subject)
-            {
-                _key = CreateKey("apm-test-" + Guid.NewGuid().ToString("N"));
-                using var rsa = new RSACng(_key);
-                var request = new CertificateRequest(subject, rsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
-                Certificate = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(1));
-            }
+            var (failure, observer, log) = await FetchConfigFromAsync(server);
 
-            /// <summary>
-            /// The user's key store first. A logon without the user's credentials (a session opened
-            /// with an SSH key) may not write there; an elevated one still has the machine's store.
-            /// </summary>
-            private static CngKey CreateKey(string name)
-            {
-                try
-                {
-                    return CngKey.Create(CngAlgorithm.Rsa, name, KeyParameters(CngKeyCreationOptions.None));
-                }
-                catch (CryptographicException)
-                {
-                    return CngKey.Create(CngAlgorithm.Rsa, name, KeyParameters(CngKeyCreationOptions.MachineKey));
-                }
-            }
-
-            private static CngKeyCreationParameters KeyParameters(CngKeyCreationOptions options)
-            {
-                var parameters = new CngKeyCreationParameters { KeyUsage = CngKeyUsages.AllUsages, KeyCreationOptions = options };
-                parameters.Parameters.Add(new CngProperty("Length", BitConverter.GetBytes(2048), CngPropertyOptions.None));
-                return parameters;
-            }
-
-            public X509Certificate2 Certificate { get; }
-
-            public void Dispose()
-            {
-                Certificate.Dispose();
-                _key.Delete();
-            }
+            var ex = Assert.IsType<BackendServerCertificateException>(failure);
+            Assert.True(TransportErrorCodes.HasWebStatus(ex, WebExceptionStatus.TrustFailure));
+            Assert.Equal(server.Certificate.Issuer, ex.Rejection.Issuer);
+            Assert.Equal(SslPolicyErrors.RemoteCertificateChainErrors, ex.Rejection.PolicyErrors);
+            Assert.True(ex.Rejection.ChainStatus.HasFlag(X509ChainStatusFlags.UntrustedRoot));
+            // The framework hands the callback the request, so the certificate is kept under its host.
+            Assert.Equal(server.Certificate.Issuer, observer.IssuerFor(LoopbackTlsServer.Host));
+            Assert.StartsWith(
+                "TLS trust failure: 127.0.0.1 presented a server certificate issued by \"CN=Example Inspection CA\" (RemoteCertificateChainErrors; ",
+                ex.Message);
+            Assert.Contains("UntrustedRoot", ex.Message);
+            Assert.EndsWith(
+                "exclude 127.0.0.1 from TLS inspection; otherwise check the device clock and its root certificates.",
+                ex.Message);
+            Assert.Contains("  => TLS trust failure: 127.0.0.1 presented a server certificate issued by", log);
         }
 
-        /// <summary>Accepts one connection and offers the certificate; the client ends the handshake by rejecting it.</summary>
-        private static async Task ServeOneHandshakeAsync(TcpListener listener, X509Certificate2 certificate)
+        [Fact]
+        public async Task A_real_handshake_with_a_certificate_for_another_name_points_at_the_route()
         {
-            try
-            {
-                using var connection = await listener.AcceptTcpClientAsync().ConfigureAwait(false);
-                using var tls = new SslStream(connection.GetStream(), leaveInnerStreamOpen: false);
-                await tls.AuthenticateAsServerAsync(
-                    certificate, clientCertificateRequired: false, SslProtocols.Tls12, checkCertificateRevocation: false).ConfigureAwait(false);
-            }
-            catch (Exception ex) when (ex is IOException || ex is AuthenticationException || ex is SocketException || ex is ObjectDisposedException)
-            {
-                // Expected: the client closes the connection once it has rejected the certificate.
-            }
+            using var server = new LoopbackTlsServer("CN=Example Inspection CA", namesItsAddress: false);
+
+            var (failure, _, _) = await FetchConfigFromAsync(server);
+
+            var ex = Assert.IsType<BackendServerCertificateException>(failure);
+            Assert.True(ex.Rejection.PolicyErrors.HasFlag(SslPolicyErrors.RemoteCertificateNameMismatch));
+            Assert.EndsWith(
+                "The certificate does not name this host: DNS or the network path leads somewhere else.",
+                ex.Message);
         }
     }
 }

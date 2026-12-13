@@ -150,7 +150,10 @@ namespace AutopilotMonitor.Agent.V2.Core.Tests.Transport
         {
             using var certificate = ServerCertificateObserverTests.SelfSigned("CN=Example Inspection CA");
             var observer = new ServerCertificateObserver();
-            observer.Validate(certificate, null, SslPolicyErrors.None);
+            observer.Validate("device.example", certificate, null, SslPolicyErrors.None);
+            // What the fallback address presented is no evidence about the preferred one.
+            using var other = ServerCertificateObserverTests.SelfSigned("CN=Example Other CA");
+            observer.Validate("legacy.example", other, null, SslPolicyErrors.None);
             var sut = NewUploader(_http, _endpoints, observer);
             _handler.At(Device, NotFromBackend(HttpStatusCode.Forbidden, InterceptionFixtures.CertificateRequiredPage));
 
@@ -203,6 +206,60 @@ namespace AutopilotMonitor.Agent.V2.Core.Tests.Transport
             Assert.Equal(5, _handler.CallsTo(Device).Count);
             Assert.Empty(_handler.CallsTo(Legacy));
             Assert.Equal(Device, _endpoints.Current);
+        }
+
+        // ------------------------------------------------------------ the host a batch was sent to
+        //
+        // .NET Framework has rewritten the request's URI to the target of a redirect by the time
+        // the response is there, and the observer keeps a certificate under the host the request
+        // was made for. So the uploader reads the host before it sends.
+
+        private const string Elsewhere = "https://elsewhere.example/blocked";
+
+        [Fact]
+        public async Task A_page_behind_a_redirect_is_logged_under_the_host_the_batch_was_sent_to()
+        {
+            using var certificate = ServerCertificateObserverTests.SelfSigned("CN=Example Inspection CA");
+            var observer = new ServerCertificateObserver();
+            observer.Validate("device.example", certificate, null, SslPolicyErrors.None);
+            var sut = NewUploader(_http, _endpoints, observer);
+            _handler.At(Device, RedirectedTo(Elsewhere, NotFromBackend(HttpStatusCode.Forbidden, InterceptionFixtures.CertificateRequiredPage)));
+
+            await sut.UploadBatchAsync(Batch(), CancellationToken.None);
+
+            Assert.Contains("items=1, host=device.example, serverCertIssuer=\"CN=Example Inspection CA\"): ", _tmp.ReadLogs());
+        }
+
+        [Fact]
+        public async Task A_rejected_certificate_behind_a_redirect_is_looked_up_under_the_host_the_batch_was_sent_to()
+        {
+            using var certificate = ServerCertificateObserverTests.SelfSigned("CN=Example Inspection CA");
+            var observer = new ServerCertificateObserver();
+            observer.Validate("device.example", certificate, null, SslPolicyErrors.RemoteCertificateChainErrors);
+            var sut = NewUploader(_http, _endpoints, observer);
+            _handler.At(Device, RedirectedTo(Elsewhere, Fails(InterceptionFixtures.TrustFailure())));
+
+            await sut.UploadBatchAsync(Batch(), CancellationToken.None);
+
+            Assert.Contains(
+                "): TLS trust failure: device.example presented a server certificate issued by \"CN=Example Inspection CA\"",
+                _tmp.ReadLogs());
+        }
+
+        [Fact]
+        public async Task An_interception_behind_a_redirect_names_the_host_the_batch_was_sent_to()
+        {
+            using var certificate = ServerCertificateObserverTests.SelfSigned("CN=Example Inspection CA");
+            var observer = new ServerCertificateObserver();
+            observer.Validate("legacy.example", certificate, null, SslPolicyErrors.None);
+            // One address: what answers there is a verdict, as before there were two.
+            var sut = NewUploader(_http, new BackendEndpointSelector(Legacy), observer);
+            _handler.At(Legacy, RedirectedTo(Elsewhere, NotFromBackend(HttpStatusCode.Forbidden, InterceptionFixtures.CertificateRequiredPage)));
+
+            var result = await sut.UploadBatchAsync(Batch(), CancellationToken.None);
+
+            Assert.Equal("legacy.example", result.Interception!.ServerHost);
+            Assert.Equal("CN=Example Inspection CA", result.Interception.ServerCertIssuer);
         }
 
         // ------------------------------------------------------------ the move
@@ -261,7 +318,7 @@ namespace AutopilotMonitor.Agent.V2.Core.Tests.Transport
         {
             using var certificate = ServerCertificateObserverTests.SelfSigned("CN=Example Inspection CA");
             var observer = new ServerCertificateObserver();
-            observer.Validate(certificate, null, SslPolicyErrors.RemoteCertificateChainErrors);
+            observer.Validate("device.example", certificate, null, SslPolicyErrors.RemoteCertificateChainErrors);
             var sut = NewUploader(_http, _endpoints, observer);
             _handler.At(Device, Fails(InterceptionFixtures.TrustFailure()));
             _handler.At(Legacy, FromBackend(HttpStatusCode.OK));

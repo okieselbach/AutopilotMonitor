@@ -47,6 +47,18 @@ namespace AutopilotMonitor.Agent.V2.Core.Tests.Harness
 
         public static HostAnswer Fails(Exception failure) => (_, __) => Task.FromException<HttpResponseMessage>(failure);
 
+        /// <summary>
+        /// An answer behind a redirect: the request's URI points at <paramref name="targetUrl"/>,
+        /// as .NET Framework has rewritten it by the time the response of a followed redirect is
+        /// there. Whoever reads the host of a call from the request afterwards gets the target.
+        /// </summary>
+        public static HostAnswer RedirectedTo(string targetUrl, HostAnswer answer) =>
+            (request, abort) =>
+            {
+                request.RequestUri = new Uri(targetUrl);
+                return answer(request, abort);
+            };
+
         /// <summary>A call that ends only when it is aborted; <paramref name="aborted"/> hears the abort.</summary>
         public static HostAnswer HangsUntilAborted(Action? aborted = null) =>
             async (_, abort) =>

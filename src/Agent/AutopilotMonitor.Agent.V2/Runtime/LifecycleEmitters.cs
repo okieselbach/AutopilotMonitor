@@ -260,6 +260,8 @@ namespace AutopilotMonitor.Agent.V2.Runtime
                 };
                 if (!string.IsNullOrEmpty(fallback.Detail))
                     data["detail"] = fallback.Detail;
+                if (!string.IsNullOrEmpty(fallback.ServerCertIssuer))
+                    data["serverCertIssuer"] = fallback.ServerCertIssuer;
 
                 // Nothing answered at start: the run is on the fallback address without anything
                 // being known about the preferred one, so it is no finding about the network.

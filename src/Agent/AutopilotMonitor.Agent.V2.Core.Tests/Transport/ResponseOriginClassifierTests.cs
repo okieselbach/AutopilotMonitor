@@ -25,10 +25,10 @@ namespace AutopilotMonitor.Agent.V2.Core.Tests.Transport
             return response;
         }
 
-        private static ResponseClassification Classify(HttpResponseMessage response, string? issuer = null)
+        private static ResponseClassification Classify(HttpResponseMessage response, string? issuer = null, string? host = null)
         {
             var body = ResponseOriginClassifier.ReadBodyPrefixAsync(response).GetAwaiter().GetResult();
-            return ResponseOriginClassifier.Classify(response, SentId, body, issuer);
+            return ResponseOriginClassifier.Classify(response, SentId, body, issuer, host);
         }
 
         [Fact]
@@ -36,7 +36,7 @@ namespace AutopilotMonitor.Agent.V2.Core.Tests.Transport
         {
             using var response = Response(HttpStatusCode.Forbidden, InterceptionFixtures.CertificateRequiredPage, "text/html");
 
-            var c = Classify(response, InterceptionFixtures.InspectionIssuer);
+            var c = Classify(response, InterceptionFixtures.InspectionIssuer, InterceptionFixtures.InspectedHost);
 
             Assert.Equal(ResponseOrigin.Foreign, c.Origin);
             Assert.True(c.IsForeign);
@@ -45,6 +45,7 @@ namespace AutopilotMonitor.Agent.V2.Core.Tests.Transport
             Assert.True(c.IsHtml);
             Assert.Equal(403, c.StatusCode);
             Assert.Equal(InterceptionFixtures.InspectionIssuer, c.ServerCertIssuer);
+            Assert.Equal(InterceptionFixtures.InspectedHost, c.ServerHost);
         }
 
         [Fact]
@@ -52,12 +53,15 @@ namespace AutopilotMonitor.Agent.V2.Core.Tests.Transport
         {
             using var response = Response(HttpStatusCode.Forbidden, InterceptionFixtures.StoppedAppPage, "text/html");
 
-            var c = Classify(response);
+            var c = Classify(response, InterceptionFixtures.InspectionIssuer, InterceptionFixtures.InspectedHost);
 
             Assert.Equal(ResponseOrigin.PlatformStopped, c.Origin);
             Assert.False(c.IsForeign);
             Assert.Null(c.ForeignReason);
             Assert.Equal(InterceptionFixtures.PlatformPageTitle, c.PageTitle);
+            // Host and issuer are facts about the path, whatever answered on it.
+            Assert.Equal(InterceptionFixtures.InspectionIssuer, c.ServerCertIssuer);
+            Assert.Equal(InterceptionFixtures.InspectedHost, c.ServerHost);
         }
 
         [Fact]
@@ -77,7 +81,12 @@ namespace AutopilotMonitor.Agent.V2.Core.Tests.Transport
         {
             using var response = Response(HttpStatusCode.Forbidden, "{\"error\":\"Device validation failed\"}", "application/json", echo: SentId);
 
-            Assert.Equal(ResponseOrigin.Backend, Classify(response).Origin);
+            var c = Classify(response, InterceptionFixtures.InspectionIssuer, InterceptionFixtures.InspectedHost);
+
+            Assert.Equal(ResponseOrigin.Backend, c.Origin);
+            // An answer of the backend needs no evidence about the path.
+            Assert.Null(c.ServerCertIssuer);
+            Assert.Null(c.ServerHost);
         }
 
         [Fact]

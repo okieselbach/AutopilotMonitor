@@ -1,6 +1,9 @@
+using System;
 using System.Security.Authentication;
 using System.Text;
+using System.Threading.Tasks;
 using AutopilotMonitor.Agent.V2.Core.Security;
+using AutopilotMonitor.Agent.V2.Core.Tests.Harness;
 using AutopilotMonitor.Agent.V2.Core.Tests.Transport;
 using AutopilotMonitor.Agent.V2.Core.Transport;
 using Xunit;
@@ -16,9 +19,9 @@ namespace AutopilotMonitor.Agent.V2.Core.Tests.Security
     {
         private const string SentId = "0123456789abcdef0123456789abcdef";
 
-        private static TlsProbeTarget Target(string serial = "SN-1") => new TlsProbeTarget
+        private static TlsProbeTarget Target(string serial = "SN-1", string? baseUrl = "https://api.example.test") => new TlsProbeTarget
         {
-            BaseUrl = "https://api.example.test",
+            BaseUrl = baseUrl,
             TenantId = "00000000-0000-0000-0000-000000000001",
             Manufacturer = "Contoso",
             Model = "Book 1",
@@ -111,22 +114,22 @@ namespace AutopilotMonitor.Agent.V2.Core.Tests.Security
             Assert.Equal("io(noresponse)", TlsHandshakeProbe.ClassifyAnswer(Encoding.ASCII.GetBytes(text), SentId));
         }
 
-        [Fact]
-        public void Microsoft_issued_server_certificate_adds_nothing()
-        {
-            using var cert = ServerCertificateObserverTests.SelfSigned(
-                "CN=Microsoft Azure RSA TLS Issuing CA 03, O=Microsoft Corporation, C=US");
+        // ── issuer and host: facts for the reader of the report, whoever the issuer is ──
 
-            Assert.Null(TlsHandshakeProbe.ForeignIssuer(cert));
-            Assert.Null(TlsHandshakeProbe.ForeignIssuer(null!));
+        [Theory]
+        [InlineData("CN=Microsoft Azure RSA TLS Issuing CA 03, O=Microsoft Corporation, C=US", "Microsoft_Azure_RSA_TLS_Issuing_")]
+        [InlineData("CN=Contoso Inspection CA (2026), O=Contoso Ltd", "Contoso_Inspection_CA__2026_")]
+        public void Every_issuer_is_named_in_a_compact_token(string subject, string expected)
+        {
+            using var cert = ServerCertificateObserverTests.SelfSigned(subject);
+
+            Assert.Equal(expected, TlsHandshakeProbe.IssuerName(cert));
         }
 
         [Fact]
-        public void Inspection_issuer_is_named_in_a_compact_token()
+        public void Without_a_server_certificate_there_is_no_issuer()
         {
-            using var cert = ServerCertificateObserverTests.SelfSigned("CN=Contoso Inspection CA (2026), O=Contoso Ltd");
-
-            Assert.Equal("Contoso_Inspection_CA__2026_", TlsHandshakeProbe.ForeignIssuer(cert));
+            Assert.Null(TlsHandshakeProbe.IssuerName(null!));
         }
 
         [Fact]
@@ -134,7 +137,45 @@ namespace AutopilotMonitor.Agent.V2.Core.Tests.Security
         {
             using var cert = ServerCertificateObserverTests.SelfSigned("CN=" + new string('A', 80) + ", O=Fabrikam");
 
-            Assert.Equal(new string('A', TlsHandshakeProbe.MaxIssuerLength), TlsHandshakeProbe.ForeignIssuer(cert));
+            Assert.Equal(new string('A', TlsHandshakeProbe.MaxIssuerLength), TlsHandshakeProbe.IssuerName(cert));
+        }
+
+        [Theory]
+        [InlineData("agent.example-1.test", "agent.example-1.test")]
+        [InlineData("Contoso Inspection CA (2026)", "Contoso_Inspection_CA__2026_")]
+        [InlineData("a,b=c d", "a_b_c_d")]
+        [InlineData("[::1]", "___1_")]
+        public void A_name_never_breaks_the_token(string name, string expected)
+        {
+            Assert.Equal(expected, TlsHandshakeProbe.NameToken(name, 64));
+        }
+
+        [Fact]
+        public void Long_host_is_capped()
+        {
+            Assert.Equal(
+                ",h=" + new string('h', TlsHandshakeProbe.MaxHostLength),
+                TlsHandshakeProbe.HostSuffix(new string('h', 80)));
+        }
+
+        [Theory]
+        [InlineData("not a url")]
+        [InlineData("")]
+        [InlineData(null)]
+        public void An_address_that_is_no_url_is_unreachable_and_names_no_host(string? baseUrl)
+        {
+            Assert.Equal("unreachable", TlsHandshakeProbe.Run(Target(baseUrl: baseUrl), null!, TimeSpan.FromSeconds(1)));
+        }
+
+        [Fact]
+        public async Task A_rejected_server_certificate_is_reported_with_its_issuer_and_the_host()
+        {
+            using var server = new LoopbackTlsServer("CN=Example Inspection CA", namesItsAddress: true);
+
+            var token = TlsHandshakeProbe.Run(Target(baseUrl: server.BaseUrl), null!, TimeSpan.FromSeconds(10));
+            await server.EndedAsync();
+
+            Assert.Equal("hs(srvcert),i=Example_Inspection_CA,h=127.0.0.1", token);
         }
 
         [Theory]

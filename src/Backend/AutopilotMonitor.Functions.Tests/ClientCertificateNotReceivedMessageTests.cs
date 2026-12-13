@@ -18,25 +18,71 @@ public class ClientCertificateNotReceivedMessageTests
     public void Format_writes_the_agent_text()
     {
         var message = ClientCertificateNotReceivedMessage.Format(
-            "agent/register-session", 403, "client_certificate_required", "Web App - Unavailable", InspectionIssuer);
+            "agent/register-session", 403, "client_certificate_required", "device.example.test", "Web App - Unavailable", InspectionIssuer);
 
         Assert.Equal(
-            "agent/register-session http 403 client_certificate_required; page \"Web App - Unavailable\"; " +
+            "agent/register-session http 403 client_certificate_required; host \"device.example.test\"; " +
+            "page \"Web App - Unavailable\"; " +
             "server cert issuer \"CN=Example Inspection CA, O=Example Security Ltd, C=US\"",
             message);
     }
 
     [Fact]
-    public void Format_writes_placeholders_for_missing_title_and_issuer()
+    public void Format_writes_placeholders_for_missing_title_and_issuer_and_leaves_an_unknown_host_out()
     {
-        var message = ClientCertificateNotReceivedMessage.Format("agent/config", 401, "foreign_response", null, null);
+        var message = ClientCertificateNotReceivedMessage.Format("agent/config", 401, "foreign_response", null, null, null);
 
         Assert.Equal("agent/config http 401 foreign_response; page \"(none)\"; server cert issuer \"(unknown)\"", message);
+        Assert.Equal(message, ClientCertificateNotReceivedMessage.Format("agent/config", 401, "foreign_response", "", null, null));
+    }
+
+    [Theory]
+    [InlineData("Device.Example-1.test", "Device.Example-1.test")]
+    [InlineData("[2001:db8::1]", "[2001:db8::1]")]
+    // What could end the part early or look like the next one is never written as it came.
+    [InlineData("a\"; page \"b", "a___page__b")]
+    [InlineData("a b;c/d", "a_b_c_d")]
+    public void Format_writes_the_host_as_a_plain_token(string host, string expected)
+    {
+        var message = ClientCertificateNotReceivedMessage.Format("agent/config", 403, "foreign_response", host, "t", "CN=x");
+
+        Assert.Equal($"agent/config http 403 foreign_response; host \"{expected}\"; page \"t\"; server cert issuer \"CN=x\"", message);
+    }
+
+    [Fact]
+    public void Format_cuts_a_long_host()
+    {
+        var host = new string('h', ClientCertificateNotReceivedMessage.MaxHostLength) + "x.example.test";
+
+        var message = ClientCertificateNotReceivedMessage.Format("agent/config", 403, "foreign_response", host, "t", "CN=x");
+
+        Assert.Equal(
+            $"agent/config http 403 foreign_response; host \"{new string('h', 64)}\"; page \"t\"; server cert issuer \"CN=x\"",
+            message);
     }
 
     [Fact]
     public void TryParse_reads_every_part()
     {
+        const string message =
+            "agent/telemetry http 403 client_certificate_required; host \"device.example.test\"; " +
+            "page \"Web App - Unavailable\"; " +
+            "server cert issuer \"CN=Example Inspection CA, O=Example Security Ltd, C=US\"";
+
+        Assert.True(ClientCertificateNotReceivedMessage.TryParse(message, out var finding));
+        Assert.Equal("agent/telemetry", finding.Operation);
+        Assert.Equal(403, finding.StatusCode);
+        Assert.Equal("client_certificate_required", finding.Reason);
+        Assert.Equal("device.example.test", finding.Host);
+        Assert.Equal("Web App - Unavailable", finding.PageTitle);
+        Assert.Equal(InspectionIssuer, finding.ServerCertIssuer);
+        Assert.Equal(InspectionIssuer, finding.InspectingIssuer);
+    }
+
+    [Fact]
+    public void TryParse_reads_a_message_without_the_host_part()
+    {
+        // What every agent wrote before it knew two addresses; reports of that shape are stored.
         const string message =
             "agent/telemetry http 403 client_certificate_required; page \"Web App - Unavailable\"; " +
             "server cert issuer \"CN=Example Inspection CA, O=Example Security Ltd, C=US\"";
@@ -45,23 +91,48 @@ public class ClientCertificateNotReceivedMessageTests
         Assert.Equal("agent/telemetry", finding.Operation);
         Assert.Equal(403, finding.StatusCode);
         Assert.Equal("client_certificate_required", finding.Reason);
+        Assert.Null(finding.Host);
         Assert.Equal("Web App - Unavailable", finding.PageTitle);
         Assert.Equal(InspectionIssuer, finding.ServerCertIssuer);
-        Assert.Equal(InspectionIssuer, finding.InspectingIssuer);
+    }
+
+    [Fact]
+    public void TryParse_reads_the_host_only_before_the_page_title()
+    {
+        // The title is the answering page's own text: a host named there is not the agent's.
+        const string message =
+            "agent/telemetry http 403 foreign_response; page \"Odd; host \"elsewhere.example.test\"\"; " +
+            "server cert issuer \"CN=x\"";
+
+        Assert.True(ClientCertificateNotReceivedMessage.TryParse(message, out var finding));
+        Assert.Null(finding.Host);
+        Assert.Equal("foreign_response", finding.Reason);
+        Assert.Equal("Odd; host \"elsewhere.example.test\"", finding.PageTitle);
+    }
+
+    [Fact]
+    public void TryParse_maps_an_empty_host_to_null()
+    {
+        const string message = "agent/config http 401 foreign_response; host \"\"; page \"t\"; server cert issuer \"CN=x\"";
+
+        Assert.True(ClientCertificateNotReceivedMessage.TryParse(message, out var finding));
+        Assert.Null(finding.Host);
+        Assert.Equal("foreign_response", finding.Reason);
     }
 
     [Theory]
-    [InlineData("agent/register-session", 403, "client_certificate_required", "Web App - Unavailable", InspectionIssuer)]
-    [InlineData("agent/config", 401, "foreign_response", "Example Gateway - Notification", QuotedIssuer)]
-    [InlineData("agent/telemetry", 403, "foreign_response", "Blocked \"by policy\"", MicrosoftIssuer)]
-    public void TryParse_reads_back_what_Format_wrote(string operation, int status, string reason, string title, string issuer)
+    [InlineData("agent/register-session", 403, "client_certificate_required", "device.example.test", "Web App - Unavailable", InspectionIssuer)]
+    [InlineData("agent/config", 401, "foreign_response", null, "Example Gateway - Notification", QuotedIssuer)]
+    [InlineData("agent/telemetry", 403, "foreign_response", "[2001:db8::1]", "Blocked \"by policy\"", MicrosoftIssuer)]
+    public void TryParse_reads_back_what_Format_wrote(string operation, int status, string reason, string? host, string title, string issuer)
     {
-        var message = ClientCertificateNotReceivedMessage.Format(operation, status, reason, title, issuer);
+        var message = ClientCertificateNotReceivedMessage.Format(operation, status, reason, host, title, issuer);
 
         Assert.True(ClientCertificateNotReceivedMessage.TryParse(message, out var finding));
         Assert.Equal(operation, finding.Operation);
         Assert.Equal(status, finding.StatusCode);
         Assert.Equal(reason, finding.Reason);
+        Assert.Equal(host, finding.Host);
         Assert.Equal(title, finding.PageTitle);
         Assert.Equal(issuer, finding.ServerCertIssuer);
     }
@@ -110,6 +181,7 @@ public class ClientCertificateNotReceivedMessageTests
     [InlineData("agent/telemetry http 403 client_certificate_required; page \"Web App - Unavailable\"")]
     [InlineData("agent/telemetry http 403 client_certificate_required; page \"; server cert issuer \"CN=x\"")]
     [InlineData(" http 403 client_certificate_required; page \"t\"; server cert issuer \"CN=x\"")]
+    [InlineData("agent/telemetry http 403 client_certificate_required; host \"device.example.test; page \"t\"; server cert issuer \"CN=x\"")]
     public void TryParse_rejects_anything_else(string? message)
     {
         Assert.False(ClientCertificateNotReceivedMessage.TryParse(message, out var finding));
@@ -120,7 +192,7 @@ public class ClientCertificateNotReceivedMessageTests
     public void InspectingIssuer_is_null_for_a_Microsoft_issuer()
     {
         var message = ClientCertificateNotReceivedMessage.Format(
-            "agent/telemetry", 403, "client_certificate_required", "Web App - Unavailable", MicrosoftIssuer);
+            "agent/telemetry", 403, "client_certificate_required", null, "Web App - Unavailable", MicrosoftIssuer);
 
         Assert.True(ClientCertificateNotReceivedMessage.TryParse(message, out var finding));
         Assert.Equal(MicrosoftIssuer, finding.ServerCertIssuer);

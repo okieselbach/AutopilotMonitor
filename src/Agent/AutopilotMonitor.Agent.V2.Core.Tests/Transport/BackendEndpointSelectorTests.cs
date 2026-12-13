@@ -1,6 +1,7 @@
 #nullable enable
 using System;
 using System.Collections.Generic;
+using System.Net.Security;
 using AutopilotMonitor.Agent.V2.Core.Tests.Harness;
 using AutopilotMonitor.Agent.V2.Core.Transport;
 using Xunit;
@@ -480,6 +481,57 @@ namespace AutopilotMonitor.Agent.V2.Core.Tests.Transport
             Assert.Null(selector.FallbackFor(Fallback));
             Assert.Null(selector.FallbackFor("https://other.example"));
             Assert.Null(new BackendEndpointSelector(Preferred).FallbackFor(Preferred));
+        }
+
+        // ------------------------------------------------------------ the issuer the preferred address presented
+
+        /// <summary>Two addresses and an observer that saw a certificate at each of them.</summary>
+        private static (BackendEndpointSelector Selector, ServerCertificateObserver Observer) TwoAddressesSeen()
+        {
+            var observer = new ServerCertificateObserver();
+            using (var inspecting = ServerCertificateObserverTests.SelfSigned("CN=Example Inspection CA"))
+            using (var backend = ServerCertificateObserverTests.SelfSigned("CN=Example Backend CA"))
+            {
+                observer.Validate("device.example", inspecting, null, SslPolicyErrors.RemoteCertificateChainErrors);
+                observer.Validate("legacy.example", backend, null, SslPolicyErrors.None);
+            }
+            return (new BackendEndpointSelector(Preferred, Fallback, new VirtualClock(Start), observer), observer);
+        }
+
+        [Fact]
+        public void A_fallback_at_start_names_the_issuer_the_preferred_address_presented()
+        {
+            var (selector, _) = TwoAddressesSeen();
+
+            selector.SettleOnFallback("server_certificate", "TLS trust failure");
+
+            Assert.Equal("CN=Example Inspection CA", selector.Fallback!.ServerCertIssuer);
+        }
+
+        [Fact]
+        public void A_move_names_the_issuer_the_preferred_address_presented_last()
+        {
+            var (selector, observer) = TwoAddressesSeen();
+            selector.SettleOnPreferred();
+            using (var later = ServerCertificateObserverTests.SelfSigned("CN=Example Later CA"))
+                observer.Validate("device.example", later, null, SslPolicyErrors.None);
+
+            selector.SwitchToFallbackMidRun("client_certificate_not_received", "http 403");
+
+            Assert.Equal("CN=Example Later CA", selector.Fallback!.ServerCertIssuer);
+        }
+
+        [Fact]
+        public void A_fallback_names_no_issuer_when_only_the_fallback_address_presented_a_certificate()
+        {
+            var observer = new ServerCertificateObserver();
+            using (var backend = ServerCertificateObserverTests.SelfSigned("CN=Example Backend CA"))
+                observer.Validate("legacy.example", backend, null, SslPolicyErrors.None);
+            var selector = new BackendEndpointSelector(Preferred, Fallback, new VirtualClock(Start), observer);
+
+            selector.SettleUnreachable();
+
+            Assert.Null(selector.Fallback!.ServerCertIssuer);
         }
     }
 }

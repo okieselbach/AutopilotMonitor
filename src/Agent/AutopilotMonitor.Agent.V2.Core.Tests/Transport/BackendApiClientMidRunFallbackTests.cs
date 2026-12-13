@@ -109,6 +109,16 @@ namespace AutopilotMonitor.Agent.V2.Core.Tests.Transport
         }
 
         [Fact]
+        public async Task A_page_behind_a_redirect_is_no_answer_of_the_address_the_call_was_made_for()
+        {
+            _handler.At(Device, RedirectedTo("https://elsewhere.example/blocked", NoBackendAnswer("proxy_page")));
+
+            var ex = await Assert.ThrowsAsync<HttpRequestException>(() => RegisterAsync());
+
+            Assert.StartsWith("No answer of the backend at device.example: http ", ex.Message);
+        }
+
+        [Fact]
         public async Task A_failed_send_at_the_preferred_address_keeps_its_own_exception()
         {
             var failure = InterceptionFixtures.ConnectionRefused();

@@ -44,7 +44,8 @@ namespace AutopilotMonitor.Agent.V2.Core.Transport
             string? foreignReason,
             string? pageTitle,
             bool isHtml,
-            string? serverCertIssuer)
+            string? serverCertIssuer,
+            string? serverHost)
         {
             Origin = origin;
             StatusCode = statusCode;
@@ -52,6 +53,7 @@ namespace AutopilotMonitor.Agent.V2.Core.Transport
             PageTitle = pageTitle;
             IsHtml = isHtml;
             ServerCertIssuer = serverCertIssuer;
+            ServerHost = serverHost;
         }
 
         public ResponseOrigin Origin { get; }
@@ -68,19 +70,27 @@ namespace AutopilotMonitor.Agent.V2.Core.Transport
         /// <summary>True when the body is an HTML page (declared <c>text/html</c> or sniffed).</summary>
         public bool IsHtml { get; }
 
-        /// <summary>Issuer of the server certificate of the last validated backend connection (<see cref="ServerCertificateObserver"/>); null when unknown.</summary>
+        /// <summary>
+        /// Host the request was made for, before any redirect; null when the caller did not name it.
+        /// Reported together with <see cref="ServerCertIssuer"/>: an issuer says nothing without its host.
+        /// </summary>
+        public string? ServerHost { get; }
+
+        /// <summary>Issuer of the server certificate behind the answer (<see cref="ServerCertificateObserver.IssuerFor"/> of <see cref="ServerHost"/>); null when unknown.</summary>
         public string? ServerCertIssuer { get; }
 
         public bool IsForeign => Origin == ResponseOrigin.Foreign;
 
         internal static ResponseClassification ForBackend(int statusCode) =>
-            new ResponseClassification(ResponseOrigin.Backend, statusCode, null, null, isHtml: false, serverCertIssuer: null);
+            new ResponseClassification(ResponseOrigin.Backend, statusCode, null, null, isHtml: false, serverCertIssuer: null, serverHost: null);
 
-        internal static ResponseClassification ForPlatformStopped(int statusCode, string? pageTitle, bool isHtml, string? serverCertIssuer) =>
-            new ResponseClassification(ResponseOrigin.PlatformStopped, statusCode, null, pageTitle, isHtml, serverCertIssuer);
+        internal static ResponseClassification ForPlatformStopped(
+            int statusCode, string? pageTitle, bool isHtml, string? serverCertIssuer, string? serverHost = null) =>
+            new ResponseClassification(ResponseOrigin.PlatformStopped, statusCode, null, pageTitle, isHtml, serverCertIssuer, serverHost);
 
-        internal static ResponseClassification ForForeign(int statusCode, string foreignReason, string? pageTitle, bool isHtml, string? serverCertIssuer) =>
-            new ResponseClassification(ResponseOrigin.Foreign, statusCode, foreignReason, pageTitle, isHtml, serverCertIssuer);
+        internal static ResponseClassification ForForeign(
+            int statusCode, string foreignReason, string? pageTitle, bool isHtml, string? serverCertIssuer, string? serverHost = null) =>
+            new ResponseClassification(ResponseOrigin.Foreign, statusCode, foreignReason, pageTitle, isHtml, serverCertIssuer, serverHost);
     }
 
     /// <summary>
@@ -110,14 +120,16 @@ namespace AutopilotMonitor.Agent.V2.Core.Transport
         /// <summary>
         /// Classifies a 401/403. <paramref name="sentCorrelationId"/> is the id this request carried;
         /// <paramref name="bodyPrefix"/> is the head of the body (<see cref="ReadBodyPrefixAsync"/>);
-        /// <paramref name="serverCertIssuer"/> is passed through as evidence. An echo always wins:
-        /// a backend page is the backend's verdict whatever it looks like.
+        /// <paramref name="serverCertIssuer"/> and the <paramref name="serverHost"/> it belongs to
+        /// are passed through as evidence. An echo always wins: a backend page is the backend's
+        /// verdict whatever it looks like.
         /// </summary>
         public static ResponseClassification Classify(
             HttpResponseMessage response,
             string? sentCorrelationId,
             string? bodyPrefix,
-            string? serverCertIssuer = null)
+            string? serverCertIssuer = null,
+            string? serverHost = null)
         {
             if (response == null) throw new ArgumentNullException(nameof(response));
 
@@ -130,12 +142,12 @@ namespace AutopilotMonitor.Agent.V2.Core.Transport
             var title = TryExtractHtmlTitle(body);
 
             if (Contains(body, StoppedAppMarker))
-                return ResponseClassification.ForPlatformStopped(statusCode, title, isHtml, serverCertIssuer);
+                return ResponseClassification.ForPlatformStopped(statusCode, title, isHtml, serverCertIssuer, serverHost);
 
             var reason = Contains(body, ClientCertificateRequiredMarker)
                 ? ResponseClassification.ClientCertificateRequired
                 : ResponseClassification.ForeignResponse;
-            return ResponseClassification.ForForeign(statusCode, reason, title, isHtml, serverCertIssuer);
+            return ResponseClassification.ForForeign(statusCode, reason, title, isHtml, serverCertIssuer, serverHost);
         }
 
         /// <summary>
