@@ -524,6 +524,10 @@ export function registerSessionTools(server: McpServer, ga: boolean, delegated: 
           // Host name of the backend address the device registered through. Null for sessions
           // registered before the backend recorded it.
           deviceEndpoint: s.deviceEndpoint || null,
+          // Why the device registered through its fallback address instead of the preferred
+          // one, in the agent's word for it (dns, timeout, tls, ...). Null when it used the
+          // preferred address.
+          endpointFallbackReason: s.endpointFallbackReason || null,
           // The device's Autopilot registration in Intune as the Autopilot validation read it.
           // Null unless that validation admitted the device (or the session predates the fields).
           autopilotRegistration: (s.autopilotDeviceId || s.autopilotGroupTag || s.autopilotPurchaseOrderId

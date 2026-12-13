@@ -1,7 +1,9 @@
 /**
  * get_session_summary carries the backend verdict (GET sessions/{id}/diagnosis) as `headline`, right
  * after coverage; a failed or missing diagnosis call leaves `headline: null` and the rest intact.
- * Its overview names the address the device reported to (`deviceEndpoint`), null when the session has none.
+ * Its overview names the address the device reported to (`deviceEndpoint`) and, where that was the
+ * device's fallback address, the agent's reason (`endpointFallbackReason`); each is null when the
+ * session has none.
  *
  * Pure unit tests: fetch is stubbed per URL and the registered tool handler is invoked directly.
  */
@@ -90,5 +92,22 @@ describe('get_session_summary overview', () => {
   it('says null when the session carries no address', async () => {
     const overview = await deviceEndpoint({});
     expect(overview).toHaveProperty('deviceEndpoint', null);
+  });
+
+  it('names why the device reported to its fallback address, beside the address', async () => {
+    stubBackend({ status: 404 }, { deviceEndpoint: 'fallback.example.net', endpointFallbackReason: 'timeout' });
+
+    const overview = (await summary()).overview as Record<string, unknown>;
+
+    expect(overview.endpointFallbackReason).toBe('timeout');
+    const keys = Object.keys(overview);
+    expect(keys[keys.indexOf('deviceEndpoint') + 1]).toBe('endpointFallbackReason');
+  });
+
+  // The API omits the field for a session whose device used its preferred address.
+  it('says null when the device named no reason', async () => {
+    stubBackend({ status: 404 }, { deviceEndpoint: 'devices.example.net' });
+
+    expect((await summary()).overview).toHaveProperty('endpointFallbackReason', null);
   });
 });
