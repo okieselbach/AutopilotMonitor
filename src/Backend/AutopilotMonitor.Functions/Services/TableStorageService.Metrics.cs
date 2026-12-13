@@ -1209,7 +1209,6 @@ namespace AutopilotMonitor.Functions.Services
                         ["SuccessfulEnrollments"] = 0L,
                         ["IssuesDetected"] = 0L,
                         [field] = amount,
-                        ["LastFullCompute"] = DateTime.MinValue,
                         ["LastUpdated"] = DateTime.UtcNow,
                     },
                     operation: "IncrementPlatformStat",
