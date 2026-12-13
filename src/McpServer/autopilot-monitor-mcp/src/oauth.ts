@@ -888,8 +888,7 @@ function redirectRefusalText(uri: unknown, reason: RedirectRefusal): string {
  * and is refused, instead of its user signing in and the client carrying the token to that server.
  * Compared by origin; several values must all match. A request without the parameter is admitted as
  * before, unless the redirect list entry of the sign-in requires it — which only the authorize step
- * can tell: the token endpoint has no state to know the entry by. The authorize step refuses a foreign
- * value; the token endpoint writes it down for now (see logResourceObserved).
+ * can tell: the token endpoint has no state to know the entry by. Both steps refuse a foreign value.
  */
 type ResourceCheck = { state: 'own' | 'absent' } | { state: 'foreign'; host: string };
 
@@ -929,17 +928,6 @@ const RESOURCE_MISSING_TEXT = 'resource is required for this client: send the UR
 
 function logResourceRefused(stage: OAuthStage, client: string, reason: 'foreign' | 'missing', resourceHost = ''): void {
   logOAuthLine('oauth_resource_refused', { stage, resourceHost, client, reason });
-}
-
-/**
- * The line of a token request that names another server and is exchanged all the same. A new sign-in
- * with such a value never gets this far, the authorize step refuses it. What reaches the token endpoint
- * alone are the refreshes of sign-ins from before the check existed, and nobody has seen what those
- * clients send. So the endpoint writes this line instead of refusing, until the log shows whom a
- * refusal would meet (D-466). Refusing here is then the call below becoming the one authorize makes.
- */
-function logResourceObserved(client: string, resourceHost: string): void {
-  logOAuthLine('oauth_resource_observed', { stage: 'token', resourceHost, client, reason: 'foreign' });
 }
 
 /**
@@ -1664,10 +1652,14 @@ export function createOAuthRouter(): Router {
     // from before sealing.
     const clientId = tokenClientId(field('client_id'), req.headers.authorization);
 
-    // The token request names the resource again (RFC 8707 §2.2). A foreign one is written down and
-    // exchanged as before, not refused yet (see logResourceObserved).
+    // The token request names the resource again (RFC 8707 §2.2). A foreign one is refused here,
+    // before the grant is opened and before anything goes out to Entra under this app's secret.
     const resource = checkResource(form.resource, baseUrl);
-    if (resource.state === 'foreign') logResourceObserved(clientHint(clientId), resource.host);
+    if (resource.state === 'foreign') {
+      logResourceRefused('token', clientHint(clientId), 'foreign', resource.host);
+      res.status(400).json({ error: 'invalid_target', error_description: resourceForeignText(baseUrl) });
+      return;
+    }
 
     let registrationId = tenantClientRegistrationId(clientId);
     let refreshToken = field('refresh_token');

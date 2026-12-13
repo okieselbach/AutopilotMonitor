@@ -957,34 +957,36 @@ describe('/oauth/token — resource (RFC 8707)', () => {
   afterEach(() => vi.unstubAllGlobals());
 
   const exchange = () => new URLSearchParams({ grant_type: 'authorization_code', code: 'abc', code_verifier: 'v'.repeat(43) });
-  const OBSERVED = { type: 'oauth_resource_observed', stage: 'token', resourceHost: 'mcp.rogue.example', client: 'unknown', reason: 'foreign' };
+  const REFUSED = { type: 'oauth_resource_refused', stage: 'token', resourceHost: 'mcp.rogue.example', client: 'unknown', reason: 'foreign' };
 
-  /** POSTs the form; returns the status and the lines the endpoint wrote for a resource it let pass. */
+  /** POSTs the form; returns the answer and the lines the endpoint wrote for a resource it refused. */
   async function token(form: URLSearchParams) {
-    let status: number | undefined;
-    const observed = await loggedLines('oauth_resource_observed', async () => {
-      status = (await postToken(form)).status;
+    let answer: Awaited<ReturnType<typeof postToken>> | undefined;
+    const refused = await loggedLines('oauth_resource_refused', async () => {
+      answer = await postToken(form);
     });
-    return { status, observed };
+    return { status: answer?.status, error: answer?.json.error, description: String(answer?.json.error_description ?? ''), refused };
   }
 
-  // The authorize step refuses a foreign resource. The token endpoint also serves the refreshes of
-  // sign-ins from before that check, so for now it writes the value down and exchanges as before.
-  it('writes down a token request for another server and exchanges it all the same', async () => {
+  it('refuses a token request for another server with invalid_target, before Entra is called', async () => {
     const entra = stubEntra();
     const form = exchange();
     form.set('resource', 'https://mcp.rogue.example/mcp');
-    expect(await token(form)).toEqual({ status: 200, observed: [OBSERVED] });
-    expect(entra.calls).toBe(1);
+    const res = await token(form);
+    expect(res).toMatchObject({ status: 400, error: 'invalid_target', refused: [REFUSED] });
+    // Like the refusal at authorize, it names the address this server issues tokens for.
+    expect(res.description).toContain(`${baseUrl}/mcp`);
+    expect(res.description).toMatch(ERROR_DESCRIPTION_CHARS);
+    expect(entra.calls).toBe(0);
   });
 
-  it('writes down a refresh that names another server among several values', async () => {
+  it('refuses a refresh that names another server among several values', async () => {
     const entra = stubEntra();
     const form = new URLSearchParams({ grant_type: 'refresh_token', refresh_token: 'rt' });
     form.append('resource', `${baseUrl}/mcp`);
     form.append('resource', 'https://mcp.rogue.example/mcp');
-    expect(await token(form)).toEqual({ status: 200, observed: [OBSERVED] });
-    expect(entra.calls).toBe(1);
+    expect(await token(form)).toMatchObject({ status: 400, error: 'invalid_target', refused: [REFUSED] });
+    expect(entra.calls).toBe(0);
   });
 
   it('exchanges a request that names this server, and one that names none, without a line and without forwarding the parameter', async () => {
@@ -999,10 +1001,10 @@ describe('/oauth/token — resource (RFC 8707)', () => {
 
     const named = exchange();
     named.set('resource', `${baseUrl}/mcp`);
-    expect(await token(named)).toEqual({ status: 200, observed: [] });
+    expect(await token(named)).toMatchObject({ status: 200, refused: [] });
     expect(new URLSearchParams(entraBody).has('resource')).toBe(false);
 
-    expect(await token(exchange())).toEqual({ status: 200, observed: [] });
+    expect(await token(exchange())).toMatchObject({ status: 200, refused: [] });
   });
 });
 
