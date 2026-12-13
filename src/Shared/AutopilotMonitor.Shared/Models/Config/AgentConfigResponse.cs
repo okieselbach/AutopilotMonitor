@@ -268,14 +268,13 @@ namespace AutopilotMonitor.Shared.Models
         public System.DateTime? UnblockAt { get; set; }
 
         /// <summary>
-        /// Endpoint migration on the control channel: when set, the agent abandons its
-        /// compiled-in API base URL and re-runs backend-client construction + config fetch
-        /// against this URL (backend move without a custom domain in front of the API, or a
-        /// per-tenant region move). Honoured only from a LIVE fetch (the on-disk cache strips
-        /// the field on write and read), validated against
-        /// <c>AgentEndpointMigrationRules</c> on both sides, single hop (the re-fetched
-        /// config cannot chain another migration), and a kill signal always wins over it.
-        /// Old binaries ignore the field. null = no migration.
+        /// Endpoint migration on the control channel: names another backend base URL for this
+        /// device. The agent tries that address once and moves there only when the backend
+        /// answers with a config; otherwise the run stays where it is. Honoured only from a
+        /// LIVE fetch (the on-disk cache strips the field on write and read), validated against
+        /// <c>AgentEndpointMigrationRules</c> on both sides, single hop (a target named by the
+        /// config of the new address is not followed), and a kill signal always wins over it.
+        /// null = no migration.
         /// </summary>
         public string? MigrateToApiBaseUrl { get; set; }
     }

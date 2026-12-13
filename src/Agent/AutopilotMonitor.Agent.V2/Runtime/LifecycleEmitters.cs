@@ -7,6 +7,7 @@ using AutopilotMonitor.Agent.V2.Core.Monitoring.Interop;
 using AutopilotMonitor.Agent.V2.Core.Monitoring.Runtime;
 using AutopilotMonitor.Agent.V2.Core.Orchestration;
 using AutopilotMonitor.Agent.V2.Core.Security;
+using AutopilotMonitor.Agent.V2.Core.Transport;
 using AutopilotMonitor.DecisionCore.Engine;
 using AutopilotMonitor.DecisionCore.Signals;
 using AutopilotMonitor.DecisionCore.State;
@@ -220,6 +221,71 @@ namespace AutopilotMonitor.Agent.V2.Runtime
             catch (Exception ex)
             {
                 logger.Warning($"remote_config_fetch_failed emission failed: {ex.Message}");
+            }
+        }
+
+        /// <summary>
+        /// Wire-visible counterpart to the local warning that the agent left its preferred
+        /// backend address: one <c>endpoint_fallback</c> event per process, for the fallback
+        /// that is already recorded when the post exists (at start, or while the session was
+        /// registered) and for a move while the agent runs.
+        /// </summary>
+        public static void ReportEndpointFallback(
+            InformationalEventPost post,
+            AgentConfiguration agentConfig,
+            BackendEndpointSelector endpoints,
+            AgentLogger logger)
+            => endpoints.NotifyFallback(
+                fallback => EmitEndpointFallback(post, agentConfig, endpoints, fallback, logger));
+
+        private static void EmitEndpointFallback(
+            InformationalEventPost post,
+            AgentConfiguration agentConfig,
+            BackendEndpointSelector endpoints,
+            EndpointFallback fallback,
+            AgentLogger logger)
+        {
+            try
+            {
+                var preferred = new Uri(endpoints.Preferred).Host;
+                var used = new Uri(endpoints.FallbackBaseUrl).Host;
+
+                var data = new Dictionary<string, object>
+                {
+                    { "reason", fallback.Reason },
+                    { "phase", fallback.Phase },
+                    { "preferredEndpoint", preferred },
+                    { "fallbackEndpoint", used },
+                    { "switchedAtUtc", fallback.AtUtc.ToString("o") },
+                };
+                if (!string.IsNullOrEmpty(fallback.Detail))
+                    data["detail"] = fallback.Detail;
+
+                // Nothing answered at start: the run is on the fallback address without anything
+                // being known about the preferred one, so it is no finding about the network.
+                var unreachable = fallback.Reason == EndpointFallbackReason.Unreachable;
+                var msg = unreachable
+                    ? $"No backend address answered at agent start; this run reports to {used}."
+                    : fallback.Phase == EndpointFallbackPhase.MidRun
+                        ? $"Backend address {preferred} stopped answering ({fallback.Reason}); the rest of this run reports to {used}."
+                        : $"Backend address {preferred} could not be used at agent start ({fallback.Reason}); this run reports to {used}.";
+
+                post.Emit(new EnrollmentEvent
+                {
+                    SessionId = agentConfig.SessionId,
+                    TenantId = agentConfig.TenantId,
+                    EventType = SharedConstants.EventTypes.EndpointFallback,
+                    Severity = unreachable ? EventSeverity.Info : EventSeverity.Warning,
+                    Source = "Agent",
+                    Phase = EnrollmentPhase.Unknown,
+                    Message = msg,
+                    Data = data,
+                    ImmediateUpload = true,
+                });
+            }
+            catch (Exception ex)
+            {
+                logger.Warning($"endpoint_fallback emission failed: {ex.Message}");
             }
         }
 

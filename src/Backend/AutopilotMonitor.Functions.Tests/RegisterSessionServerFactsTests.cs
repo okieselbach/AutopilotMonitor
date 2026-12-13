@@ -59,10 +59,12 @@ public class RegisterSessionServerFactsTests
     public void The_agents_registration_body_has_no_field_for_the_endpoint()
     {
         // Every server fact stays out of the body the agent sends; a property with such a name
-        // would be a second source for the stored column.
+        // would be a second source for the stored column. The one name let through says why
+        // the agent left its preferred address, never which address it reached.
         var suspects = typeof(SessionRegistration)
             .GetProperties(BindingFlags.Public | BindingFlags.Instance)
             .Select(p => p.Name)
+            .Where(name => name != nameof(SessionRegistration.EndpointFallbackReason))
             .Where(name => name.Contains("Endpoint", StringComparison.OrdinalIgnoreCase)
                 || name.Contains("Host", StringComparison.OrdinalIgnoreCase)
                 || name.Contains("ApiBaseUrl", StringComparison.OrdinalIgnoreCase))

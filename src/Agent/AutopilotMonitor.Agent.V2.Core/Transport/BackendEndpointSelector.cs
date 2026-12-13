@@ -113,6 +113,25 @@ namespace AutopilotMonitor.Agent.V2.Core.Transport
             get { lock (_gate) return _fallback; }
         }
 
+        /// <summary>
+        /// Calls <paramref name="listener"/> once with the fallback of this process: at once when
+        /// one is recorded, otherwise when a running agent moves; never for a run that stays on
+        /// the preferred address. For a caller that starts after the first config fetch made the
+        /// choice: a fallback at start raises nothing.
+        /// </summary>
+        public void NotifyFallback(Action<EndpointFallback> listener)
+        {
+            EndpointFallback? recorded;
+            lock (_gate)
+            {
+                // Under the lock that records a move: a move is either seen here or finds the listener.
+                recorded = _fallback;
+                if (recorded == null) SwitchedMidRun += listener;
+            }
+
+            if (recorded != null) listener(recorded);
+        }
+
         /// <summary>True until the first config fetch chose between the two addresses.</summary>
         public bool AwaitsStartDecision
         {

@@ -1169,6 +1169,9 @@ namespace AutopilotMonitor.Shared
             // the platform operator). Marks the point after which the session's telemetry was refused.
             public const string DeviceBlocked             = "device_blocked";
             public const string RemoteConfigFetchFailed   = "remote_config_fetch_failed";
+            // The agent left its preferred backend address for the rest of the process: at start
+            // or while running. At most one per agent process; Data names reason and phase.
+            public const string EndpointFallback          = "endpoint_fallback";
             public const string AgentUnrestrictedModeChanged = "agent_unrestricted_mode_changed";
 
             // Gather-rules collection mode

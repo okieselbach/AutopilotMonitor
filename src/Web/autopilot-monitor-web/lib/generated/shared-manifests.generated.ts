@@ -1190,6 +1190,7 @@ export const SHARED_MANIFEST = {
     "do_telemetry",
     "download_progress",
     "download_progress_throttled",
+    "endpoint_fallback",
     "enrollment_complete",
     "enrollment_failed",
     "enrollment_summary_shown",

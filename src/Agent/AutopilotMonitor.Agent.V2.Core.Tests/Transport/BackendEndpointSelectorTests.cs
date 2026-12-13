@@ -418,6 +418,47 @@ namespace AutopilotMonitor.Agent.V2.Core.Tests.Transport
             Assert.Null(selector.NoteNoBackendAnswer(Preferred));
         }
 
+        // ------------------------------------------------------------ hearing about the fallback
+
+        [Fact]
+        public void A_listener_hears_at_once_about_a_fallback_at_start()
+        {
+            var selector = TwoAddresses();
+            selector.SettleOnFallback("dns", "no such host");
+            var heard = new List<EndpointFallback>();
+
+            selector.NotifyFallback(heard.Add);
+
+            Assert.Same(selector.Fallback, Assert.Single(heard));
+        }
+
+        [Fact]
+        public void A_listener_hears_at_once_about_a_move_that_already_happened()
+        {
+            var selector = Running(new VirtualClock(Start));
+            selector.SwitchToFallbackMidRun("connect", null);
+            var heard = new List<EndpointFallback>();
+
+            selector.NotifyFallback(heard.Add);
+
+            Assert.Same(selector.Fallback, Assert.Single(heard));
+        }
+
+        [Fact]
+        public void A_listener_on_the_preferred_address_hears_nothing_until_the_run_moves_and_then_once()
+        {
+            var selector = Running(new VirtualClock(Start));
+            var heard = new List<EndpointFallback>();
+
+            selector.NotifyFallback(heard.Add);
+            Assert.Empty(heard);
+
+            selector.SwitchToFallbackMidRun("timeout", null);
+            selector.SwitchToFallbackMidRun("timeout", "second caller");
+
+            Assert.Same(selector.Fallback, Assert.Single(heard));
+        }
+
         // ------------------------------------------------------------ the fallback of an address
 
         [Fact]

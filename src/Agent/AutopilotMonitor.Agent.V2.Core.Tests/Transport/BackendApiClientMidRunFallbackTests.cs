@@ -1,5 +1,6 @@
 #nullable enable
 using System;
+using System.Collections.Generic;
 using System.Net;
 using System.Net.Http;
 using System.Threading.Tasks;
@@ -8,6 +9,7 @@ using AutopilotMonitor.Agent.V2.Core.Monitoring.Transport;
 using AutopilotMonitor.Agent.V2.Core.Tests.Harness;
 using AutopilotMonitor.Agent.V2.Core.Transport;
 using AutopilotMonitor.Shared.Models;
+using Newtonsoft.Json.Linq;
 using Xunit;
 using static AutopilotMonitor.Agent.V2.Core.Tests.Harness.HostAnswers;
 
@@ -346,6 +348,63 @@ namespace AutopilotMonitor.Agent.V2.Core.Tests.Transport
             var ex = await Assert.ThrowsAsync<BackendAuthException>(() => RegisterAsync(client));
 
             Assert.True(ex.EndpointUnavailable);
+        }
+
+        // ------------------------------------------------------------ what a registration says about the address
+
+        /// <summary>The backend registers the session; <paramref name="reasons"/> keeps the fallback reason each registration named.</summary>
+        private static HostAnswer RegistersKeepingTheReason(List<string?> reasons) =>
+            async (request, abort) =>
+            {
+                var body = JObject.Parse(await request.Content!.ReadAsStringAsync().ConfigureAwait(false));
+                reasons.Add((string?)body["Registration"]!["EndpointFallbackReason"]);
+                return await FromBackend(HttpStatusCode.OK, Registered)(request, abort).ConfigureAwait(false);
+            };
+
+        [Fact]
+        public async Task A_registration_on_the_preferred_address_names_no_fallback_reason()
+        {
+            var reasons = new List<string?>();
+            _handler.At(Device, RegistersKeepingTheReason(reasons));
+            // The value is the client's to set: one left in the object is not sent.
+            var registration = new SessionRegistration { SessionId = "session-1", TenantId = TenantId, EndpointFallbackReason = "dns" };
+
+            await _client.RegisterSessionAsync(registration);
+
+            Assert.Equal(new string?[] { null }, reasons);
+        }
+
+        [Fact]
+        public async Task The_registration_that_moves_the_run_names_no_reason_and_the_next_one_names_it()
+        {
+            var reasons = new List<string?>();
+            _handler.At(Device, Fails(InterceptionFixtures.ConnectionRefused()));
+            _handler.At(Legacy, RegistersKeepingTheReason(reasons));
+            // One object for every attempt, as the registration retries send it.
+            var registration = new SessionRegistration { SessionId = "session-1", TenantId = TenantId };
+
+            await Assert.ThrowsAsync<HttpRequestException>(() => _client.RegisterSessionAsync(registration));
+            _clock.Advance(Outage);
+            await _client.RegisterSessionAsync(registration);   // repeated at the fallback address: moves the run
+            await _client.RegisterSessionAsync(registration);   // a later one, e.g. after a session rotation
+
+            Assert.Equal(new[] { null, "connect" }, reasons);
+        }
+
+        [Fact]
+        public async Task A_registration_after_a_fallback_at_start_names_the_reason()
+        {
+            var reasons = new List<string?>();
+            using var handler = new HostRoutingHandler();
+            var endpoints = new BackendEndpointSelector(Device, Legacy, _clock);
+            endpoints.SettleOnFallback(EndpointFallbackReason.ServerCertificate, null);
+            using var client = NewClient(handler, endpoints);
+            handler.At(Legacy, RegistersKeepingTheReason(reasons));
+
+            await RegisterAsync(client);
+
+            Assert.Equal(new string?[] { "server_certificate" }, reasons);
+            Assert.Empty(handler.CallsTo(Device));
         }
     }
 }

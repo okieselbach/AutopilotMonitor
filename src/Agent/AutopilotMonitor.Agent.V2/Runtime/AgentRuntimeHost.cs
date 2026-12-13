@@ -353,6 +353,7 @@ namespace AutopilotMonitor.Agent.V2.Runtime
                             // rather than the live tenant config — closes the cold-start
                             // blind spot observed in session 8f2bef72 (2026-05-19).
                             LifecycleEmitters.EmitRemoteConfigFetchFailedIfAny(lifecyclePost, agentConfig, remoteConfigService, logger);
+                            LifecycleEmitters.ReportEndpointFallback(lifecyclePost, agentConfig, auth.Endpoints, logger);
                             LifecycleEmitters.EmitVersionCheckIfAny(lifecyclePost, agentConfig, logger);
                             LifecycleEmitters.EmitUnrestrictedModeAuditIfChanged(lifecyclePost, agentConfig, configMergeResult, logger);
 

@@ -291,7 +291,7 @@ export interface AgentConfigResponse {
   deviceKillSignal: boolean;
   /** When DeviceBlocked is a temporary block: UTC time the block auto-expires. null = indefinite (or kill). */
   unblockAt?: string;
-  /** Endpoint migration on the control channel: when set, the agent abandons its compiled-in API base URL and re-runs backend-client construction + config fetch against this URL (backend move without a custom domain in front of the API, or a per-tenant region move). Honoured only from a LIVE fetch (the on-disk cache strips the field on write and read), validated against AgentEndpointMigrationRules on both sides, single hop (the re-fetched config cannot chain another migration), and a kill signal always wins over it. Old binaries ignore the field. null = no migration. */
+  /** Endpoint migration on the control channel: names another backend base URL for this device. The agent tries that address once and moves there only when the backend answers with a config; otherwise the run stays where it is. Honoured only from a LIVE fetch (the on-disk cache strips the field on write and read), validated against AgentEndpointMigrationRules on both sides, single hop (a target named by the config of the new address is not followed), and a kill signal always wins over it. null = no migration. */
   migrateToApiBaseUrl?: string;
 }
 
@@ -5185,6 +5185,8 @@ export interface SessionRegistration {
   isSelfDeployingProfile: boolean;
   /** Whether the agent identified the device as a Windows 365 Cloud PC (marker AND: HKLM\SOFTWARE\Microsoft\Windows365 key + installed CloudManagedDesktopExtension service — the evidence set field-verified by bootstrap v2.3-dev.2). Display/filter metadata only, agent-reported and NOT server-verified; the authoritative Cloud PC auth signal is ValidatedBy == CloudPc (cert-CN-bound Graph lookup). The two can legitimately disagree, e.g. when a Cloud PC is admitted via Autopilot validation. */
   isCloudPc: boolean;
+  /** Why the agent sends this registration to its fallback backend address instead of the preferred one: one of the reasons listed in the EndpointFallbackReason class (dns, connect, timeout, ...). Null when the agent uses the preferred address or has a single address. Agent-reported; which address the registration arrived at is a fact the server derives itself. */
+  endpointFallbackReason?: string;
 }
 
 /** Success body of GET global/session-reports/download-url: short-lived SAS download URL for a session report blob. */

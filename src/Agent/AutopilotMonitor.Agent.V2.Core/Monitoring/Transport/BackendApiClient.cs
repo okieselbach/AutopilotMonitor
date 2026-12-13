@@ -151,9 +151,15 @@ namespace AutopilotMonitor.Agent.V2.Core.Monitoring.Transport
         /// can intercept the HTTP call without spinning up a real mTLS stack. Production path is
         /// unchanged — the virtual dispatch cost is negligible vs. the network round-trip.
         /// </para>
+        /// <para>
+        /// Stamps <see cref="SessionRegistration.EndpointFallbackReason"/> for every attempt, so a
+        /// retry after the run left the preferred address names the reason. The attempt that
+        /// itself moves the run is sent without it; the session event of the move reports that one.
+        /// </para>
         /// </summary>
         public virtual async Task<RegisterSessionResponse> RegisterSessionAsync(SessionRegistration registration)
         {
+            registration.EndpointFallbackReason = _endpoints.Fallback?.Reason;
             var request = new RegisterSessionRequest { Registration = registration };
             var endpoint = _useBootstrapTokenAuth
                 ? Constants.ApiEndpoints.BootstrapRegisterSession

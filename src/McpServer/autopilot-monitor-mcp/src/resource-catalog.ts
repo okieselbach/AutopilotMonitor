@@ -199,6 +199,7 @@ export const EVENT_TYPES_CATALOG = {
     'keep_awake_released',
     'agent_unrestricted_mode_changed',
     'remote_config_fetch_failed',
+    'endpoint_fallback',
     'agent_trace',
   ],
   health_events: [

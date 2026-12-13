@@ -13,11 +13,12 @@ namespace AutopilotMonitor.Shared.Services
     public static class AgentEndpointMigrationRules
     {
         /// <summary>
-        /// Host suffixes a migration target may resolve to. Deliberately narrow: the platform
-        /// only ever runs its API on Azure Functions default hostnames (a custom domain in
-        /// front of the API is impossible — mTLS client-cert auth does not survive a proxy,
-        /// and Flex Consumption custom-domain TLS is broken). Extend here if that ever changes;
-        /// old agent builds keep their compiled-in list, so plan one release of lead time.
+        /// Host suffixes a migration target may resolve to. Deliberately narrow: the targets the
+        /// signal serves are backend apps under their Azure Functions default hostnames, such as
+        /// the way back from the device address to the previous one. Addresses under the
+        /// platform's own domain are compiled into the agent and are no migration targets.
+        /// Agent builds keep their compiled-in list, so extending it needs one release of lead
+        /// time.
         /// </summary>
         public static readonly string[] AllowedHostSuffixes = { ".azurewebsites.net" };
 

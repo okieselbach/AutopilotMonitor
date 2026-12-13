@@ -112,6 +112,15 @@ namespace AutopilotMonitor.Shared.Models
         /// </summary>
         public bool IsCloudPc { get; set; }
 
+        /// <summary>
+        /// Why the agent sends this registration to its fallback backend address instead of the
+        /// preferred one: one of the reasons listed in the EndpointFallbackReason class (dns,
+        /// connect, timeout, ...). Null when the agent uses the preferred address or has a
+        /// single address. Agent-reported; which address the registration arrived at is a fact
+        /// the server derives itself.
+        /// </summary>
+        public string? EndpointFallbackReason { get; set; }
+
         public SessionRegistration()
         {
             SessionId = Guid.NewGuid().ToString();
