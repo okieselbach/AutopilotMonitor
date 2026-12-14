@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Azure.Storage.Queues;
@@ -93,6 +94,17 @@ namespace AutopilotMonitor.Functions.Services.Queueing
         /// </summary>
         protected virtual int BatchSize => 1;
 
+        /// <summary>
+        /// Poll loops this worker runs in one process. Default <b>1</b>. Every loop receives its
+        /// own message, handles it and receives again, so the rule of <see cref="BatchSize"/> and
+        /// the heartbeat hold per loop: N loops behave like N processes with one loop each.
+        /// Raise it only for a handler that tolerates a second one beside it, as it has to
+        /// tolerate one in another process. The platform does not start processes for these
+        /// queues, so with one loop the app's process count alone decides how many messages are
+        /// in work at once.
+        /// </summary>
+        protected virtual int PollLoops => 1;
+
         /// <summary>Visibility timeout per received message — must cover the slowest handler path.</summary>
         protected virtual TimeSpan VisibilityTimeout => TimeSpan.FromMinutes(5);
 
@@ -127,8 +139,18 @@ namespace AutopilotMonitor.Functions.Services.Queueing
             await TryCreateQueueAsync(MainQueue, "main", stoppingToken).ConfigureAwait(false);
             await TryCreateQueueAsync(PoisonQueue, "poison", stoppingToken).ConfigureAwait(false);
 
-            Logger.LogInformation("{Worker}: poll loop started (queue {Name})", WorkerName, MainQueue.Name);
+            var loops = Math.Max(1, PollLoops);
+            Logger.LogInformation("{Worker}: poll loop started (queue {Name}, {Loops} loop(s))", WorkerName, MainQueue.Name, loops);
 
+            // All of them, not the first to end: the host waits for this task at shutdown, and
+            // every loop may hold a handler that is still writing its interruption out.
+            await Task.WhenAll(Enumerable.Range(0, loops).Select(_ => PollLoopAsync(stoppingToken))).ConfigureAwait(false);
+
+            Logger.LogInformation("{Worker}: poll loop stopped", WorkerName);
+        }
+
+        private async Task PollLoopAsync(CancellationToken stoppingToken)
+        {
             while (!stoppingToken.IsCancellationRequested)
             {
                 try
@@ -168,8 +190,6 @@ namespace AutopilotMonitor.Functions.Services.Queueing
                     catch (OperationCanceledException) { break; }
                 }
             }
-
-            Logger.LogInformation("{Worker}: poll loop stopped", WorkerName);
         }
 
         /// <summary>

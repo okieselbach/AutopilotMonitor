@@ -533,6 +533,57 @@ public class SessionDeletionWorkerTests
             Times.AtLeastOnce);
     }
 
+    [Fact]
+    public async Task Worker_runs_four_cascades_at_once_and_not_a_fifth()
+    {
+        var harness = new Harness();
+        var envelope = new SessionDeletionEnvelope
+        {
+            TenantId = TenantId, SessionId = SessionId, ManifestId = ManifestId,
+            Reason = "retention", EnqueuedAt = DateTime.UtcNow,
+        };
+        // More messages than loops, so a fifth loop would find one to take.
+        for (var i = 0; i < 7; i++)
+            harness.EnqueueMessage(JsonConvert.SerializeObject(envelope), dequeueCount: 1);
+
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var inFlight = 0;
+        var maxInFlight = 0;
+        harness.HandlerMock.Setup(h => h.HandleAsync(
+                It.IsAny<SessionDeletionEnvelope>(), It.IsAny<CancellationToken>()))
+            .Returns(async (SessionDeletionEnvelope _, CancellationToken ct) =>
+            {
+                var now = Interlocked.Increment(ref inFlight);
+                int seen;
+                while (now > (seen = Volatile.Read(ref maxInFlight))
+                       && Interlocked.CompareExchange(ref maxInFlight, now, seen) != seen)
+                {
+                }
+
+                try { await gate.Task.WaitAsync(ct); }
+                finally { Interlocked.Decrement(ref inFlight); }
+            });
+
+        await harness.Sut.StartAsync(CancellationToken.None);
+        try
+        {
+            var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(10);
+            while (Volatile.Read(ref inFlight) < 4 && DateTime.UtcNow < deadline)
+                await Task.Delay(10);
+            Assert.Equal(4, Volatile.Read(ref inFlight));
+
+            // Every loop is held in its handler; a fifth one would reach its handler within
+            // this window (loops idle 50 ms in the harness).
+            await Task.Delay(TimeSpan.FromMilliseconds(400));
+            Assert.Equal(4, Volatile.Read(ref maxInFlight));
+        }
+        finally
+        {
+            gate.TrySetResult();
+            await harness.Sut.StopAsync(CancellationToken.None);
+        }
+    }
+
     // ============================================================ Harness ====
 
     private sealed class Harness
@@ -567,9 +618,13 @@ public class SessionDeletionWorkerTests
                 .Returns<int, TimeSpan?, CancellationToken>((maxMessages, _, _) =>
                 {
                     var batch = new List<QueueMessage>();
-                    while (batch.Count < maxMessages && _pendingMessages.Count > 0)
+                    // Locked: the worker runs four poll loops, so receives arrive in parallel.
+                    lock (_pendingMessages)
                     {
-                        batch.Add(_pendingMessages.Dequeue());
+                        while (batch.Count < maxMessages && _pendingMessages.Count > 0)
+                        {
+                            batch.Add(_pendingMessages.Dequeue());
+                        }
                     }
                     var response = QueuesModelFactory.QueueMessage(
                         messageId: "msg-batch", popReceipt: "pop-batch",
@@ -717,7 +772,7 @@ public class SessionDeletionWorkerTests
                 popReceipt: "pop-" + Guid.NewGuid().ToString("N"),
                 body: new BinaryData(body),
                 dequeueCount: dequeueCount);
-            _pendingMessages.Enqueue(msg);
+            lock (_pendingMessages) _pendingMessages.Enqueue(msg);
         }
 
         public async Task RunForAsync(TimeSpan duration)

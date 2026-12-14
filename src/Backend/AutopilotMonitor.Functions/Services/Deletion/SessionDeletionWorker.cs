@@ -15,9 +15,11 @@ namespace AutopilotMonitor.Functions.Services.Deletion
 {
     /// <summary>
     /// Background poll-loop for the <c>session-deletion</c> queue (plan §5 PR4). Built on the
-    /// shared <see cref="QueuePollingWorker{TEnvelope}"/> with three explicit deviations (one
+    /// shared <see cref="QueuePollingWorker{TEnvelope}"/> with four explicit deviations (one
     /// cascade per receive — tens of MB and minutes of wall-time — is the base default):
     /// <list type="bullet">
+    ///   <item><b>Four poll loops</b> (<see cref="PollLoops"/>): four cascades at once per
+    ///       process, each loop with one cascade per receive.</item>
     ///   <item><b>Kill-switch on entry</b> via <see cref="ShouldPauseAsync"/>: every receive checks
     ///       <c>AdminConfiguration.SessionDeletionKillSwitch</c>; when active the worker idles
     ///       without dequeuing.</item>
@@ -83,6 +85,15 @@ namespace AutopilotMonitor.Functions.Services.Deletion
         }
 
         protected override bool UseHeartbeat => true;
+
+        /// <summary>
+        /// Four cascades at once per process. The retention fan-out queues up to about thirty
+        /// sessions a minute and one cascade takes about five seconds, so a single loop falls
+        /// behind whenever the app that runs this worker is down to one process. The handler is
+        /// built for a cascade beside it (CAS on the session's deletion state, ETag-CAS on the
+        /// progress blob); the kill-switch is read by every loop before every receive.
+        /// </summary>
+        protected override int PollLoops => 4;
 
         protected override async ValueTask<bool> ShouldPauseAsync(CancellationToken ct)
         {
