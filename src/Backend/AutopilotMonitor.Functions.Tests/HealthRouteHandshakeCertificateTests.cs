@@ -112,7 +112,7 @@ public class HealthRouteHandshakeCertificateTests
 
         var response = await CallAsync(BackendRole.Device, handed: null, logger);
 
-        // The route still answers: the probe that keeps a process of this app up asks it.
+        // The route still answers: the availability probe asks it.
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         Assert.Equal("healthy", EndpointHarness.Text(response, "status"));
         Assert.Null(Named(response));

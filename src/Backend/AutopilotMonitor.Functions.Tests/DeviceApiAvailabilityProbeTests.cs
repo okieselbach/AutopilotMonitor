@@ -808,7 +808,7 @@ public class DeviceApiAvailabilityProbeTests
         var run = typeof(DeviceApiAvailabilityTimerFunction).GetMethod(nameof(DeviceApiAvailabilityTimerFunction.Run))!;
 
         Assert.Equal("DeviceApiAvailabilityTimer", run.GetCustomAttribute<FunctionAttribute>()!.Name);
-        // An idle process of the app for devices is given up after 3 to 6 minutes (measured).
+        // The alert rules on the probe's results are sized for this pace.
         Assert.Equal("0 */2 * * * *", run.GetParameters()[0].GetCustomAttribute<TimerTriggerAttribute>()!.Schedule);
     }
 }

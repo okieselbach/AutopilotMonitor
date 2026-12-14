@@ -23,9 +23,8 @@ namespace AutopilotMonitor.Functions.Functions.Infrastructure
         }
 
         /// <summary>
-        /// NCRONTAB "0 */2 * * * *": every two minutes. The platform gives up an idle process of
-        /// the app for devices after a few minutes (measured: 3 to 6). At this pace one stays up,
-        /// and with it the queue polling workers, which only that app runs.
+        /// NCRONTAB "0 */2 * * * *": every two minutes. The alert rules on the probe's results
+        /// count failed and missing runs within a window and are sized for this pace.
         /// </summary>
         [Function("DeviceApiAvailabilityTimer")]
         public async Task Run([TimerTrigger("0 */2 * * * *")] object timer, CancellationToken ct)
