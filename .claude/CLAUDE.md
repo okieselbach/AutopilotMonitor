@@ -2,19 +2,6 @@
 
 Rules that apply to every change in this repository. Each project has its own CLAUDE.md with the rules that apply only there (`src/Agent/`, `src/Backend/`, `src/Shared/`, `src/Web/`, `src/McpServer/`, `.github/`); it loads when you work in that folder.
 
-## Where knowledge lives
-
-| Content | Location |
-|---|---|
-| Customer documentation (GitBook, also the MCP `search_docs` corpus) | separate repo `../autopilotmonitor-docs` |
-| Concept docs: invariants, mechanisms, architecture | `internal/docs/` (private submodule), start at `internal/docs/index.md` |
-| Decisions, including "we will not build X" | `internal/decisions.md` |
-| Plans, backlog, lessons | `internal/work/` |
-| Infrastructure and operator scripts (no credentials in scripts) | `infra/` (private submodule) |
-| Skills | `.claude/skills/` (private submodule) |
-
-Before you change an area, read its decisions and concept docs: most of its constraints are not visible in the code.
-
 ## Working style
 
 - Done means verified: run the tests and gates of every project you touched and show the result; where behaviour could regress, diff against `main`. One grep is never proof of absence.
@@ -27,4 +14,4 @@ Before done: `dotnet build AutopilotMonitor.sln` (warnings are errors, unused pr
 
 Code comments and everything that carries knowledge are in English.
 
-Private half (hard rules, process, operations, maintainer rules): @../internal/CLAUDE.md
+Private half (where knowledge lives, hard rules, process, operations, maintainer rules): @../internal/CLAUDE.md
