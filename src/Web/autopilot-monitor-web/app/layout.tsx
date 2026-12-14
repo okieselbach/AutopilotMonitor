@@ -31,6 +31,11 @@ const inter = Inter({ subsets: ["latin"] });
 
 const apiOrigin = new URL(API_BASE_URL).origin;
 
+// Search snippet and link previews share one text. Bing flags descriptions under about 150
+// characters as too short, and Google cuts them after about 160.
+const SITE_DESCRIPTION =
+  "Real-time monitoring for Windows Autopilot and Intune enrollments: every phase live, automatic root-cause analysis, and an MCP server for your AI assistant.";
+
 export const metadata: Metadata = {
   metadataBase: new URL(SITE_URL),
   title: {
@@ -38,8 +43,7 @@ export const metadata: Metadata = {
     default: "Autopilot Monitor",
     template: "%s | Autopilot Monitor",
   },
-  description:
-    "Real-time monitoring and troubleshooting for Windows deployments. Track every enrollment phase, detect issues automatically with Analyze Rules, and resolve failures faster.",
+  description: SITE_DESCRIPTION,
   keywords: [
     "Windows Autopilot monitoring",
     "Autopilot deployment visibility",
@@ -64,14 +68,12 @@ export const metadata: Metadata = {
     url: SITE_URL,
     siteName: "Autopilot Monitor",
     title: "Autopilot Monitor – Real-Time Windows Enrollment Monitoring",
-    description:
-      "Real-time monitoring and troubleshooting for Windows Autopilot deployments. Track every enrollment phase, detect issues automatically, and resolve failures faster.",
+    description: SITE_DESCRIPTION,
   },
   twitter: {
     card: "summary_large_image",
     title: "Autopilot Monitor – Real-Time Windows Enrollment Monitoring",
-    description:
-      "Real-time monitoring and troubleshooting for Windows Autopilot deployments. Track every enrollment phase, detect issues automatically, and resolve failures faster.",
+    description: SITE_DESCRIPTION,
   },
   alternates: {
     canonical: SITE_URL,
