@@ -21,16 +21,10 @@ Before you change an area, read its decisions and concept docs: most of its cons
 - Fix the root cause. Keep the change minimal unless the cause is structural (duplicated state, inconsistent patterns); then fix the structure.
 - Reuse before you write: search for an existing helper by what it does (its key call, literal or regex), not by a guessed name. Web helpers live in `lib/` (route-only ones in a `lib/` beside the route), backend helpers in `Functions/Helpers/`.
 
-## Hard rules
-
-- This repository is public: never put real customer domains, tenant names, tenant or device identifiers into code, tests, commits, comments or public docs.
-- Stage explicit file lists; never `git add -A` or a directory. Submodules (`internal/`, `infra/`, `.claude/skills/`): commit inside the submodule first, then bump the gitlink. Pushing is the user's call.
-- The about, terms and privacy pages (`src/Web/autopilot-monitor-web/app/{about,terms,privacy}/`) state facts customers rely on: verify every claim against the code and update them in the same change as the fact they describe.
-
 ## Gates
 
 Before done: `dotnet build AutopilotMonitor.sln` (warnings are errors, unused private members included: fix them, never suppress; only the NU1901–NU1904 advisories stay warnings); in web and MCP `npm run lint -- --max-warnings 0` and `npm run knip`; repo-wide `npm --prefix tools/quality run dup`. CI only reports these.
 
 Code comments and everything that carries knowledge are in English.
 
-Private half (process, operations, maintainer rules): @../internal/CLAUDE.md
+Private half (hard rules, process, operations, maintainer rules): @../internal/CLAUDE.md
