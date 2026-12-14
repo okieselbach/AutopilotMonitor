@@ -30,6 +30,10 @@ namespace AutopilotMonitor.Agent.V2.Core.Tests.Program
     /// ended the way <see cref="BackendSessionRegistration.Register"/> ends it: record the failed
     /// run, then conclude it.
     /// </summary>
+    // The distress tests give a send a wall-clock bound, and timers and thread-pool
+    // continuations carry that send: next to the parallel suites they run late on a busy CI
+    // box. SerialThreading keeps the class out of the parallel phase.
+    [Collection("SerialThreading")]
     public sealed class InterceptedRegistrationTests : IDisposable
     {
         private static readonly DateTime At = new DateTime(2026, 10, 12, 9, 0, 0, DateTimeKind.Utc);
@@ -292,7 +296,9 @@ namespace AutopilotMonitor.Agent.V2.Core.Tests.Program
         public void The_exit_waits_for_a_report_that_needs_its_second_address()
         {
             // The first address never answers, so the second one is asked when the time limit of
-            // the first is over. A wait of one time limit would end before the report left.
+            // the first is over. A wait of one time limit would end before the report left: the
+            // delay of the second address keeps the report behind it. The exit waits two limits,
+            // so timers that run late have the rest of the second one, most of three seconds.
             var record = RecordFailed(Intercepted(), "fp-office");
             var delivered = false;
             var handler = new HostRoutingHandler();
@@ -309,7 +315,7 @@ namespace AutopilotMonitor.Agent.V2.Core.Tests.Program
                 agentVersion: "0.0.0", logger: _logger,
                 fallbackBaseUrl: "https://previous.example", httpMessageHandler: handler)
             {
-                AddressTimeLimit = TimeSpan.FromSeconds(1),
+                AddressTimeLimit = TimeSpan.FromSeconds(3),
             };
             var tracker = new AuthFailureTracker(maxFailures: 5, timeoutMinutes: 0, SystemClock.Instance, _logger, reporter);
             tracker.RecordFailure(403, "agent/register-session", InterceptionFixtures.CertificateRequired());
