@@ -239,6 +239,9 @@ builder.Services.AddSingleton<
     AutopilotMonitor.Functions.Services.Offboarding.ITenantOffboardingEnqueuer,
     AutopilotMonitor.Functions.Services.Offboarding.AzureQueueTenantOffboardingEnqueuer>();
 builder.Services.AddSingleton<AutopilotMonitor.Functions.Services.Offboarding.TenantOffboardingHandler>();
+builder.Services.AddSingleton<
+    AutopilotMonitor.Functions.Services.Offboarding.IOffboardingReEnumerationGate,
+    AutopilotMonitor.Functions.Services.Offboarding.OffboardingReEnumerationGate>();
 // OffboardingMarkerCleanupFunction is TimerTrigger — auto-registered via the Functions host;
 // no AddHostedService call needed. DI for its dependencies comes from the singletons above.
 

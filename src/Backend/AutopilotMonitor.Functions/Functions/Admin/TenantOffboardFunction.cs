@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Net;
+using System.Threading;
 using System.Threading.Tasks;
 using AutopilotMonitor.Functions.Helpers;
 using AutopilotMonitor.Functions.Security;
@@ -48,6 +49,7 @@ public class TenantOffboardFunction
     private readonly IOffboardingAuditRepository _offboardingRepo;
     private readonly ITenantOffboardingEnqueuer _offboardingEnqueuer;
     private readonly PreviewWhitelistService _previewWhitelistService;
+    private readonly IOffboardingReEnumerationGate _reEnumerationGate;
 
     public TenantOffboardFunction(
         ILogger<TenantOffboardFunction> logger,
@@ -56,7 +58,8 @@ public class TenantOffboardFunction
         IMaintenanceRepository maintenanceRepo,
         IOffboardingAuditRepository offboardingRepo,
         ITenantOffboardingEnqueuer offboardingEnqueuer,
-        PreviewWhitelistService previewWhitelistService)
+        PreviewWhitelistService previewWhitelistService,
+        IOffboardingReEnumerationGate reEnumerationGate)
     {
         _logger = logger;
         _configRepo = configRepo;
@@ -65,6 +68,7 @@ public class TenantOffboardFunction
         _offboardingRepo = offboardingRepo;
         _offboardingEnqueuer = offboardingEnqueuer;
         _previewWhitelistService = previewWhitelistService;
+        _reEnumerationGate = reEnumerationGate;
     }
 
     /// <summary>
@@ -568,6 +572,13 @@ public class TenantOffboardFunction
     /// History row keeps its RowKey and <c>DrainCompletedAt</c> (the worker's resume anchor)
     /// and counts the retry — and the ordinary resume path re-affirms the Disabled-gate,
     /// computes the remaining drain barrier and enqueues the envelope. Global Admin only.
+    /// <para>
+    /// A run whose enumeration was cut off is the one case that needs more than a reset: the
+    /// worker would fail closed again. Here the retry also clears the enumeration's start
+    /// stamp, so the worker queues the sessions that are left, and it answers 409 without
+    /// writing anything while <see cref="IOffboardingReEnumerationGate"/> still finds a
+    /// session deletion queued, running or locked.
+    /// </para>
     /// </summary>
     [Function("RetryTenantOffboarding")]
     [Authorize]
@@ -586,7 +597,7 @@ public class TenantOffboardFunction
         }
 
         var normalizedTenantId = targetTenantId.ToLowerInvariant();
-        var retry = await RetryFailedOffboardingAsync(normalizedTenantId, upn);
+        var retry = await RetryFailedOffboardingAsync(normalizedTenantId, upn, context.CancellationToken);
 
         switch (retry.Kind)
         {
@@ -607,6 +618,7 @@ public class TenantOffboardFunction
             case RetryOutcomeKind.NotFound:
                 return await req.NotFoundAsync(retry.Message);
             case RetryOutcomeKind.NotFailed:
+            case RetryOutcomeKind.DeletionsInFlight:
                 return await req.ConflictAsync(retry.Message);
             default:
                 return await Build500Async(req, retry.Message);
@@ -619,8 +631,11 @@ public class TenantOffboardFunction
     /// it return early), Marker second (the HTTP idempotency anchor). A crash in between
     /// leaves History=Initiated + Marker=Failed, and the next retry click resolves it the
     /// same way. The worker's first pickup then flips History/Pointer/Marker to InProgress.
+    /// The start stamp of an interrupted enumeration is cleared in that same History write,
+    /// so a crash after it leaves a run that enumerates from the start like a first try.
     /// </summary>
-    internal async Task<RetryOutcome> RetryFailedOffboardingAsync(string normalizedTenantId, string upn)
+    internal async Task<RetryOutcome> RetryFailedOffboardingAsync(
+        string normalizedTenantId, string upn, CancellationToken ct = default)
     {
         var marker = await _offboardingRepo.TryGetMarkerAsync(normalizedTenantId);
         if (marker == null)
@@ -652,6 +667,25 @@ public class TenantOffboardFunction
 
         var failedPhase = marker.FailedPhase ?? "unknown";
 
+        // An enumeration that was cut off left some sessions queued and the rest untouched.
+        // The worker never enumerates a second time by itself. This retry may ask for it,
+        // by clearing the start stamp, and only after the gate found no deletion that a
+        // second enumeration would miss. Asked before the first write: a refusal or an
+        // unreadable state leaves the offboarding Failed, exactly as it was.
+        var reEnumerate = TenantOffboardingHandler.EnumerationWasInterrupted(history);
+        if (reEnumerate)
+        {
+            var blocker = await _reEnumerationGate.FindBlockerAsync(normalizedTenantId, ct);
+            if (blocker != null)
+            {
+                _logger.LogWarning(
+                    "TenantOffboard retry for {TenantId} by {Upn} refused: enumeration was interrupted and cannot be repeated yet ({Blocker})",
+                    normalizedTenantId, upn, blocker);
+                return new RetryOutcome(RetryOutcomeKind.DeletionsInFlight, blocker, history.RowKey);
+            }
+            history.EnumerationStartedAt = null;
+        }
+
         history.Status = "Initiated";
         history.RetryCount += 1;
         history.ErrorMessage = null;
@@ -663,8 +697,8 @@ public class TenantOffboardFunction
         await _offboardingRepo.UpsertMarkerAsync(marker);
 
         _logger.LogWarning(
-            "TENANT OFFBOARD RETRY for {TenantId} by {Upn}: previous failure phase={Phase}; historyRowKey={History} retryCount={RetryCount}",
-            normalizedTenantId, upn, failedPhase, history.RowKey, history.RetryCount);
+            "TENANT OFFBOARD RETRY for {TenantId} by {Upn}: previous failure phase={Phase}; historyRowKey={History} retryCount={RetryCount} reEnumerate={ReEnumerate}",
+            normalizedTenantId, upn, failedPhase, history.RowKey, history.RetryCount, reEnumerate);
 
         // Global audit row (survives the TenantConfiguration wipe like the initiation's DELETE row).
         await _maintenanceRepo.LogAuditEntryAsync(
@@ -678,6 +712,7 @@ public class TenantOffboardFunction
                 ["failedPhase"] = failedPhase,
                 ["historyRowKey"] = history.RowKey,
                 ["retryCount"] = history.RetryCount.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                ["reEnumerate"] = reEnumerate ? "true" : "false",
             });
 
         var resume = await ResumeExistingMarkerAsync(marker, upn, normalizedTenantId, isRace: false);
@@ -692,7 +727,9 @@ public class TenantOffboardFunction
 
         return new RetryOutcome(
             RetryOutcomeKind.Retried,
-            $"Tenant offboarding retried after the failure in phase '{failedPhase}'",
+            reEnumerate
+                ? $"Tenant offboarding retried after the failure in phase '{failedPhase}'; the sessions that are left are queued again"
+                : $"Tenant offboarding retried after the failure in phase '{failedPhase}'",
             history.RowKey,
             resume.EarliestProcessingAt);
     }
@@ -967,6 +1004,11 @@ internal enum RetryOutcomeKind
     NotFound,
     /// <summary>Marker is Completed or in flight — nothing to retry (409).</summary>
     NotFailed,
+    /// <summary>
+    /// The enumeration was interrupted and a session deletion is still queued, running or
+    /// locked; nothing was written, the same click works once they are through (409).
+    /// </summary>
+    DeletionsInFlight,
     /// <summary>Marker points at a History row that no longer exists (500).</summary>
     HistoryMissing,
     /// <summary>Rows were reset but the re-enqueue threw (500); the offboard re-click resumes.</summary>

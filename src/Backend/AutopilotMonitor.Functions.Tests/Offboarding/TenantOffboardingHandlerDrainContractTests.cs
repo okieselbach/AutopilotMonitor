@@ -150,6 +150,51 @@ public class TenantOffboardingHandlerDrainContractTests
     }
 
     [Fact]
+    public async Task InterruptedEnumeration_OperatorRetry_QueuesTheSessionsThatAreLeft()
+    {
+        // The first enumeration was cut off part-way: its start is stamped, its end is not.
+        // The enumerator now yields what that pass did not reach.
+        var harness = Harness.New();
+        var firstStart = DateTime.UtcNow.AddMinutes(-20);
+        harness.Repo.History[HistoryRowKey].EnumerationStartedAt = firstStart;
+        harness.EnumeratorYields.Add("session-left-1");
+        harness.EnumeratorYields.Add("session-left-2");
+
+        // The worker's own re-pickup fails closed and queues nothing.
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            harness.Sut.HandleAsync(harness.Envelope(drainPollCount: 0)));
+        Assert.Equal("Failed", harness.Repo.Markers[TenantId].Status);
+        Assert.Equal("Failed", harness.Repo.History[HistoryRowKey].Status);
+        harness.CascadeProducer.Verify(c => c.EnqueueAsync(
+            It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
+            It.IsAny<DeletionActor>(), It.IsAny<DeletionRetentionContext?>(), It.IsAny<CancellationToken>()),
+            Times.Never());
+
+        // The operator retries while no session deletion is under way.
+        var function = TenantOffboardFunctionTests.Build(
+            harness.Repo, harness.ReEnqueuer.Object, new StubReEnumerationGate(), tenantId: TenantId);
+        var retry = await function.RetryFailedOffboardingAsync(TenantId, "ops@contoso.invalid");
+        Assert.Equal(RetryOutcomeKind.Retried, retry.Kind);
+
+        // The retried run enumerates like a first try and carries on to the end.
+        await harness.Sut.HandleAsync(harness.Envelope(drainPollCount: 0));
+
+        foreach (var sessionId in new[] { "session-left-1", "session-left-2" })
+        {
+            harness.CascadeProducer.Verify(c => c.EnqueueAsync(
+                TenantId, sessionId, It.IsAny<string>(),
+                It.IsAny<DeletionActor>(), It.IsAny<DeletionRetentionContext?>(), It.IsAny<CancellationToken>()),
+                Times.Once());
+        }
+        var history = harness.Repo.History[HistoryRowKey];
+        Assert.Equal("Completed", history.Status);
+        Assert.Equal(2, history.CascadeSessionsEnqueued);
+        Assert.True(history.EnumerationStartedAt > firstStart);
+        Assert.NotNull(history.EnumerationCompletedBeforeUpload);
+        Assert.Equal(1, history.RetryCount);
+    }
+
+    [Fact]
     public async Task RePickup_UploadFailure_ESA_Set_ECBU_Set_NoBlob_ReRunsEnumerateAndUpload()
     {
         // Plan §7.4 step 3: when ECBU is set but blob is missing, the enumeration loop

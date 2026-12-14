@@ -421,6 +421,16 @@ namespace AutopilotMonitor.Functions.Services.Offboarding
         // ── Phase 2.B — initial enqueue + Expectations persistence ──────────────
 
         /// <summary>
+        /// True when a pickup stamped the start of the enumeration and none stamped its end.
+        /// In that state the expectations blob cannot exist, because the end is stamped before
+        /// the upload. One definition for the fail-closed branch below and for the operator's
+        /// retry, which is the only place that may clear the start stamp.
+        /// </summary>
+        internal static bool EnumerationWasInterrupted(OffboardingHistoryEntry history)
+            => history.EnumerationStartedAt != null
+               && history.EnumerationCompletedBeforeUpload == null;
+
+        /// <summary>
         /// Returns <c>null</c> on success (blob exists / blob just created). Returns a
         /// FailedPhase string when the handler must fail-closed without enumerating.
         /// <para>
@@ -430,7 +440,7 @@ namespace AutopilotMonitor.Functions.Services.Offboarding
         ///   <listheader><term>blob</term><term>ESA</term><term>ECBU</term><description>Action</description></listheader>
         ///   <item><term>exists</term><term>—</term><term>—</term><description>Resume path; return null.</description></item>
         ///   <item><term>missing</term><term>null</term><term>null</term><description>First try; stamp ESA, enumerate, stamp ECBU, upload.</description></item>
-        ///   <item><term>missing</term><term>set</term><term>null</term><description>Mid-enumeration crash → fail-closed <c>expectations_missing</c>.</description></item>
+        ///   <item><term>missing</term><term>set</term><term>null</term><description>Mid-enumeration crash → fail-closed <c>expectations_missing</c>. Only the operator's retry clears ESA, and only after <see cref="IOffboardingReEnumerationGate"/> found nothing in the way.</description></item>
         ///   <item><term>missing</term><term>set</term><term>set</term><description>Upload failure → retry enumerate (idempotent — producer returns AlreadyInFlight) + re-upload.</description></item>
         /// </list>
         /// </summary>
@@ -448,8 +458,7 @@ namespace AutopilotMonitor.Functions.Services.Offboarding
 
             // Mid-enumeration crash: prior pickup stamped ESA but never reached ECBU. Refuse
             // to re-enumerate against a possibly mid-mutation tenant.
-            if (history.EnumerationStartedAt != null
-                && history.EnumerationCompletedBeforeUpload == null)
+            if (EnumerationWasInterrupted(history))
             {
                 _logger.LogError(
                     "Expectations blob missing, EnumerationStartedAt={StartedAt}, ECBU null — fail-closed (mid-enumeration crash). tenant={Tenant}",

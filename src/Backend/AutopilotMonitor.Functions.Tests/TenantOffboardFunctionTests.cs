@@ -34,8 +34,15 @@ public sealed class TenantOffboardFunctionTests
     private static TenantOffboardFunction Build(IOffboardingAuditRepository repo)
         => Build(repo, Mock.Of<ITenantOffboardingEnqueuer>());
 
-    private static TenantOffboardFunction Build(
-        IOffboardingAuditRepository repo, ITenantOffboardingEnqueuer enqueuer)
+    /// <summary>
+    /// Also builds the function for the handler tests, which run the operator's retry against
+    /// their own run. Without a gate the function gets one that fails the test when asked.
+    /// </summary>
+    internal static TenantOffboardFunction Build(
+        IOffboardingAuditRepository repo, ITenantOffboardingEnqueuer enqueuer,
+        IOffboardingReEnumerationGate? reEnumerationGate = null,
+        IMaintenanceRepository? maintenanceRepo = null,
+        string tenantId = TenantId)
     {
         // Resume-path tests (UpsertPointer / Resume_*) exercise just the CAS-loop +
         // enqueuer wiring and don't care about the Disabled-gate. Stub IConfigRepository
@@ -48,7 +55,7 @@ public sealed class TenantOffboardFunctionTests
         // delays. Tests that exercise the LastUpdated-dominates path stand up their own
         // configRepoMock with a recent LastUpdated.
         var configRepoMock = new Mock<IConfigRepository>();
-        var alreadyDisabled = TenantConfiguration.CreateDefault(TenantId);
+        var alreadyDisabled = TenantConfiguration.CreateDefault(tenantId);
         alreadyDisabled.Disabled = true;
         alreadyDisabled.DisabledReason = "Offboarding in progress";
         alreadyDisabled.LastUpdated = DateTime.UtcNow.AddDays(-30);
@@ -65,10 +72,11 @@ public sealed class TenantOffboardFunctionTests
             logger: NullLogger<TenantOffboardFunction>.Instance,
             configRepo: configRepoMock.Object,
             tenantConfigService: service,
-            maintenanceRepo: Mock.Of<IMaintenanceRepository>(),
+            maintenanceRepo: maintenanceRepo ?? Mock.Of<IMaintenanceRepository>(),
             offboardingRepo: repo,
             offboardingEnqueuer: enqueuer,
-            previewWhitelistService: BuildPreviewWhitelistService(configRepoMock));
+            previewWhitelistService: BuildPreviewWhitelistService(configRepoMock),
+            reEnumerationGate: reEnumerationGate ?? StubReEnumerationGate.NotExpected());
     }
 
     /// <summary>
@@ -134,7 +142,8 @@ public sealed class TenantOffboardFunctionTests
             maintenanceRepo: Mock.Of<IMaintenanceRepository>(),
             offboardingRepo: new FakeOffboardingAuditRepository(),
             offboardingEnqueuer: new RecordingEnqueuer(),
-            previewWhitelistService: BuildPreviewWhitelistService(configRepoMock));
+            previewWhitelistService: BuildPreviewWhitelistService(configRepoMock),
+            reEnumerationGate: StubReEnumerationGate.NotExpected());
 
         return (sut, configRepoMock, cache, service);
     }
@@ -283,7 +292,8 @@ public sealed class TenantOffboardFunctionTests
             maintenanceRepo: Mock.Of<IMaintenanceRepository>(),
             offboardingRepo: repo,
             offboardingEnqueuer: enqueuer,
-            previewWhitelistService: BuildPreviewWhitelistService(configRepo));
+            previewWhitelistService: BuildPreviewWhitelistService(configRepo),
+            reEnumerationGate: StubReEnumerationGate.NotExpected());
         return (sut, repo, enqueuer, configRepo);
     }
 
@@ -936,7 +946,8 @@ public sealed class TenantOffboardFunctionTests
             maintenanceRepo: Mock.Of<IMaintenanceRepository>(),
             offboardingRepo: repo,
             offboardingEnqueuer: enqueuer,
-            previewWhitelistService: BuildPreviewWhitelistService(configRepoMock));
+            previewWhitelistService: BuildPreviewWhitelistService(configRepoMock),
+            reEnumerationGate: StubReEnumerationGate.NotExpected());
 
         var marker = new OffboardingMarkerEntry
         {
@@ -1028,7 +1039,8 @@ public sealed class TenantOffboardFunctionTests
             maintenanceRepo: Mock.Of<IMaintenanceRepository>(),
             offboardingRepo: repo,
             offboardingEnqueuer: enqueuer,
-            previewWhitelistService: BuildPreviewWhitelistService(configRepoMock));
+            previewWhitelistService: BuildPreviewWhitelistService(configRepoMock),
+            reEnumerationGate: StubReEnumerationGate.NotExpected());
 
         var marker = new OffboardingMarkerEntry
         {
@@ -1102,7 +1114,8 @@ public sealed class TenantOffboardFunctionTests
             maintenanceRepo: Mock.Of<IMaintenanceRepository>(),
             offboardingRepo: repo,
             offboardingEnqueuer: enqueuer,
-            previewWhitelistService: BuildPreviewWhitelistService(configRepoMock));
+            previewWhitelistService: BuildPreviewWhitelistService(configRepoMock),
+            reEnumerationGate: StubReEnumerationGate.NotExpected());
 
         var marker = new OffboardingMarkerEntry
         {
@@ -1305,7 +1318,8 @@ public sealed class TenantOffboardFunctionTests
             maintenanceRepo: Mock.Of<IMaintenanceRepository>(),
             offboardingRepo: repo,
             offboardingEnqueuer: enqueuer,
-            previewWhitelistService: BuildPreviewWhitelistService(configRepoMock));
+            previewWhitelistService: BuildPreviewWhitelistService(configRepoMock),
+            reEnumerationGate: StubReEnumerationGate.NotExpected());
 
         var outcome = await sut.RetryFailedOffboardingAsync(TenantId, "ops@contoso.com");
 
@@ -1314,6 +1328,137 @@ public sealed class TenantOffboardFunctionTests
         Assert.NotNull(delay);
         Assert.InRange(delay!.Value, TimeSpan.FromMinutes(3.5), TimeSpan.FromMinutes(4.1));
         configRepoMock.VerifyNoTenantConfigWrite();
+    }
+
+    // ── Retry after an interrupted enumeration ──────────────────────────────────────────────
+
+    private const string StillUnderWay = "3 session deletions are still queued";
+
+    /// <summary>A Failed run whose enumeration started and never finished, as the worker leaves it.</summary>
+    private static FakeOffboardingAuditRepository SeedInterruptedEnumeration(out DateTime startedAt)
+    {
+        var repo = SeedFailedOffboarding(failedPhase: "expectations_missing", retryCount: 0);
+        startedAt = DateTime.UtcNow.AddHours(-2).AddMinutes(-10);
+        repo.History[HistoryRowKey].EnumerationStartedAt = startedAt;
+        repo.History[HistoryRowKey].EnumerationCompletedBeforeUpload = null;
+        return repo;
+    }
+
+    [Fact]
+    public async Task Retry_InterruptedEnumeration_NothingInTheWay_ClearsTheStartStamp_AndReEnqueues()
+    {
+        var repo = SeedInterruptedEnumeration(out _);
+        var enqueuer = new RecordingEnqueuer();
+        var gate = new StubReEnumerationGate();
+        var audit = new Mock<IMaintenanceRepository>();
+        var sut = Build(repo, enqueuer, gate, audit.Object);
+
+        var outcome = await sut.RetryFailedOffboardingAsync(TenantId, "ops@contoso.com");
+
+        Assert.Equal(RetryOutcomeKind.Retried, outcome.Kind);
+        Assert.Contains("queued again", outcome.Message);
+        Assert.Equal(new[] { TenantId }, gate.AskedFor);
+
+        // The cleared start stamp is what sends the worker into its first-try branch.
+        var history = repo.History[HistoryRowKey];
+        Assert.Null(history.EnumerationStartedAt);
+        Assert.Null(history.EnumerationCompletedBeforeUpload);
+        Assert.Equal("Initiated", history.Status);
+        Assert.Equal(1, history.RetryCount);
+        Assert.Equal("Initiated", repo.Markers[TenantId].Status);
+        Assert.Single(enqueuer.Sent);
+
+        audit.Verify(m => m.LogAuditEntryAsync(
+            Constants.AuditGlobalTenantId, "RETRY", "TenantOffboarding", TenantId, "ops@contoso.com",
+            It.Is<Dictionary<string, string>?>(d =>
+                d != null && d["reEnumerate"] == "true" && d["failedPhase"] == "expectations_missing")),
+            Times.Once);
+    }
+
+    [Fact]
+    public async Task Retry_InterruptedEnumeration_DeletionsStillUnderWay_Conflict_NoWrites()
+    {
+        var repo = SeedInterruptedEnumeration(out var startedAt);
+        var enqueuer = new RecordingEnqueuer();
+        var gate = new StubReEnumerationGate { Blocker = StillUnderWay };
+        var audit = new Mock<IMaintenanceRepository>();
+        var sut = Build(repo, enqueuer, gate, audit.Object);
+
+        var outcome = await sut.RetryFailedOffboardingAsync(TenantId, "ops@contoso.com");
+
+        Assert.Equal(RetryOutcomeKind.DeletionsInFlight, outcome.Kind);
+        Assert.Equal(StillUnderWay, outcome.Message);
+        Assert.Equal(HistoryRowKey, outcome.HistoryRowKey);
+        Assert.Equal(new[] { TenantId }, gate.AskedFor);
+
+        // Refused before the first write: the run is exactly as the worker left it.
+        Assert.Empty(repo.HistoryWrites);
+        Assert.Empty(repo.MarkerWrites);
+        var history = repo.History[HistoryRowKey];
+        Assert.Equal(startedAt, history.EnumerationStartedAt);
+        Assert.Equal("Failed", history.Status);
+        Assert.Equal(0, history.RetryCount);
+        Assert.Equal("Failed", repo.Markers[TenantId].Status);
+        Assert.Equal("expectations_missing", repo.Markers[TenantId].FailedPhase);
+        Assert.Empty(enqueuer.Sent);
+        audit.VerifyNoOtherCalls();
+    }
+
+    [Fact]
+    public async Task Retry_InterruptedEnumeration_StateUnreadable_Throws_NoWrites()
+    {
+        // An unreadable queue or table is not "nothing in the way".
+        var repo = SeedInterruptedEnumeration(out var startedAt);
+        var enqueuer = new RecordingEnqueuer();
+        var gate = new StubReEnumerationGate { Throws = new RequestFailedException(503, "Server busy") };
+        var sut = Build(repo, enqueuer, gate);
+
+        await Assert.ThrowsAsync<RequestFailedException>(
+            () => sut.RetryFailedOffboardingAsync(TenantId, "ops@contoso.com"));
+
+        Assert.Empty(repo.HistoryWrites);
+        Assert.Empty(repo.MarkerWrites);
+        Assert.Equal(startedAt, repo.History[HistoryRowKey].EnumerationStartedAt);
+        Assert.Equal("Failed", repo.Markers[TenantId].Status);
+        Assert.Empty(enqueuer.Sent);
+    }
+
+    [Fact]
+    public async Task Retry_FinishedEnumeration_KeepsBothStamps_WithoutAskingTheGate()
+    {
+        // The enumeration ran to its end and something later failed. Both stamps are the
+        // worker's resume anchors there, and the gate has no say.
+        var repo = SeedFailedOffboarding(failedPhase: "drain_timeout");
+        var started = DateTime.UtcNow.AddHours(-3);
+        var finished = started.AddMinutes(40);
+        repo.History[HistoryRowKey].EnumerationStartedAt = started;
+        repo.History[HistoryRowKey].EnumerationCompletedBeforeUpload = finished;
+        var audit = new Mock<IMaintenanceRepository>();
+        var sut = Build(repo, new RecordingEnqueuer(), StubReEnumerationGate.NotExpected(), audit.Object);
+
+        var outcome = await sut.RetryFailedOffboardingAsync(TenantId, "ops@contoso.com");
+
+        Assert.Equal(RetryOutcomeKind.Retried, outcome.Kind);
+        Assert.DoesNotContain("queued again", outcome.Message);
+        Assert.Equal(started, repo.History[HistoryRowKey].EnumerationStartedAt);
+        Assert.Equal(finished, repo.History[HistoryRowKey].EnumerationCompletedBeforeUpload);
+        audit.Verify(m => m.LogAuditEntryAsync(
+            Constants.AuditGlobalTenantId, "RETRY", "TenantOffboarding", TenantId, "ops@contoso.com",
+            It.Is<Dictionary<string, string>?>(d => d != null && d["reEnumerate"] == "false")),
+            Times.Once);
+    }
+
+    [Fact]
+    public async Task RetryEndpoint_DeletionsStillUnderWay_Answers409_WithTheSentenceForTheOperator()
+    {
+        var repo = SeedInterruptedEnumeration(out _);
+        var sut = Build(repo, new RecordingEnqueuer(), new StubReEnumerationGate { Blocker = StillUnderWay });
+        var (req, context) = EndpointHarness.Request(TenantId);
+
+        var response = await sut.RetryTenantOffboarding(req, TenantId, context);
+
+        Assert.Equal(System.Net.HttpStatusCode.Conflict, response.StatusCode);
+        Assert.Equal(StillUnderWay, EndpointHarness.Text(response, "error"));
     }
 
     [Fact]

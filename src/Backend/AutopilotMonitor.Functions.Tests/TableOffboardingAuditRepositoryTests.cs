@@ -137,6 +137,41 @@ public class TableOffboardingAuditRepositoryTests
     }
 
     [Fact]
+    public async Task History_Upsert_ReplacesTheRow_SoAClearedStampIsGone()
+    {
+        // The operator's retry clears EnumerationStartedAt so that the worker enumerates again.
+        // That holds only while the upsert replaces the row: a merge would keep the old value.
+        var harness = new Harness();
+        var started = new DateTime(2026, 5, 18, 9, 22, 0, DateTimeKind.Utc);
+        var history = new OffboardingHistoryEntry
+        {
+            PartitionKey = Constants.OffboardingPartitionKeys.History,
+            RowKey = HistoryRowKey,
+            TenantId = TenantId,
+            DomainName = "contoso.invalid",
+            InitiatedBy = "alice@contoso.invalid",
+            OffboardedAt = started.AddMinutes(-7),
+            Status = "Failed",
+            ErrorMessage = "Drain fail-closed: expectations_missing",
+            EnumerationStartedAt = started,
+        };
+        await harness.Sut.UpsertHistoryAsync(history);
+        var stored = await harness.Sut.TryGetHistoryAsync(HistoryRowKey);
+        Assert.Equal(started, stored!.EnumerationStartedAt);
+        Assert.Equal("Drain fail-closed: expectations_missing", stored.ErrorMessage);
+
+        history.Status = "Initiated";
+        history.EnumerationStartedAt = null;
+        history.ErrorMessage = null;
+        await harness.Sut.UpsertHistoryAsync(history);
+
+        var fetched = await harness.Sut.TryGetHistoryAsync(HistoryRowKey);
+        Assert.Equal("Initiated", fetched!.Status);
+        Assert.Null(fetched.EnumerationStartedAt);
+        Assert.Null(fetched.ErrorMessage);
+    }
+
+    [Fact]
     public async Task History_RoundTrips_NullNotificationEmail()
     {
         // Tenants that never set a Preview-Notification-Email must round-trip as null
@@ -336,8 +371,14 @@ public class TableOffboardingAuditRepositoryTests
                     It.IsAny<TableEntity>(),
                     It.IsAny<TableUpdateMode>(),
                     It.IsAny<CancellationToken>()))
-                .Returns<TableEntity, TableUpdateMode, CancellationToken>((e, _, _) =>
+                .Returns<TableEntity, TableUpdateMode, CancellationToken>((e, mode, _) =>
                 {
+                    // A merge keeps every stored property the request leaves out or sends as null.
+                    if (mode == TableUpdateMode.Merge && _store.TryGetValue((e.PartitionKey, e.RowKey), out var stored))
+                    {
+                        foreach (var property in stored.Where(p => p.Value != null && e[p.Key] == null).ToList())
+                            e[property.Key] = property.Value;
+                    }
                     e.ETag = StampEtag();
                     _store[(e.PartitionKey, e.RowKey)] = e;
                     return Task.FromResult(new Mock<Response>().Object);
