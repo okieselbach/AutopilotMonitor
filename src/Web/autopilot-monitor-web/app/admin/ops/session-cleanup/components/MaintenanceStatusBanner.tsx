@@ -39,6 +39,22 @@ const LIFECYCLE: OpsRunLifecycle = {
 };
 
 /**
+ * What one run does, shown in every banner state: "Run now" is the only way to start a run by hand, and a
+ * session stuck in Preparing is released by nothing else. The hour and the 30 minutes are StalePreparingAge
+ * and StrandedQueuedAge of the backend's SessionDeletionMaintenanceFunction; the kill switch skips only the
+ * retention fanout there.
+ */
+function WhatARunDoes() {
+  return (
+    <span className="mt-1 block text-xs opacity-80">
+      A run queues sessions past their retention for deletion (not while the Cascade-Delete Kill-Switch is on),
+      releases sessions whose deletion was interrupted during preparation over an hour ago, and reports deletions
+      the worker has not picked up for 30 minutes.
+    </span>
+  );
+}
+
+/**
  * Status banner for the session-deletion maintenance run (12h retention fanout + GC sweeps).
  * Derives its state purely from the SessionDeletionMaintenance* ops events (deriveOpsRunStatus):
  * the latest Started newer than the latest terminal event (Completed/Failed) is an active run,
@@ -106,6 +122,7 @@ export function MaintenanceStatusBanner({
           <span className="font-medium">Maintenance run active</span> — started{" "}
           {new Date(state.since).toLocaleString()} (triggered by {state.triggeredBy}). Retention
           deletions enqueued by this run appear under In-Flight.
+          <WhatARunDoes />
         </p>
         <button
           onClick={refresh}
@@ -124,6 +141,7 @@ export function MaintenanceStatusBanner({
           <span className="font-medium">Last maintenance run did not finish</span>
           {" "}
           {`— started ${new Date(state.since).toLocaleString()} (triggered by ${state.triggeredBy}), no completion after ${Math.round(RUN_MAX_ACTIVE_MS / 60_000)} min, so a deploy, a restart or the host timeout most likely stopped it. The next scheduled run comes every 12 h at 00:00 / 12:00 UTC — or trigger a run now.`}
+          <WhatARunDoes />
         </p>
         {runNowButton}
       </div>
@@ -139,6 +157,7 @@ export function MaintenanceStatusBanner({
           tenants ({state.details.sessionsEnqueued ?? 0} sessions enqueued). The remaining backlog
           resumes with the next scheduled run (every 12 h at 00:00 / 12:00 UTC) — or trigger a run
           now.
+          <WhatARunDoes />
         </p>
         {runNowButton}
       </div>
@@ -151,6 +170,7 @@ export function MaintenanceStatusBanner({
         <p className="text-sm text-red-800 dark:text-red-200">
           <span className="font-medium">Last maintenance run failed</span> (
           {new Date(state.at).toLocaleString()}): {state.message}
+          <WhatARunDoes />
         </p>
         {runNowButton}
       </div>
@@ -167,6 +187,7 @@ export function MaintenanceStatusBanner({
           ? `, ${Math.round(state.details.durationMs / 60000)} min`
           : ""}
         . Next scheduled run: every 12 h at 00:00 / 12:00 UTC.
+        <WhatARunDoes />
       </p>
       {runNowButton}
     </div>

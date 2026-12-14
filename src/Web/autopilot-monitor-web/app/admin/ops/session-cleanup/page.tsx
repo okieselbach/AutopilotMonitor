@@ -179,7 +179,7 @@ function InFlightTab({
     <>
       <SessionList
         title="Cascade in progress"
-        description="Sessions where the cascade-delete pipeline is currently active. Empty list = no V2 cascade in flight across all tenants."
+        description="Sessions where the cascade-delete pipeline is currently active. Empty list = no V2 cascade in flight across all tenants. A session that stays in Preparing was interrupted: a maintenance run releases it once it has been there for an hour, unless its deletion was already prepared in full; then the next delete request for that session continues it."
         rows={rows}
         loading={loading}
         onRefresh={() => setRefreshKey((k) => k + 1)}
