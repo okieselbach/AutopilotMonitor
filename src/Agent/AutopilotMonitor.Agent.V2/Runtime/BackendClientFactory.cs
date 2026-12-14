@@ -288,7 +288,7 @@ namespace AutopilotMonitor.Agent.V2.Runtime
             var pipeline = new NetworkMetricsRecordingHandler(networkMetrics, inner);
             var client = new HttpClient(pipeline)
             {
-                Timeout = TimeSpan.FromSeconds(30),
+                Timeout = BackendApiClient.RequestTimeout,
             };
 
             var ua = string.IsNullOrEmpty(agentVersion)

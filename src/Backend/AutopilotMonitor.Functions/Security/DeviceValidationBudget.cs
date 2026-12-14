@@ -1,5 +1,6 @@
 using System;
 using System.Threading;
+using AutopilotMonitor.Shared.Security;
 
 namespace AutopilotMonitor.Functions.Security
 {
@@ -19,9 +20,10 @@ namespace AutopilotMonitor.Functions.Security
 
         /// <summary>
         /// Total budget for the validator chain of one request. Below the agent's 30-s client
-        /// timeout with headroom for the rest of the request.
+        /// timeout with headroom for the rest of the request. The agent derives the time limit
+        /// of its address probes from the same value, so the two cannot drift apart.
         /// </summary>
-        public static readonly TimeSpan ChainBudget = TimeSpan.FromSeconds(20);
+        public static readonly TimeSpan ChainBudget = TimeSpan.FromSeconds(DeviceValidationTiming.ChainBudgetSeconds);
 
         /// <summary>Chain-wide CTS; the caller disposes it after the validator block.</summary>
         public static CancellationTokenSource CreateChainCts()

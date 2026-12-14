@@ -115,11 +115,14 @@ namespace AutopilotMonitor.Agent.V2
                     AgentConfigResponse remoteConfig = null;
                     try
                     {
+                        // The wait covers the whole choice between the two backend addresses. A
+                        // shorter one gives up while the fallback address has not been asked yet.
+                        var configWait = BackendApiClient.LongestFirstConfigFetch;
                         var configTask = remoteConfigService.FetchConfigAsync();
-                        var completed = configTask.Wait(TimeSpan.FromSeconds(15));
+                        var completed = configTask.Wait(configWait);
                         if (!completed)
                         {
-                            logger.Warning("Remote config fetch timed out after 15s — continuing without it.");
+                            logger.Warning($"Remote config fetch timed out after {configWait.TotalSeconds:0}s — continuing without it.");
                             if (consoleMode) Console.WriteLine("WARNING: Remote config fetch timed out — continuing without it.");
                             // The Task keeps running against the soon-to-be-disposed HttpClient.
                             // FetchConfigAsync catches ObjectDisposedException internally so

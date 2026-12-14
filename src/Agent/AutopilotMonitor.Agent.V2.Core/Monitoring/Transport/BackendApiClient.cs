@@ -9,6 +9,7 @@ using System.Threading.Tasks;
 using AutopilotMonitor.Agent.V2.Core.Transport;
 using AutopilotMonitor.Shared;
 using AutopilotMonitor.Shared.Models;
+using AutopilotMonitor.Shared.Security;
 using Newtonsoft.Json;
 
 namespace AutopilotMonitor.Agent.V2.Core.Monitoring.Transport
@@ -44,14 +45,40 @@ namespace AutopilotMonitor.Agent.V2.Core.Monitoring.Transport
     public class BackendApiClient : IDisposable
     {
         /// <summary>
-        /// Time limit of a call that tries an address the run does not stand on: the preferred
-        /// address at start, and an address the config named. It covers a cold start of the
-        /// backend with a margin; a device that cannot use the address waits this long once per
-        /// process start.
+        /// Timeout of the client behind every backend call. The backend's device-check budget and
+        /// <see cref="DefaultEndpointProbeTimeout"/> are sized against it.
         /// </summary>
-        internal static readonly TimeSpan DefaultEndpointProbeTimeout = TimeSpan.FromSeconds(10);
+        internal static readonly TimeSpan RequestTimeout = TimeSpan.FromSeconds(30);
 
-        private static readonly TimeSpan DefaultEndpointProbeAbortGrace = TimeSpan.FromSeconds(2);
+        /// <summary>
+        /// Seconds the probe limit keeps above the backend's device-check budget: the connection
+        /// with the client certificate, a cold start of the backend and the way back.
+        /// </summary>
+        internal const int EndpointProbeHeadroomSeconds = 5;
+
+        /// <summary>
+        /// Time limit of a call that tries an address the run does not stand on: the preferred
+        /// address at start, an address the config named, and the address of a certificate
+        /// handoff. The call is a config fetch, on which the backend may spend its whole
+        /// device-check budget before it answers, and its "come back later" proves the address.
+        /// A limit below that budget turns a slow device check into a fallback, so the limit is
+        /// derived from the budget; with the abort grace it stays below
+        /// <see cref="RequestTimeout"/>. A device that cannot use the address waits this long
+        /// once per process start.
+        /// </summary>
+        internal static readonly TimeSpan DefaultEndpointProbeTimeout =
+            TimeSpan.FromSeconds(DeviceValidationTiming.ChainBudgetSeconds + EndpointProbeHeadroomSeconds);
+
+        internal static readonly TimeSpan DefaultEndpointProbeAbortGrace = TimeSpan.FromSeconds(2);
+
+        /// <summary>
+        /// Longest time the first config fetch of a process takes without a retry: the probe of
+        /// the preferred address, then one call at the fallback address. A caller that bounds
+        /// its wait for the config below this gives up while the choice between the two
+        /// addresses is still open.
+        /// </summary>
+        internal static readonly TimeSpan LongestFirstConfigFetch =
+            DefaultEndpointProbeTimeout + DefaultEndpointProbeAbortGrace + RequestTimeout;
 
         private readonly HttpClient _httpClient;
         private readonly BackendEndpointSelector _endpoints;
