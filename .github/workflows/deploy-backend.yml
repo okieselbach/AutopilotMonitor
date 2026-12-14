@@ -165,11 +165,11 @@ jobs:
           tenant-id: ${{ secrets.AZURE_TENANT_ID }}
           subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
 
-      # The app that serves the customers' devices gets the build last: a build that does not
-      # start, or does not answer device routes, is noticed at the portal API and the device API
-      # first. The settings of both are copied from the agent API and their background functions
-      # are switched off BEFORE a package arrives, so that no timer or queue trigger of a new
-      # build ever runs there.
+      # The device API serves the customers' devices and gets the build last: a build that does
+      # not start, or does not answer device routes, is noticed at the portal API and the agent
+      # API first. The settings of the portal API and the device API are copied from the agent
+      # API and their background functions are switched off BEFORE a package arrives, so that no
+      # timer or queue trigger of a new build ever runs there.
       - name: Sync portal API settings
         if: ${{ !inputs.agent_only }}
         shell: pwsh
@@ -210,6 +210,25 @@ jobs:
             -FunctionsMetadataPath "$env:RUNNER_TEMP/publish/functions.metadata" -AssertBackgroundDisabled
           ./.github/scripts/Assert-BackendRole.ps1 -BaseUrl $env:PORTAL_API_BASE_URL -Role portal
 
+      - name: Deploy to the agent API
+        uses: Azure/functions-action@c5060b3b8bb1ebbcb531abd00c822ecbaa8ea656 # v1.5.7
+        with:
+          app-name: ${{ env.AGENT_FUNCTION_APP }}
+          package: ${{ runner.temp }}/publish
+
+      - name: Verify the agent API serves the build
+        shell: pwsh
+        env:
+          EXPECTED_VERSION: ${{ needs.reserve.outputs.version }}
+        run: ./.github/scripts/Wait-BackendLive.ps1 -BaseUrl $env:AGENT_API_BASE_URL -ExpectedVersion $env:EXPECTED_VERSION -ExpectedCommit $env:GITHUB_SHA
+
+      # Asserted on the live app: no setting is synced to this one, so nothing else in this
+      # run notices a role set here by mistake or a device route that lost its certificate
+      # requirement.
+      - name: Verify the agent API serves device routes
+        shell: pwsh
+        run: ./.github/scripts/Assert-BackendRole.ps1 -BaseUrl $env:AGENT_API_BASE_URL -Role all
+
       - name: Deploy to the device API
         uses: Azure/functions-action@c5060b3b8bb1ebbcb531abd00c822ecbaa8ea656 # v1.5.7
         with:
@@ -230,25 +249,6 @@ jobs:
           ./.github/scripts/Sync-RoleAppState.ps1 -SourceApp $env:AGENT_FUNCTION_APP -TargetApp $env:DEVICE_FUNCTION_APP -Role device `
             -FunctionsMetadataPath "$env:RUNNER_TEMP/publish/functions.metadata" -AssertBackgroundDisabled
           ./.github/scripts/Assert-BackendRole.ps1 -BaseUrl $env:DEVICE_API_BASE_URL -Role device
-
-      - name: Deploy to the agent API
-        uses: Azure/functions-action@c5060b3b8bb1ebbcb531abd00c822ecbaa8ea656 # v1.5.7
-        with:
-          app-name: ${{ env.AGENT_FUNCTION_APP }}
-          package: ${{ runner.temp }}/publish
-
-      - name: Verify the agent API serves the build
-        shell: pwsh
-        env:
-          EXPECTED_VERSION: ${{ needs.reserve.outputs.version }}
-        run: ./.github/scripts/Wait-BackendLive.ps1 -BaseUrl $env:AGENT_API_BASE_URL -ExpectedVersion $env:EXPECTED_VERSION -ExpectedCommit $env:GITHUB_SHA
-
-      # Asserted on the live app: no setting is synced to this one, so nothing else in this
-      # run notices a role set here by mistake or a device route that lost its certificate
-      # requirement.
-      - name: Verify the agent API serves device routes
-        shell: pwsh
-        run: ./.github/scripts/Assert-BackendRole.ps1 -BaseUrl $env:AGENT_API_BASE_URL -Role all
 
       # Only now: until an app served this build, its previous package could still contain a
       # function that this build no longer has.
