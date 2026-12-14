@@ -133,22 +133,141 @@ namespace AutopilotMonitor.Agent.V2.Core.Tests.Program
     }
 
     /// <summary>
-    /// Pins the restricted-token launch ordering introduced 2026-08-17: MDM LOB MSI installs
-    /// (EnterpriseDesktopAppManagement CSP → msiexec chain) carry a SYSTEM token with
-    /// SeTimeZonePrivilege / SeSystemEnvironmentPrivilege REMOVED, and WMI Win32_Process.Create
-    /// duplicates the caller token onto the runtime — so on a stripped token the Scheduled Task
-    /// (fresh full SYSTEM token) must launch first and WMI is only the degraded fallback. These
-    /// tests fail loudly if a refactor silently restores WMI-first for the stripped-token case
-    /// or drops the process verification after schtasks /Run.
+    /// Pins the task-first launch ordering and the rule that sends an install there
+    /// (<c>ClassifyWmiLaunchHazard</c>). WMI Win32_Process.Create runs the runtime with the
+    /// caller's token in the caller's session, so two kinds of installer must start it through
+    /// the Scheduled Task (fresh full SYSTEM token, session 0) first:
+    /// <list type="bullet">
+    /// <item><description>MDM LOB MSI installs (EnterpriseDesktopAppManagement CSP → msiexec chain,
+    ///   2026-08-17) carry a SYSTEM token with SeTimeZonePrivilege / SeSystemEnvironmentPrivilege
+    ///   REMOVED; WMI is only the degraded fallback.</description></item>
+    /// <item><description>An installer that is not SYSTEM in session 0 (an administrator's console;
+    ///   in OOBE the Shift+F10 window of defaultuser0): its WMI runtime ends when that account
+    ///   logs off, in OOBE at the end of the device phase, and the multi-instance guard does not
+    ///   see it.</description></item>
+    /// </list>
+    /// These tests fail loudly if a refactor silently restores WMI-first for either case, drops
+    /// the process verification after schtasks /Run, or lets a console installer add a WMI
+    /// runtime next to a queued task.
     /// </summary>
-    public sealed class InstallModeRestrictedTokenLaunchTests
+    public sealed class InstallModeTaskFirstLaunchTests
     {
+        private const AutopilotMonitor.Agent.V2.Program.WmiLaunchHazard Stripped =
+            AutopilotMonitor.Agent.V2.Program.WmiLaunchHazard.StrippedToken;
+        private const AutopilotMonitor.Agent.V2.Program.WmiLaunchHazard Foreign =
+            AutopilotMonitor.Agent.V2.Program.WmiLaunchHazard.ForeignLogonSession;
+
+        // ------------------------------------------------------------ which install goes task-first
+
+        [Theory]
+        // SYSTEM in session 0 with a full token: the Intune platform script.
+        [InlineData(true, 0, true, nameof(AutopilotMonitor.Agent.V2.Program.WmiLaunchHazard.None))]
+        // SYSTEM in session 0, privileges removed: the MSI that the MDM channel installs.
+        [InlineData(true, 0, false, nameof(AutopilotMonitor.Agent.V2.Program.WmiLaunchHazard.StrippedToken))]
+        // An administrator's console: in OOBE the Shift+F10 window of defaultuser0.
+        [InlineData(false, 1, true, nameof(AutopilotMonitor.Agent.V2.Program.WmiLaunchHazard.ForeignLogonSession))]
+        // SYSTEM, but inside a user's session: it ends with that session all the same.
+        [InlineData(true, 2, true, nameof(AutopilotMonitor.Agent.V2.Program.WmiLaunchHazard.ForeignLogonSession))]
+        // Not SYSTEM in session 0: a service account.
+        [InlineData(false, 0, true, nameof(AutopilotMonitor.Agent.V2.Program.WmiLaunchHazard.ForeignLogonSession))]
+        // Both hazards at once: the session decides.
+        [InlineData(false, 1, false, nameof(AutopilotMonitor.Agent.V2.Program.WmiLaunchHazard.ForeignLogonSession))]
+        // A session that could not be read counts as a foreign one.
+        [InlineData(true, -1, true, nameof(AutopilotMonitor.Agent.V2.Program.WmiLaunchHazard.ForeignLogonSession))]
+        public void The_caller_decides_whether_wmi_may_start_the_runtime(
+            bool isSystem, int sessionId, bool holdsTimeZonePrivilege, string expected)
+        {
+            // The hazard travels as its name: the enum is internal to the agent.
+            Assert.Equal(
+                expected,
+                AutopilotMonitor.Agent.V2.Program.ClassifyWmiLaunchHazard(isSystem, sessionId, holdsTimeZonePrivilege).ToString());
+        }
+
+        // ------------------------------------------------------------ an installer in a foreign session
+
+        [Fact]
+        public void A_foreign_session_gets_the_task_runtime_and_never_touches_wmi()
+        {
+            var wmiInvocations = 0;
+
+            var result = AutopilotMonitor.Agent.V2.Program.DecideTaskFirstLaunchOutcome(
+                hazard: Foreign,
+                trySchtasks: () => 0,
+                verifyRuntimePid: () => 4321,
+                tryWmi: () => { wmiInvocations++; return new AutopilotMonitor.Agent.V2.Program.WmiLaunchAttempt(0u, 9999); });
+
+            Assert.Equal(AutopilotMonitor.Agent.V2.Program.RuntimeLaunchMethod.Schtasks, result.Method);
+            Assert.Equal(4321, result.Pid);
+            Assert.Equal(0, wmiInvocations);
+            Assert.Contains("not SYSTEM in session 0", result.Diagnostic);
+            Assert.DoesNotContain("restricted", result.Diagnostic, StringComparison.OrdinalIgnoreCase);
+        }
+
+        [Fact]
+        public void A_foreign_session_waits_for_a_queued_task_instead_of_doubling_it_with_wmi()
+        {
+            // The queued task may start a moment later, as SYSTEM in session 0. A WMI runtime in
+            // the caller's session is invisible to that start's multi-instance guard.
+            var wmiInvocations = 0;
+
+            var result = AutopilotMonitor.Agent.V2.Program.DecideTaskFirstLaunchOutcome(
+                hazard: Foreign,
+                trySchtasks: () => 0,
+                verifyRuntimePid: () => 0,
+                tryWmi: () => { wmiInvocations++; return new AutopilotMonitor.Agent.V2.Program.WmiLaunchAttempt(0u, 777); });
+
+            Assert.Equal(AutopilotMonitor.Agent.V2.Program.RuntimeLaunchMethod.Schtasks, result.Method);
+            Assert.Equal(0, result.Pid);
+            Assert.Equal(0, result.SchtasksExitCode);
+            Assert.Equal(0, wmiInvocations);
+            Assert.Contains("WMI is not tried", result.Diagnostic);
+            Assert.Contains("BootTrigger", result.Diagnostic);
+        }
+
+        [Fact]
+        public void A_foreign_session_falls_back_to_wmi_when_the_task_cannot_be_queued_and_says_what_that_costs()
+        {
+            var verifyInvocations = 0;
+
+            var result = AutopilotMonitor.Agent.V2.Program.DecideTaskFirstLaunchOutcome(
+                hazard: Foreign,
+                trySchtasks: () => 1,
+                verifyRuntimePid: () => { verifyInvocations++; return 0; },
+                tryWmi: () => new AutopilotMonitor.Agent.V2.Program.WmiLaunchAttempt(0u, 555));
+
+            Assert.Equal(AutopilotMonitor.Agent.V2.Program.RuntimeLaunchMethod.Wmi, result.Method);
+            Assert.Equal(555, result.Pid);
+            Assert.Equal(1, result.SchtasksExitCode);
+            Assert.Equal(0, verifyInvocations);
+            Assert.Contains("INSTALLING ACCOUNT", result.Diagnostic);
+            Assert.Contains("logs off", result.Diagnostic);
+            Assert.DoesNotContain("RESTRICTED TOKEN", result.Diagnostic);
+        }
+
+        [Fact]
+        public void A_foreign_session_defers_to_the_boot_trigger_when_both_paths_fail()
+        {
+            var result = AutopilotMonitor.Agent.V2.Program.DecideTaskFirstLaunchOutcome(
+                hazard: Foreign,
+                trySchtasks: () => 1,
+                verifyRuntimePid: () => 0,
+                tryWmi: () => new AutopilotMonitor.Agent.V2.Program.WmiLaunchAttempt(2u, 0));
+
+            Assert.Equal(AutopilotMonitor.Agent.V2.Program.RuntimeLaunchMethod.Deferred, result.Method);
+            Assert.Equal(2u, result.WmiReturnValue);
+            Assert.Equal(1, result.SchtasksExitCode);
+            Assert.Contains("BootTrigger", result.Diagnostic);
+        }
+
+        // ------------------------------------------------------------ a stripped SYSTEM token
+
         [Fact]
         public void Schtasks_success_with_verified_pid_returns_schtasks_and_never_touches_wmi()
         {
             var wmiInvocations = 0;
 
-            var result = AutopilotMonitor.Agent.V2.Program.DecideRestrictedTokenLaunchOutcome(
+            var result = AutopilotMonitor.Agent.V2.Program.DecideTaskFirstLaunchOutcome(
+                hazard: Stripped,
                 trySchtasks: () => 0,
                 verifyRuntimePid: () => 4321,
                 tryWmi: () => { wmiInvocations++; return new AutopilotMonitor.Agent.V2.Program.WmiLaunchAttempt(0u, 9999); });
@@ -164,7 +283,8 @@ namespace AutopilotMonitor.Agent.V2.Core.Tests.Program
         [Fact]
         public void Schtasks_queued_but_no_process_appears_falls_back_to_wmi()
         {
-            var result = AutopilotMonitor.Agent.V2.Program.DecideRestrictedTokenLaunchOutcome(
+            var result = AutopilotMonitor.Agent.V2.Program.DecideTaskFirstLaunchOutcome(
+                hazard: Stripped,
                 trySchtasks: () => 0,
                 verifyRuntimePid: () => 0,
                 tryWmi: () => new AutopilotMonitor.Agent.V2.Program.WmiLaunchAttempt(0u, 777));
@@ -179,7 +299,8 @@ namespace AutopilotMonitor.Agent.V2.Core.Tests.Program
         {
             var verifyInvocations = 0;
 
-            var result = AutopilotMonitor.Agent.V2.Program.DecideRestrictedTokenLaunchOutcome(
+            var result = AutopilotMonitor.Agent.V2.Program.DecideTaskFirstLaunchOutcome(
+                hazard: Stripped,
                 trySchtasks: () => 1,
                 verifyRuntimePid: () => { verifyInvocations++; return 0; },
                 tryWmi: () => new AutopilotMonitor.Agent.V2.Program.WmiLaunchAttempt(0u, 555));
@@ -194,7 +315,8 @@ namespace AutopilotMonitor.Agent.V2.Core.Tests.Program
         {
             // Support line: a restricted-token WMI launch means timezone auto-set / firmware
             // reads will fail for this runtime instance — the log must say so explicitly.
-            var result = AutopilotMonitor.Agent.V2.Program.DecideRestrictedTokenLaunchOutcome(
+            var result = AutopilotMonitor.Agent.V2.Program.DecideTaskFirstLaunchOutcome(
+                hazard: Stripped,
                 trySchtasks: () => 1,
                 verifyRuntimePid: () => 0,
                 tryWmi: () => new AutopilotMonitor.Agent.V2.Program.WmiLaunchAttempt(0u, 555));
@@ -206,7 +328,8 @@ namespace AutopilotMonitor.Agent.V2.Core.Tests.Program
         [Fact]
         public void Both_paths_fail_returns_deferred_with_both_codes_captured()
         {
-            var result = AutopilotMonitor.Agent.V2.Program.DecideRestrictedTokenLaunchOutcome(
+            var result = AutopilotMonitor.Agent.V2.Program.DecideTaskFirstLaunchOutcome(
+                hazard: Stripped,
                 trySchtasks: () => 1,
                 verifyRuntimePid: () => 0,
                 tryWmi: () => new AutopilotMonitor.Agent.V2.Program.WmiLaunchAttempt(2u, 0));
@@ -221,7 +344,8 @@ namespace AutopilotMonitor.Agent.V2.Core.Tests.Program
         [Fact]
         public void Wmi_returnvalue_zero_but_pid_zero_does_not_count_as_success()
         {
-            var result = AutopilotMonitor.Agent.V2.Program.DecideRestrictedTokenLaunchOutcome(
+            var result = AutopilotMonitor.Agent.V2.Program.DecideTaskFirstLaunchOutcome(
+                hazard: Stripped,
                 trySchtasks: () => 1,
                 verifyRuntimePid: () => 0,
                 tryWmi: () => new AutopilotMonitor.Agent.V2.Program.WmiLaunchAttempt(0u, 0));
@@ -237,11 +361,11 @@ namespace AutopilotMonitor.Agent.V2.Core.Tests.Program
                 () => new AutopilotMonitor.Agent.V2.Program.WmiLaunchAttempt(0u, 1);
 
             Assert.Throws<ArgumentNullException>(
-                () => AutopilotMonitor.Agent.V2.Program.DecideRestrictedTokenLaunchOutcome(null!, zero, wmi));
+                () => AutopilotMonitor.Agent.V2.Program.DecideTaskFirstLaunchOutcome(Stripped, null!, zero, wmi));
             Assert.Throws<ArgumentNullException>(
-                () => AutopilotMonitor.Agent.V2.Program.DecideRestrictedTokenLaunchOutcome(zero, null!, wmi));
+                () => AutopilotMonitor.Agent.V2.Program.DecideTaskFirstLaunchOutcome(Stripped, zero, null!, wmi));
             Assert.Throws<ArgumentNullException>(
-                () => AutopilotMonitor.Agent.V2.Program.DecideRestrictedTokenLaunchOutcome(zero, zero, null!));
+                () => AutopilotMonitor.Agent.V2.Program.DecideTaskFirstLaunchOutcome(Stripped, zero, zero, null!));
         }
     }
 }

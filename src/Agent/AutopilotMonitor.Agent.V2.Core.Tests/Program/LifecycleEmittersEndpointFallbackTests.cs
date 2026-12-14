@@ -23,7 +23,8 @@ namespace AutopilotMonitor.Agent.V2.Core.Tests.Program
     /// recorded when the reporting starts or the run moves later. That it is reported once is
     /// the selector's promise (<see cref="BackendEndpointSelector.NotifyFallback"/>).
     /// And the address every start names in <c>agent_started</c>
-    /// (<see cref="LifecycleEmitters.EmitAgentStarted"/>), fallback or not.
+    /// (<see cref="LifecycleEmitters.EmitAgentStarted"/>), fallback or not, next to the account
+    /// and Windows session the process runs in.
     /// </summary>
     public sealed class LifecycleEmittersEndpointFallbackTests : IDisposable
     {
@@ -241,6 +242,24 @@ namespace AutopilotMonitor.Agent.V2.Core.Tests.Program
         public void A_start_event_without_a_selector_carries_no_address()
         {
             Assert.False(StartEventData(null).ContainsKey("backendEndpoint"));
+        }
+
+        // ------------------------------------------------------------ the account and session in the start event
+
+        [Fact]
+        public void The_start_event_names_the_account_and_the_windows_session_of_the_process()
+        {
+            var data = StartEventData(null);
+
+            bool isSystem;
+            using (var identity = System.Security.Principal.WindowsIdentity.GetCurrent())
+                isSystem = identity.IsSystem;
+            int sessionId;
+            using (var self = System.Diagnostics.Process.GetCurrentProcess())
+                sessionId = self.SessionId;
+
+            Assert.Equal(isSystem, Assert.IsType<bool>(data["runsAsSystem"]));
+            Assert.Equal(sessionId, Assert.IsType<int>(data["windowsSessionId"]));
         }
 
         // ------------------------------------------------------------ a report that cannot be posted

@@ -179,9 +179,10 @@ namespace AutopilotMonitor.Agent.V2
 
                 logger.Info($"Scheduled Task '{taskName}' created/updated successfully.");
 
-                // Two-tier runtime-launch fallback chain (order is token-aware, see below):
+                // Two-tier runtime-launch fallback chain (order is caller-aware, see below):
                 //
-                //   1. WMI Win32_Process.Create (first choice on a full token). Spawns the
+                //   1. WMI Win32_Process.Create (first choice for an installer that is SYSTEM
+                //      in session 0 with a full token). Spawns the
                 //      process from the WBEM service context, outside the install-mode
                 //      process tree and outside Task Scheduler's queue (which defers /Run
                 //      on battery / OOBE — observed WinPE 2026-05-04,
@@ -198,15 +199,21 @@ namespace AutopilotMonitor.Agent.V2
                 //      the runtime via the Task Scheduler service — different
                 //      ATT&CK signature than either WMI or a manual schtasks /Run.
                 //
-                // Token-aware ordering (2026-08-17): WMI duplicates the CALLER's token onto
-                // the new process. MDM-originated install chains (Bootstrap MSI via
-                // EnterpriseDesktopAppManagement CSP → msiexec) carry a SYSTEM token with
-                // privileges REMOVED (SeTimeZonePrivilege, SeSystemEnvironmentPrivilege) —
-                // a WMI-launched runtime then runs degraded for its whole life (tzutil
-                // exit 5, firmware reads privilege_denied). The Task Scheduler service
-                // starts the task with a fresh full SYSTEM token, so on a stripped token
-                // the order flips: schtasks /Run first (verified via process poll, since
-                // /Run only reports "queued"), WMI as degraded-but-alive fallback. The
+                // Caller-aware ordering: WMI starts the new process with the CALLER's token in
+                // the caller's session, so it comes first only when both fit the runtime.
+                //   - A caller that is not SYSTEM in session 0 (an administrator's console; in
+                //     OOBE the Shift+F10 window, which runs as defaultuser0 in session 1): the
+                //     runtime would end with that account's logoff, in OOBE at the end of the
+                //     device phase. A run that starts with a bootstrap token lives from the
+                //     OOBE into the user phase and must not depend on that account.
+                //   - MDM-originated install chains (Bootstrap MSI via
+                //     EnterpriseDesktopAppManagement CSP → msiexec, 2026-08-17) carry a SYSTEM
+                //     token with privileges REMOVED (SeTimeZonePrivilege,
+                //     SeSystemEnvironmentPrivilege) — a WMI-launched runtime then runs degraded
+                //     for its whole life (tzutil exit 5, firmware reads privilege_denied).
+                // The Task Scheduler service starts the task with a fresh full SYSTEM token in
+                // session 0, so for both the order flips: schtasks /Run first (verified via
+                // process poll, since /Run only reports "queued"), WMI as fallback. The
                 // battery/OOBE queue-defer that motivated WMI-first is mitigated by the
                 // hardened task XML (PR2: battery limits off, StartWhenAvailable, PT0S).
                 //
@@ -218,14 +225,24 @@ namespace AutopilotMonitor.Agent.V2
                 // script's Get-Process probe is the canonical "no runtime came up"
                 // signal — see "Runtime process verified" in Install-AutopilotMonitor.ps1.
                 RuntimeLaunchResult launch;
-                if (!TokenPrivilegeProbe.IsPrivilegeHeld(TokenPrivilegeProbe.TimeZonePrivilege))
+                var hazard = ClassifyWmiLaunchHazard(
+                    callerIsSystem: IsCurrentProcessSystem(),
+                    callerSessionId: CurrentProcessSessionId(),
+                    callerHoldsTimeZonePrivilege: TokenPrivilegeProbe.IsPrivilegeHeld(TokenPrivilegeProbe.TimeZonePrivilege));
+                if (hazard != WmiLaunchHazard.None)
                 {
-                    logger.Warning(
-                        "Install-mode process token does not hold SeTimeZonePrivilege — privilege-stripped " +
-                        "caller chain (typical: MDM LOB MSI install). WMI Win32_Process.Create would duplicate " +
-                        "this token onto the runtime, so the Scheduled Task launch (fresh full SYSTEM token from " +
-                        "the Task Scheduler service) is preferred for this install.");
-                    launch = DecideRestrictedTokenLaunchOutcome(
+                    logger.Warning(hazard == WmiLaunchHazard.ForeignLogonSession
+                        ? "Install-mode process does not run as SYSTEM in session 0 (typical: an administrator's " +
+                          "console, in OOBE the Shift+F10 window). WMI Win32_Process.Create would start the runtime " +
+                          "with this account in this session and it would end with the account's logoff, so the " +
+                          "Scheduled Task launch (fresh full SYSTEM token from the Task Scheduler service) is " +
+                          "preferred for this install."
+                        : "Install-mode process token does not hold SeTimeZonePrivilege — privilege-stripped " +
+                          "caller chain (typical: MDM LOB MSI install). WMI Win32_Process.Create would duplicate " +
+                          "this token onto the runtime, so the Scheduled Task launch (fresh full SYSTEM token from " +
+                          "the Task Scheduler service) is preferred for this install.");
+                    launch = DecideTaskFirstLaunchOutcome(
+                        hazard: hazard,
                         trySchtasks: () => TryStartRuntimeViaSchtasks(taskName, logger),
                         verifyRuntimePid: () => WaitForDetachedRuntimePid(targetExePath, logger),
                         tryWmi: () => TryStartRuntimeViaWmi(targetExePath, logger));
@@ -244,6 +261,10 @@ namespace AutopilotMonitor.Agent.V2
                     case RuntimeLaunchMethod.Wmi:
                         logger.Info(
                             $"Runtime process launched (WMI-detached). PID={launch.Pid}, exe={targetExePath}");
+                        // WMI as the fallback of a task-first launch: the diagnostic says what
+                        // this runtime lacks until the next boot.
+                        if (hazard != WmiLaunchHazard.None)
+                            logger.Warning(launch.Diagnostic);
                         break;
                     case RuntimeLaunchMethod.Schtasks:
                         logger.Info(
@@ -703,22 +724,23 @@ namespace AutopilotMonitor.Agent.V2
         }
 
         /// <summary>
-        /// Restricted-token variant of the launch orchestration — used when the install-mode
-        /// process token does not hold <c>SeTimeZonePrivilege</c> (privilege-stripped MDM/MSI
-        /// caller chain, observed 2026-08-17). WMI would duplicate the stripped token onto the
-        /// runtime, so the order flips: Scheduled Task first (fresh full SYSTEM token from the
-        /// Task Scheduler service), WMI only as degraded-but-alive fallback.
+        /// Task-first variant of the launch orchestration — used when WMI must not come first
+        /// (<see cref="ClassifyWmiLaunchHazard"/>): the Scheduled Task starts the runtime with a
+        /// fresh full SYSTEM token in session 0, whatever the install-mode process is. WMI stays
+        /// the fallback where its runtime cannot double the task's.
         /// <para>
         /// Contract:
         /// <list type="bullet">
         /// <item><description>Invoke <paramref name="trySchtasks"/>; on exit 0 invoke <paramref name="verifyRuntimePid"/> (schtasks /Run only reports "queued", never "launched"). A verified pid returns <see cref="RuntimeLaunchMethod.Schtasks"/> without touching WMI.</description></item>
-        /// <item><description>schtasks failed or no process appeared → invoke <paramref name="tryWmi"/>; a valid pid returns <see cref="RuntimeLaunchMethod.Wmi"/> with a diagnostic warning that the runtime runs on the restricted token.</description></item>
+        /// <item><description>Queued, but no process appeared: <see cref="WmiLaunchHazard.StrippedToken"/> invokes <paramref name="tryWmi"/> — both runtimes land in session 0, where the multi-instance guard of the later one sees the first. <see cref="WmiLaunchHazard.ForeignLogonSession"/> does not: its WMI runtime would sit in the caller's session, where that guard does not look, and two runtimes would share one spool. It returns <see cref="RuntimeLaunchMethod.Schtasks"/> with pid 0.</description></item>
+        /// <item><description>schtasks failed → invoke <paramref name="tryWmi"/>; a valid pid returns <see cref="RuntimeLaunchMethod.Wmi"/> with a diagnostic that says what the runtime lacks.</description></item>
         /// <item><description>Both paths fail → <see cref="RuntimeLaunchMethod.Deferred"/>; the BootTrigger start on next reboot gets a full token anyway.</description></item>
         /// <item><description><paramref name="verifyRuntimePid"/> is only invoked after a successful schtasks queue — it costs up to the full poll window.</description></item>
         /// </list>
         /// </para>
         /// </summary>
-        internal static RuntimeLaunchResult DecideRestrictedTokenLaunchOutcome(
+        internal static RuntimeLaunchResult DecideTaskFirstLaunchOutcome(
+            WmiLaunchHazard hazard,
             Func<int> trySchtasks,
             Func<int> verifyRuntimePid,
             Func<WmiLaunchAttempt> tryWmi)
@@ -727,18 +749,34 @@ namespace AutopilotMonitor.Agent.V2
             if (verifyRuntimePid == null) throw new ArgumentNullException(nameof(verifyRuntimePid));
             if (tryWmi == null) throw new ArgumentNullException(nameof(tryWmi));
 
+            var foreignSession = hazard == WmiLaunchHazard.ForeignLogonSession;
+
             var schtasksExit = trySchtasks();
             if (schtasksExit == 0)
             {
                 var pid = verifyRuntimePid();
                 if (pid > 0)
                 {
+                    var why = foreignSession ? "installer is not SYSTEM in session 0" : "restricted install token";
                     return new RuntimeLaunchResult(
                         method: RuntimeLaunchMethod.Schtasks,
                         pid: pid,
                         wmiReturnValue: 0u,
                         schtasksExitCode: 0,
-                        diagnostic: $"Runtime launched via Scheduled Task (restricted install token — task provides a full SYSTEM token). Verified PID={pid}.");
+                        diagnostic: $"Runtime launched via Scheduled Task ({why} — task provides a full SYSTEM token). Verified PID={pid}.");
+                }
+
+                if (foreignSession)
+                {
+                    return new RuntimeLaunchResult(
+                        method: RuntimeLaunchMethod.Schtasks,
+                        pid: 0,
+                        wmiReturnValue: 0u,
+                        schtasksExitCode: 0,
+                        diagnostic: "schtasks /Run was queued but no runtime process appeared within the verification window. " +
+                            "WMI is not tried: its runtime would run with the installing account, next to the one the " +
+                            "queued task starts. The runtime starts when the Task Scheduler runs the task, at the latest " +
+                            "with the next boot (BootTrigger).");
                 }
             }
 
@@ -749,14 +787,17 @@ namespace AutopilotMonitor.Agent.V2
             var wmi = tryWmi();
             if (wmi.ReturnValue == 0u && wmi.Pid > 0)
             {
+                var lacks = foreignSession
+                    ? "Runtime launched via WMI fallback WITH THE INSTALLING ACCOUNT — it ends when that account logs off " +
+                      "(in OOBE at the end of the device phase) and starts again with the next boot (BootTrigger). "
+                    : "Runtime launched via WMI fallback ON THE RESTRICTED TOKEN — privileged features " +
+                      "(timezone auto-set, firmware reads) stay degraded until the next BootTrigger start. ";
                 return new RuntimeLaunchResult(
                     method: RuntimeLaunchMethod.Wmi,
                     pid: wmi.Pid,
                     wmiReturnValue: 0u,
                     schtasksExitCode: schtasksExit,
-                    diagnostic: "Runtime launched via WMI fallback ON THE RESTRICTED TOKEN — privileged features " +
-                        "(timezone auto-set, firmware reads) stay degraded until the next BootTrigger start. " +
-                        $"{schtasksHint} PID={wmi.Pid}.");
+                    diagnostic: $"{lacks}{schtasksHint} PID={wmi.Pid}.");
             }
 
             return new RuntimeLaunchResult(
@@ -764,7 +805,7 @@ namespace AutopilotMonitor.Agent.V2
                 pid: 0,
                 wmiReturnValue: wmi.ReturnValue,
                 schtasksExitCode: schtasksExit,
-                diagnostic: "Restricted-token launch: both Scheduled Task and WMI paths failed; deferring to " +
+                diagnostic: "Task-first launch: both Scheduled Task and WMI paths failed; deferring to " +
                     $"BootTrigger on next reboot (full token there). {schtasksHint} WMI returnValue={wmi.ReturnValue}.");
         }
 
@@ -811,6 +852,36 @@ namespace AutopilotMonitor.Agent.V2
 
             public uint ReturnValue { get; }
             public int Pid { get; }
+        }
+
+        /// <summary>
+        /// What a runtime would get from this install-mode process if WMI started it: WMI
+        /// <c>Win32_Process.Create</c> runs the new process with the caller's token in the
+        /// caller's session.
+        /// </summary>
+        internal enum WmiLaunchHazard
+        {
+            /// <summary>SYSTEM in session 0 with an unstripped token: what the runtime needs.</summary>
+            None,
+            /// <summary>
+            /// Not SYSTEM in session 0 (an administrator's console; in OOBE the Shift+F10 window of
+            /// defaultuser0): the runtime would end with that account's logoff — in OOBE at the end
+            /// of the device phase — and sit where the multi-instance guard does not look.
+            /// </summary>
+            ForeignLogonSession,
+            /// <summary>SYSTEM token with privileges removed (MDM LOB MSI chain): the runtime would run degraded.</summary>
+            StrippedToken,
+        }
+
+        /// <summary>
+        /// Names what a WMI launch from this caller would cost the runtime. The session outranks
+        /// the privilege: a runtime that ends with a logoff is worse than a degraded one.
+        /// </summary>
+        internal static WmiLaunchHazard ClassifyWmiLaunchHazard(
+            bool callerIsSystem, int callerSessionId, bool callerHoldsTimeZonePrivilege)
+        {
+            if (!callerIsSystem || callerSessionId != 0) return WmiLaunchHazard.ForeignLogonSession;
+            return callerHoldsTimeZonePrivilege ? WmiLaunchHazard.None : WmiLaunchHazard.StrippedToken;
         }
 
         /// <summary>Which path actually ended up (attempting to) start the runtime.</summary>

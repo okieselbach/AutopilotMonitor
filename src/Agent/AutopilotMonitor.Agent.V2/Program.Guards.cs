@@ -58,8 +58,10 @@ namespace AutopilotMonitor.Agent.V2
         /// <summary>
         /// <c>true</c> when another agent runtime is alive. A process name is not a protected
         /// namespace — any user session can run a binary named like the agent — so a name match
-        /// only counts in session 0. Every runtime start (Scheduled Task, WMI launch, self-update
-        /// restart) lands there, and a standard user cannot start a process in it.
+        /// only counts in session 0. Every runtime start (Scheduled Task, WMI launch by an
+        /// installer that runs there, self-update restart) lands there, and a standard user
+        /// cannot start a process in it. Install mode keeps it so: an installer in another
+        /// session starts the runtime through the Scheduled Task (<c>ClassifyWmiLaunchHazard</c>).
         /// </summary>
         internal static bool IsAnotherAgentInstanceRunning()
         {
@@ -108,6 +110,37 @@ namespace AutopilotMonitor.Agent.V2
                 finally { process.Dispose(); }
             }
             return facts;
+        }
+
+        /// <summary>
+        /// <c>true</c> when this process runs as SYSTEM. A read that fails counts as "no": the
+        /// callers then take the path that does not rely on it.
+        /// </summary>
+        internal static bool IsCurrentProcessSystem()
+        {
+            try
+            {
+                using (var identity = System.Security.Principal.WindowsIdentity.GetCurrent())
+                    return identity.IsSystem;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        /// <summary>The Windows session of this process; <c>-1</c> when it cannot be read.</summary>
+        internal static int CurrentProcessSessionId()
+        {
+            try
+            {
+                using (var self = Process.GetCurrentProcess())
+                    return self.SessionId;
+            }
+            catch
+            {
+                return -1;
+            }
         }
 
         // ----------------------------------------------------------------- clean-exit marker

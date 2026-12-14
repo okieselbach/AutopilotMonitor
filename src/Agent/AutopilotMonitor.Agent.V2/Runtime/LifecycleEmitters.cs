@@ -40,6 +40,8 @@ namespace AutopilotMonitor.Agent.V2.Runtime
         /// <paramref name="priorRegistrationFailures"/> (failed starts this run's registration
         /// followed) adds the <c>priorRegistration*</c> keys; null leaves them out.
         /// <paramref name="endpoints"/> adds <c>backendEndpoint</c>, the host this start reports to.
+        /// <c>runsAsSystem</c> and <c>windowsSessionId</c> name the account and Windows session of
+        /// this process.
         /// </summary>
         public static void EmitAgentStarted(
             InformationalEventPost post,
@@ -96,6 +98,11 @@ namespace AutopilotMonitor.Agent.V2.Runtime
                     // The ESP phase from the ESP registry — unlike the OOBE flag, which flips only
                     // at the desktop, it tells device setup from account setup from done.
                     { "espPhaseAtAgentStart", EspPhaseSnapshot.Read() },
+                    // Every regular start is SYSTEM in session 0. Anything else is a runtime that
+                    // install mode started with the installing account (WMI fallback after a
+                    // failed Scheduled Task start): it ends when that account logs off.
+                    { "runsAsSystem", Program.IsCurrentProcessSystem() },
+                    { "windowsSessionId", Program.CurrentProcessSessionId() },
                 };
 
                 if (recovered)
