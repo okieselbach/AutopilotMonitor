@@ -2,10 +2,10 @@
   "$schema": "../schema/analyze-rule.schema.json",
   "ruleId": "ANALYZE-NET-006",
   "title": "Device Uploads Blocked by TLS Inspection",
-  "description": "Detects telemetry uploads that TLS inspection intercepted: the device saw a server certificate that Microsoft did not issue, so the device certificate could not reach Autopilot Monitor.",
+  "description": "Detects telemetry uploads that TLS inspection intercepted: the device saw a server certificate that was not issued for Autopilot Monitor, so the device certificate could not reach Autopilot Monitor.",
   "severity": "warning",
   "category": "network",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "author": "Autopilot Monitor",
   "enabled": true,
   "trigger": "single",
@@ -30,11 +30,12 @@
   "explanation": "A proxy or security client inspected the TLS connection to the Autopilot Monitor API host. The device certificate cannot pass through TLS inspection, so the platform refused the agent's uploads. The agent paused them and resumed once the path cleared. The device saw a server certificate from: {{inspecting_issuer.value}}.",
   "remediation": [
     {
-      "title": "Exclude the API host from TLS inspection",
+      "title": "Exclude the device host from TLS inspection",
       "steps": [
         "The certificate issuer above names the inspecting product.",
-        "In that product, exclude autopilotmonitor-api-eu.azurewebsites.net from TLS inspection (SSL bypass). A rule for *.autopilotmonitor.com does not cover it.",
-        "The exclusion must also cover device traffic before sign-in and security clients that the device installs during setup."
+        "In that product, exclude agent.autopilotmonitor.com from TLS inspection (SSL bypass).",
+        "The exclusion must also cover device traffic before sign-in and security clients that the device installs during setup.",
+        "A device that received the agent on or before 14 December 2026 still uses the legacy host autopilotmonitor-api-eu.azurewebsites.net. Exclude it too while you hand over such devices; a rule for *.autopilotmonitor.com does not cover it."
       ]
     },
     {
