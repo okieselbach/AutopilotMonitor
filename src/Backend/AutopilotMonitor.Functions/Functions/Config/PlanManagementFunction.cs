@@ -78,6 +78,7 @@ namespace AutopilotMonitor.Functions.Functions.Config
         /// accepted on writes.
         /// Setting a trial date grants/extends the trial (TrialConsumed is NOT touched — GA
         /// re-grants stay possible); explicit null ends the trial. Absent properties are unchanged.
+        /// A new future trial end on a permanent Pro tier is refused with 409 (<see cref="EvaluateTrialEndOnPermanentPro"/>).
         /// </summary>
         [Function("SetTenantPlanTier")]
         public async Task<HttpResponseData> SetPlanTier(
@@ -203,11 +204,16 @@ namespace AutopilotMonitor.Functions.Functions.Config
                 var changes = new Dictionary<string, string>();
                 var wasPermanentPro = false;
                 TenantEdition editionBefore = default, editionAfter = default;
+                string? refusal = null;
 
                 // Decided on the fresh row and written under its ETag; the mutation re-runs on a lost race.
                 var update = await _configService.UpdateAsync(requestCtx.TargetTenantId, row =>
                 {
                     changes.Clear();
+                    // The stored tier counts when the patch leaves it out, so the verdict needs the fresh row.
+                    refusal = EvaluateTrialEndOnPermanentPro(row, newPlanTier, trialProvided, newTrialExpiresUtc, nowUtc);
+                    if (refusal != null)
+                        return false;
                     // Conferred Pro follows the PERMANENT tier of the managing tenant (a trial confers nothing):
                     // remember the standing before the mutation so a permanent-Pro → non-permanent drop can
                     // stamp the managed tenants' grace anchors below.
@@ -225,6 +231,8 @@ namespace AutopilotMonitor.Functions.Functions.Config
 
                 if (await TenantConfigUpdateResponses.FailureAsync(req, update) is { } failure)
                     return failure;
+                if (refusal != null)
+                    return await req.ConflictAsync(refusal);
                 var config = update.Config!;
 
                 if (update.Status == TenantConfigUpdateStatus.Updated)
@@ -405,6 +413,27 @@ namespace AutopilotMonitor.Functions.Functions.Config
 
         private static IEnumerable<string> KnownUsagePlanNames(IEnumerable<PlanTierDefinition> definitions)
             => definitions.Select(d => TenantEntitlementService.NormalizePlanName(d.Name)).Where(n => n != null).Select(n => n!).OrderBy(n => n, StringComparer.Ordinal);
+
+        /// <summary>
+        /// Pure verdict for a GA trial end on a permanent Pro tier; null = allowed, otherwise the 409 message.
+        /// The tier outranks any trial (<see cref="FeatureEntitlementCatalog.Resolve(string?, DateTime?, string?, DateTime)"/>),
+        /// so a new future trial end on it would be stored without effect: the tenant shows "Pro" with no
+        /// countdown and stays Pro past that date. Only a CHANGED future end is refused: the editor sends the
+        /// stored date back on every save, so converting a running trial to Pro (date unchanged) and every
+        /// other edit of a tenant carrying such a leftover date keep working; a past date is inert anyway.
+        /// </summary>
+        internal static string? EvaluateTrialEndOnPermanentPro(
+            TenantConfiguration config, string? newPlanTier, bool trialProvided, DateTime? newTrialExpiresUtc, DateTime nowUtc)
+        {
+            if (!trialProvided || newTrialExpiresUtc is not DateTime trialEnd || trialEnd <= nowUtc)
+                return null;
+            if (trialEnd == config.TrialExpiresUtc)
+                return null;
+            if (!FeatureEntitlementCatalog.IsPermanentProTier(newPlanTier ?? config.PlanTier))
+                return null;
+            return "Plan Pro has no end date, so this trial end would have no effect: the tenant would stay Pro after it. " +
+                "For a time-limited Pro, set the plan tier to Community and keep the trial end.";
+        }
 
         /// <summary>
         /// Pure verdict for the self-service trial start; null = allowed. Order matters and is

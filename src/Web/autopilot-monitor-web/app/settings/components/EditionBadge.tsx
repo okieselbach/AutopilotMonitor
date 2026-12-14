@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { editionLabel, isProViaMsp } from "@/lib/edition";
+import { formatCalendarDate } from "@/lib/formatting";
 import { useTenantConfig } from "../TenantConfigContext";
 
 /**
@@ -29,7 +30,9 @@ export default function EditionBadge() {
             ? isProViaMsp(editionInfo)
               ? "Pro is included through the organization that manages this tenant. It ends with that delegation."
               : editionInfo.isTrial
-                ? "Pro trial is active — all Pro features are unlocked."
+                ? editionInfo.trialExpiresUtc
+                  ? `Pro trial ends ${formatCalendarDate(editionInfo.trialExpiresUtc)}. All Pro features are unlocked until then.`
+                  : "Pro trial is active — all Pro features are unlocked."
                 : "This tenant is on the Pro plan."
             : "This tenant is on the Community plan."
         }

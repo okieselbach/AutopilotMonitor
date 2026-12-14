@@ -6,6 +6,7 @@ import { useTenantConfig } from "../../TenantConfigContext";
 import { isProViaMsp, missingContactProfileParts, trialDaysLeft } from "@/lib/edition";
 import { PlanCards } from "@/components/plans/PlanCards";
 import { sitePageUrl } from "@/lib/config";
+import { formatCalendarDate } from "@/lib/formatting";
 import { SectionCardHeader } from "@/components/SectionCardHeader";
 import { DOCS_PATHS } from "@/lib/docsPaths";
 
@@ -136,7 +137,16 @@ export function SectionPlan() {
           highlight={isPro ? "pro" : "community"}
           communityBadge={communityBadge}
           proBadge={proBadge}
-          proPrice={isPro ? <span className="text-2xl font-bold text-purple-900">Active</span> : undefined}
+          proPrice={
+            isPro ? (
+              <>
+                <span className="text-2xl font-bold text-purple-900">Active</span>
+                {editionInfo.isTrial && editionInfo.trialExpiresUtc && (
+                  <span className="text-sm text-gray-600"> — trial ends {formatCalendarDate(editionInfo.trialExpiresUtc)}</span>
+                )}
+              </>
+            ) : undefined
+          }
           proCta={proCta}
         />
 

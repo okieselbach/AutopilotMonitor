@@ -291,4 +291,58 @@ public class PlanManagementTransitionTests
         Assert.False(PlanManagementFunction.IsKnownUsagePlan("enterprise", definitions));
         Assert.False(PlanManagementFunction.IsKnownUsagePlan("msp", new List<PlanTierDefinition>()));
     }
+
+    private static string? TrialEndVerdict(
+        TenantConfiguration config, string? planTier = null, bool trialProvided = true, DateTime? trialExpiresUtc = null)
+        => PlanManagementFunction.EvaluateTrialEndOnPermanentPro(config, planTier, trialProvided, trialExpiresUtc, Now);
+
+    [Theory]
+    [InlineData("pro", null)]          // tier stored as Pro, the patch leaves it out
+    [InlineData("enterprise", null)]   // legacy permanent tier
+    [InlineData("community", "pro")]   // the same patch sets Pro and a trial end
+    [InlineData("pro", "pro")]
+    public void TrialEnd_NewFutureDateOnPermanentPro_IsRefused(string storedTier, string? patchTier)
+    {
+        var config = new TenantConfiguration { TenantId = "t1", PlanTier = storedTier };
+
+        Assert.NotNull(TrialEndVerdict(config, patchTier, trialExpiresUtc: Now.AddDays(30)));
+    }
+
+    [Fact]
+    public void TrialEnd_ExtendingAnExistingDateOnPermanentPro_IsRefused()
+    {
+        var config = new TenantConfiguration { TenantId = "t1", PlanTier = "pro", TrialExpiresUtc = Now.AddDays(5) };
+
+        Assert.NotNull(TrialEndVerdict(config, trialExpiresUtc: Now.AddDays(40)));
+    }
+
+    [Fact]
+    public void TrialEnd_ConvertingARunningTrialToPro_UnchangedDate_IsAllowed()
+    {
+        // The editor sends the stored date back with every save.
+        var config = new TenantConfiguration { TenantId = "t1", PlanTier = "community", TrialExpiresUtc = Now.AddDays(5) };
+
+        Assert.Null(TrialEndVerdict(config, planTier: "pro", trialExpiresUtc: Now.AddDays(5)));
+    }
+
+    [Theory]
+    [InlineData("community", null)]    // a real trial: Community tier with a trial end
+    [InlineData("pro", "community")]   // the fix for the trap: drop the tier, keep the end
+    public void TrialEnd_OnACommunityTierAfterThePatch_IsAllowed(string storedTier, string? patchTier)
+    {
+        var config = new TenantConfiguration { TenantId = "t1", PlanTier = storedTier };
+
+        Assert.Null(TrialEndVerdict(config, patchTier, trialExpiresUtc: Now.AddDays(30)));
+    }
+
+    [Fact]
+    public void TrialEnd_PastDateOrEndedOrNotProvided_OnPermanentPro_IsAllowed()
+    {
+        var config = new TenantConfiguration { TenantId = "t1", PlanTier = "pro", TrialExpiresUtc = Now.AddDays(5) };
+
+        Assert.Null(TrialEndVerdict(config, trialExpiresUtc: Now.AddDays(-1)));
+        Assert.Null(TrialEndVerdict(config, trialExpiresUtc: Now));
+        Assert.Null(TrialEndVerdict(config, trialExpiresUtc: null));
+        Assert.Null(TrialEndVerdict(config, trialProvided: false, trialExpiresUtc: Now.AddDays(30)));
+    }
 }

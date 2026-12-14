@@ -351,6 +351,26 @@ public class TenantConfigUpdateTests
     }
 
     [Fact]
+    public async Task SetPlanTier_TrialEndOnAFreshPermanentProRow_409WithoutAWrite()
+    {
+        // The patch carries no tier: the stored Pro tier of the fresh row decides.
+        _freshReads.Enqueue((Row(r => r.PlanTier = "pro"), "etag-1"));
+        var (sut, opsRepo, audit) = Plan(Service());
+        var trialEnd = DateTime.UtcNow.AddDays(30).ToString("O");
+        var (req, _) = EndpointHarness.Request(TenantId,
+            jsonBody: $"{{\"{PlanManagementFunction.PlanPatchKeys.TrialExpiresUtc}\":\"{trialEnd}\"}}");
+
+        var response = await sut.SetPlanTier(req, TenantId);
+
+        Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
+        Assert.Equal(Constants.ApiErrorCodes.Conflict, EndpointHarness.ErrorCode(response));
+        Assert.Empty(_replaces);
+        opsRepo.Verify(r => r.SaveOpsEventAsync(It.IsAny<OpsEventEntry>()), Times.Never);
+        audit.Verify(a => a.LogAuditEntryAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
+            It.IsAny<string>(), It.IsAny<string>(), It.IsAny<Dictionary<string, string>>()), Times.Never);
+    }
+
+    [Fact]
     public async Task SetPlanTier_NothingChangesOnTheFreshRow_200WithoutAWrite()
     {
         _freshReads.Enqueue((Row(r => r.PayingCustomer = true), "etag-1"));

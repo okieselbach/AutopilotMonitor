@@ -1057,6 +1057,15 @@ function TenantManagementSectionInner({
                       <p className="text-xs text-gray-500 mt-1">
                         Set a date to grant/extend a Pro trial; clear to end it. Saving does not reset trial consumption.
                       </p>
+                      {/* Mirrors PlanManagementFunction.EvaluateTrialEndOnPermanentPro, which refuses a new
+                          future date here; a stored one is shown so the admin sees why it does nothing. */}
+                      {(editingTenant.planTier === "pro" || editingTenant.planTier === "enterprise") &&
+                        editingTenant.trialExpiresUtc && new Date(editingTenant.trialExpiresUtc).getTime() > nowMs && (
+                        <p className="text-xs text-amber-600 mt-1">
+                          ⚠ Plan Pro has no end date, so this trial end has no effect: the tenant stays Pro after it
+                          and sees no countdown. For a time-limited Pro, set Plan Tier to Community and keep the date.
+                        </p>
+                      )}
                     </div>
                     <label className="flex items-start gap-2 text-sm text-gray-700">
                       <input
