@@ -66,10 +66,16 @@ describe("marketing page tracking", () => {
     expect(ids).toEqual(expect.arrayContaining(["nav_ai", "evidence_loop_ai", "just_ask_ai", "footer_ai"]));
   });
 
-  it("the landing announces push in the hero pill, which jumps to the push section, and links its docs", () => {
+  it("the landing announces post-quantum key exchange in the hero pill, which opens its docs page", () => {
     const html = render(Landing);
-    expect(trackIds(html)).toEqual(expect.arrayContaining(["hero_announcement:push", "push_docs"]));
-    expect(html).toMatch(/<a\b[^>]*\shref="#push"[^>]*\sdata-track="hero_announcement:push"/);
+    expect(html).toMatch(
+      /<a\b[^>]*\shref="https:\/\/docs\.autopilotmonitor\.com\/trust-and-security\/post-quantum-cryptography"[^>]*\sdata-track="hero_announcement:pqc"/
+    );
+  });
+
+  it("the landing has a push section that links its docs", () => {
+    const html = render(Landing);
+    expect(trackIds(html)).toContain("push_docs");
     expect(html).toMatch(/<section\b[^>]*\sid="push"[^>]*\sdata-track-section="push"/);
   });
 

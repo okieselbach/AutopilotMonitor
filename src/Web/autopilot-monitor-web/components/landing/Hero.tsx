@@ -2,6 +2,8 @@ import Link from "next/link";
 import { HeroShots } from "./HeroShots";
 import { DOCS_URL } from "@/lib/config";
 
+const PQC_DOCS_URL = `${DOCS_URL}/trust-and-security/post-quantum-cryptography`;
+
 const SCENARIOS = [
   "User-driven",
   "Pre-provisioning",
@@ -16,19 +18,21 @@ export function Hero() {
   return (
     <header data-track-section="hero" className="pt-16 sm:pt-20 pb-0 px-6">
       <div className="max-w-7xl mx-auto">
-        {/* Release banner: push notifications opened to every tenant on 2026-10-20; the pill
-            jumps to the push section further down this page. */}
+        {/* Release banner: post-quantum key exchange on the portal, the device connection and the
+            agent download (2026-12-14); the pill opens the docs page that explains it. */}
         <a
-          href="#push"
-          data-track="hero_announcement:push"
+          href={PQC_DOCS_URL}
+          target="_blank"
+          rel="noopener noreferrer"
+          data-track="hero_announcement:pqc"
           className="group inline-flex items-center gap-2.5 mb-6 pl-1.5 pr-3.5 py-1.5 rounded-full border border-[var(--lp-accent-line)] bg-[var(--lp-accent-soft)] text-[13px] text-[var(--lp-ink)] hover:border-[var(--lp-accent)] transition-colors"
         >
           <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-[var(--lp-accent)] text-white text-[10px] font-bold uppercase tracking-[0.14em]">
             New
           </span>
           <span>
-            <span className="font-semibold">Encrypted push notifications</span>
-            <span className="hidden sm:inline">{" — get pinged when an enrollment finishes"}</span>
+            <span className="font-semibold">Post-quantum ready</span>
+            <span className="hidden sm:inline">{" — how we protect your enrollment data"}</span>
           </span>
           <svg className="w-3.5 h-3.5 text-[var(--lp-accent-ink)] shrink-0 transition-transform group-hover:translate-x-0.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
             <path strokeLinecap="round" strokeLinejoin="round" d="M9 5l7 7-7 7" />
