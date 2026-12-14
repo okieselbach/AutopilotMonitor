@@ -39,6 +39,7 @@ namespace AutopilotMonitor.Agent.V2.Runtime
         /// <see cref="EnrollmentPhase.Unknown"/> — the event is NOT a phase declaration.
         /// <paramref name="priorRegistrationFailures"/> (failed starts this run's registration
         /// followed) adds the <c>priorRegistration*</c> keys; null leaves them out.
+        /// <paramref name="endpoints"/> adds <c>backendEndpoint</c>, the host this start reports to.
         /// </summary>
         public static void EmitAgentStarted(
             InformationalEventPost post,
@@ -49,7 +50,8 @@ namespace AutopilotMonitor.Agent.V2.Runtime
             AgentLogger logger,
             string rotatedFromSessionId = null,
             PriorRegistrationFailures priorRegistrationFailures = null,
-            string sessionRotationReason = null)
+            string sessionRotationReason = null,
+            BackendEndpointSelector endpoints = null)
         {
             try
             {
@@ -98,6 +100,12 @@ namespace AutopilotMonitor.Agent.V2.Runtime
 
                 if (recovered)
                     data["remoteConfigRecovered"] = true;
+
+                // The address as the first config fetch and the registration left it. A move
+                // while the agent runs is the endpoint_fallback event, not a second value here.
+                // TryCreate: an address that does not parse costs this key, never the event.
+                if (endpoints != null && Uri.TryCreate(endpoints.Current, UriKind.Absolute, out var backendAddress))
+                    data["backendEndpoint"] = backendAddress.Host;
 
                 if (rotatedFromSessionId != null && !string.IsNullOrEmpty(sessionRotationReason))
                     data["sessionRotationReason"] = sessionRotationReason;

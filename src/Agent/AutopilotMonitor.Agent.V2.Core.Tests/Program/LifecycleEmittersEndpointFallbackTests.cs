@@ -22,6 +22,8 @@ namespace AutopilotMonitor.Agent.V2.Core.Tests.Program
     /// of a process that left its preferred backend address, whether the fallback is already
     /// recorded when the reporting starts or the run moves later. That it is reported once is
     /// the selector's promise (<see cref="BackendEndpointSelector.NotifyFallback"/>).
+    /// And the address every start names in <c>agent_started</c>
+    /// (<see cref="LifecycleEmitters.EmitAgentStarted"/>), fallback or not.
     /// </summary>
     public sealed class LifecycleEmittersEndpointFallbackTests : IDisposable
     {
@@ -189,6 +191,56 @@ namespace AutopilotMonitor.Agent.V2.Core.Tests.Program
             Assert.Equal("mid_run", data["phase"]);
             Assert.Equal("2026-12-13T05:12:00.0000000Z", data["switchedAtUtc"]);
             Assert.Equal(CertificatePage, data["detail"]);
+        }
+
+        // ------------------------------------------------------------ the address in the start event
+
+        private Dictionary<string, object> StartEventData(BackendEndpointSelector? endpoints)
+        {
+            LifecycleEmitters.EmitAgentStarted(
+                _post, _agentConfig, previousExit: null, "2.0.1", remoteConfigService: null, _logger, endpoints: endpoints);
+
+            var posted = Assert.Single(_sink.Posted);
+            Assert.Equal("agent_started", posted.Payload![SignalPayloadKeys.EventType]);
+            return Assert.IsType<Dictionary<string, object>>(posted.TypedPayload);
+        }
+
+        [Fact]
+        public void The_start_event_names_the_preferred_address_of_a_run_that_stays_there()
+        {
+            _endpoints.SettleOnPreferred();
+
+            Assert.Equal("device.example", StartEventData(_endpoints)["backendEndpoint"]);
+        }
+
+        [Fact]
+        public void The_start_event_names_the_fallback_address_after_a_fallback_at_start()
+        {
+            Assert.True(_endpoints.SettleOnFallback(EndpointFallbackReason.Dns, null));
+
+            Assert.Equal("legacy.example", StartEventData(_endpoints)["backendEndpoint"]);
+        }
+
+        [Fact]
+        public void The_start_event_names_the_address_the_config_named()
+        {
+            _endpoints.UseTarget("https://moved.example/");
+
+            Assert.Equal("moved.example", StartEventData(_endpoints)["backendEndpoint"]);
+        }
+
+        [Fact]
+        public void An_address_that_does_not_parse_costs_the_key_and_not_the_start_event()
+        {
+            var data = StartEventData(new BackendEndpointSelector("not an address"));
+
+            Assert.False(data.ContainsKey("backendEndpoint"));
+        }
+
+        [Fact]
+        public void A_start_event_without_a_selector_carries_no_address()
+        {
+            Assert.False(StartEventData(null).ContainsKey("backendEndpoint"));
         }
 
         // ------------------------------------------------------------ a report that cannot be posted
