@@ -18,7 +18,7 @@ namespace AutopilotMonitor.Functions.Functions.Sessions
     /// so no data-state info leaks while the operator override is active). The producer itself
     /// owns the existence check (<c>SessionMissing</c> → 404), lock-state mapping
     /// (<c>AlreadyInFlight</c>/<c>Poisoned</c> → 409), AND the intentional recovery resume
-    /// for stranded <c>Queued</c> / <c>Preparing+Snapshot</c> rows (→ 202). Routing those
+    /// for stranded <c>Queued</c> / <c>resumable Preparing</c> rows (→ 202). Routing those
     /// through the producer is required so admin retries can recover crashed cascades —
     /// blocking them at an HTTP gate strands the session until retention age.
     /// </para>
@@ -72,7 +72,7 @@ namespace AutopilotMonitor.Functions.Functions.Sessions
                 }
 
                 // Gate passed — hand off to the V2 cascade producer (handles 404, locked states,
-                // and the Queued/Preparing+Snapshot recovery resume paths).
+                // and the Queued/resumable Preparing recovery resume paths).
                 return await RunV2CascadePathAsync(req, tenantId, sessionId, userIdentifier);
             }
             catch (Exception ex)
@@ -86,7 +86,7 @@ namespace AutopilotMonitor.Functions.Functions.Sessions
         /// <c>null</c> to hand off to the producer.
         /// <para>
         /// Everything else — 404 SessionMissing, 409 AlreadyInFlight, 409 Poisoned, and the
-        /// intentional <c>Queued</c> / <c>Preparing+Snapshot</c> → 202 Resume recovery paths —
+        /// intentional <c>Queued</c> / <c>resumable Preparing</c> → 202 Resume recovery paths —
         /// is owned by the producer. Adding an HTTP-level lock-state gate here would block the
         /// producer's recovery and strand admin-triggered cascades that crashed mid-flight.
         /// </para>

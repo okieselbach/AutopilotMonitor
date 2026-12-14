@@ -170,7 +170,7 @@ public class DeleteSessionFunctionTests
     public void Gates_killSwitch_inactive_returns_null_so_producer_is_invoked()
     {
         // The happy path: producer handles existence (404), lock-state (409), and recovery
-        // resume (202 for Queued/Preparing+Snapshot). Function must NOT short-circuit those.
+        // resume (202 for Queued/resumable Preparing). Function must NOT short-circuit those.
         var gate = DeleteSessionFunction.EvaluateAdminDeleteGates(killSwitchActive: false);
 
         Assert.Null(gate);

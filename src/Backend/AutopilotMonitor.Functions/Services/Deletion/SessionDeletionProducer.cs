@@ -188,24 +188,27 @@ namespace AutopilotMonitor.Functions.Services.Deletion
                         // Codex round-2 follow-up F4: a prior producer crashed AFTER uploading
                         // the snapshot + progress blobs but BEFORE the CAS Preparing→Queued
                         // step. Plan §10 GC only clears Preparing rows without a progress blob,
-                        // so this case would otherwise sit forever. Probe the snapshot blob;
-                        // if present, attempt the missing CAS Preparing→Queued + queue send
-                        // to finish the resume. If absent (the prior crash was earlier in the
-                        // build/upload phase), bail out with AlreadyInFlight and let the
-                        // maintenance GC clean up.
-                        var snapshotExists = false;
+                        // so this case would otherwise sit forever. Probe both blobs; if both
+                        // are there, attempt the missing CAS Preparing→Queued + queue send to
+                        // finish the resume. The worker reads both, so a row whose producer
+                        // died between the two uploads is not resumed: its message could only
+                        // fail until it is poisoned. That row, like one without a snapshot,
+                        // gets AlreadyInFlight and is left to the maintenance GC.
+                        var resumable = false;
                         try
                         {
-                            snapshotExists = await _blob.DeletionSnapshotExistsAsync(
-                                tenantId, sessionId, cas1.CurrentManifestId!, cancellationToken).ConfigureAwait(false);
+                            resumable = await _blob.DeletionSnapshotExistsAsync(
+                                    tenantId, sessionId, cas1.CurrentManifestId!, cancellationToken).ConfigureAwait(false)
+                                && await _blob.DeletionProgressBlobExistsAsync(
+                                    tenantId, sessionId, cas1.CurrentManifestId!, cancellationToken).ConfigureAwait(false);
                         }
                         catch (Exception ex)
                         {
                             _logger.LogWarning(ex,
-                                "DeletionSnapshotExistsAsync probe failed while attempting Preparing-resume; falling back to AlreadyInFlight. tenant={TenantId} session={SessionId} manifestId={ManifestId}",
+                                "Blob probe failed while attempting Preparing-resume; falling back to AlreadyInFlight. tenant={TenantId} session={SessionId} manifestId={ManifestId}",
                                 tenantId, sessionId, cas1.CurrentManifestId);
                         }
-                        if (snapshotExists)
+                        if (resumable)
                         {
                             var resumeCas = await _storage.CasSetSessionDeletionStateAsync(
                                 tenantId, sessionId,
@@ -216,7 +219,7 @@ namespace AutopilotMonitor.Functions.Services.Deletion
                             if (resumeCas.Outcome == TableStorageService.SessionDeletionStateCasOutcome.Updated)
                             {
                                 _logger.LogInformation(
-                                    "Preparing-resume: snapshot blob present, CAS Preparing→Queued succeeded. tenant={TenantId} session={SessionId} manifestId={ManifestId}",
+                                    "Preparing-resume: snapshot and progress blob present, CAS Preparing→Queued succeeded. tenant={TenantId} session={SessionId} manifestId={ManifestId}",
                                     tenantId, sessionId, cas1.CurrentManifestId);
                                 return await ResumeBySendingQueueMessageAsync(
                                     tenantId, sessionId, cas1.CurrentManifestId!, SessionDeletionState.Preparing, reason, cancellationToken).ConfigureAwait(false);
@@ -229,7 +232,7 @@ namespace AutopilotMonitor.Functions.Services.Deletion
                     }
                     if (SessionDeletionState.IsLocked(cas1.CurrentState))
                     {
-                        // Preparing without a snapshot blob (or Running) — caller decides UX
+                        // Preparing that cannot be resumed (or Running) — caller decides UX
                         // (admin → 409 Conflict, maintenance → skip + audit). Preparing without
                         // progress blob is GC'd after 1h by PR6's maintenance function; Running
                         // is the worker actively processing.
@@ -266,8 +269,9 @@ namespace AutopilotMonitor.Functions.Services.Deletion
             // Steps 2 and 3 share one failure path. Until the progress blob of step 4 exists
             // nothing refers to this ManifestId, and that is the rule the maintenance run
             // reverts a Preparing row by. So a failure up to here gives the lock back at once.
-            // From step 4 on the row is left alone: the next call resumes it through the
-            // Preparing and Queued branches above.
+            // From step 4 on the row is left alone: once the progress blob exists the next
+            // call resumes it through the Preparing and Queued branches above, and a row whose
+            // step 4 failed before the blob was written is reverted by the maintenance run.
             var ctx = retentionContext ?? new DeletionRetentionContext();
             DeletionManifest manifest;
             DeletionManifestBlobPointer pointer;

@@ -31,16 +31,17 @@ public class SessionDeletionPr3CodexFixesRound2Tests
     // ============================================================ F4 round 2: Preparing-resume ====
 
     [Fact]
-    public async Task EnqueueAsync_resumes_stranded_Preparing_when_snapshot_blob_exists()
+    public async Task EnqueueAsync_resumes_stranded_Preparing_when_snapshot_and_progress_exist()
     {
         // Codex round-2 F4: producer crashed after upload(snapshot)+upload(progress)+audit but
-        // before CAS Preparing→Queued. Row is in Preparing, snapshot exists, no queue message.
+        // before CAS Preparing→Queued. Row is in Preparing, both blobs exist, no queue message.
         // §10 GC won't clean this up (it only handles Preparing-WITHOUT-progress-blob). The
         // producer must finish the resume itself.
         const string strandedManifestId = "STRANDED-PREPARING-WITH-BLOB";
         var harness = new ProducerHarness();
         harness.SetWrongState(SessionDeletionState.Preparing, strandedManifestId);
         harness.SetSnapshotExists(true);
+        harness.SetProgressExists(true);
         harness.SetCas2Updated(SessionDeletionState.Queued);
 
         var result = await harness.Sut.EnqueueAsync(
@@ -74,6 +75,7 @@ public class SessionDeletionPr3CodexFixesRound2Tests
         var harness = new ProducerHarness();
         harness.SetWrongState(SessionDeletionState.Preparing, "PARTIAL-PREPARING");
         harness.SetSnapshotExists(false);
+        harness.SetProgressExists(true);
 
         var result = await harness.Sut.EnqueueAsync(
             TenantId, SessionId, "admin_delete",
@@ -82,6 +84,56 @@ public class SessionDeletionPr3CodexFixesRound2Tests
         Assert.Equal(SessionDeletionEnqueueOutcome.AlreadyInFlight, result.Outcome);
         Assert.Empty(harness.QueueMessages);
         // Did NOT attempt the CAS Preparing→Queued.
+        harness.Storage.Verify(s => s.CasSetSessionDeletionStateAsync(
+            It.IsAny<string>(), It.IsAny<string>(),
+            SessionDeletionState.Preparing, SessionDeletionState.Queued,
+            It.IsAny<string?>(), It.IsAny<CancellationToken>()),
+            Times.Never);
+    }
+
+    [Fact]
+    public async Task EnqueueAsync_does_NOT_resume_Preparing_when_the_progress_blob_is_missing()
+    {
+        // The producer died between the two uploads: the snapshot is there, the progress blob
+        // is not. The worker reads both, so a resumed message could only fail until it is
+        // poisoned. The GC reverts this row by its own rule (no progress blob).
+        var harness = new ProducerHarness();
+        harness.SetWrongState(SessionDeletionState.Preparing, "SNAPSHOT-WITHOUT-PROGRESS");
+        harness.SetSnapshotExists(true);
+        harness.SetProgressExists(false);
+        harness.SetCas2Updated(SessionDeletionState.Queued);
+
+        var result = await harness.Sut.EnqueueAsync(
+            TenantId, SessionId, "admin_delete",
+            new DeletionActor { Type = "admin", Actor = "alice@example.com" });
+
+        Assert.Equal(SessionDeletionEnqueueOutcome.AlreadyInFlight, result.Outcome);
+        Assert.Equal("SNAPSHOT-WITHOUT-PROGRESS", result.ManifestId);
+        Assert.Empty(harness.QueueMessages);
+        harness.Storage.Verify(s => s.CasSetSessionDeletionStateAsync(
+            It.IsAny<string>(), It.IsAny<string>(),
+            SessionDeletionState.Preparing, SessionDeletionState.Queued,
+            It.IsAny<string?>(), It.IsAny<CancellationToken>()),
+            Times.Never);
+    }
+
+    [Fact]
+    public async Task EnqueueAsync_falls_back_to_AlreadyInFlight_when_the_progress_probe_throws()
+    {
+        var harness = new ProducerHarness();
+        harness.SetWrongState(SessionDeletionState.Preparing, "PROGRESS-PROBE-FAIL");
+        harness.SetSnapshotExists(true);
+        harness.Blob
+            .Setup(b => b.DeletionProgressBlobExistsAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new RequestFailedException(503, "Service Unavailable"));
+        harness.SetCas2Updated(SessionDeletionState.Queued);
+
+        var result = await harness.Sut.EnqueueAsync(
+            TenantId, SessionId, "admin_delete",
+            new DeletionActor { Type = "admin", Actor = "alice@example.com" });
+
+        Assert.Equal(SessionDeletionEnqueueOutcome.AlreadyInFlight, result.Outcome);
+        Assert.Empty(harness.QueueMessages);
         harness.Storage.Verify(s => s.CasSetSessionDeletionStateAsync(
             It.IsAny<string>(), It.IsAny<string>(),
             SessionDeletionState.Preparing, SessionDeletionState.Queued,
@@ -100,6 +152,8 @@ public class SessionDeletionPr3CodexFixesRound2Tests
         harness.Blob
             .Setup(b => b.DeletionSnapshotExistsAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
             .ThrowsAsync(new RequestFailedException(503, "Service Unavailable"));
+        harness.SetProgressExists(true);
+        harness.SetCas2Updated(SessionDeletionState.Queued);
 
         var result = await harness.Sut.EnqueueAsync(
             TenantId, SessionId, "admin_delete",
@@ -118,6 +172,7 @@ public class SessionDeletionPr3CodexFixesRound2Tests
         var harness = new ProducerHarness();
         harness.SetWrongState(SessionDeletionState.Preparing, "RACE-PREPARING");
         harness.SetSnapshotExists(true);
+        harness.SetProgressExists(true);
         harness.SetCas2WrongState("OTHER-PRODUCER-WON");
 
         var result = await harness.Sut.EnqueueAsync(
@@ -126,6 +181,12 @@ public class SessionDeletionPr3CodexFixesRound2Tests
 
         Assert.Equal(SessionDeletionEnqueueOutcome.AlreadyInFlight, result.Outcome);
         Assert.Empty(harness.QueueMessages);
+        // The CAS was tried: the answer comes from losing it, not from an unresumable row.
+        harness.Storage.Verify(s => s.CasSetSessionDeletionStateAsync(
+            TenantId, SessionId,
+            SessionDeletionState.Preparing, SessionDeletionState.Queued,
+            It.IsAny<string?>(), It.IsAny<CancellationToken>()),
+            Times.Once);
     }
 
     // ============================================================ Harness ====
@@ -196,6 +257,13 @@ public class SessionDeletionPr3CodexFixesRound2Tests
         public void SetSnapshotExists(bool exists)
         {
             Blob.Setup(b => b.DeletionSnapshotExistsAsync(
+                    It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+                .ReturnsAsync(exists);
+        }
+
+        public void SetProgressExists(bool exists)
+        {
+            Blob.Setup(b => b.DeletionProgressBlobExistsAsync(
                     It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
                 .ReturnsAsync(exists);
         }
