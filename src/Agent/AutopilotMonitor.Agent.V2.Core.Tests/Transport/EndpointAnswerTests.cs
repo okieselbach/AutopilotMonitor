@@ -328,5 +328,43 @@ namespace AutopilotMonitor.Agent.V2.Core.Tests.Transport
 
             Assert.Equal("<html>Client Certificate Required</html>", await response.Content.ReadAsStringAsync());
         }
+
+        // ------------------------------------------------------------ what the next try meets again
+
+        [Fact]
+        public async Task An_answer_or_a_certificate_of_the_network_path_is_met_again_by_the_next_try()
+        {
+            using var certificateRequired = Response(HttpStatusCode.Forbidden, echo: false,
+                body: "<html><body>Error 403 - Forbidden: Client Certificate Required.</body></html>", mediaType: "text/html");
+            using var proxyPage = Response(HttpStatusCode.Forbidden, echo: false,
+                body: "<html><body>Blocked by policy.</body></html>", mediaType: "text/html");
+            using var blockPageWith200 = Response(HttpStatusCode.OK, echo: false,
+                body: "<html><body>Blocked by policy.</body></html>", mediaType: "text/html");
+            var untrusted = SendFailure(new WebException("trust", WebExceptionStatus.TrustFailure));
+
+            Assert.True((await EndpointAnswer.ForResponseAsync(certificateRequired, CorrelationId)).PathAnsweredInstead);
+            Assert.True((await EndpointAnswer.ForResponseAsync(proxyPage, CorrelationId)).PathAnsweredInstead);
+            Assert.True((await EndpointAnswer.ForResponseAsync(blockPageWith200, CorrelationId)).PathAnsweredInstead);
+            Assert.True(EndpointAnswer.ForFailure(untrusted).PathAnsweredInstead);
+        }
+
+        [Fact]
+        public async Task A_failure_in_transit_or_on_the_server_side_can_be_gone_at_the_next_try()
+        {
+            using var stoppedApp = Response(HttpStatusCode.Forbidden, echo: false,
+                body: "<html><body>Error 403 - This web app is stopped.</body></html>", mediaType: "text/html");
+            using var platformError = Response(HttpStatusCode.BadGateway, echo: false, body: "Bad Gateway", mediaType: "text/plain");
+            using var backendError = Response(HttpStatusCode.InternalServerError, echo: true, body: "{}");
+            using var accepted = Response(HttpStatusCode.OK, echo: true, body: "{}");
+
+            Assert.False(EndpointAnswer.ForFailure(SendFailure(new WebException("no name", WebExceptionStatus.NameResolutionFailure))).PathAnsweredInstead);
+            Assert.False(EndpointAnswer.ForFailure(SendFailure(new WebException("refused", WebExceptionStatus.ConnectFailure))).PathAnsweredInstead);
+            Assert.False(EndpointAnswer.ForFailure(SendFailure(new WebException("handshake", WebExceptionStatus.SecureChannelFailure))).PathAnsweredInstead);
+            Assert.False(EndpointAnswer.ForFailure(new TaskCanceledException()).PathAnsweredInstead);
+            Assert.False((await EndpointAnswer.ForResponseAsync(stoppedApp, CorrelationId)).PathAnsweredInstead);
+            Assert.False((await EndpointAnswer.ForResponseAsync(platformError, CorrelationId)).PathAnsweredInstead);
+            Assert.False((await EndpointAnswer.ForResponseAsync(backendError, CorrelationId)).PathAnsweredInstead);
+            Assert.False((await EndpointAnswer.ForResponseAsync(accepted, CorrelationId)).PathAnsweredInstead);
+        }
     }
 }

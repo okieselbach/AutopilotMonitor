@@ -389,6 +389,107 @@ namespace AutopilotMonitor.Agent.V2.Core.Tests.Transport
             Assert.Equal("preferred: foreign_response; fallback: client_certificate_not_received", _endpoints.Fallback!.Detail);
         }
 
+        // ------------------------------------------------------------ a page at the fallback address
+
+        private HostAnswer PreferredAnswer(string kind)
+        {
+            switch (kind)
+            {
+                case "name_not_resolved": return Fails(InterceptionFixtures.NameResolutionFailure());
+                case "connection_refused": return Fails(InterceptionFixtures.ConnectionRefused());
+                case "handshake_failed": return Fails(InterceptionFixtures.HandshakeFailure());
+                case "no_answer_in_time":
+                    _client.EndpointProbeTimeout = TimeSpan.FromMilliseconds(50);
+                    return HangsUntilAborted();
+                case "platform_error": return NotFromBackend(HttpStatusCode.BadGateway, "Bad Gateway", "text/plain");
+                case "backend_error": return FromBackend(HttpStatusCode.InternalServerError, "{}");
+                case "stopped_app": return NotFromBackend(HttpStatusCode.Forbidden, InterceptionFixtures.StoppedAppPage);
+                case "untrusted_certificate": return Fails(InterceptionFixtures.TrustFailure());
+                case "certificate_required": return NotFromBackend(HttpStatusCode.Forbidden, InterceptionFixtures.CertificateRequiredPage);
+                case "proxy_page": return NotFromBackend(HttpStatusCode.Forbidden, InterceptionFixtures.ProxyPage);
+                case "block_page_with_200": return NotFromBackend(HttpStatusCode.OK, InterceptionFixtures.ProxyPage);
+                default: throw new ArgumentOutOfRangeException(nameof(kind), kind, null);
+            }
+        }
+
+        [Theory]
+        [InlineData("name_not_resolved", "dns")]
+        [InlineData("connection_refused", "connect")]
+        [InlineData("handshake_failed", "tls")]
+        [InlineData("no_answer_in_time", "timeout")]
+        [InlineData("platform_error", "server_error")]
+        [InlineData("backend_error", "server_error")]
+        [InlineData("stopped_app", "endpoint_stopped")]
+        public async Task A_page_at_the_fallback_address_is_a_failed_send_while_the_preferred_address_may_answer_later(string preferred, string reason)
+        {
+            _handler.At(Device, PreferredAnswer(preferred));
+            _handler.At(Legacy, NotFromBackend(HttpStatusCode.Forbidden, InterceptionFixtures.CertificateRequiredPage));
+
+            var ex = await Assert.ThrowsAsync<HttpRequestException>(() => _client.GetAgentConfigAsync(TenantId));
+
+            Assert.Equal(
+                "No answer of the backend at legacy.example: http 403 without the backend's echo, page \"Web App - Unavailable\" (client_certificate_not_received).",
+                ex.Message);
+            Assert.True(_endpoints.AwaitsStartDecision);
+            Assert.True(_endpoints.SettleUnreachable());
+            Assert.Equal($"preferred: {reason}; fallback: client_certificate_not_received", _endpoints.Fallback!.Detail);
+        }
+
+        [Theory]
+        [InlineData(HttpStatusCode.Forbidden, InterceptionFixtures.CertificateRequiredPage)]
+        [InlineData(HttpStatusCode.Forbidden, InterceptionFixtures.StoppedAppPage)]
+        [InlineData(HttpStatusCode.Forbidden, InterceptionFixtures.ProxyPage)]
+        [InlineData(HttpStatusCode.Unauthorized, InterceptionFixtures.ProxyPage)]
+        public async Task Every_401_or_403_the_backend_did_not_write_is_such_a_page(HttpStatusCode status, string page)
+        {
+            _handler.At(Device, Fails(InterceptionFixtures.ConnectionRefused()));
+            _handler.At(Legacy, NotFromBackend(status, page));
+
+            var ex = await Assert.ThrowsAsync<HttpRequestException>(() => _client.GetAgentConfigAsync(TenantId));
+
+            Assert.StartsWith($"No answer of the backend at legacy.example: http {(int)status} without the backend's echo", ex.Message);
+            Assert.True(_endpoints.AwaitsStartDecision);
+            Assert.Equal(Device, _endpoints.Current);
+        }
+
+        [Theory]
+        [InlineData("untrusted_certificate", "server_certificate")]
+        [InlineData("certificate_required", "client_certificate_not_received")]
+        [InlineData("proxy_page", "foreign_response")]
+        [InlineData("block_page_with_200", "foreign_response")]
+        public async Task A_page_at_the_fallback_address_stays_the_answer_when_the_network_path_answered_at_the_preferred_address_as_well(string preferred, string reason)
+        {
+            _handler.At(Device, PreferredAnswer(preferred));
+            _handler.At(Legacy, NotFromBackend(HttpStatusCode.Forbidden, InterceptionFixtures.CertificateRequiredPage));
+
+            var ex = await Assert.ThrowsAsync<BackendAuthException>(() => _client.GetAgentConfigAsync(TenantId));
+
+            Assert.True(ex.IsForeignResponse);
+            Assert.Contains("legacy.example", ex.Message);
+            Assert.True(_endpoints.AwaitsStartDecision);
+            Assert.True(_endpoints.SettleUnreachable());
+            Assert.Equal($"preferred: {reason}; fallback: client_certificate_not_received", _endpoints.Fallback!.Detail);
+        }
+
+        [Fact]
+        public async Task A_busy_page_at_the_fallback_address_is_asked_again_as_before()
+        {
+            _handler.At(Device, Fails(InterceptionFixtures.ConnectionRefused()));
+            _handler.At(Legacy, (_, __) =>
+            {
+                var busy = new HttpResponseMessage(HttpStatusCode.ServiceUnavailable);
+                busy.Headers.TryAddWithoutValidation("Retry-After", "0");
+                return Task.FromResult(busy);
+            });
+
+            var ex = await Assert.ThrowsAsync<HttpRequestException>(() => _client.GetAgentConfigAsync(TenantId));
+
+            // The three tries of the one call, each at the preferred address first.
+            Assert.DoesNotContain("No answer of the backend", ex.Message);
+            Assert.Equal(3, _handler.CallsTo(Device).Count);
+            Assert.Equal(3, _handler.CallsTo(Legacy).Count);
+        }
+
         // ------------------------------------------------------------ after the choice
 
         [Fact]
@@ -556,6 +657,105 @@ namespace AutopilotMonitor.Agent.V2.Core.Tests.Transport
             Assert.Single(handler.Calls);
         }
 
+        [Theory]
+        [InlineData(HttpStatusCode.ServiceUnavailable)]
+        [InlineData(HttpStatusCode.BadGateway)]
+        [InlineData((HttpStatusCode)407)]
+        [InlineData(HttpStatusCode.NotFound)]
+        [InlineData(HttpStatusCode.OK)]
+        public async Task An_error_report_that_meets_a_page_at_the_preferred_address_goes_to_the_fallback_address(HttpStatusCode status)
+        {
+            _handler.At(Device, NotFromBackend(status, InterceptionFixtures.ProxyPage));
+            _handler.At(Legacy, FromBackend(HttpStatusCode.OK));
+
+            Assert.True(await _client.ReportAgentErrorAsync(ErrorReport()));
+
+            Assert.Single(_handler.CallsTo(Device));
+            Assert.Single(_handler.CallsTo(Legacy));
+        }
+
+        [Fact]
+        public async Task An_error_report_that_meets_the_page_of_a_stopped_app_at_the_preferred_address_goes_to_the_fallback_address()
+        {
+            _handler.At(Device, NotFromBackend(HttpStatusCode.Forbidden, InterceptionFixtures.StoppedAppPage));
+            _handler.At(Legacy, FromBackend(HttpStatusCode.OK));
+
+            Assert.True(await _client.ReportAgentErrorAsync(ErrorReport()));
+
+            Assert.Single(_handler.CallsTo(Device));
+            Assert.Single(_handler.CallsTo(Legacy));
+        }
+
+        [Fact]
+        public async Task An_error_status_without_a_body_at_the_preferred_address_is_no_answer_of_the_backend()
+        {
+            _handler.At(Device, NotFromBackend(HttpStatusCode.BadGateway));
+            _handler.At(Legacy, FromBackend(HttpStatusCode.OK));
+
+            Assert.True(await _client.ReportAgentErrorAsync(ErrorReport()));
+
+            Assert.Single(_handler.CallsTo(Device));
+            Assert.Single(_handler.CallsTo(Legacy));
+        }
+
+        [Theory]
+        [InlineData(HttpStatusCode.OK)]
+        [InlineData(HttpStatusCode.BadRequest)]
+        [InlineData(HttpStatusCode.Forbidden)]
+        [InlineData((HttpStatusCode)429)]
+        [InlineData(HttpStatusCode.InternalServerError)]
+        public async Task An_error_report_the_backend_answered_at_the_preferred_address_is_sent_once_whatever_the_status(HttpStatusCode status)
+        {
+            _handler.At(Device, FromBackend(status, "{\"code\":\"Example\"}"));
+            _handler.At(Legacy, FromBackend(HttpStatusCode.OK));
+
+            Assert.True(await _client.ReportAgentErrorAsync(ErrorReport()));
+
+            Assert.Single(_handler.CallsTo(Device));
+            Assert.Empty(_handler.CallsTo(Legacy));
+        }
+
+        [Theory]
+        [InlineData(null)]
+        [InlineData("\r\n")]
+        public async Task An_empty_200_at_the_preferred_address_counts_without_the_echo(string? body)
+        {
+            _handler.At(Device, NotFromBackend(HttpStatusCode.OK, body));
+            _handler.At(Legacy, FromBackend(HttpStatusCode.OK));
+
+            Assert.True(await _client.ReportAgentErrorAsync(ErrorReport()));
+
+            Assert.Single(_handler.CallsTo(Device));
+            Assert.Empty(_handler.CallsTo(Legacy));
+        }
+
+        [Theory]
+        [InlineData(HttpStatusCode.ServiceUnavailable)]
+        [InlineData(HttpStatusCode.NotFound)]
+        [InlineData(HttpStatusCode.OK)]
+        public async Task The_last_address_of_an_error_report_takes_a_page_as_delivered_as_before(HttpStatusCode status)
+        {
+            _handler.At(Device, Fails(InterceptionFixtures.ConnectionRefused()));
+            _handler.At(Legacy, NotFromBackend(status, InterceptionFixtures.ProxyPage));
+
+            Assert.True(await _client.ReportAgentErrorAsync(ErrorReport()));
+
+            Assert.Single(_handler.CallsTo(Device));
+            Assert.Single(_handler.CallsTo(Legacy));
+        }
+
+        [Fact]
+        public async Task A_client_with_a_single_address_takes_a_page_as_delivered_as_before()
+        {
+            using var handler = new HostRoutingHandler();
+            using var client = NewClient(handler, new BackendEndpointSelector(Device));
+            handler.At(Device, NotFromBackend(HttpStatusCode.ServiceUnavailable, InterceptionFixtures.ProxyPage));
+
+            Assert.True(await client.ReportAgentErrorAsync(ErrorReport()));
+
+            Assert.Single(handler.Calls);
+        }
+
         // ------------------------------------------------------------ the config fetch around it
 
         [Fact]
@@ -599,6 +799,67 @@ namespace AutopilotMonitor.Agent.V2.Core.Tests.Transport
                 Enumerable.Range(0, rounds).SelectMany(_ => new[] { "device.example", "legacy.example" }).ToArray(),
                 hosts);
             Assert.True(_endpoints.AwaitsStartDecision);
+        }
+
+        [Theory]
+        [InlineData(InterceptionFixtures.CertificateRequiredPage)]
+        [InlineData(InterceptionFixtures.StoppedAppPage)]
+        public async Task A_page_at_the_fallback_address_does_not_end_the_rounds_of_the_start_fetch(string page)
+        {
+            _handler.At(Device, Fails(InterceptionFixtures.ConnectionRefused()), FromBackend(HttpStatusCode.OK, ConfigJson));
+            _handler.At(Legacy, NotFromBackend(HttpStatusCode.Forbidden, page));
+            var distress = new FakeDistressReporter();
+            var tracker = new AuthFailureTracker(maxFailures: 5, timeoutMinutes: 0, SystemClock.Instance, _logger, distress);
+            var service = new InMemoryConfigService(
+                _client, TenantId, _logger, new EmergencyReporter(_client, "session-1", TenantId, "2.0.0", _logger), tracker);
+
+            var config = await service.FetchConfigAsync(retryOnTransientErrors: true);
+
+            Assert.Equal(7, config.ConfigVersion);
+            Assert.Equal(RemoteConfigFetchOutcome.Succeeded, service.LastFetchOutcome);
+            Assert.Equal(2, service.LastFetchAttempts);
+            Assert.Equal(
+                new[] { "device.example", "legacy.example", "device.example" },
+                _handler.Calls.Select(call => call.Host).ToArray());
+            Assert.Equal(Device, _endpoints.Current);
+            Assert.Null(_endpoints.Fallback);
+            Assert.Empty(distress.Calls);
+        }
+
+        [Fact]
+        public async Task A_start_fetch_that_meets_the_page_in_every_round_ends_as_one_that_found_no_address()
+        {
+            _handler.At(Device, Fails(InterceptionFixtures.ConnectionRefused()));
+            _handler.At(Legacy, NotFromBackend(HttpStatusCode.Forbidden, InterceptionFixtures.StoppedAppPage));
+            var distress = new FakeDistressReporter();
+            var tracker = new AuthFailureTracker(maxFailures: 5, timeoutMinutes: 0, SystemClock.Instance, _logger, distress);
+            var service = new InMemoryConfigService(_client, TenantId, _logger, emergencyReporter: null, tracker: tracker);
+
+            await service.FetchConfigAsync(retryOnTransientErrors: true);
+
+            var rounds = 1 + RemoteConfigService.InitialFetchRetryBackoff.Length;
+            Assert.Equal(RemoteConfigFetchOutcome.UsedDefaults, service.LastFetchOutcome);
+            Assert.Equal(rounds, service.LastFetchAttempts);
+            Assert.Equal(2 * rounds, _handler.Calls.Count);
+            Assert.Null(service.LastFetchAuthStatusCode);
+            // As the answer of a run that stands there, the page of a stopped app counts toward the shutdown.
+            Assert.Equal(0, tracker.ConsecutiveFailures);
+            Assert.Empty(distress.Calls);
+            Assert.True(_endpoints.AwaitsStartDecision);
+        }
+
+        [Fact]
+        public async Task A_network_path_that_answers_at_both_addresses_ends_the_start_fetch_in_its_first_round()
+        {
+            _handler.At(Device, NotFromBackend(HttpStatusCode.Forbidden, InterceptionFixtures.ProxyPage));
+            _handler.At(Legacy, NotFromBackend(HttpStatusCode.Forbidden, InterceptionFixtures.CertificateRequiredPage));
+            var service = new InMemoryConfigService(_client, TenantId, _logger);
+
+            await service.FetchConfigAsync(retryOnTransientErrors: true);
+
+            Assert.Equal(1, service.LastFetchAttempts);
+            Assert.Equal(403, service.LastFetchAuthStatusCode);
+            Assert.Equal(2, _handler.Calls.Count);
         }
     }
 }

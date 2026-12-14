@@ -242,11 +242,7 @@ namespace AutopilotMonitor.Agent.V2.Core.Monitoring.Transport
         {
             if (!response.IsSuccessStatusCode) return false;
             if (ResponseOriginClassifier.EchoesCorrelationId(response, correlationId)) return true;
-            if (response.Content == null) return true;
-
-            // Null = the body cannot be read, which is not an empty body.
-            var body = await ResponseOriginClassifier.ReadBodyPrefixAsync(response).ConfigureAwait(false);
-            return body != null && string.IsNullOrWhiteSpace(body);
+            return await ResponseOriginClassifier.HasEmptyBodyAsync(response).ConfigureAwait(false);
         }
 
         private static string DistressUrlAt(string baseUrl) =>

@@ -169,6 +169,18 @@ namespace AutopilotMonitor.Agent.V2.Core.Transport
         }
 
         /// <summary>
+        /// True when the response has no body text. A body that cannot be read is not an empty body.
+        /// </summary>
+        public static async Task<bool> HasEmptyBodyAsync(HttpResponseMessage response)
+        {
+            if (response == null) throw new ArgumentNullException(nameof(response));
+            if (response.Content == null) return true;
+
+            var body = await ReadBodyPrefixAsync(response).ConfigureAwait(false);
+            return body != null && string.IsNullOrWhiteSpace(body);
+        }
+
+        /// <summary>
         /// True when <paramref name="response"/> carries <paramref name="sentCorrelationId"/> in
         /// <see cref="CorrelationIdHeader"/> — the backend wrote it. Also used on 2xx answers, where
         /// a missing echo is only counted (<c>BackendTelemetryUploader</c>), never acted on.

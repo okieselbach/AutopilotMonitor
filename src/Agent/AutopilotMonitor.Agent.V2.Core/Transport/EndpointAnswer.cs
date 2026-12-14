@@ -51,6 +51,17 @@ namespace AutopilotMonitor.Agent.V2.Core.Transport
         /// <summary>What the call hit, in one line of at most <see cref="MaxDetailLength"/> characters.</summary>
         public string? Detail { get; }
 
+        /// <summary>
+        /// True when something on the network path answered in place of the backend or presented
+        /// its own certificate: the next try at the same address meets it again. Every other
+        /// failure (name, connection, handshake, time limit, an error or a stopped app on the
+        /// server side) can be gone by then.
+        /// </summary>
+        public bool PathAnsweredInstead =>
+            FailureReason == EndpointFallbackReason.ServerCertificate
+            || FailureReason == EndpointFallbackReason.ClientCertificateNotReceived
+            || FailureReason == EndpointFallbackReason.ForeignResponse;
+
         /// <summary>The call ended without a response.</summary>
         /// <param name="describedAs">The caller's own description of the failure; null = derived here.</param>
         public static EndpointAnswer ForFailure(Exception failure, string? describedAs = null)

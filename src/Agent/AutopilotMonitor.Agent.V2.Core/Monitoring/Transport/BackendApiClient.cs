@@ -391,7 +391,9 @@ namespace AutopilotMonitor.Agent.V2.Core.Monitoring.Transport
         /// <para>
         /// A report that does not arrive at the preferred address is sent once to the fallback
         /// address, whatever has been decided: the report of the session-age break runs before any
-        /// config fetch has chosen an address.
+        /// config fetch has chosen an address. With the fallback address behind it, the preferred
+        /// address counts only an answer of the backend as arrived; the lenient rule above holds
+        /// at the last address a report is sent to.
         /// </para>
         /// Virtual for tests.
         /// </summary>
@@ -405,12 +407,14 @@ namespace AutopilotMonitor.Agent.V2.Core.Monitoring.Transport
                 var json = JsonConvert.SerializeObject(report);
 
                 var baseUrl = _endpoints.Current;
-                if (await TryReportAgentErrorAsync(baseUrl, errorEndpoint, json, report.TenantId, timeout).ConfigureAwait(false))
+                var fallbackUrl = _endpoints.FallbackFor(baseUrl);
+                if (await TryReportAgentErrorAsync(
+                        baseUrl, errorEndpoint, json, report.TenantId, timeout, anotherAddressFollows: fallbackUrl != null).ConfigureAwait(false))
                     return true;
 
-                var fallbackUrl = _endpoints.FallbackFor(baseUrl);
                 return fallbackUrl != null
-                    && await TryReportAgentErrorAsync(fallbackUrl, errorEndpoint, json, report.TenantId, timeout).ConfigureAwait(false);
+                    && await TryReportAgentErrorAsync(
+                        fallbackUrl, errorEndpoint, json, report.TenantId, timeout, anotherAddressFollows: false).ConfigureAwait(false);
             }
             catch (Exception ex)
             {
@@ -420,7 +424,7 @@ namespace AutopilotMonitor.Agent.V2.Core.Monitoring.Transport
         }
 
         private async Task<bool> TryReportAgentErrorAsync(
-            string baseUrl, string errorEndpoint, string json, string tenantId, TimeSpan? timeout)
+            string baseUrl, string errorEndpoint, string json, string tenantId, TimeSpan? timeout, bool anotherAddressFollows)
         {
             try
             {
@@ -436,6 +440,22 @@ namespace AutopilotMonitor.Agent.V2.Core.Monitoring.Transport
                     using (var cts = new CancellationTokenSource(timeout ?? TimeSpan.FromSeconds(5)))
                     using (var response = await _httpClient.SendAsync(httpRequest, cts.Token).ConfigureAwait(false))
                     {
+                        if (anotherAddressFollows)
+                        {
+                            // The route answers with an empty 200. Without the echo only that counts
+                            // here (a proxy may drop the header): the page of the platform or of a
+                            // proxy must not keep the report from the other address.
+                            if (ResponseOriginClassifier.EchoesCorrelationId(response, correlationId)
+                                || (response.IsSuccessStatusCode
+                                    && await ResponseOriginClassifier.HasEmptyBodyAsync(response).ConfigureAwait(false)))
+                                return true;
+
+                            _logger?.Debug(
+                                $"ReportAgentErrorAsync: http {(int)response.StatusCode} from {httpRequest.RequestUri?.Host} did not come from the backend " +
+                                "— trying the other address.");
+                            return false;
+                        }
+
                         // Every status counts as delivered (unchanged) — except a 401/403 without the
                         // backend's correlation echo: then the report never reached the backend.
                         if (!IsAuthFailureStatus(response.StatusCode))
@@ -589,6 +609,13 @@ namespace AutopilotMonitor.Agent.V2.Core.Monitoring.Transport
         /// proves itself the outcome at the fallback address is returned and the choice stays
         /// open for the next round.
         /// <para>
+        /// A 401/403 at the fallback address that the backend did not write is returned as a
+        /// failed send unless the preferred address was answered by the network path as well
+        /// (<see cref="EndpointAnswer.PathAnsweredInstead"/>). As an auth failure it would end
+        /// the rounds of the caller, which never retries one, and the run would stay at the
+        /// fallback address without asking the preferred one again.
+        /// </para>
+        /// <para>
         /// The failure at the preferred address is expected on some networks: it is logged
         /// quietly, counted by no failure tracker and reported by no error channel.
         /// </para>
@@ -614,6 +641,12 @@ namespace AutopilotMonitor.Agent.V2.Core.Monitoring.Transport
                 if (!second.Answer.ProvesEndpoint)
                 {
                     _endpoints.RememberFailedStartRound(probe.Answer.FailureReason, second.Answer.FailureReason);
+
+                    // A 401/403 that does not prove the address is one the backend did not write.
+                    if (!probe.Answer.PathAnsweredInstead
+                        && second.Response != null
+                        && IsAuthFailureStatus(second.Response.StatusCode))
+                        return second.WithoutVerdict();
                 }
                 else if (_endpoints.SettleOnFallback(probe.Answer.FailureReason, probe.Answer.Detail))
                 {
