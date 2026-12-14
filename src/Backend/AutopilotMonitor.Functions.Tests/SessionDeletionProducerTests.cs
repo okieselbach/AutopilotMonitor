@@ -157,6 +157,10 @@ public class SessionDeletionProducerTests
         Assert.Equal(result.ManifestId, envelope.ManifestId);
         Assert.Equal("admin_delete", envelope.Reason);
         Assert.True(envelope.EnqueuedAt > DateTime.UtcNow.AddMinutes(-5));
+        // The lock is handed on to the worker, never given back.
+        harness.Storage.Verify(s => s.RevertStalePreparingToNoneAsync(
+            It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()),
+            Times.Never);
     }
 
     [Fact]
@@ -203,6 +207,111 @@ public class SessionDeletionProducerTests
             Times.Once);
     }
 
+    // ── The producer gives its own lock back while nothing refers to the manifest yet ──
+
+    [Fact]
+    public async Task EnqueueAsync_releases_its_Preparing_lock_when_the_manifest_build_fails()
+    {
+        var harness = new Harness();
+        harness.SetHappyPath();
+        harness.TrackLock();
+        harness.SetBuildFailure(new InvalidOperationException("inventory read failed"));
+
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => harness.Sut.EnqueueAsync(TenantId, SessionId, "tenant_offboard", AdminActor()));
+
+        Assert.Equal("inventory read failed", ex.Message);
+        // Bound to the ManifestId this call stamped, so it cannot revert anyone else's lock.
+        var release = Assert.Single(harness.Releases);
+        Assert.Equal(TenantId, release.TenantId);
+        Assert.Equal(SessionId, release.SessionId);
+        Assert.False(string.IsNullOrEmpty(harness.StampedManifestId));
+        Assert.Equal(harness.StampedManifestId, release.ManifestId);
+        harness.Blob.Verify(b => b.UploadDeletionManifestAsync(
+            It.IsAny<DeletionManifest>(), It.IsAny<CancellationToken>()), Times.Never);
+        Assert.Empty(harness.QueueMessages);
+    }
+
+    [Fact]
+    public async Task EnqueueAsync_releases_its_Preparing_lock_when_the_snapshot_upload_fails()
+    {
+        var harness = new Harness();
+        harness.SetHappyPath();
+        harness.TrackLock();
+        harness.Blob.Setup(b => b.UploadDeletionManifestAsync(
+                It.IsAny<DeletionManifest>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new RequestFailedException(500, "snapshot upload failed"));
+
+        await Assert.ThrowsAsync<RequestFailedException>(
+            () => harness.Sut.EnqueueAsync(TenantId, SessionId, "tenant_offboard", AdminActor()));
+
+        var release = Assert.Single(harness.Releases);
+        Assert.Equal(harness.StampedManifestId, release.ManifestId);
+        harness.Blob.Verify(b => b.UploadInitialDeletionProgressAsync(
+            It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()),
+            Times.Never);
+    }
+
+    [Fact]
+    public async Task EnqueueAsync_keeps_the_lock_once_the_progress_blob_may_exist()
+    {
+        // From the progress upload on, the next call resumes this cascade from its snapshot,
+        // and the maintenance run leaves such a row alone too. A revert here would strand it.
+        var harness = new Harness();
+        harness.SetHappyPath();
+        harness.TrackLock();
+        harness.Blob.Setup(b => b.UploadInitialDeletionProgressAsync(
+                It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new RequestFailedException(500, "progress upload failed"));
+
+        await Assert.ThrowsAsync<RequestFailedException>(
+            () => harness.Sut.EnqueueAsync(TenantId, SessionId, "tenant_offboard", AdminActor()));
+
+        Assert.Empty(harness.Releases);
+    }
+
+    [Fact]
+    public async Task EnqueueAsync_releases_the_lock_on_its_own_deadline_when_the_caller_was_cancelled()
+    {
+        // A shutdown cancels the caller's token in the middle of the build. The revert that
+        // follows must still go out, and it must not be able to wait forever.
+        var harness = new Harness();
+        harness.SetHappyPath();
+        harness.TrackLock();
+        using var caller = new CancellationTokenSource();
+        harness.Builder.Setup(b => b.BuildAsync(
+                It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
+                It.IsAny<DeletionActor>(), It.IsAny<DeletionRetentionContext>(), It.IsAny<CancellationToken>(),
+                It.IsAny<string?>()))
+            .Returns((string _, string _, string _, DeletionActor _, DeletionRetentionContext _, CancellationToken ct, string? _) =>
+            {
+                caller.Cancel();
+                return Task.FromCanceled<DeletionManifest>(ct);
+            });
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => harness.Sut.EnqueueAsync(TenantId, SessionId, "tenant_offboard", AdminActor(), cancellationToken: caller.Token));
+
+        var release = Assert.Single(harness.Releases);
+        Assert.False(release.TokenWasCancelled);
+        Assert.True(release.TokenHadDeadline);
+    }
+
+    [Fact]
+    public async Task EnqueueAsync_still_reports_the_build_failure_when_the_release_fails_too()
+    {
+        var harness = new Harness();
+        harness.SetHappyPath();
+        harness.TrackLock(releaseThrows: new RequestFailedException(503, "Server busy"));
+        harness.SetBuildFailure(new InvalidOperationException("inventory read failed"));
+
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => harness.Sut.EnqueueAsync(TenantId, SessionId, "tenant_offboard", AdminActor()));
+
+        Assert.Equal("inventory read failed", ex.Message);
+        Assert.Single(harness.Releases);
+    }
+
     private static DeletionActor AdminActor() => new DeletionActor { Type = "admin", Actor = "alice@example.com" };
 
     // ---------------------------------------------------------------- Harness ----
@@ -216,6 +325,11 @@ public class SessionDeletionProducerTests
         public Mock<IMaintenanceRepository> Maintenance { get; }
         public Mock<QueueClient> Queue { get; }
         public List<string> QueueMessages { get; } = new List<string>();
+
+        /// <summary>The ManifestId the first CAS stamped on the row (set by <see cref="TrackLock"/>).</summary>
+        public string? StampedManifestId { get; private set; }
+        public List<(string TenantId, string SessionId, string ManifestId, bool TokenWasCancelled, bool TokenHadDeadline)> Releases { get; }
+            = new();
 
         public SessionDeletionProducer Sut { get; }
 
@@ -269,6 +383,48 @@ public class SessionDeletionProducerTests
                 Storage.Object, Builder.Object, Blob.Object,
                 AdminConfig.Object, Maintenance.Object, Queue.Object,
                 NullLogger<SessionDeletionProducer>.Instance);
+        }
+
+        /// <summary>
+        /// Call after <see cref="SetHappyPath"/>: records the ManifestId of the first CAS and every
+        /// revert of the Preparing lock, with the state of the token the revert ran on.
+        /// </summary>
+        public void TrackLock(Exception? releaseThrows = null)
+        {
+            Storage.Setup(s => s.CasSetSessionDeletionStateAsync(
+                    It.IsAny<string>(), It.IsAny<string>(),
+                    SessionDeletionState.None, SessionDeletionState.Preparing,
+                    It.IsAny<string>(), It.IsAny<CancellationToken>()))
+                .ReturnsAsync<string, string, string, string, string?, CancellationToken, TableStorageService, TableStorageService.SessionDeletionStateCasResult>(
+                    (_, _, _, _, mid, _) =>
+                    {
+                        StampedManifestId = mid;
+                        return new TableStorageService.SessionDeletionStateCasResult
+                        {
+                            Outcome = TableStorageService.SessionDeletionStateCasOutcome.Updated,
+                            CurrentState = SessionDeletionState.Preparing,
+                            CurrentManifestId = mid,
+                        };
+                    });
+
+            Storage.Setup(s => s.RevertStalePreparingToNoneAsync(
+                    It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+                .Returns<string, string, string, CancellationToken>((tenantId, sessionId, manifestId, ct) =>
+                {
+                    Releases.Add((tenantId, sessionId, manifestId, ct.IsCancellationRequested, ct.CanBeCanceled));
+                    return releaseThrows != null
+                        ? Task.FromException<bool>(releaseThrows)
+                        : Task.FromResult(true);
+                });
+        }
+
+        public void SetBuildFailure(Exception failure)
+        {
+            Builder.Setup(b => b.BuildAsync(
+                    It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
+                    It.IsAny<DeletionActor>(), It.IsAny<DeletionRetentionContext>(), It.IsAny<CancellationToken>(),
+                    It.IsAny<string?>()))
+                .ThrowsAsync(failure);
         }
 
         public void SetKillSwitch(bool active)

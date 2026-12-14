@@ -58,6 +58,8 @@ namespace AutopilotMonitor.Functions.Services.Deletion
     /// Crash recovery contract (Plan §5 PR3 step 4): if the producer crashes between steps 2 and 8,
     /// the row is left in <c>Preparing</c> with no in-flight queue message. The cascade-maintenance
     /// function (PR6) clears Preparing-with-no-progress-blob rows older than 1h back to <c>None</c>.
+    /// A producer that is still running when step 3 or 4 fails (an exception, or a cancelled
+    /// token at shutdown) reverts its own row at once instead of leaving it for that hour.
     /// States <c>Queued</c>, <c>Running</c>, <c>Poisoned</c> are NEVER auto-cleared — operator action only.
     /// </summary>
     public sealed class SessionDeletionProducer : ISessionDeletionEnqueuer
@@ -71,6 +73,12 @@ namespace AutopilotMonitor.Functions.Services.Deletion
         private readonly ILogger<SessionDeletionProducer> _logger;
 
         private int _queueEnsured; // 0 = not yet ensured, 1 = CreateIfNotExistsAsync has run
+
+        /// <summary>
+        /// Deadline of the one table write that gives the lock back. Its own, because the
+        /// caller's token is usually cancelled already when that write is needed.
+        /// </summary>
+        internal static readonly TimeSpan PreparingLockReleaseTimeout = TimeSpan.FromSeconds(5);
 
         public SessionDeletionProducer(
             TableStorageService storage,
@@ -254,24 +262,33 @@ namespace AutopilotMonitor.Functions.Services.Deletion
             // it on the manifest AND computes SchemaHash against it — overwriting after build
             // would invalidate the hash (Codex finding #3). The guard now blocks any new writers
             // across the wired sites (PR3 wiring), so enumeration is consistent.
+            //
+            // Steps 2 and 3 share one failure path. Until the progress blob of step 4 exists
+            // nothing refers to this ManifestId, and that is the rule the maintenance run
+            // reverts a Preparing row by. So a failure up to here gives the lock back at once.
+            // From step 4 on the row is left alone: the next call resumes it through the
+            // Preparing and Queued branches above.
             var ctx = retentionContext ?? new DeletionRetentionContext();
             DeletionManifest manifest;
+            DeletionManifestBlobPointer pointer;
             try
             {
                 manifest = await _builder.BuildAsync(
                     tenantId, sessionId, reason, actor, ctx, cancellationToken,
                     preAllocatedManifestId: manifestId).ConfigureAwait(false);
+
+                // Step 3: Upload the immutable snapshot blob.
+                pointer = await _blob.UploadDeletionManifestAsync(manifest, cancellationToken).ConfigureAwait(false);
             }
             catch (Exception ex)
             {
+                var released = await TryReleasePreparingLockAsync(tenantId, sessionId, manifestId).ConfigureAwait(false);
                 _logger.LogError(ex,
-                    "DeletionManifestBuilder.BuildAsync threw for tenant={TenantId} session={SessionId} manifestId={ManifestId}; row left in Preparing for GC recovery",
-                    tenantId, sessionId, manifestId);
+                    "Preparing the deletion manifest failed for tenant={TenantId} session={SessionId} manifestId={ManifestId}; {LockOutcome}",
+                    tenantId, sessionId, manifestId,
+                    released ? "Preparing lock released" : "row left in Preparing for GC recovery");
                 throw;
             }
-
-            // Step 3: Upload the immutable snapshot blob.
-            var pointer = await _blob.UploadDeletionManifestAsync(manifest, cancellationToken).ConfigureAwait(false);
 
             // Step 4: Upload the mutable progress blob (initial state — no completed steps).
             await _blob.UploadInitialDeletionProgressAsync(
@@ -339,6 +356,29 @@ namespace AutopilotMonitor.Functions.Services.Deletion
                 Outcome = SessionDeletionEnqueueOutcome.Enqueued,
                 ManifestId = manifestId,
             };
+        }
+
+        /// <summary>
+        /// Reverts this producer's own <c>Preparing</c> row to <c>None</c>. The revert is bound to
+        /// the ManifestId this call allocated, so it never touches a row another producer or
+        /// the maintenance run has moved on. A failure here is not an error of its own: the
+        /// maintenance run reverts the row after an hour, as it did before.
+        /// </summary>
+        private async Task<bool> TryReleasePreparingLockAsync(string tenantId, string sessionId, string manifestId)
+        {
+            try
+            {
+                using var deadline = new CancellationTokenSource(PreparingLockReleaseTimeout);
+                return await _storage.RevertStalePreparingToNoneAsync(
+                    tenantId, sessionId, manifestId, deadline.Token).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex,
+                    "Releasing the Preparing lock failed for tenant={TenantId} session={SessionId} manifestId={ManifestId}",
+                    tenantId, sessionId, manifestId);
+                return false;
+            }
         }
 
         /// <summary>
