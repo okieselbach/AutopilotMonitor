@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Linq;
 using AutopilotMonitor.Agent.V2.Core.Logging;
 using AutopilotMonitor.Agent.V2.Core.Security;
 using AutopilotMonitor.Agent.V2.Core.Tests.Harness;
@@ -19,6 +20,14 @@ namespace AutopilotMonitor.Agent.V2.Core.Tests.Program
         private const string EnrollmentCompleteMarkerFileName = "enrollment-complete.marker";
         private const string StateSubdirectory = "State";
 
+        // Run builds the backend addresses of a real run, and the emergency break reports to
+        // them. Every test passes its arguments through RunArgs: the address argument leaves the
+        // run a single address, a host that does not resolve, so no report reaches a backend.
+        private const string UnresolvableAddress = "https://example.invalid";
+
+        private static string[] RunArgs(params string[] args)
+            => args.Concat(new[] { "--api-url", UnresolvableAddress }).ToArray();
+
         private static AgentLogger NewLogger(string path)
             => new AgentLogger(Path.Combine(path, "logs"), AgentLogLevel.Info);
 
@@ -27,6 +36,21 @@ namespace AutopilotMonitor.Agent.V2.Core.Tests.Program
             var stateDir = Path.Combine(root, StateSubdirectory);
             Directory.CreateDirectory(stateDir);
             return stateDir;
+        }
+
+        [Fact]
+        public void RunArgs_leave_a_run_no_address_but_the_unresolvable_one()
+        {
+            var cfg = AutopilotMonitor.Agent.V2.Program.BuildAgentConfiguration(
+                args: RunArgs("--no-cleanup"),
+                tenantId: null,
+                sessionId: null,
+                bootstrapConfig: null,
+                awaitConfig: null);
+
+            Assert.Equal(UnresolvableAddress, cfg.ApiBaseUrl);
+            Assert.Null(cfg.ApiFallbackBaseUrl);
+            Assert.Null(cfg.DistressBaseUrl);
         }
 
         [Fact]
@@ -39,7 +63,7 @@ namespace AutopilotMonitor.Agent.V2.Core.Tests.Program
             var logger = NewLogger(tmp.Path);
             // --no-cleanup disables SelfDestructOnComplete so the marker-handler short-circuits
             // without invoking the real CleanupService (no Scheduled-Task / file side effects).
-            var args = new[] { "--no-cleanup" };
+            var args = RunArgs("--no-cleanup");
 
             var result = AgentBootstrap.Run(args, logger, tmp.Path, Path.Combine(tmp.Path, "logs"), stateDir, consoleMode: false);
 
@@ -54,13 +78,13 @@ namespace AutopilotMonitor.Agent.V2.Core.Tests.Program
             var stateDir = EnsureStateDir(tmp.Path);
 
             // Seed a session whose creation timestamp is far older than the default
-            // AbsoluteMaxSessionHours (24h in BuildAgentConfiguration's default path).
+            // AbsoluteMaxSessionHours.
             var persistence = new SessionIdPersistence(tmp.Path);
             persistence.GetOrCreate();
             persistence.SaveSessionCreatedAt(DateTime.UtcNow.AddDays(-30));
 
             var logger = NewLogger(tmp.Path);
-            var args = new[] { "--no-cleanup" };
+            var args = RunArgs("--no-cleanup");
 
             var result = AgentBootstrap.Run(args, logger, tmp.Path, Path.Combine(tmp.Path, "logs"), stateDir, consoleMode: false);
 
@@ -86,7 +110,7 @@ namespace AutopilotMonitor.Agent.V2.Core.Tests.Program
                 JsonConvert.SerializeObject(bootstrapConfig));
 
             var logger = NewLogger(tmp.Path);
-            var args = new[] { "--no-cleanup", "--bootstrap-token", "dummy-token-for-test" };
+            var args = RunArgs("--no-cleanup", "--bootstrap-token", "dummy-token-for-test");
 
             var result = AgentBootstrap.Run(args, logger, tmp.Path, Path.Combine(tmp.Path, "logs"), stateDir, consoleMode: false);
 
@@ -115,7 +139,7 @@ namespace AutopilotMonitor.Agent.V2.Core.Tests.Program
                 JsonConvert.SerializeObject(bootstrapConfig));
 
             var logger = NewLogger(tmp.Path);
-            var args = new[] { "--no-cleanup", "--bootstrap-token", "dummy" };
+            var args = RunArgs("--no-cleanup", "--bootstrap-token", "dummy");
 
             var result = AgentBootstrap.Run(args, logger, tmp.Path, Path.Combine(tmp.Path, "logs"), stateDir, consoleMode: false);
 
