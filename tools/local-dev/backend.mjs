@@ -3,6 +3,7 @@
 // against production storage would write live data with whatever identity the developer's machine
 // holds, and one on the production SignalR service would push into production users' hubs.
 import { spawn, spawnSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import net from "node:net";
 import path from "node:path";
@@ -102,7 +103,12 @@ if (!existsSync(path.join(outputDir, "functions.metadata"))) {
 // The environment wins over local.settings.json in the Core Tools, so the default is set only where
 // neither names a role.
 const role = process.env.BackendRole ?? values.BackendRole ?? "standalone";
-const env = { ...process.env, BackendRole: role };
+// Paged routes and the download and invitation tickets sign with this key and answer 500 without
+// it, and the settings template carries none. A run without one gets a fresh random key: tokens
+// from an earlier run then no longer open, which locally only means paging from the start again.
+const signingKey =
+  process.env.PaginationTokenSigningKey ?? values.PaginationTokenSigningKey ?? randomBytes(32).toString("base64");
+const env = { ...process.env, BackendRole: role, PaginationTokenSigningKey: signingKey };
 
 console.log(`Local backend on http://localhost:7071 against Azurite (BackendRole "${role}"). Ctrl+C stops it.`);
 const funcCmd = path.join(here, "node_modules", ".bin", isWindows ? "func.cmd" : "func");

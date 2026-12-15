@@ -39,6 +39,8 @@ The top navigation shows which backend the web talks to: **Local backend · Azur
 
 The settings template carries `"BackendRole": "standalone"` for a host you start another way (`func start`, a debugger); add the line to a `local.settings.json` copied before the template had it. Without a role the host behaves like the production app that leaves those workers to the app for devices, and a deletion stays queued.
 
+`backend` also gives each run a random `PaginationTokenSigningKey` unless the shell or `local.settings.json` sets one: without a key, paged lists and download links answer 500. A host you start another way needs the key in its environment, for example `export PaginationTokenSigningKey=$(openssl rand -base64 32)`.
+
 ## Safety
 
 - `backend` refuses to start unless every storage setting points at Azurite and SignalR at `localhost`. Never set `AzureStorageAccountName` in `local.settings.json`: with it the host uses a cloud storage account through your Azure login.
