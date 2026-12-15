@@ -19,6 +19,7 @@ import { GEO_DEFAULT_WINDOW_DAYS } from "../geoWindow";
 import { CalculatingCard } from "@/components/CalculatingCard";
 import type { GeographicLocationSessionsResponse, LocationSessionRow } from "@/lib/generated/wire-types.generated";
 import { fetchJson } from "@/lib/apiClient";
+import { formatBytes } from "@/lib/formatting";
 
 // A cross-tenant drilldown can take tens of seconds server-side; the default 30s fetch
 // timeout would abort it client-side while the server keeps computing.
@@ -27,13 +28,6 @@ const GEO_FETCH_TIMEOUT_MS = 180_000;
 // The generated LocationSessionRow is the real wire type of this drilldown endpoint —
 // SessionSummary plus the per-session Delivery Optimization aggregate.
 type SessionSummary = LocationSessionRow;
-
-const formatBytes = (bytes: number) => {
-  if (!bytes || bytes <= 0) return "—";
-  if (bytes >= 1024 * 1024 * 1024) return `${(bytes / 1024 / 1024 / 1024).toFixed(1)} GB`;
-  if (bytes >= 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(0)} MB`;
-  return `${(bytes / 1024).toFixed(0)} KB`;
-};
 
 interface LocationSessionsResponse {
   success: boolean;
@@ -77,6 +71,10 @@ function LocationSessionsContent() {
   const searchParams = useSearchParams();
   const locationKey = searchParams.get("locationKey") || "";
   const groupBy = searchParams.get("groupBy") || "city";
+  // Which row of the geographic page was opened: "1" its Cloud PC row, "0" its physical row (a city
+  // can have both); absent (links from before the split) lists both.
+  const cloudPcParam = searchParams.get("cloudPc");
+  const cloudPc = cloudPcParam === "1" || cloudPcParam === "0" ? cloudPcParam : undefined;
 
   const [data, setData] = useState<LocationSessionsResponse | null>(null);
   const [loading, setLoading] = useState(true);
@@ -117,8 +115,8 @@ function LocationSessionsContent() {
     try {
       progressBegin();
       const endpoint = crossTenant
-        ? api.metrics.globalGeographicSessions(days, groupBy, locationKey, boundedTenantId)
-        : api.metrics.geographicSessions(tenantId, days, groupBy, locationKey);
+        ? api.metrics.globalGeographicSessions(days, groupBy, locationKey, boundedTenantId, cloudPc)
+        : api.metrics.geographicSessions(tenantId, days, groupBy, locationKey, cloudPc);
       setData(await fetchJson<GeographicLocationSessionsResponse>(endpoint, getAccessToken, { signal: AbortSignal.timeout(GEO_FETCH_TIMEOUT_MS) }));
       succeeded = true;
     } catch (error) {
@@ -127,7 +125,7 @@ function LocationSessionsContent() {
       progressFinish(succeeded);
       setLoading(false);
     }
-  }, [crossTenant, boundedTenantId, tenantId, getAccessToken, days, groupBy, locationKey, progressBegin, progressFinish]);
+  }, [crossTenant, boundedTenantId, tenantId, getAccessToken, days, groupBy, locationKey, cloudPc, progressBegin, progressFinish]);
 
   useEffect(() => {
     if (!crossTenant && !tenantId) return;
@@ -212,7 +210,17 @@ function LocationSessionsContent() {
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 11a3 3 0 11-6 0 3 3 0 016 0z" />
             </svg>
             <div>
-              <h1 className="text-2xl font-normal text-gray-900">{locationKey}</h1>
+              <h1 className="text-2xl font-normal text-gray-900">
+                {locationKey}
+                {cloudPc === "1" && (
+                  <span
+                    className="ml-3 px-2 inline-flex items-center align-middle text-xs leading-5 font-semibold rounded-full bg-sky-100 text-sky-800"
+                    title="Windows 365 Cloud PCs: the location is the Azure region they run in"
+                  >
+                    Cloud PC
+                  </span>
+                )}
+              </h1>
               <p className="text-sm text-gray-500 mt-0.5">
                 {timeLabel} &middot; grouped by {groupBy}
               </p>
@@ -355,8 +363,8 @@ function LocationSessionsContent() {
                         {session.hasDoTelemetry ? (
                           <div
                             title={
-                              `Peers: ${formatBytes(session.doBytesFromPeers ?? 0)} | HTTP: ${formatBytes(session.doBytesFromHttp ?? 0)} | MCC: ${formatBytes(session.doBytesFromCacheServer ?? 0)} | Total: ${formatBytes(session.doTotalBytesDownloaded ?? 0)}\n` +
-                              `LAN: ${formatBytes((session.doBytesFromLanPeers ?? 0) + (session.doBytesFromLinkLocalPeers ?? 0))} | Group: ${formatBytes(session.doBytesFromGroupPeers ?? 0)} | Internet: ${formatBytes(session.doBytesFromInternetPeers ?? 0)}`
+                              `Peers: ${formatBytes(session.doBytesFromPeers ?? 0, "—")} | HTTP: ${formatBytes(session.doBytesFromHttp ?? 0, "—")} | MCC: ${formatBytes(session.doBytesFromCacheServer ?? 0, "—")} | Total: ${formatBytes(session.doTotalBytesDownloaded ?? 0, "—")}\n` +
+                              `LAN: ${formatBytes((session.doBytesFromLanPeers ?? 0) + (session.doBytesFromLinkLocalPeers ?? 0), "—")} | Group: ${formatBytes(session.doBytesFromGroupPeers ?? 0, "—")} | Internet: ${formatBytes(session.doBytesFromInternetPeers ?? 0, "—")}`
                             }
                           >
                             <span

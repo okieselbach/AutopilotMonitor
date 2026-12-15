@@ -465,6 +465,8 @@ export function registerAdminTools(server: McpServer, ga: boolean, strictGa: boo
         'API latency (agent→backend HTTP round-trip): medianApiLatencyMs is the robust metric for judging ' +
         'backend-region distance (apiLatencyVsGlobalPct compares against the global median); avgApiLatencyMs is the ' +
         'request-weighted mean, which a single corrupt session average can inflate by orders of magnitude. ' +
+        'Windows 365 Cloud PCs come apart in cloudPcLocations (location = their Azure region); locations, ' +
+        'globalAverages and outliers cover physical devices only. ' +
         'Use get_geographic_sessions to drill into a location.',
       inputSchema: {
         tenantId: z.string().optional().describe(tenantIdDescription(ga, delegated)),
@@ -508,6 +510,8 @@ export function registerAdminTools(server: McpServer, ga: boolean, strictGa: boo
         country: z.string().optional().describe('Country filter, matched against the session GeoCountry exactly as shown by get_geographic_metrics (typically a 2-letter code, e.g. "DE", "US", "CH"). Used when locationKey is not provided; lists the whole country on its own.'),
         region: z.string().optional().describe('Region/state filter (e.g. "Saxony", "North Carolina"). Optional; used with country to narrow.'),
         city: z.string().optional().describe('City filter (e.g. "Falkenstein"). Optional; used with country to narrow.'),
+        cloudPc: z.boolean().optional()
+          .describe('true = only Cloud PCs (a cloudPcLocations row), false = only physical devices; omit for both.'),
         tenantId: z.string().optional().describe(tenantIdDescription(ga, delegated)),
         days: z.coerce.number().int().min(1).max(365).optional().default(30)
           .describe(daysDescription(30, 365)),
@@ -520,13 +524,14 @@ export function registerAdminTools(server: McpServer, ga: boolean, strictGa: boo
     },
     async (args) => withToolTelemetry('get_geographic_sessions', args, async () => {
       try {
-        const { tenantId: rawTenantId, locationKey, country, region, city, pageSize, continuation, ...rest } = args;
+        const { tenantId: rawTenantId, locationKey, country, region, city, cloudPc, pageSize, continuation, ...rest } = args;
         // Offset-based client-side pager (geo-offset:N carries no tenantId), so the explicit tenantId is
         // re-sent every page; the Page variant falls back to it. Uniform with the nextLink pagers.
         const tenantId = enforceDelegatedTenantForPage(rawTenantId, continuation);
         const params: Record<string, string | number | undefined> = {
           ...rest,
           ...buildGeoLocationParams({ locationKey, country, region, city }),
+          cloudPc: cloudPc === undefined ? undefined : cloudPc ? '1' : '0',
         };
         if (tenantId) params.tenantId = tenantId;
         const prefix = pickGlobalOrTenantPath('/api/global/metrics', '/api/metrics', tenantId);

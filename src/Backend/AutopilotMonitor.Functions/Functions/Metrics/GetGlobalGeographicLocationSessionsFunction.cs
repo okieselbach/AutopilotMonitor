@@ -72,9 +72,11 @@ namespace AutopilotMonitor.Functions.Functions.Metrics
 
                 var hidden = await _optOut.HiddenTenantsAsync(req.GetRequestContext(), tenantFilter);
                 var sessions = DetectionOptOutService.Without(await sessionsTask, hidden, s => s.TenantId);
-                var filtered = !string.IsNullOrEmpty(locationKey)
-                    ? GetGeographicLocationSessionsFunction.FilterSessionsByLocation(sessions, locationKey, groupBy)
-                    : GetGeographicLocationSessionsFunction.FilterSessionsByFields(sessions, country!, query["region"], query["city"]);
+                var filtered = GetGeographicLocationSessionsFunction.FilterCloudPc(
+                    !string.IsNullOrEmpty(locationKey)
+                        ? GetGeographicLocationSessionsFunction.FilterSessionsByLocation(sessions, locationKey, groupBy)
+                        : GetGeographicLocationSessionsFunction.FilterSessionsByFields(sessions, country!, query["region"], query["city"]),
+                    query["cloudPc"]);
 
                 var rows = GetGeographicLocationSessionsFunction.BuildRows(filtered, await appSummariesTask);
 

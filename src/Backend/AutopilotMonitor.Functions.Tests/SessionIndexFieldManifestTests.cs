@@ -108,6 +108,8 @@ public class SessionIndexFieldManifestTests
         ["AvgApiLatencyMs"] = 513.5,
         ["ApiRequestCount"] = 100,
         ["ConnectionType"] = "Ethernet",
+        ["GeoAsn"] = "AS64496",
+        ["GeoAsOrg"] = "Example Networks GmbH",
         ["BlockedAt"] = new DateTimeOffset(StartedAt.AddMinutes(30)),
         ["BlockAction"] = "Block",
         ["BlockedUntil"] = new DateTimeOffset(StartedAt.AddHours(24)),

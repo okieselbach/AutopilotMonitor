@@ -576,6 +576,14 @@ namespace AutopilotMonitor.Shared.Models
         public string GeoCity { get; set; } = string.Empty;
         public string GeoLoc { get; set; } = string.Empty;
 
+        /// <summary>
+        /// Network the device reached the geo provider through, from the same device_location
+        /// event: AS number ("AS8075") and operator name ("Microsoft Corporation"). Empty for
+        /// agents that predate it and for country-only locations.
+        /// </summary>
+        public string GeoAsn { get; set; } = string.Empty;
+        public string GeoAsOrg { get; set; } = string.Empty;
+
         // Script execution counts — incremented during ingest
         public int PlatformScriptCount { get; set; }
         public int RemediationScriptCount { get; set; }

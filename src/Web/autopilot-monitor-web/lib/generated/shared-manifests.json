@@ -11305,7 +11305,19 @@
               "kind": "ref",
               "name": "LocationMetrics"
             }
-          }
+          },
+          "doc": "Locations of physical devices; GlobalAverages is computed over these."
+        },
+        {
+          "name": "cloudPcLocations",
+          "type": {
+            "kind": "array",
+            "element": {
+              "kind": "ref",
+              "name": "LocationMetrics"
+            }
+          },
+          "doc": "Windows 365 Cloud PC sessions, grouped like Locations. A Cloud PC's location is the Azure region it runs in, not where its users work, so these rows stay out of Locations and the benchmark; their vs-global figures compare with the physical devices, and they never count as outliers."
         },
         {
           "name": "globalAverages",
@@ -11333,7 +11345,16 @@
           "type": {
             "kind": "primitive",
             "name": "number"
-          }
+          },
+          "doc": "Sessions with location data, Cloud PCs included."
+        },
+        {
+          "name": "cloudPcSessionsWithData",
+          "type": {
+            "kind": "primitive",
+            "name": "number"
+          },
+          "doc": "Sessions in CloudPcLocations (part of LocationsWithData)."
         },
         {
           "name": "geoLocationEnabled",
@@ -15609,6 +15630,14 @@
           }
         },
         {
+          "name": "isCloudPc",
+          "type": {
+            "kind": "primitive",
+            "name": "boolean"
+          },
+          "doc": "A Windows 365 Cloud PC: its location is the Azure region it runs in."
+        },
+        {
           "name": "totalAppCount",
           "type": {
             "kind": "primitive",
@@ -16156,6 +16185,20 @@
         },
         {
           "name": "geoLoc",
+          "type": {
+            "kind": "primitive",
+            "name": "string"
+          }
+        },
+        {
+          "name": "geoAsn",
+          "type": {
+            "kind": "primitive",
+            "name": "string"
+          }
+        },
+        {
+          "name": "geoAsOrg",
           "type": {
             "kind": "primitive",
             "name": "string"
@@ -24838,6 +24881,21 @@
         },
         {
           "name": "geoLoc",
+          "type": {
+            "kind": "primitive",
+            "name": "string"
+          }
+        },
+        {
+          "name": "geoAsn",
+          "type": {
+            "kind": "primitive",
+            "name": "string"
+          },
+          "doc": "Network the device reached the geo provider through, from the same device_location event: AS number (\"AS8075\") and operator name (\"Microsoft Corporation\"). Empty for agents that predate it and for country-only locations."
+        },
+        {
+          "name": "geoAsOrg",
           "type": {
             "kind": "primitive",
             "name": "string"

@@ -365,10 +365,11 @@ export const api = {
     // ?full=1 — UI needs the full LocationSessionRow shape for the page table; default
     // is now lean (~15 fields/row) so MCP-driven callers fit many sessions in a single
     // response.
-    geographicSessions: (tenantId: string, days: number, groupBy: string, locationKey: string) =>
-      `${API_BASE_URL}/api/metrics/geographic/sessions${qs({ tenantId, days: String(days), groupBy, locationKey, full: '1' })}`,
-    globalGeographicSessions: (days: number, groupBy: string, locationKey: string, tenantId?: string) =>
-      `${API_BASE_URL}/api/global/metrics/geographic/sessions${qs({ tenantId, days: String(days), groupBy, locationKey, full: '1' })}`,
+    // cloudPc: "1" = only Windows 365 Cloud PCs, "0" = only physical devices, absent = both.
+    geographicSessions: (tenantId: string, days: number, groupBy: string, locationKey: string, cloudPc?: "0" | "1") =>
+      `${API_BASE_URL}/api/metrics/geographic/sessions${qs({ tenantId, days: String(days), groupBy, locationKey, cloudPc, full: '1' })}`,
+    globalGeographicSessions: (days: number, groupBy: string, locationKey: string, tenantId?: string, cloudPc?: "0" | "1") =>
+      `${API_BASE_URL}/api/global/metrics/geographic/sessions${qs({ tenantId, days: String(days), groupBy, locationKey, cloudPc, full: '1' })}`,
     platform: (opts?: { limit?: number; days?: number }) =>
       `${API_BASE_URL}/api/global/metrics/platform${qs({
         limit: opts?.limit?.toString(),

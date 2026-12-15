@@ -5,6 +5,7 @@ using System.Threading.Tasks;
 using AutopilotMonitor.Agent.V2.Core.Configuration;
 using AutopilotMonitor.Agent.V2.Core.Logging;
 using AutopilotMonitor.Agent.V2.Core.Monitoring.Transport;
+using AutopilotMonitor.Agent.V2.Core.Security;
 using AutopilotMonitor.Shared;
 using AutopilotMonitor.Shared.Models;
 
@@ -21,7 +22,8 @@ namespace AutopilotMonitor.Agent.V2.Core.Runtime
     ///     <see cref="GeoLocationService"/>. Skipped when <c>EnableGeoLocation=false</c>. The
     ///     last-resort provider (DO geo) yields a country-only location without timezone.</item>
     ///   <item><b>timezone_auto_set</b> — only when <c>EnableTimezoneAutoSet=true</c> AND the
-    ///     geo lookup returned an IANA timezone. Uses <see cref="TimezoneService"/> (tzutil).</item>
+    ///     geo lookup returned an IANA timezone. Uses <see cref="TimezoneService"/> (tzutil). A
+    ///     Windows 365 Cloud PC is skipped (Info) whenever the lookup returned a location.</item>
     ///   <item><b>ntp_time_check</b> — NTP offset from <c>NtpServer</c> (default time.windows.com).
     ///     Always emitted — offset &gt;60s is Warning, smaller is Info, failure is Warning.</item>
     ///   <item><b>power_state_check</b> — AC vs. battery snapshot via Win32 <c>GetSystemPowerStatus</c>.
@@ -155,26 +157,67 @@ namespace AutopilotMonitor.Agent.V2.Core.Runtime
                     logger.Debug("StartupEnvironmentProbes: geo re-lookup for the pending timezone retry failed — failure event suppressed (location already reported).");
             }
 
-            if (configuration.EnableTimezoneAutoSet && !string.IsNullOrEmpty(attempt?.Location?.Timezone))
+            if (configuration.EnableTimezoneAutoSet && attempt?.Location != null)
             {
-                if (gate != null && gate.AlreadySucceeded(Constants.EventTypes.TimezoneAutoSet))
+                RunTimezoneAutoSet(configuration, logger, post, gate, attempt.Location.Timezone,
+                    CloudPcDetector.DetectIsCloudPc, TimezoneService.TrySetTimezone);
+            }
+        }
+
+        internal const string TimezoneSkipReasonCloudPc = "cloud_pc";
+
+        /// <summary>
+        /// Sets the time zone from the provider's IANA zone. A Windows 365 Cloud PC keeps the zone
+        /// Windows 365 gave it: its location is the Azure region, not where its user works, and the
+        /// remote client can pass the user's own zone into the session. The skip is reported once and
+        /// closes the step like a success, so a restart repeats no geo lookup for it — also when the
+        /// provider returned no zone at all.
+        /// </summary>
+        internal static void RunTimezoneAutoSet(
+            AgentConfiguration configuration,
+            AgentLogger logger,
+            Orchestration.InformationalEventPost post,
+            Persistence.StartupEventGate? gate,
+            string? ianaTimezone,
+            Func<bool> isCloudPc,
+            Func<string, AgentLogger, TimezoneSetResult> setTimezone)
+        {
+            if (gate != null && gate.AlreadySucceeded(Constants.EventTypes.TimezoneAutoSet))
+            {
+                logger.Debug("StartupEnvironmentProbes: timezone step already done in a previous run — skipping tzutil (restart dedup).");
+                return;
+            }
+
+            try
+            {
+                if (isCloudPc())
                 {
-                    logger.Debug("StartupEnvironmentProbes: timezone already set successfully in a previous run — skipping tzutil (restart dedup).");
-                }
-                else
-                {
-                    try
+                    var skip = new TimezoneSetResult
                     {
-                        var tzResult = TimezoneService.TrySetTimezone(attempt!.Location!.Timezone, logger);
-                        SafeEmit(post, logger, BuildTimezoneEvent(configuration, tzResult));
-                        if (tzResult.Success)
-                            gate?.MarkSucceeded(Constants.EventTypes.TimezoneAutoSet);
-                    }
-                    catch (Exception tzEx)
-                    {
-                        logger.Warning($"StartupEnvironmentProbes: timezone auto-set threw: {tzEx.Message}");
-                    }
+                        Skipped = true,
+                        SkipReason = TimezoneSkipReasonCloudPc,
+                        IanaTimezone = ianaTimezone,
+                        PreviousTimezone = TimeZoneInfo.Local.Id,
+                    };
+                    logger.Info($"StartupEnvironmentProbes: Windows 365 Cloud PC — timezone not set (stays {skip.PreviousTimezone}, provider reported '{ianaTimezone}').");
+                    SafeEmit(post, logger, BuildTimezoneEvent(configuration, skip));
+                    gate?.MarkSucceeded(Constants.EventTypes.TimezoneAutoSet);
+                    return;
                 }
+
+                // A country-only location (Delivery Optimization geo) carries no zone: nothing to set,
+                // and the open step lets a later start look the location up again.
+                if (string.IsNullOrEmpty(ianaTimezone))
+                    return;
+
+                var tzResult = setTimezone(ianaTimezone!, logger);
+                SafeEmit(post, logger, BuildTimezoneEvent(configuration, tzResult));
+                if (tzResult.Success)
+                    gate?.MarkSucceeded(Constants.EventTypes.TimezoneAutoSet);
+            }
+            catch (Exception tzEx)
+            {
+                logger.Warning($"StartupEnvironmentProbes: timezone auto-set threw: {tzEx.Message}");
             }
         }
 
@@ -216,8 +259,10 @@ namespace AutopilotMonitor.Agent.V2.Core.Runtime
 
         // --------------------------------------------------------------- Event builders (internal for tests)
 
-        internal static EnrollmentEvent BuildGeoEvent(AgentConfiguration configuration, GeoLocationResult location) =>
-            new EnrollmentEvent
+        internal static EnrollmentEvent BuildGeoEvent(AgentConfiguration configuration, GeoLocationResult location)
+        {
+            var network = location.DescribeNetwork();
+            return new EnrollmentEvent
             {
                 SessionId = configuration.SessionId,
                 TenantId = configuration.TenantId,
@@ -226,10 +271,13 @@ namespace AutopilotMonitor.Agent.V2.Core.Runtime
                 Source = "StartupEnvironmentProbes",
                 Phase = EnrollmentPhase.Unknown,
                 Timestamp = DateTime.UtcNow,
-                Message = $"Device location: {location.Describe()} (via {location.Source})",
+                Message = network.Length == 0
+                    ? $"Device location: {location.Describe()} (via {location.Source})"
+                    : $"Device location: {location.Describe()} (via {location.Source}, network {network})",
                 Data = location.ToDictionary(),
                 ImmediateUpload = true,
             };
+        }
 
         internal static EnrollmentEvent BuildOutboundIpEvent(AgentConfiguration configuration, GeoLocationResult location) =>
             new EnrollmentEvent
@@ -274,28 +322,39 @@ namespace AutopilotMonitor.Agent.V2.Core.Runtime
                 },
             };
 
-        internal static EnrollmentEvent BuildTimezoneEvent(AgentConfiguration configuration, TimezoneSetResult tz) =>
-            new EnrollmentEvent
+        internal static EnrollmentEvent BuildTimezoneEvent(AgentConfiguration configuration, TimezoneSetResult tz)
+        {
+            string message;
+            if (tz.Success)
+                message = $"Timezone set to {tz.WindowsTimezoneId} (from {tz.IanaTimezone})";
+            else if (tz.Skipped)
+                message = $"Timezone not set: {(tz.SkipReason == TimezoneSkipReasonCloudPc ? "Windows 365 Cloud PC" : tz.SkipReason)}"
+                    + (string.IsNullOrEmpty(tz.PreviousTimezone) ? "" : $" (stays {tz.PreviousTimezone})");
+            else
+                message = $"Timezone auto-set failed: {tz.Error}";
+
+            return new EnrollmentEvent
             {
                 SessionId = configuration.SessionId,
                 TenantId = configuration.TenantId,
                 EventType = Constants.EventTypes.TimezoneAutoSet,
-                Severity = tz.Success ? EventSeverity.Info : EventSeverity.Warning,
+                Severity = tz.Success || tz.Skipped ? EventSeverity.Info : EventSeverity.Warning,
                 Source = "StartupEnvironmentProbes",
                 Phase = EnrollmentPhase.Unknown,
                 Timestamp = DateTime.UtcNow,
-                Message = tz.Success
-                    ? $"Timezone set to {tz.WindowsTimezoneId} (from {tz.IanaTimezone})"
-                    : $"Timezone auto-set failed: {tz.Error}",
+                Message = message,
                 Data = new Dictionary<string, object>
                 {
                     { "ianaTimezone", tz.IanaTimezone ?? "" },
                     { "windowsTimezoneId", tz.WindowsTimezoneId ?? "unknown" },
                     { "previousTimezone", tz.PreviousTimezone ?? "unknown" },
                     { "success", tz.Success },
+                    { "skipped", tz.Skipped },
+                    { "skipReason", tz.SkipReason ?? "" },
                     { "error", tz.Error ?? "" },
                 },
             };
+        }
 
         internal static EnrollmentEvent BuildNtpEvent(AgentConfiguration configuration, string ntpServer, NtpCheckResult result)
         {

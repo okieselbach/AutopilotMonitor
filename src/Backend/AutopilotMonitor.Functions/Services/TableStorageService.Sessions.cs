@@ -314,6 +314,15 @@ namespace AutopilotMonitor.Functions.Services
             if (!string.IsNullOrEmpty(connectionType))
                 indexEntity["ConnectionType"] = connectionType;
 
+            // Network of the location (UpdateSessionGeoAsync merges these) — the session search
+            // reads it from the index, so a StartedAt-shift full upsert must keep it.
+            foreach (var col in new[] { "GeoAsn", "GeoAsOrg" })
+            {
+                var val = sessionEntity.GetString(col);
+                if (!string.IsNullOrEmpty(val))
+                    indexEntity[col] = val;
+            }
+
             // Block record (RecordSessionBlockAsync merges it): the session list renders the
             // Blocked pill from it, so a StartedAt-shift full upsert must keep it.
             foreach (var col in SessionBlockDateColumns)
@@ -3484,10 +3493,12 @@ namespace AutopilotMonitor.Functions.Services
         /// <summary>
         /// Updates the session's geo-location fields via unconditional Merge-mode write.
         /// Only writes non-null values; skips if all values are null/empty or geo is already populated.
+        /// The network columns (GeoAsn, GeoAsOrg) are written only when the agent sent them, so they
+        /// stay absent on sessions of agents that predate them.
         /// Non-fatal: geo is supplementary data, failures are logged as warnings.
         /// </summary>
         public async Task UpdateSessionGeoAsync(string tenantId, string sessionId,
-            string? country, string? region, string? city, string? loc)
+            string? country, string? region, string? city, string? loc, string? asn, string? asOrg)
         {
             if (string.IsNullOrEmpty(country) && string.IsNullOrEmpty(region) &&
                 string.IsNullOrEmpty(city) && string.IsNullOrEmpty(loc))
@@ -3522,6 +3533,10 @@ namespace AutopilotMonitor.Functions.Services
                     ["GeoCity"] = city ?? string.Empty,
                     ["GeoLoc"] = loc ?? string.Empty
                 };
+                if (!string.IsNullOrEmpty(asn))
+                    update["GeoAsn"] = asn;
+                if (!string.IsNullOrEmpty(asOrg))
+                    update["GeoAsOrg"] = asOrg;
 
                 await tableClient.UpdateEntityAsync(update, ETag.All, TableUpdateMode.Merge);
 
@@ -3866,6 +3881,8 @@ namespace AutopilotMonitor.Functions.Services
                 GeoRegion = entity.GetString("GeoRegion") ?? string.Empty,
                 GeoCity = entity.GetString("GeoCity") ?? string.Empty,
                 GeoLoc = entity.GetString("GeoLoc") ?? string.Empty,
+                GeoAsn = entity.GetString("GeoAsn") ?? string.Empty,
+                GeoAsOrg = entity.GetString("GeoAsOrg") ?? string.Empty,
                 PlatformScriptCount = SafeGetInt32(entity, "PlatformScriptCount") ?? 0,
                 RemediationScriptCount = SafeGetInt32(entity, "RemediationScriptCount") ?? 0,
                 RebootCount = SafeGetInt32(entity, "RebootCount") ?? 0,

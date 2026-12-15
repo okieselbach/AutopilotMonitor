@@ -96,6 +96,8 @@ namespace AutopilotMonitor.Functions.Services
             "AvgApiLatencyMs",
             "ApiRequestCount",
             "ConnectionType",
+            "GeoAsn",
+            "GeoAsOrg",
             "BlockedAt",
             "BlockAction",
             "BlockedUntil",

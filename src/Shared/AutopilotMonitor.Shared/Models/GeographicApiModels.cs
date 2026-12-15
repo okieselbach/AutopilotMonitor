@@ -9,11 +9,26 @@ namespace AutopilotMonitor.Shared.Models
     public class GeographicMetricsResponse : IApiResponse
     {
         public bool Success { get; set; }
+
+        /// <summary>Locations of physical devices; <see cref="GlobalAverages"/> is computed over these.</summary>
         public List<LocationMetrics> Locations { get; set; } = new();
+
+        /// <summary>
+        /// Windows 365 Cloud PC sessions, grouped like <see cref="Locations"/>. A Cloud PC's location
+        /// is the Azure region it runs in, not where its users work, so these rows stay out of
+        /// <see cref="Locations"/> and the benchmark; their vs-global figures compare with the
+        /// physical devices, and they never count as outliers.
+        /// </summary>
+        public List<LocationMetrics> CloudPcLocations { get; set; } = new();
         public GlobalAverages GlobalAverages { get; set; } = new();
         public DateTime ComputedAt { get; set; }
         public int TotalSessions { get; set; }
+
+        /// <summary>Sessions with location data, Cloud PCs included.</summary>
         public int LocationsWithData { get; set; }
+
+        /// <summary>Sessions in <see cref="CloudPcLocations"/> (part of <see cref="LocationsWithData"/>).</summary>
+        public int CloudPcSessionsWithData { get; set; }
         /// <summary>Whether geo-location collection is enabled for this tenant</summary>
         public bool GeoLocationEnabled { get; set; } = true;
     }
@@ -161,6 +176,9 @@ namespace AutopilotMonitor.Shared.Models
                 GeoRegion = s.GeoRegion,
                 GeoCity = s.GeoCity,
                 GeoLoc = s.GeoLoc,
+                GeoAsn = s.GeoAsn,
+                GeoAsOrg = s.GeoAsOrg,
+                IsCloudPc = s.IsCloudPc,
                 AvgApiLatencyMs = s.AvgApiLatencyMs,
                 ApiRequestCount = s.ApiRequestCount,
                 PlatformScriptCount = s.PlatformScriptCount,
@@ -237,6 +255,10 @@ namespace AutopilotMonitor.Shared.Models
         public string EnrollmentType { get; set; } = default!;
         public string GeoCountry { get; set; } = default!;
         public string GeoCity { get; set; } = default!;
+
+        /// <summary>A Windows 365 Cloud PC: its location is the Azure region it runs in.</summary>
+        public bool IsCloudPc { get; set; }
+
         public int TotalAppCount { get; set; }
         public bool HasDoTelemetry { get; set; }
 

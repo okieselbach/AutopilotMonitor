@@ -155,7 +155,7 @@ namespace AutopilotMonitor.Shared.DataAccess
         Task SetSessionPreProvisionedAsync(string tenantId, string sessionId, bool isPreProvisioned,
             SessionStatus? status = null, bool? isUserDriven = null, string? verdictPath = null);
         Task UpdateSessionGeoAsync(string tenantId, string sessionId,
-            string? country, string? region, string? city, string? loc);
+            string? country, string? region, string? city, string? loc, string? asn, string? asOrg);
         /// <summary>
         /// Stamps the session's IME agent version. Returns true when the session's stored
         /// version actually changed (first report, or a different version) — the signal that

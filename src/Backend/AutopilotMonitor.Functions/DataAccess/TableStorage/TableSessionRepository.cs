@@ -185,8 +185,8 @@ namespace AutopilotMonitor.Functions.DataAccess.TableStorage
             => _storage.SetSessionPreProvisionedAsync(tenantId, sessionId, isPreProvisioned, status, isUserDriven, verdictPath);
 
         public Task UpdateSessionGeoAsync(string tenantId, string sessionId,
-            string? country, string? region, string? city, string? loc)
-            => _storage.UpdateSessionGeoAsync(tenantId, sessionId, country, region, city, loc);
+            string? country, string? region, string? city, string? loc, string? asn, string? asOrg)
+            => _storage.UpdateSessionGeoAsync(tenantId, sessionId, country, region, city, loc, asn, asOrg);
 
         public Task<bool> UpdateSessionImeAgentVersionAsync(string tenantId, string sessionId, string version)
             => _storage.UpdateSessionImeAgentVersionAsync(tenantId, sessionId, version);

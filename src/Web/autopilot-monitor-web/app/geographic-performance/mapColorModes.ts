@@ -190,6 +190,15 @@ export function isMapColorModeId(value: string): value is MapColorModeId {
 export const MAP_LEGEND_NOTE =
   "Marker size = sessions in range · Blue ring = selected location · Click a bucket to filter";
 
+/**
+ * Cloud PC locations draw as diamonds: fill from the active mode's bucket like every marker, outline
+ * in this colour. The legend swatch reads the same constants, so legend and map cannot drift.
+ */
+export const CLOUD_PC_MARKER = {
+  outlineHex: "#0369A1", // sky-700, the family of the portal's Cloud PC badge
+  legendLabel: "Cloud PC (Azure region)",
+} as const;
+
 // ---- Legend filter --------------------------------------------------------------------------
 
 /**

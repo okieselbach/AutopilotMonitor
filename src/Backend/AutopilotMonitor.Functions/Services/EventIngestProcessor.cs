@@ -195,7 +195,9 @@ namespace AutopilotMonitor.Functions.Services
                     geoData.ContainsKey("country") ? geoData["country"]?.ToString() : null,
                     geoData.ContainsKey("region") ? geoData["region"]?.ToString() : null,
                     geoData.ContainsKey("city") ? geoData["city"]?.ToString() : null,
-                    geoData.ContainsKey("loc") ? geoData["loc"]?.ToString() : null
+                    geoData.ContainsKey("loc") ? geoData["loc"]?.ToString() : null,
+                    geoData.ContainsKey("asn") ? geoData["asn"]?.ToString() : null,
+                    geoData.ContainsKey("asOrg") ? geoData["asOrg"]?.ToString() : null
                 ).ContinueWith(t => _logger.LogWarning(t.Exception?.InnerException,
                     "Fire-and-forget UpdateSessionGeoAsync failed"), TaskContinuationOptions.OnlyOnFaulted);
             }

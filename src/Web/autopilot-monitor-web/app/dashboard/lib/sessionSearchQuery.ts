@@ -45,6 +45,8 @@ export const SESSION_SEARCH_FIELDS = [
   { qualifier: "country", key: "geoCountry", label: "Country" },
   { qualifier: "region", key: "geoRegion", label: "Region" },
   { qualifier: "city", key: "geoCity", label: "City" },
+  { qualifier: "network", key: "geoAsOrg", label: "Network" },
+  { qualifier: "asn", key: "geoAsn", label: "ASN" },
   { qualifier: "agent", key: "agentVersion", label: "Agent Version" },
   { qualifier: "os", key: "osName", label: "OS Name" },
   { qualifier: "build", key: "osBuild", label: "OS Build" },

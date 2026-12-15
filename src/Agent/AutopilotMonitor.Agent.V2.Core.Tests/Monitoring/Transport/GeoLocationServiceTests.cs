@@ -1,3 +1,4 @@
+#nullable enable
 using AutopilotMonitor.Agent.V2.Core.Monitoring.Transport;
 using Newtonsoft.Json.Linq;
 using Xunit;
@@ -6,7 +7,7 @@ namespace AutopilotMonitor.Agent.V2.Core.Tests.Monitoring.Transport
 {
     /// <summary>
     /// Response parsers of the geo providers. Addresses come from the RFC 5737 documentation
-    /// ranges — never real ones.
+    /// ranges and AS numbers from the RFC 5398 documentation range — never real ones.
     /// </summary>
     public class GeoLocationServiceTests
     {
@@ -33,6 +34,8 @@ namespace AutopilotMonitor.Agent.V2.Core.Tests.Monitoring.Transport
             Assert.Null(result.City);
             Assert.Null(result.Loc);
             Assert.Null(result.Timezone);
+            Assert.Null(result.Asn);
+            Assert.Null(result.AsOrg);
         }
 
         [Theory]
@@ -48,7 +51,8 @@ namespace AutopilotMonitor.Agent.V2.Core.Tests.Monitoring.Transport
         {
             var json = JObject.Parse(@"{
                 ""ip"": ""198.51.100.4"", ""city"": ""Stuttgart"", ""region"": ""Baden-Wurttemberg"",
-                ""country"": ""DE"", ""loc"": ""48.7823,9.1770"", ""timezone"": ""Europe/Berlin""
+                ""country"": ""DE"", ""loc"": ""48.7823,9.1770"", ""timezone"": ""Europe/Berlin"",
+                ""org"": ""AS64496 Example Networks GmbH""
             }");
 
             var result = GeoLocationService.ParseIpInfo(json);
@@ -59,7 +63,68 @@ namespace AutopilotMonitor.Agent.V2.Core.Tests.Monitoring.Transport
             Assert.Equal("48.7823,9.1770", result.Loc);
             Assert.Equal("Europe/Berlin", result.Timezone);
             Assert.Equal("198.51.100.4", result.Ip);
+            Assert.Equal("AS64496", result.Asn);
+            Assert.Equal("Example Networks GmbH", result.AsOrg);
             Assert.Equal("ipinfo", result.Source);
+        }
+
+        [Fact]
+        public void ParseIpInfo_without_org_has_no_network()
+        {
+            var result = GeoLocationService.ParseIpInfo(JObject.Parse(@"{ ""country"": ""DE"", ""timezone"": ""Europe/Berlin"" }"));
+
+            Assert.Null(result.Asn);
+            Assert.Null(result.AsOrg);
+            Assert.Equal("", result.DescribeNetwork());
+        }
+
+        [Theory]
+        [InlineData("AS64496 Example Networks GmbH", "AS64496", "Example Networks GmbH")]
+        [InlineData("as64496 Example Networks GmbH", "AS64496", "Example Networks GmbH")]
+        [InlineData("  AS64496   Example  ", "AS64496", "Example")]
+        [InlineData("AS64496", "AS64496", null)]
+        [InlineData("Example Networks GmbH", null, "Example Networks GmbH")]
+        [InlineData("AS Example Networks", null, "AS Example Networks")]
+        [InlineData("ASN64496 Example", null, "ASN64496 Example")]
+        [InlineData("64496 Example", null, "64496 Example")]
+        [InlineData("   ", null, null)]
+        [InlineData(null, null, null)]
+        public void SplitIpInfoOrg_takes_a_leading_AS_number_and_keeps_the_rest_as_the_operator(string? org, string? asn, string? asOrg)
+        {
+            var (actualAsn, actualAsOrg) = GeoLocationService.SplitIpInfoOrg(org!);
+
+            Assert.Equal(asn, actualAsn);
+            Assert.Equal(asOrg, actualAsOrg);
+        }
+
+        [Fact]
+        public void ParseIfConfigCo_maps_the_network_and_normalizes_the_AS_number()
+        {
+            var full = GeoLocationService.ParseIfConfigCo(JObject.Parse(@"{
+                ""country_iso"": ""DE"", ""asn"": ""as64497"", ""asn_org"": ""EXAMPLE-NET-AS""
+            }"));
+            var none = GeoLocationService.ParseIfConfigCo(JObject.Parse(@"{ ""country_iso"": ""DE"" }"));
+            var numeric = GeoLocationService.ParseIfConfigCo(JObject.Parse(@"{ ""country_iso"": ""DE"", ""asn"": 64497, ""asn_org"": "" "" }"));
+
+            Assert.Equal("AS64497", full.Asn);
+            Assert.Equal("EXAMPLE-NET-AS", full.AsOrg);
+            Assert.Null(none.Asn);
+            Assert.Null(none.AsOrg);
+            Assert.Null(numeric.Asn);
+            Assert.Null(numeric.AsOrg);
+        }
+
+        [Fact]
+        public void ToDictionary_carries_the_network_but_never_the_egress_ip()
+        {
+            var data = new GeoLocationResult
+            {
+                Country = "DE", Asn = "AS64496", AsOrg = "Example Networks GmbH", Ip = "198.51.100.4", Source = "ipinfo",
+            }.ToDictionary();
+
+            Assert.Equal("AS64496", data["asn"]);
+            Assert.Equal("Example Networks GmbH", data["asOrg"]);
+            Assert.DoesNotContain("ip", data.Keys);
         }
 
         [Fact]
@@ -83,6 +148,9 @@ namespace AutopilotMonitor.Agent.V2.Core.Tests.Monitoring.Transport
         {
             Assert.Equal("Stuttgart, BW, DE", new GeoLocationResult { City = "Stuttgart", Region = "BW", Country = "DE" }.Describe());
             Assert.Equal("DE", new GeoLocationResult { Country = "DE", Region = "" }.Describe());
+            Assert.Equal("AS64496 Example", new GeoLocationResult { Asn = "AS64496", AsOrg = "Example" }.DescribeNetwork());
+            Assert.Equal("AS64496", new GeoLocationResult { Asn = "AS64496" }.DescribeNetwork());
+            Assert.Equal("Example", new GeoLocationResult { AsOrg = "Example" }.DescribeNetwork());
         }
     }
 }

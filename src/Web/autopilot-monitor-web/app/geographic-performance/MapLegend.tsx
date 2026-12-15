@@ -1,4 +1,5 @@
 import {
+  CLOUD_PC_MARKER,
   MAP_LEGEND_NOTE,
   NO_BUCKET_FILTER,
   bucketFilterAllows,
@@ -12,6 +13,8 @@ interface MapLegendProps {
   /** Buckets currently shown on the map; empty = all. */
   filter: BucketFilter;
   onFilterChange: (next: BucketFilter) => void;
+  /** The map draws Cloud PC locations (diamonds): explain the shape. */
+  showCloudPc?: boolean;
 }
 
 /**
@@ -19,9 +22,10 @@ interface MapLegendProps {
  * size/selection note. Swatches take their colour from the same `hex` Leaflet paints with, so the
  * legend cannot drift from the markers. Every bucket is a toggle: clicking narrows the map to the
  * selected buckets, clicking the last selected one (or "Show all") returns to the full map.
+ * The Cloud PC entry explains a shape, not a bucket, so it is no toggle.
  * Module-level component (react-hooks/static-components).
  */
-export function MapLegend({ mode, filter, onFilterChange }: MapLegendProps) {
+export function MapLegend({ mode, filter, onFilterChange, showCloudPc = false }: MapLegendProps) {
   const filtered = filter.size > 0;
   return (
     <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-gray-600">
@@ -56,6 +60,15 @@ export function MapLegend({ mode, filter, onFilterChange }: MapLegendProps) {
         >
           Show all
         </button>
+      )}
+      {showCloudPc && (
+        <span className="inline-flex items-center px-1 py-0.5 font-medium text-sky-800">
+          <span
+            className="inline-block w-2.5 h-2.5 rotate-45 mr-1.5 bg-sky-100"
+            style={{ border: `2px solid ${CLOUD_PC_MARKER.outlineHex}` }}
+          />
+          {CLOUD_PC_MARKER.legendLabel}
+        </span>
       )}
       <span className="text-gray-400">{MAP_LEGEND_NOTE}</span>
     </div>

@@ -65,10 +65,24 @@ describe("CSV exports neutralize device-controlled fields", () => {
       autopilotDeviceId: "ap-1", autopilotUserAssigned: true,
     };
     const [header, row] = generateSessionCsvExport(s).replace("﻿", "").split("\n");
-    expect(header.split(",").slice(-5)).toEqual([
+    const columns = header.split(",");
+    const at = columns.indexOf("AutopilotGroupTag");
+    expect(columns.slice(at, at + 5)).toEqual([
       "AutopilotGroupTag", "AutopilotPurchaseOrderId", "AutopilotDisplayName", "AutopilotDeviceId", "AutopilotUserAssigned",
     ]);
-    expect(row.endsWith(`"'=TEST","PO-7","LAB-01","ap-1",true`)).toBe(true);
+    expect(row.split(",").slice(at, at + 5)).toEqual([`"'=TEST"`, `"PO-7"`, `"LAB-01"`, `"ap-1"`, "true"]);
+  });
+
+  it("session export appends the network of the location and neutralizes its name", () => {
+    const s: SessionCsvData = {
+      sessionId: "s1", tenantId: "t1", serialNumber: "SN", deviceName: "dev", manufacturer: "M", model: "Mod",
+      startedAt: "2026-01-01T00:00:00Z", currentPhase: 0, status: "Succeeded", eventCount: 0,
+      geoAsn: "AS64496", geoAsOrg: "=Example Networks",
+    };
+    const [header, row] = generateSessionCsvExport(s).replace("﻿", "").split("\n");
+    expect(header.split(",").slice(-2)).toEqual(["GeoAsn", "GeoAsOrg"]);
+    expect(row.endsWith(`"AS64496","'=Example Networks"`)).toBe(true);
+    expect(row.split(",").length).toBe(header.split(",").length);
   });
 
   it("rule results export", () => {

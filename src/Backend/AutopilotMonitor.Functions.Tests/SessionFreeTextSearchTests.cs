@@ -35,6 +35,8 @@ public class SessionFreeTextSearchTests
         GeoCountry = "DE",
         GeoRegion = "Hessen",
         GeoCity = "Frankfurt",
+        GeoAsOrg = "Example Networks GmbH",
+        GeoAsn = "AS64496",
         AgentVersion = "2.0.1400",
         OsName = "Windows 11",
         OsBuild = "26100.1000",
@@ -51,6 +53,8 @@ public class SessionFreeTextSearchTests
     [InlineData("failed")]      // status text
     [InlineData("2222-2222")]   // sessionId fragment
     [InlineData("frankfurt")]   // geo city
+    [InlineData("example net")] // network operator
+    [InlineData("as64496")]     // AS number
     [InlineData("2.0.1400")]    // agent version
     [InlineData("26100")]       // os build
     [InlineData("24h2")]        // os display version
@@ -186,6 +190,8 @@ public class SessionFreeTextSearchTests
             GeoCountry = F("geoCountry"),
             GeoRegion = F("geoRegion"),
             GeoCity = F("geoCity"),
+            GeoAsOrg = F("geoAsOrg"),
+            GeoAsn = F("geoAsn"),
             AgentVersion = F("agentVersion"),
             OsName = F("osName"),
             OsBuild = F("osBuild"),

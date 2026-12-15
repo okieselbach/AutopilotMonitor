@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import type { GlobalAverages, LocationMetrics } from "@/lib/generated/wire-types.generated";
+import { makeGlobalAverages as makeGlobal, makeLocationMetrics as makeLoc } from "@/test/factories";
 import {
   DEFAULT_MAP_COLOR_MODE,
   MAP_COLOR_MODES,
@@ -10,62 +10,6 @@ import {
   isMapColorModeId,
   toggleBucketFilter,
 } from "../mapColorModes";
-
-// Typed against the wire types: a manifest regen that renames a field fails tsc here, not at runtime.
-function makeLoc(overrides: Partial<LocationMetrics> = {}): LocationMetrics {
-  return {
-    locationKey: "Berlin, DE",
-    country: "DE",
-    region: "BE",
-    city: "Berlin",
-    loc: "52.52,13.40",
-    sessionCount: 10,
-    succeeded: 8,
-    failed: 2,
-    successRate: 80,
-    avgDurationMinutes: 50,
-    medianDurationMinutes: 48,
-    p95DurationMinutes: 70,
-    avgAppCount: 12,
-    minutesPerApp: 4,
-    appLoadScore: 100,
-    avgThroughputBytesPerSec: 1024 * 1024,
-    totalDownloadBytes: 0,
-    durationVsGlobalPct: 0,
-    throughputVsGlobalPct: 0,
-    avgApiLatencyMs: 300,
-    medianApiLatencyMs: 300,
-    apiLatencySessionCount: 5,
-    apiLatencyVsGlobalPct: 0,
-    isOutlier: false,
-    doSessionCount: 5,
-    avgDoPercentPeerCaching: 30,
-    totalDoBytesFromPeers: 0,
-    totalDoBytesFromHttp: 0,
-    totalDoBytesFromLanPeers: 0,
-    totalDoBytesFromGroupPeers: 0,
-    totalDoBytesFromInternetPeers: 0,
-    totalDoBytesFromLinkLocalPeers: 0,
-    totalDoBytesFromCacheServer: 0,
-    ...overrides,
-  };
-}
-
-function makeGlobal(overrides: Partial<GlobalAverages> = {}): GlobalAverages {
-  return {
-    avgDurationMinutes: 100,
-    medianDurationMinutes: 95,
-    avgMinutesPerApp: 5,
-    avgThroughputBytesPerSec: 1024 * 1024,
-    stdDevDurationMinutes: 20,
-    avgApiLatencyMs: 250,
-    medianApiLatencyMs: 250,
-    avgDoPercentPeerCaching: 20,
-    totalDoBytesFromPeers: 0,
-    totalDoBytesFromHttp: 0,
-    ...overrides,
-  };
-}
 
 const g = makeGlobal();
 const { duration, success, latency, do: doPeer, score } = MAP_COLOR_MODE_BY_ID;

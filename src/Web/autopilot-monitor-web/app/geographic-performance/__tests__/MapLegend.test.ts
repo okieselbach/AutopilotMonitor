@@ -2,12 +2,12 @@ import { describe, it, expect } from "vitest";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { MapLegend } from "../MapLegend";
-import { MAP_COLOR_MODES, MAP_LEGEND_NOTE, NO_BUCKET_FILTER, toggleBucketFilter } from "../mapColorModes";
+import { CLOUD_PC_MARKER, MAP_COLOR_MODES, MAP_LEGEND_NOTE, NO_BUCKET_FILTER, toggleBucketFilter } from "../mapColorModes";
 
 const noop = () => {};
 
-function render(mode: (typeof MAP_COLOR_MODES)[number], filter = NO_BUCKET_FILTER) {
-  return renderToStaticMarkup(createElement(MapLegend, { mode, filter, onFilterChange: noop }));
+function render(mode: (typeof MAP_COLOR_MODES)[number], filter = NO_BUCKET_FILTER, showCloudPc = false) {
+  return renderToStaticMarkup(createElement(MapLegend, { mode, filter, onFilterChange: noop, showCloudPc }));
 }
 
 describe("MapLegend", () => {
@@ -50,5 +50,14 @@ describe("MapLegend", () => {
     const pressed = html.split("<button ").find((chunk) => chunk.includes('aria-pressed="true"'));
     expect(pressed).toContain(mode.buckets[1].label);
     expect(pressed).not.toContain("opacity-40");
+  });
+
+  it("explains the Cloud PC diamond only when the map draws one, and not as a bucket toggle", () => {
+    const [mode] = MAP_COLOR_MODES;
+    expect(render(mode)).not.toContain(CLOUD_PC_MARKER.legendLabel);
+    const html = render(mode, NO_BUCKET_FILTER, true);
+    expect(html).toContain(CLOUD_PC_MARKER.legendLabel);
+    expect(html).toContain(`border:2px solid ${CLOUD_PC_MARKER.outlineHex}`);
+    expect(html.match(/<button /g)?.length).toBe(mode.buckets.length);
   });
 });

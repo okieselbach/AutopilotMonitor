@@ -24,8 +24,14 @@ interface RealmJoinInfoData { [key: string]: unknown; productVersion?: string; r
 interface RealmJoinAutoUpdateData { [key: string]: unknown; previousVersion?: string; newVersion?: string; releaseChannel?: string }
 interface TpmStatusData { [key: string]: unknown; specVersion?: string }
 interface BitLockerStatusData { [key: string]: unknown; volumes?: unknown[] }
-interface DeviceLocationData { [key: string]: unknown; country?: string; Country?: string; timezone?: string; Timezone?: string }
+interface DeviceLocationData { [key: string]: unknown; country?: string; Country?: string; timezone?: string; Timezone?: string; asn?: string; asOrg?: string }
 interface HwSpecData { [key: string]: unknown; cpuName?: string; cpuCores?: string; cpuLogicalProcessors?: string; cpuMaxClockSpeedGHz?: string; cpuArchitecture?: string; ramTotalGB?: string; biosVersion?: string; biosReleaseDate?: string; smbiosVersion?: string; disks?: unknown[]; gpus?: unknown[] }
+
+/** "Example Networks GmbH (AS64496)"; either part alone when the geo provider sent only one. */
+function describeNetwork(asOrg?: string, asn?: string): string {
+  if (asOrg && asn) return `${asOrg} (${asn})`;
+  return asOrg || asn || "";
+}
 
 export default function DeviceDetailsCard({ events, latestAgentVersion, session }: { events: EnrollmentEvent[]; latestAgentVersion?: string | null; session?: Session | null }) {
   const [expanded, setExpanded] = useState(false);
@@ -476,7 +482,7 @@ export default function DeviceDetailsCard({ events, latestAgentVersion, session 
           {/* Right Column: System, Autopilot Profile, Hardware, IME Tracker */}
           <div className="flex-1 flex flex-col gap-6">
             {/* System */}
-            {(estimatedBootTime || agentStarted?.agentVersion || imeVersion || realmJoinInfo?.productVersion || aadJoinStatus?.joinType || deviceLocation?.country || deviceLocation?.Country || deviceLocation?.timezone || deviceLocation?.Timezone) && (
+            {(estimatedBootTime || agentStarted?.agentVersion || imeVersion || realmJoinInfo?.productVersion || aadJoinStatus?.joinType || deviceLocation?.country || deviceLocation?.Country || deviceLocation?.timezone || deviceLocation?.Timezone || deviceLocation?.asn || deviceLocation?.asOrg) && (
               <DetailSection title="System">
                 {estimatedBootTime && (
                   <DetailRow label="Boot Time" value={estimatedBootTime.toLocaleString([], { dateStyle: "short", timeStyle: "medium" })} />
@@ -520,6 +526,9 @@ export default function DeviceDetailsCard({ events, latestAgentVersion, session 
                 )}
                 {(deviceLocation?.timezone || deviceLocation?.Timezone) && (
                   <DetailRow label="Timezone" value={(deviceLocation.timezone ?? deviceLocation.Timezone)!} />
+                )}
+                {(deviceLocation?.asOrg || deviceLocation?.asn) && (
+                  <DetailRow label="Network" value={describeNetwork(deviceLocation.asOrg, deviceLocation.asn)} />
                 )}
               </DetailSection>
             )}

@@ -67,9 +67,11 @@ namespace AutopilotMonitor.Functions.Functions.Metrics
                 await Task.WhenAll(sessionsTask, appSummariesTask);
 
                 var sessions = await sessionsTask;
-                var filtered = !string.IsNullOrEmpty(locationKey)
-                    ? FilterSessionsByLocation(sessions, locationKey, groupBy)
-                    : FilterSessionsByFields(sessions, country!, query["region"], query["city"]);
+                var filtered = FilterCloudPc(
+                    !string.IsNullOrEmpty(locationKey)
+                        ? FilterSessionsByLocation(sessions, locationKey, groupBy)
+                        : FilterSessionsByFields(sessions, country!, query["region"], query["city"]),
+                    query["cloudPc"]);
 
                 var rows = BuildRows(filtered, await appSummariesTask);
 
@@ -122,6 +124,23 @@ namespace AutopilotMonitor.Functions.Functions.Metrics
                 .ToList();
         }
 
+        /// <summary>
+        /// Optional <c>cloudPc</c> parameter: "1"/"true" keeps only Windows 365 Cloud PC sessions,
+        /// "0"/"false" only physical devices; absent or anything else keeps both. The geographic
+        /// page lists Cloud PCs in a table of their own, so its drilldown names the side a row
+        /// came from — the location key alone is the same for both.
+        /// </summary>
+        internal static List<SessionSummary> FilterCloudPc(List<SessionSummary> sessions, string? cloudPc)
+        {
+            bool? only = cloudPc?.Trim().ToLowerInvariant() switch
+            {
+                "1" or "true" => true,
+                "0" or "false" => false,
+                _ => null,
+            };
+            return only is bool isCloudPc ? sessions.Where(s => s.IsCloudPc == isCloudPc).ToList() : sessions;
+        }
+
         internal static List<LocationSessionRow> BuildRows(
             List<SessionSummary> sessions, List<AppInstallSummary> appSummaries)
         {
@@ -162,6 +181,7 @@ namespace AutopilotMonitor.Functions.Functions.Metrics
             EnrollmentType = r.EnrollmentType,
             GeoCountry = r.GeoCountry,
             GeoCity = r.GeoCity,
+            IsCloudPc = r.IsCloudPc,
             TotalAppCount = r.TotalAppCount,
             HasDoTelemetry = r.HasDoTelemetry,
             DoPercentPeerCaching = r.DoPercentPeerCaching,

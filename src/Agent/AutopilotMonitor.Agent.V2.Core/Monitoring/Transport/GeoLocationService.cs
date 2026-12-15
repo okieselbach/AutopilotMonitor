@@ -26,9 +26,22 @@ namespace AutopilotMonitor.Agent.V2.Core.Monitoring.Transport
         /// </summary>
         public string Ip { get; set; }
 
+        /// <summary>
+        /// Network the device reached the provider through: AS number ("AS8075") and operator
+        /// name ("Microsoft Corporation"). Behind a proxy or on a Cloud PC the location is that
+        /// network's exit, not the device's site; rules key on the AS number, never on the name,
+        /// which differs per provider.
+        /// </summary>
+        public string Asn { get; set; }
+        public string AsOrg { get; set; }
+
         /// <summary>"City, Region, Country" without the parts a provider did not return.</summary>
         public string Describe() =>
             string.Join(", ", new[] { City, Region, Country }.Where(p => !string.IsNullOrEmpty(p)));
+
+        /// <summary>"AS8075 Microsoft Corporation" without the parts a provider did not return.</summary>
+        public string DescribeNetwork() =>
+            string.Join(" ", new[] { Asn, AsOrg }.Where(p => !string.IsNullOrEmpty(p)));
 
         public Dictionary<string, object> ToDictionary()
         {
@@ -39,7 +52,9 @@ namespace AutopilotMonitor.Agent.V2.Core.Monitoring.Transport
                 { "city", City },
                 { "loc", Loc },
                 { "timezone", Timezone },
-                { "source", Source }
+                { "source", Source },
+                { "asn", Asn },
+                { "asOrg", AsOrg }
             };
         }
     }
@@ -169,8 +184,10 @@ namespace AutopilotMonitor.Agent.V2.Core.Monitoring.Transport
             }
         }
 
-        internal static GeoLocationResult ParseIpInfo(JObject json) =>
-            new GeoLocationResult
+        internal static GeoLocationResult ParseIpInfo(JObject json)
+        {
+            var (asn, asOrg) = SplitIpInfoOrg(json.Value<string>("org"));
+            return new GeoLocationResult
             {
                 Country = json.Value<string>("country"),
                 Region = json.Value<string>("region"),
@@ -178,8 +195,39 @@ namespace AutopilotMonitor.Agent.V2.Core.Monitoring.Transport
                 Loc = json.Value<string>("loc"),
                 Timezone = json.Value<string>("timezone"),
                 Ip = json.Value<string>("ip"),
+                Asn = asn,
+                AsOrg = asOrg,
                 Source = "ipinfo"
             };
+        }
+
+        /// <summary>
+        /// ipinfo's <c>org</c> is "AS8075 Microsoft Corporation": a leading AS number becomes the
+        /// ASN, the rest the operator name. Without that prefix the whole value is the name.
+        /// </summary>
+        internal static (string Asn, string AsOrg) SplitIpInfoOrg(string org)
+        {
+            var trimmed = NullIfBlank(org);
+            if (trimmed == null) return (null, null);
+
+            var space = trimmed.IndexOf(' ');
+            var asn = NormalizeAsn(space < 0 ? trimmed : trimmed.Substring(0, space));
+            if (asn == null) return (null, trimmed);
+            return (asn, space < 0 ? null : NullIfBlank(trimmed.Substring(space + 1)));
+        }
+
+        /// <summary>"AS8075" in any letter case → "AS8075"; anything else → null.</summary>
+        internal static string NormalizeAsn(string value)
+        {
+            var trimmed = NullIfBlank(value);
+            if (trimmed == null || trimmed.Length < 3 || !trimmed.StartsWith("AS", StringComparison.OrdinalIgnoreCase))
+                return null;
+            var digits = trimmed.Substring(2);
+            return digits.All(c => c >= '0' && c <= '9') ? "AS" + digits : null;
+        }
+
+        private static string NullIfBlank(string value) =>
+            string.IsNullOrWhiteSpace(value) ? null : value.Trim();
 
         internal static GeoLocationResult ParseIfConfigCo(JObject json)
         {
@@ -197,6 +245,8 @@ namespace AutopilotMonitor.Agent.V2.Core.Monitoring.Transport
                 Loc = loc,
                 Timezone = json.Value<string>("time_zone"),
                 Ip = json.Value<string>("ip"),
+                Asn = NormalizeAsn(json.Value<string>("asn")),
+                AsOrg = NullIfBlank(json.Value<string>("asn_org")),
                 Source = "ifconfig.co"
             };
         }

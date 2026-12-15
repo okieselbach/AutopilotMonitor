@@ -159,7 +159,7 @@ export default function AgentParametersSection({
         <div data-tour="geo-location" className="flex items-center justify-between p-4 rounded-lg border border-gray-200 hover:border-violet-200 transition-colors">
           <div>
             <p className="font-medium text-gray-900">Geo-Location Detection</p>
-            <p className="text-sm text-gray-500">Capture the device&apos;s approximate location and public IP address at enrollment start (queries external IP service)</p>
+            <p className="text-sm text-gray-500">Capture the device&apos;s approximate location, network operator and public IP address at enrollment start (queries external IP service)</p>
           </div>
           <button onClick={() => setEnableGeoLocation(!enableGeoLocation)}
             className={`relative inline-flex h-6 w-11 flex-shrink-0 items-center rounded-full transition-colors ${enableGeoLocation ? 'bg-violet-500' : 'bg-gray-300'}`}>
@@ -172,7 +172,7 @@ export default function AgentParametersSection({
           <div data-tour="timezone" className="flex items-center justify-between p-4 rounded-lg border border-gray-200 hover:border-violet-200 transition-colors ml-4">
             <div>
               <p className="font-medium text-gray-900">Set Timezone Automatically</p>
-              <p className="text-sm text-gray-500">Set the device timezone based on IP geolocation result (uses tzutil /s)</p>
+              <p className="text-sm text-gray-500">Set the device timezone based on IP geolocation result (uses tzutil /s). Windows 365 Cloud PCs keep theirs: their IP location is the Azure region, not where their users work.</p>
             </div>
             <button onClick={() => setEnableTimezoneAutoSet(!enableTimezoneAutoSet)}
               className={`relative inline-flex h-6 w-11 flex-shrink-0 items-center rounded-full transition-colors ${enableTimezoneAutoSet ? 'bg-violet-500' : 'bg-gray-300'}`}>

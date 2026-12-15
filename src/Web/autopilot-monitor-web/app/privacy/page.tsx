@@ -2,7 +2,7 @@ import { LandingNavbar } from "../../components/landing/LandingNavbar";
 import { SiteFooter } from "../../components/SiteFooter";
 import { DOCS_URL, IMPRINT_URL } from "@/lib/config";
 
-const LAST_UPDATED = "8 December 2026";
+const LAST_UPDATED = "15 December 2026";
 // Public GitBook paths: the "Trust & Security" group publishes under trust-and-security/, not the repo folder trust/.
 const DOCS_SECURITY_FAQ = `${DOCS_URL}/trust-and-security/security-faq`;
 const DOCS_DATA_FLOWS = `${DOCS_URL}/trust-and-security/data-flows`;
@@ -75,7 +75,7 @@ export default function PrivacyPage() {
             <li><strong>Device identity</strong> — serial number, device name, manufacturer, model, and the Entra ID tenant the device enrolls into</li>
             <li><strong>Enrollment progress</strong> — phases, ESP stages, application and script results, policy activity, Windows updates installed during the enrollment, reboots, timings, and failure codes</li>
             <li><strong>Device context</strong> — OS build, hardware characteristics, disk and network state, plus whatever your own gather rules request; with the ConfigMgr Watcher enabled, also whether the Configuration Manager client is installed (service state, version, site code)</li>
-            <li><strong>Approximate location</strong> — country, region, city, and approximate coordinates, if geolocation is enabled for your tenant</li>
+            <li><strong>Approximate location</strong> — country, region, city, approximate coordinates, and the network the device reaches the internet through (operator name and AS number), if geolocation is enabled for your tenant</li>
           </ul>
 
           <h3 className="text-lg font-medium text-gray-800 mt-4">From your tenant&apos;s Autopilot registration</h3>
@@ -125,7 +125,7 @@ export default function PrivacyPage() {
             Geolocation is a tenant setting and is <strong>enabled by default</strong>. While it is enabled:
           </p>
           <ul className="list-disc list-inside space-y-2 text-gray-700 ml-4">
-            <li>The <strong>session record</strong> stores only the derived location — country, region, city, and approximate coordinates. The IP is deliberately excluded from the location event shown in the timeline.</li>
+            <li>The <strong>session record</strong> stores only the derived location — country, region, city, approximate coordinates, and the network operator with its AS number. The IP is deliberately excluded from the location event shown in the timeline.</li>
             <li>The <strong>outbound public IP is additionally stored once per session as a separate diagnostic event.</strong> It is hidden from the timeline view by default, but it is retained and queryable, and it expires with your retention period like any other event.</li>
             <li>Service request telemetry does not carry device IP addresses; the platform masks them and the application never sets them.</li>
             <li>A source IP is also stored on <strong>distress reports</strong> — the emergency channel an agent uses to report that it is failing — as part of that incident record.</li>

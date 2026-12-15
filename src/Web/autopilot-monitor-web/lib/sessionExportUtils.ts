@@ -128,6 +128,8 @@ export interface SessionCsvData {
   autopilotDisplayName?: string;
   autopilotDeviceId?: string;
   autopilotUserAssigned?: boolean;
+  geoAsn?: string;
+  geoAsOrg?: string;
 }
 
 export function generateSessionCsvExport(session: SessionCsvData): string {
@@ -135,7 +137,7 @@ export function generateSessionCsvExport(session: SessionCsvData): string {
   // PartitionKey = TenantId, RowKey = SessionId
   // Newer fields are APPENDED (never inserted) so the column prefix stays stable
   // for anything parsing older exports.
-  const header = "PartitionKey,RowKey,SerialNumber,DeviceName,Manufacturer,Model,OsName,OsBuild,OsDisplayVersion,OsEdition,OsLanguage,IsUserDriven,IsPreProvisioned,StartedAt,CompletedAt,AgentVersion,EnrollmentType,CurrentPhase,Status,EventCount,FailureReason,LastEventAt,DurationSeconds,DiagnosticsBlobName,RebootCount,FailureSource,ReconcileReason,AdminMarkedAction,ValidatedBy,IsHybridJoin,IsSelfDeployingProfile,ConnectionType,GeoCountry,GeoRegion,GeoCity,AvgApiLatencyMs,ApiRequestCount,StalledAt,FailureSnapshotJson,IsCloudPc,AutopilotGroupTag,AutopilotPurchaseOrderId,AutopilotDisplayName,AutopilotDeviceId,AutopilotUserAssigned";
+  const header = "PartitionKey,RowKey,SerialNumber,DeviceName,Manufacturer,Model,OsName,OsBuild,OsDisplayVersion,OsEdition,OsLanguage,IsUserDriven,IsPreProvisioned,StartedAt,CompletedAt,AgentVersion,EnrollmentType,CurrentPhase,Status,EventCount,FailureReason,LastEventAt,DurationSeconds,DiagnosticsBlobName,RebootCount,FailureSource,ReconcileReason,AdminMarkedAction,ValidatedBy,IsHybridJoin,IsSelfDeployingProfile,ConnectionType,GeoCountry,GeoRegion,GeoCity,AvgApiLatencyMs,ApiRequestCount,StalledAt,FailureSnapshotJson,IsCloudPc,AutopilotGroupTag,AutopilotPurchaseOrderId,AutopilotDisplayName,AutopilotDeviceId,AutopilotUserAssigned,GeoAsn,GeoAsOrg";
   const row = [
     csvCell(session.tenantId),
     csvCell(session.sessionId),
@@ -182,6 +184,8 @@ export function generateSessionCsvExport(session: SessionCsvData): string {
     csvCell(session.autopilotDisplayName),
     csvCell(session.autopilotDeviceId),
     String(session.autopilotUserAssigned ?? ""),
+    csvCell(session.geoAsn),
+    csvCell(session.geoAsOrg),
   ].join(",");
   return "\uFEFF" + header + "\n" + row;
 }

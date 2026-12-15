@@ -302,7 +302,7 @@ function SettingsStep({ config, loadError, tenantId, canEdit, getAccessToken, on
                   </span>
                   <span className="block text-xs text-gray-400">{ITEM_TEXT[item].crumb}</span>
                   <span className="block text-sm text-gray-600 dark:text-gray-300">
-                    {item === "timezone" && "The agent sets the timezone from the device's IP location, so enrollment timelines and logs show local time."}
+                    {item === "timezone" && "The agent sets the timezone from the device's IP location, so enrollment timelines and logs show local time. Windows 365 Cloud PCs keep their timezone."}
                     {item === "diagnostics" && (status.ownStorage
                       ? "The logs of the device go to the storage account you configured, ready next to the session."
                       : "The logs of the device are attached to the session, without a storage account of your own.")}

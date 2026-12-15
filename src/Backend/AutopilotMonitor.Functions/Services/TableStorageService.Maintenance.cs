@@ -556,7 +556,7 @@ namespace AutopilotMonitor.Functions.Services
         {
             "PartitionKey", "RowKey", "StartedAt", "CompletedAt", "Status", "DurationSeconds",
             "IsPreProvisioned", "ResumedAt", "GeoCountry", "GeoRegion", "GeoCity", "GeoLoc",
-            "AvgApiLatencyMs", "ApiRequestCount"
+            "AvgApiLatencyMs", "ApiRequestCount", "IsCloudPc"
         };
 
         /// <summary>

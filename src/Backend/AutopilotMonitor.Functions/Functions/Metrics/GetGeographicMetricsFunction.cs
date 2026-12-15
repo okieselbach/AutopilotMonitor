@@ -76,12 +76,127 @@ namespace AutopilotMonitor.Functions.Functions.Metrics
             // Filter to sessions with geo data
             var geoSessions = sessions.Where(s => !string.IsNullOrEmpty(s.GeoCountry)).ToList();
 
+            // A Cloud PC's location is the Azure region it runs in, not where its users work: its
+            // sessions get rows of their own and stay out of the benchmark (global averages,
+            // outliers) that every vs-global figure compares against.
+            var physicalSessions = geoSessions.Where(s => !s.IsCloudPc).ToList();
+            var cloudPcSessions = geoSessions.Where(s => s.IsCloudPc).ToList();
+
             // Build app install lookup by session
             var appsBySession = appSummaries
                 .GroupBy(a => a.SessionId)
                 .ToDictionary(g => g.Key, g => g.ToList(), StringComparer.OrdinalIgnoreCase);
 
-            // Group sessions by location key
+            var locations = BuildLocations(physicalSessions, appsBySession, groupBy);
+            var cloudPcLocations = BuildLocations(cloudPcSessions, appsBySession, groupBy);
+
+            // Compute global averages
+            var allDurations = locations.Where(l => l.SessionCount >= 3 && l.AvgDurationMinutes > 0)
+                .Select(l => l.AvgDurationMinutes).ToList();
+            var globalAvgDuration = allDurations.Count > 0 ? allDurations.Average() : 0;
+            var globalMedianDuration = allDurations.Count > 0 ? allDurations.OrderBy(d => d).ToList()[allDurations.Count / 2] : 0;
+            var globalStdDev = allDurations.Count > 1
+                ? Math.Sqrt(allDurations.Sum(d => Math.Pow(d - globalAvgDuration, 2)) / (allDurations.Count - 1))
+                : 0;
+
+            var allMinutesPerApp = locations.Where(l => l.MinutesPerApp > 0).Select(l => l.MinutesPerApp).ToList();
+            var globalAvgMinutesPerApp = allMinutesPerApp.Count > 0 ? allMinutesPerApp.Average() : 0;
+            var globalMedianMinutesPerApp = allMinutesPerApp.Count > 0
+                ? allMinutesPerApp.OrderBy(m => m).ToList()[allMinutesPerApp.Count / 2] : 0;
+
+            var allThroughputs = locations.Where(l => l.AvgThroughputBytesPerSec > 0)
+                .Select(l => l.AvgThroughputBytesPerSec).ToList();
+            var globalAvgThroughput = allThroughputs.Count > 0 ? allThroughputs.Average() : 0;
+
+            // Global API latency: request-weighted over ALL physical geo sessions (not location averages),
+            // so big sites weigh in proportionally — same Σ(latency·requests)/Σ(requests) math as
+            // the per-location figure. The median over the same session set is the robust display
+            // statistic and the comparison baseline for ApiLatencyVsGlobalPct.
+            var globalLatencySessions = physicalSessions
+                .Where(s => s.AvgApiLatencyMs is > 0 && s.ApiRequestCount is > 0)
+                .ToList();
+            var globalLatencyRequestSum = globalLatencySessions.Sum(s => (double)s.ApiRequestCount!.Value);
+            var globalAvgApiLatency = globalLatencyRequestSum > 0
+                ? globalLatencySessions.Sum(s => s.AvgApiLatencyMs!.Value * s.ApiRequestCount!.Value) / globalLatencyRequestSum
+                : 0;
+            var globalSortedLatencies = globalLatencySessions
+                .Select(s => s.AvgApiLatencyMs!.Value)
+                .OrderBy(v => v)
+                .ToList();
+            var globalMedianApiLatency = globalSortedLatencies.Count > 0
+                ? globalSortedLatencies[globalSortedLatencies.Count / 2]
+                : 0;
+
+            // Global DO metrics (weighted by bytes, not simple average)
+            var globalDoPeers = locations.Sum(l => l.TotalDoBytesFromPeers);
+            var globalDoHttp = locations.Sum(l => l.TotalDoBytesFromHttp);
+            var globalDoTotal = globalDoPeers + globalDoHttp;
+            var globalDoPct = globalDoTotal > 0 ? (double)globalDoPeers / globalDoTotal * 100 : 0;
+
+            // Compute per-location comparisons and outlier detection. Cloud PC rows compare
+            // against the physical benchmark but never count as outliers of it.
+            foreach (var loc in locations)
+                CompareWithBenchmark(loc, outlierCandidate: true);
+            foreach (var loc in cloudPcLocations)
+                CompareWithBenchmark(loc, outlierCandidate: false);
+
+            void CompareWithBenchmark(LocationMetrics loc, bool outlierCandidate)
+            {
+                // Duration vs global
+                loc.DurationVsGlobalPct = globalAvgDuration > 0
+                    ? Math.Round((loc.AvgDurationMinutes - globalAvgDuration) / globalAvgDuration * 100, 1) : 0;
+
+                // Throughput vs global
+                loc.ThroughputVsGlobalPct = globalAvgThroughput > 0
+                    ? Math.Round((loc.AvgThroughputBytesPerSec - globalAvgThroughput) / globalAvgThroughput * 100, 1) : 0;
+
+                // API latency vs global (positive = slower/farther from the backend region) —
+                // median vs global median, so an outlier session skews neither side.
+                loc.ApiLatencyVsGlobalPct = globalMedianApiLatency > 0 && loc.MedianApiLatencyMs > 0
+                    ? Math.Round((loc.MedianApiLatencyMs - globalMedianApiLatency) / globalMedianApiLatency * 100, 1) : 0;
+
+                // AppLoadScore: normalize minutesPerApp to global median = 100
+                loc.AppLoadScore = globalMedianMinutesPerApp > 0
+                    ? Math.Round(loc.MinutesPerApp / globalMedianMinutesPerApp * 100, 0) : 0;
+
+                // Outlier detection (minimum 3 sessions)
+                if (outlierCandidate && loc.SessionCount >= 3 && globalStdDev > 0 && loc.AvgDurationMinutes > 0)
+                {
+                    var zScore = (loc.AvgDurationMinutes - globalAvgDuration) / globalStdDev;
+                    loc.IsOutlier = Math.Abs(zScore) > 2;
+                    loc.OutlierDirection = zScore > 2 ? "slow" : zScore < -2 ? "fast" : null;
+                }
+            }
+
+            return new GeographicMetricsResponse
+            {
+                Success = true,
+                Locations = locations.OrderByDescending(l => l.SessionCount).ToList(),
+                CloudPcLocations = cloudPcLocations.OrderByDescending(l => l.SessionCount).ToList(),
+                GlobalAverages = new GlobalAverages
+                {
+                    AvgDurationMinutes = Math.Round(globalAvgDuration, 1),
+                    MedianDurationMinutes = Math.Round(globalMedianDuration, 1),
+                    AvgMinutesPerApp = Math.Round(globalAvgMinutesPerApp, 2),
+                    AvgThroughputBytesPerSec = Math.Round(globalAvgThroughput, 0),
+                    StdDevDurationMinutes = Math.Round(globalStdDev, 1),
+                    AvgApiLatencyMs = Math.Round(globalAvgApiLatency, 0),
+                    MedianApiLatencyMs = Math.Round(globalMedianApiLatency, 0),
+                    AvgDoPercentPeerCaching = Math.Round(globalDoPct, 1),
+                    TotalDoBytesFromPeers = globalDoPeers,
+                    TotalDoBytesFromHttp = globalDoHttp
+                },
+                ComputedAt = DateTime.UtcNow,
+                TotalSessions = sessions.Count,
+                LocationsWithData = geoSessions.Count,
+                CloudPcSessionsWithData = cloudPcSessions.Count
+            };
+        }
+
+        /// <summary>One row per location key, with the per-location figures (no comparisons yet).</summary>
+        private static List<LocationMetrics> BuildLocations(
+            List<SessionSummary> geoSessions, Dictionary<string, List<AppInstallSummary>> appsBySession, string groupBy)
+        {
             var groups = geoSessions.GroupBy(s => GetLocationKey(s, groupBy)).ToList();
 
             // The grouping level decides which structured fields are meaningful.
@@ -201,99 +316,7 @@ namespace AutopilotMonitor.Functions.Functions.Metrics
                 });
             }
 
-            // Compute global averages
-            var allDurations = locations.Where(l => l.SessionCount >= 3 && l.AvgDurationMinutes > 0)
-                .Select(l => l.AvgDurationMinutes).ToList();
-            var globalAvgDuration = allDurations.Count > 0 ? allDurations.Average() : 0;
-            var globalMedianDuration = allDurations.Count > 0 ? allDurations.OrderBy(d => d).ToList()[allDurations.Count / 2] : 0;
-            var globalStdDev = allDurations.Count > 1
-                ? Math.Sqrt(allDurations.Sum(d => Math.Pow(d - globalAvgDuration, 2)) / (allDurations.Count - 1))
-                : 0;
-
-            var allMinutesPerApp = locations.Where(l => l.MinutesPerApp > 0).Select(l => l.MinutesPerApp).ToList();
-            var globalAvgMinutesPerApp = allMinutesPerApp.Count > 0 ? allMinutesPerApp.Average() : 0;
-            var globalMedianMinutesPerApp = allMinutesPerApp.Count > 0
-                ? allMinutesPerApp.OrderBy(m => m).ToList()[allMinutesPerApp.Count / 2] : 0;
-
-            var allThroughputs = locations.Where(l => l.AvgThroughputBytesPerSec > 0)
-                .Select(l => l.AvgThroughputBytesPerSec).ToList();
-            var globalAvgThroughput = allThroughputs.Count > 0 ? allThroughputs.Average() : 0;
-
-            // Global API latency: request-weighted over ALL geo sessions (not location averages),
-            // so big sites weigh in proportionally — same Σ(latency·requests)/Σ(requests) math as
-            // the per-location figure. The median over the same session set is the robust display
-            // statistic and the comparison baseline for ApiLatencyVsGlobalPct.
-            var globalLatencySessions = geoSessions
-                .Where(s => s.AvgApiLatencyMs is > 0 && s.ApiRequestCount is > 0)
-                .ToList();
-            var globalLatencyRequestSum = globalLatencySessions.Sum(s => (double)s.ApiRequestCount!.Value);
-            var globalAvgApiLatency = globalLatencyRequestSum > 0
-                ? globalLatencySessions.Sum(s => s.AvgApiLatencyMs!.Value * s.ApiRequestCount!.Value) / globalLatencyRequestSum
-                : 0;
-            var globalSortedLatencies = globalLatencySessions
-                .Select(s => s.AvgApiLatencyMs!.Value)
-                .OrderBy(v => v)
-                .ToList();
-            var globalMedianApiLatency = globalSortedLatencies.Count > 0
-                ? globalSortedLatencies[globalSortedLatencies.Count / 2]
-                : 0;
-
-            // Global DO metrics (weighted by bytes, not simple average)
-            var globalDoPeers = locations.Sum(l => l.TotalDoBytesFromPeers);
-            var globalDoHttp = locations.Sum(l => l.TotalDoBytesFromHttp);
-            var globalDoTotal = globalDoPeers + globalDoHttp;
-            var globalDoPct = globalDoTotal > 0 ? (double)globalDoPeers / globalDoTotal * 100 : 0;
-
-            // Compute per-location comparisons and outlier detection
-            foreach (var loc in locations)
-            {
-                // Duration vs global
-                loc.DurationVsGlobalPct = globalAvgDuration > 0
-                    ? Math.Round((loc.AvgDurationMinutes - globalAvgDuration) / globalAvgDuration * 100, 1) : 0;
-
-                // Throughput vs global
-                loc.ThroughputVsGlobalPct = globalAvgThroughput > 0
-                    ? Math.Round((loc.AvgThroughputBytesPerSec - globalAvgThroughput) / globalAvgThroughput * 100, 1) : 0;
-
-                // API latency vs global (positive = slower/farther from the backend region) —
-                // median vs global median, so an outlier session skews neither side.
-                loc.ApiLatencyVsGlobalPct = globalMedianApiLatency > 0 && loc.MedianApiLatencyMs > 0
-                    ? Math.Round((loc.MedianApiLatencyMs - globalMedianApiLatency) / globalMedianApiLatency * 100, 1) : 0;
-
-                // AppLoadScore: normalize minutesPerApp to global median = 100
-                loc.AppLoadScore = globalMedianMinutesPerApp > 0
-                    ? Math.Round(loc.MinutesPerApp / globalMedianMinutesPerApp * 100, 0) : 0;
-
-                // Outlier detection (minimum 3 sessions)
-                if (loc.SessionCount >= 3 && globalStdDev > 0 && loc.AvgDurationMinutes > 0)
-                {
-                    var zScore = (loc.AvgDurationMinutes - globalAvgDuration) / globalStdDev;
-                    loc.IsOutlier = Math.Abs(zScore) > 2;
-                    loc.OutlierDirection = zScore > 2 ? "slow" : zScore < -2 ? "fast" : null;
-                }
-            }
-
-            return new GeographicMetricsResponse
-            {
-                Success = true,
-                Locations = locations.OrderByDescending(l => l.SessionCount).ToList(),
-                GlobalAverages = new GlobalAverages
-                {
-                    AvgDurationMinutes = Math.Round(globalAvgDuration, 1),
-                    MedianDurationMinutes = Math.Round(globalMedianDuration, 1),
-                    AvgMinutesPerApp = Math.Round(globalAvgMinutesPerApp, 2),
-                    AvgThroughputBytesPerSec = Math.Round(globalAvgThroughput, 0),
-                    StdDevDurationMinutes = Math.Round(globalStdDev, 1),
-                    AvgApiLatencyMs = Math.Round(globalAvgApiLatency, 0),
-                    MedianApiLatencyMs = Math.Round(globalMedianApiLatency, 0),
-                    AvgDoPercentPeerCaching = Math.Round(globalDoPct, 1),
-                    TotalDoBytesFromPeers = globalDoPeers,
-                    TotalDoBytesFromHttp = globalDoHttp
-                },
-                ComputedAt = DateTime.UtcNow,
-                TotalSessions = sessions.Count,
-                LocationsWithData = geoSessions.Count
-            };
+            return locations;
         }
 
         internal static string GetLocationKey(SessionSummary session, string groupBy)

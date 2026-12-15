@@ -18,8 +18,8 @@ import { GEO_DEFAULT_WINDOW_DAYS } from "./geoWindow";
 import { CalculatingCard } from "@/components/CalculatingCard";
 import { DocsLink } from "@/components/DocsLink";
 import { DOCS_PATHS } from "@/lib/docsPaths";
-import { formatThroughput } from "@/lib/formatting";
-import type { GeographicMetricsResponse } from "@/lib/generated/wire-types.generated";
+import { formatBytes, formatThroughput } from "@/lib/formatting";
+import type { GeographicMetricsResponse, LocationMetrics } from "@/lib/generated/wire-types.generated";
 import {
   DEFAULT_MAP_COLOR_MODE,
   MAP_COLOR_MODES,
@@ -30,7 +30,8 @@ import {
   type MapColorModeId,
 } from "./mapColorModes";
 import { MapLegend } from "./MapLegend";
-import { LocationTableNote } from "./LocationTableNote";
+import { LocationTableNote, benchmarkPopulation } from "./LocationTableNote";
+import { LocationTable, sortLocations, type SortBy } from "./LocationTable";
 import { fetchJson } from "@/lib/apiClient";
 
 // A cross-tenant geo aggregation can take tens of seconds server-side; the default 30s fetch
@@ -41,21 +42,6 @@ const GEO_FETCH_TIMEOUT_MS = 180_000;
 const GeoMap = dynamic(() => import("./GeoMap"), { ssr: false });
 
 type GroupBy = "city" | "region" | "country";
-type SortBy = "sessionCount" | "avgDurationMinutes" | "appLoadScore" | "avgThroughputBytesPerSec" | "medianApiLatencyMs" | "avgDoPercentPeerCaching";
-
-// Module-level so React keeps a stable component identity across renders
-// (react-hooks/static-components: an inline component type remounts on every render).
-function SortIcon({ col, sortBy, sortDesc }: { col: SortBy; sortBy: SortBy; sortDesc: boolean }) {
-  if (sortBy !== col) return <span className="text-gray-300 ml-1">&#8597;</span>;
-  return <span className="text-blue-600 ml-1">{sortDesc ? "▼" : "▲"}</span>;
-}
-
-const formatBytes = (bytes: number) => {
-  if (bytes <= 0) return "—";
-  if (bytes >= 1024 * 1024 * 1024) return `${(bytes / 1024 / 1024 / 1024).toFixed(1)} GB`;
-  if (bytes >= 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(0)} MB`;
-  return `${(bytes / 1024).toFixed(0)} KB`;
-};
 
 export default function GeographicPerformancePage() {
   // useSearchParams (the ?days= window) requires a Suspense boundary under the static export.
@@ -128,15 +114,18 @@ function GeographicPerformanceContent() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [scopeInitialized, windowReady, days, groupBy, scopeKey]);
 
-  const sortedLocations = useMemo(() => {
-    if (!geoMetrics?.locations) return [];
-    const sorted = [...geoMetrics.locations].sort((a, b) => {
-      const aVal = a[sortBy];
-      const bVal = b[sortBy];
-      return sortDesc ? bVal - aVal : aVal - bVal;
-    });
-    return sorted;
-  }, [geoMetrics, sortBy, sortDesc]);
+  const sortedLocations = useMemo(
+    () => sortLocations(geoMetrics?.locations ?? [], sortBy, sortDesc),
+    [geoMetrics, sortBy, sortDesc]
+  );
+  // Windows 365 Cloud PCs: rows of their own, outside the benchmark (the backend keeps them out).
+  const cloudPcLocations = useMemo(() => geoMetrics?.cloudPcLocations ?? [], [geoMetrics]);
+  const sortedCloudPcLocations = useMemo(
+    () => sortLocations(cloudPcLocations, sortBy, sortDesc),
+    [cloudPcLocations, sortBy, sortDesc]
+  );
+  const hasCloudPcs = cloudPcLocations.length > 0;
+  const population = benchmarkPopulation(hasCloudPcs);
 
   const stats = useMemo(() => {
     if (!geoMetrics) return null;
@@ -158,6 +147,16 @@ function GeographicPerformanceContent() {
       setSortBy(col);
       setSortDesc(true);
     }
+  };
+
+  const openLocation = (loc: LocationMetrics, cloudPc: boolean) => {
+    // Carry the selected tenant into the drill-in so a cross-tenant caller (GA override
+    // or delegated/MSP) scopes the session list to it. Empty = GA all-tenants aggregate.
+    // cloudPc keeps the list to the sessions this row counts: a city can have both rows.
+    const tenantParam = selectedTenantId ? `&tenantId=${selectedTenantId}` : "";
+    router.push(
+      `/geographic-performance/sessions?locationKey=${encodeURIComponent(loc.locationKey)}&days=${days}&groupBy=${groupBy}&cloudPc=${cloudPc ? 1 : 0}${tenantParam}`
+    );
   };
 
   if (loading) {
@@ -235,6 +234,12 @@ function GeographicPerformanceContent() {
         {geoMetrics && (
           <div className="mb-4 text-sm text-gray-500">
             {geoMetrics.locationsWithData} of {geoMetrics.totalSessions} sessions have location data
+            {hasCloudPcs && (
+              <>
+                {" "}· {geoMetrics.cloudPcSessionsWithData} of them ran on Windows 365 Cloud PCs and are listed in
+                their own section of the table below
+              </>
+            )}
             {geoMetrics.locationsWithData < geoMetrics.totalSessions && (
               <span className="ml-1 text-gray-400">(older sessions may lack geo data)</span>
             )}
@@ -247,7 +252,11 @@ function GeographicPerformanceContent() {
             <div className="bg-white rounded-lg shadow p-4">
               <div className="text-sm font-medium text-gray-500">Locations Tracked</div>
               <div className="text-2xl font-bold text-gray-900">{geoMetrics.locations.length}</div>
-              <div className="text-xs text-gray-400">{geoMetrics.locationsWithData} sessions with geo</div>
+              <div className="text-xs text-gray-400">
+                {geoMetrics.locationsWithData - (geoMetrics.cloudPcSessionsWithData ?? 0)} sessions with geo
+                {hasCloudPcs &&
+                  ` · plus ${cloudPcLocations.length} Cloud PC location${cloudPcLocations.length === 1 ? "" : "s"}`}
+              </div>
             </div>
             <div className="bg-white rounded-lg shadow p-4">
               <div className="text-sm font-medium text-gray-500">Outliers Detected</div>
@@ -282,7 +291,7 @@ function GeographicPerformanceContent() {
               </div>
               <div className="text-xs text-gray-400">
                 {geoMetrics.globalAverages.totalDoBytesFromPeers > 0
-                  ? `${formatBytes(geoMetrics.globalAverages.totalDoBytesFromPeers)} from peers / ${formatBytes(geoMetrics.globalAverages.totalDoBytesFromPeers + geoMetrics.globalAverages.totalDoBytesFromHttp)} total`
+                  ? `${formatBytes(geoMetrics.globalAverages.totalDoBytesFromPeers, "—")} from peers / ${formatBytes(geoMetrics.globalAverages.totalDoBytesFromPeers + geoMetrics.globalAverages.totalDoBytesFromHttp, "—")} total`
                   : "No DO data yet"}
               </div>
             </div>
@@ -290,7 +299,7 @@ function GeographicPerformanceContent() {
         )}
 
         {/* Map */}
-        {geoMetrics && geoMetrics.locations.length > 0 && (
+        {geoMetrics && (geoMetrics.locations.length > 0 || hasCloudPcs) && (
           <div className="bg-white rounded-lg shadow mb-6">
             <div className="px-4 py-3 border-b border-gray-200 flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
               <h2 className="text-lg font-semibold text-gray-900">Performance Map</h2>
@@ -314,6 +323,7 @@ function GeographicPerformanceContent() {
             <div className="p-4" style={{ height: "450px" }}>
               <GeoMap
                 locations={geoMetrics.locations}
+                cloudPcLocations={cloudPcLocations}
                 globalAverages={geoMetrics.globalAverages}
                 colorMode={colorMode}
                 bucketFilter={bucketFilter}
@@ -322,7 +332,7 @@ function GeographicPerformanceContent() {
               />
             </div>
             <div className="px-4 pb-3">
-              <MapLegend mode={colorMode} filter={bucketFilter} onFilterChange={setBucketFilter} />
+              <MapLegend mode={colorMode} filter={bucketFilter} onFilterChange={setBucketFilter} showCloudPc={hasCloudPcs} />
             </div>
           </div>
         )}
@@ -332,7 +342,9 @@ function GeographicPerformanceContent() {
           <div className="bg-blue-50 border border-blue-200 rounded-lg p-4 mb-6">
             <div className="text-sm font-medium text-blue-800">Global Averages (Benchmark)</div>
             <div className="text-xs text-blue-700 mb-2">
-              Computed over the sessions on this page, not over other customers — every vs Global figure compares against this line.
+              {hasCloudPcs
+                ? "Computed over the physical devices on this page, not over other customers or Cloud PCs — every vs Global figure compares against this line."
+                : "Computed over the sessions on this page, not over other customers — every vs Global figure compares against this line."}
             </div>
             <div className="grid grid-cols-2 md:grid-cols-6 gap-4 text-sm">
               <div title="Average of the per-location Avg Duration values (locations with 3+ sessions) — every location counts once, so one large site does not set the benchmark">
@@ -377,212 +389,28 @@ function GeographicPerformanceContent() {
             <div className="px-4 py-3 border-b border-gray-200">
               <h2 className="text-lg font-semibold text-gray-900">Location Performance</h2>
             </div>
-            {sortedLocations.length === 0 ? (
+            {sortedLocations.length === 0 && !hasCloudPcs ? (
               <div className="p-8 text-center text-gray-500">
                 No geographic data available for the selected time range.
               </div>
             ) : (
-              <div className="overflow-x-auto">
-                <table className="min-w-full divide-y divide-gray-200">
-                  <thead className="bg-gray-50">
-                    <tr>
-                      <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
-                        Location
-                      </th>
-                      <th
-                        className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider cursor-pointer hover:text-gray-700"
-                        onClick={() => handleSort("sessionCount")}
-                      >
-                        Sessions <SortIcon col="sessionCount" sortBy={sortBy} sortDesc={sortDesc} />
-                      </th>
-                      <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
-                        Success
-                      </th>
-                      <th
-                        className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider cursor-pointer hover:text-gray-700"
-                        onClick={() => handleSort("avgDurationMinutes")}
-                        title="Average enrollment duration of the succeeded sessions at this location in the selected range"
-                      >
-                        Avg Duration <SortIcon col="avgDurationMinutes" sortBy={sortBy} sortDesc={sortDesc} />
-                      </th>
-                      <th
-                        className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider"
-                        title="95th percentile: 95 out of 100 succeeded enrollments at this location finished within this time"
-                      >
-                        P95
-                      </th>
-                      <th
-                        className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider cursor-pointer hover:text-gray-700"
-                        onClick={() => handleSort("appLoadScore")}
-                      >
-                        App-Load-Score <SortIcon col="appLoadScore" sortBy={sortBy} sortDesc={sortDesc} />
-                      </th>
-                      <th
-                        className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider cursor-pointer hover:text-gray-700"
-                        onClick={() => handleSort("avgThroughputBytesPerSec")}
-                      >
-                        Throughput <SortIcon col="avgThroughputBytesPerSec" sortBy={sortBy} sortDesc={sortDesc} />
-                      </th>
-                      <th
-                        className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider cursor-pointer hover:text-gray-700"
-                        onClick={() => handleSort("medianApiLatencyMs")}
-                        title="Agent→backend HTTP round-trip measured on the devices (median per location) — high values indicate network distance to the backend region"
-                      >
-                        API Latency <SortIcon col="medianApiLatencyMs" sortBy={sortBy} sortDesc={sortDesc} />
-                      </th>
-                      <th
-                        className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider cursor-pointer hover:text-gray-700"
-                        onClick={() => handleSort("avgDoPercentPeerCaching")}
-                      >
-                        P2P % <SortIcon col="avgDoPercentPeerCaching" sortBy={sortBy} sortDesc={sortDesc} />
-                      </th>
-                      <th
-                        className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider"
-                        title="Avg Duration of this location against the benchmark's Avg Duration (your own fleet, same range) — positive = slower, negative = faster"
-                      >
-                        vs Global
-                      </th>
-                    </tr>
-                  </thead>
-                  <tbody className="bg-white divide-y divide-gray-200">
-                    {sortedLocations.map((loc) => (
-                      <tr
-                        key={loc.locationKey}
-                        id={`loc-${loc.locationKey.replace(/[^a-zA-Z0-9]/g, "-")}`}
-                        className={`hover:bg-gray-50 transition-colors cursor-pointer ${
-                          selectedLocation === loc.locationKey ? "bg-blue-50" : ""
-                        }`}
-                        onClick={() => {
-                          // Carry the selected tenant into the drill-in so a cross-tenant caller (GA override
-                          // or delegated/MSP) scopes the session list to it. Empty = GA all-tenants aggregate.
-                          const tenantParam = selectedTenantId ? `&tenantId=${selectedTenantId}` : "";
-                          router.push(`/geographic-performance/sessions?locationKey=${encodeURIComponent(loc.locationKey)}&days=${days}&groupBy=${groupBy}${tenantParam}`);
-                        }}
-                        onMouseEnter={() => setSelectedLocation(loc.locationKey)}
-                      >
-                        {/* Outlier accent on the cell, not the row: the tbody's divide color overrides a row's border-color. */}
-                        <td className={`px-4 py-3 text-sm text-gray-900 ${loc.isOutlier ? "border-l-4 border-l-red-400" : ""}`}>
-                          <div className="flex items-center">
-                            <span className="font-medium">{loc.locationKey}</span>
-                            {loc.isOutlier && (
-                              <span
-                                className={`ml-2 inline-flex items-center px-2 py-0.5 rounded text-xs font-medium ${
-                                  loc.outlierDirection === "slow"
-                                    ? "bg-red-100 text-red-800"
-                                    : "bg-green-100 text-green-800"
-                                }`}
-                              >
-                                {loc.outlierDirection === "slow" ? "Slow" : "Fast"}
-                              </span>
-                            )}
-                          </div>
-                          {loc.avgAppCount > 0 && (
-                            <div className="text-xs text-gray-400 mt-0.5">
-                              ~{loc.avgAppCount} apps/session &middot; {formatBytes(loc.totalDownloadBytes)} total
-                            </div>
-                          )}
-                        </td>
-                        <td className="px-4 py-3 text-sm text-gray-700 font-medium">{loc.sessionCount}</td>
-                        <td className="px-4 py-3 text-sm">
-                          {/* Rate is over finished enrollments (succeeded + failed) only; a
-                              location where everything is still in flight has no rate yet. */}
-                          {loc.succeeded + loc.failed > 0 ? (
-                            <span
-                              className={`inline-flex items-center px-2 py-0.5 rounded text-xs font-medium ${MAP_COLOR_MODE_BY_ID.success.resolve(loc, geoMetrics.globalAverages).className}`}
-                            >
-                              {loc.successRate}%
-                            </span>
-                          ) : (
-                            <span
-                              className="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-gray-100 text-gray-500"
-                              title="No finished enrollments yet"
-                            >
-                              —
-                            </span>
-                          )}
-                        </td>
-                        <td className="px-4 py-3 text-sm">
-                          <span
-                            className={`inline-flex items-center px-2 py-0.5 rounded text-xs font-medium ${MAP_COLOR_MODE_BY_ID.duration.resolve(loc, geoMetrics.globalAverages).className}`}
-                            title={loc.avgDurationMinutes > 0 ? undefined : "No succeeded enrollments yet"}
-                          >
-                            {loc.avgDurationMinutes > 0 ? `${Math.round(loc.avgDurationMinutes)} min` : "—"}
-                          </span>
-                        </td>
-                        <td className="px-4 py-3 text-sm text-gray-500">
-                          {loc.p95DurationMinutes > 0 ? `${Math.round(loc.p95DurationMinutes)} min` : "—"}
-                        </td>
-                        <td className="px-4 py-3 text-sm">
-                          <span className={`font-medium ${MAP_COLOR_MODE_BY_ID.score.resolve(loc, geoMetrics.globalAverages).className}`}>
-                            {loc.appLoadScore > 0 ? Math.round(loc.appLoadScore) : "—"}
-                          </span>
-                          {loc.minutesPerApp > 0 && (
-                            <span className="text-xs text-gray-400 ml-1">
-                              ({loc.minutesPerApp.toFixed(1)} min/app)
-                            </span>
-                          )}
-                        </td>
-                        <td className="px-4 py-3 text-sm text-gray-700">
-                          {formatThroughput(loc.avgThroughputBytesPerSec)}
-                        </td>
-                        <td className="px-4 py-3 text-sm">
-                          {loc.medianApiLatencyMs > 0 ? (
-                            <div title={`Median across ${loc.apiLatencySessionCount} session(s) with latency data · weighted avg ${Math.round(loc.avgApiLatencyMs)} ms${loc.apiLatencyVsGlobalPct !== 0 ? ` · ${loc.apiLatencyVsGlobalPct > 0 ? "+" : ""}${loc.apiLatencyVsGlobalPct.toFixed(0)}% vs global` : ""}`}>
-                              <span className={`inline-flex items-center px-2 py-0.5 rounded text-xs font-medium ${MAP_COLOR_MODE_BY_ID.latency.resolve(loc, geoMetrics.globalAverages).className}`}>
-                                {Math.round(loc.medianApiLatencyMs)} ms
-                              </span>
-                              <span className="text-xs text-gray-400 ml-1">({loc.apiLatencySessionCount})</span>
-                            </div>
-                          ) : (
-                            <span className="text-gray-300" title="No sessions with latency data yet (requires agent ≥ 2.0 with latency reporting)">—</span>
-                          )}
-                        </td>
-                        <td className="px-4 py-3 text-sm">
-                          {loc.doSessionCount > 0 ? (
-                            <div title={
-                              loc.totalDoBytesFromPeers > 0
-                                ? `LAN: ${formatBytes(loc.totalDoBytesFromLanPeers)} | Group: ${formatBytes(loc.totalDoBytesFromGroupPeers)} | Internet: ${formatBytes(loc.totalDoBytesFromInternetPeers)}`
-                                : `${loc.doSessionCount} session(s) with DO data`
-                            }>
-                              <span className={`inline-flex items-center px-2 py-0.5 rounded text-xs font-medium ${MAP_COLOR_MODE_BY_ID.do.resolve(loc, geoMetrics.globalAverages).className}`}>
-                                {loc.avgDoPercentPeerCaching > 0 ? `${loc.avgDoPercentPeerCaching}%` : "0%"}
-                              </span>
-                              <span className="text-xs text-gray-400 ml-1">
-                                ({loc.doSessionCount})
-                              </span>
-                            </div>
-                          ) : (
-                            <span className="text-gray-300">—</span>
-                          )}
-                        </td>
-                        <td className="px-4 py-3 text-sm">
-                          <div className="flex items-center justify-between">
-                            {loc.avgDurationMinutes > 0 && loc.durationVsGlobalPct !== 0 ? (
-                              <span
-                                className={`inline-flex items-center px-2 py-0.5 rounded text-xs font-medium ${
-                                  loc.durationVsGlobalPct > 0
-                                    ? "bg-red-50 text-red-700"
-                                    : "bg-green-50 text-green-700"
-                                }`}
-                              >
-                                {loc.durationVsGlobalPct > 0 ? "+" : ""}
-                                {loc.durationVsGlobalPct.toFixed(0)}%
-                              </span>
-                            ) : (
-                              <span className="text-gray-400">—</span>
-                            )}
-                            <svg className="w-4 h-4 text-gray-400 ml-2 flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
-                            </svg>
-                          </div>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+              <>
+                <LocationTable
+                  rows={sortedLocations}
+                  cloudPcRows={sortedCloudPcLocations}
+                  cloudPcSessions={geoMetrics.cloudPcSessionsWithData}
+                  globalAverages={geoMetrics.globalAverages}
+                  population={population}
+                  sortBy={sortBy}
+                  sortDesc={sortDesc}
+                  onSort={handleSort}
+                  selectedKey={selectedLocation}
+                  onHover={setSelectedLocation}
+                  onOpen={openLocation}
+                />
+                <LocationTableNote hasCloudPcs={hasCloudPcs} />
+              </>
             )}
-            {sortedLocations.length > 0 && <LocationTableNote />}
           </div>
         )}
 

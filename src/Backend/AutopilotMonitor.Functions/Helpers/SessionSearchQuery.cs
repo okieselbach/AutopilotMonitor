@@ -38,6 +38,8 @@ public sealed class SessionSearchQuery
             new("country", s => s.GeoCountry),
             new("region", s => s.GeoRegion),
             new("city", s => s.GeoCity),
+            new("network", s => s.GeoAsOrg),
+            new("asn", s => s.GeoAsn),
             new("agent", s => s.AgentVersion),
             new("os", s => s.OsName),
             new("build", s => s.OsBuild),

@@ -2321,11 +2321,17 @@ export interface GeographicLocationSessionsResponse {
 /** Response containing geographic performance metrics aggregated by location. */
 export interface GeographicMetricsResponse {
   success: boolean;
+  /** Locations of physical devices; GlobalAverages is computed over these. */
   locations: LocationMetrics[];
+  /** Windows 365 Cloud PC sessions, grouped like Locations. A Cloud PC's location is the Azure region it runs in, not where its users work, so these rows stay out of Locations and the benchmark; their vs-global figures compare with the physical devices, and they never count as outliers. */
+  cloudPcLocations: LocationMetrics[];
   globalAverages: GlobalAverages;
   computedAt: string;
   totalSessions: number;
+  /** Sessions with location data, Cloud PCs included. */
   locationsWithData: number;
+  /** Sessions in CloudPcLocations (part of LocationsWithData). */
+  cloudPcSessionsWithData: number;
   /** Whether geo-location collection is enabled for this tenant */
   geoLocationEnabled: boolean;
 }
@@ -3321,6 +3327,8 @@ export interface LocationSessionLeanRow {
   enrollmentType: string;
   geoCountry: string;
   geoCity: string;
+  /** A Windows 365 Cloud PC: its location is the Azure region it runs in. */
+  isCloudPc: boolean;
   totalAppCount: number;
   hasDoTelemetry: boolean;
   /** Weighted peer-caching percentage for this session (0-100, one decimal). */
@@ -3404,6 +3412,8 @@ export interface LocationSessionRow {
   geoRegion: string;
   geoCity: string;
   geoLoc: string;
+  geoAsn: string;
+  geoAsOrg: string;
   platformScriptCount: number;
   remediationScriptCount: number;
   rebootCount: number;
@@ -5391,6 +5401,9 @@ export interface SessionSummary {
   geoRegion: string;
   geoCity: string;
   geoLoc: string;
+  /** Network the device reached the geo provider through, from the same device_location event: AS number ("AS8075") and operator name ("Microsoft Corporation"). Empty for agents that predate it and for country-only locations. */
+  geoAsn: string;
+  geoAsOrg: string;
   platformScriptCount: number;
   remediationScriptCount: number;
   /** Number of system reboots observed during the enrollment. Counts the agent's system_reboot_detected events (V2 only — one per reboot, detected via the System event-log boot time on the next agent start). Maintained incrementally per ingest batch for a live value, then overwritten with an authoritative distinct count from the Events table when the session reaches a terminal status (self-corrects any at-least-once batch double-count). 0 for V1 sessions and sessions that predate this field. */

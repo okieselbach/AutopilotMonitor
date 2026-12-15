@@ -168,8 +168,8 @@ export function registerSessionTools(server: McpServer, ga: boolean, delegated: 
           .describe('Comma-separated projection keys: sessionId, tenantId, status, serialNumber, manufacturer, model, ' +
                     'deviceName, osBuild, osName, startedAt, completedAt, durationSeconds, currentPhase, failureReason, ' +
                     'eventCount, enrollmentType, isPreProvisioned, isUserDriven, isHybridJoin, isSelfDeployingProfile, ' +
-                    'isCloudPc, agentVersion, imeAgentVersion, geoCountry, rebootCount, connectionType, deviceEndpoint, ' +
-                    'endpointFallbackReason, avgApiLatencyMs, ' +
+                    'isCloudPc, agentVersion, imeAgentVersion, geoCountry, geoAsn, geoAsOrg (network operator), rebootCount, ' +
+                    'connectionType, deviceEndpoint, endpointFallbackReason, avgApiLatencyMs, ' +
                     'apiRequestCount (weight avgApiLatencyMs by it), autopilotGroupTag, autopilotPurchaseOrderId, ' +
                     'autopilotDisplayName, autopilotDeviceId, autopilotUserAssigned. A key newer than the recording agent is null.'),
         deviceProperties: z.record(z.string(), z.string()).optional().describe(

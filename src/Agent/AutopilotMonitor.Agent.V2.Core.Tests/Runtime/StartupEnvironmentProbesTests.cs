@@ -63,6 +63,27 @@ namespace AutopilotMonitor.Agent.V2.Core.Tests.Runtime
         }
 
         [Fact]
+        public void BuildGeoEvent_names_the_network_in_message_and_data()
+        {
+            // AS number from the RFC 5398 documentation range — never a real network.
+            var loc = new GeoLocationResult
+            {
+                Country = "DE",
+                Region = "Hesse",
+                City = "Frankfurt am Main",
+                Asn = "AS64496",
+                AsOrg = "Example Networks GmbH",
+                Source = "ipinfo",
+            };
+
+            var evt = StartupEnvironmentProbes.BuildGeoEvent(Config(), loc);
+
+            Assert.Equal("Device location: Frankfurt am Main, Hesse, DE (via ipinfo, network AS64496 Example Networks GmbH)", evt.Message);
+            Assert.Equal("AS64496", evt.Data["asn"]);
+            Assert.Equal("Example Networks GmbH", evt.Data["asOrg"]);
+        }
+
+        [Fact]
         public void BuildGeoEvent_country_only_location_has_no_empty_parts_in_message()
         {
             var loc = new GeoLocationResult { Country = "DE", Source = "do-geo" };
@@ -173,6 +194,162 @@ namespace AutopilotMonitor.Agent.V2.Core.Tests.Runtime
             Assert.Equal(EventSeverity.Warning, evt.Severity);
             Assert.Contains("tzutil failed", evt.Message);
             Assert.Equal("tzutil failed", evt.Data["error"]);
+            Assert.Equal(false, evt.Data["skipped"]);
+        }
+
+        [Fact]
+        public void BuildTimezoneEvent_cloud_pc_skip_is_info_and_names_the_kept_zone()
+        {
+            var tz = new TimezoneSetResult
+            {
+                Skipped = true,
+                SkipReason = "cloud_pc",
+                IanaTimezone = "Europe/Berlin",
+                PreviousTimezone = "UTC",
+            };
+
+            var evt = StartupEnvironmentProbes.BuildTimezoneEvent(Config(), tz);
+
+            Assert.Equal("timezone_auto_set", evt.EventType);
+            Assert.Equal(EventSeverity.Info, evt.Severity);
+            Assert.Equal("Timezone not set: Windows 365 Cloud PC (stays UTC)", evt.Message);
+            Assert.Equal(true, evt.Data["skipped"]);
+            Assert.Equal("cloud_pc", evt.Data["skipReason"]);
+            Assert.Equal(false, evt.Data["success"]);
+            Assert.Equal("Europe/Berlin", evt.Data["ianaTimezone"]);
+            Assert.Equal("UTC", evt.Data["previousTimezone"]);
+        }
+
+        // ================================================================= Timezone step (Cloud PC rule)
+        // RunTimezoneAutoSet gets the Cloud PC probe and the setter as delegates: the real setter
+        // runs tzutil and would change the time zone of the machine running the tests.
+
+        private sealed class TimezoneRig : System.IDisposable
+        {
+            private readonly TempDirectory _tmp = new TempDirectory();
+
+            public TimezoneRig()
+            {
+                Logger = new AgentLogger(_tmp.Path, AgentLogLevel.Info);
+                Gate = new StartupEventGate(_tmp.Path, Logger);
+                Post = new InformationalEventPost(Sink, new VirtualClock(new System.DateTime(2026, 12, 15, 9, 0, 0, System.DateTimeKind.Utc)));
+            }
+
+            public AgentLogger Logger { get; }
+            public StartupEventGate Gate { get; }
+            public FakeSignalIngressSink Sink { get; } = new FakeSignalIngressSink();
+            public InformationalEventPost Post { get; }
+            public List<string> SetCalls { get; } = new List<string>();
+
+            public System.Func<string, AgentLogger, TimezoneSetResult> Setter(bool success) => (iana, _) =>
+            {
+                SetCalls.Add(iana);
+                return new TimezoneSetResult
+                {
+                    Success = success,
+                    IanaTimezone = iana,
+                    WindowsTimezoneId = "Central European Standard Time",
+                    PreviousTimezone = "UTC",
+                    Error = success ? null : "tzutil exited with code 5",
+                };
+            };
+
+            public void Run(string? ianaTimezone, bool isCloudPc, bool setterSucceeds = true) =>
+                StartupEnvironmentProbes.RunTimezoneAutoSet(
+                    Config(tzAutoSet: true), Logger, Post, Gate, ianaTimezone, () => isCloudPc, Setter(setterSucceeds));
+
+            public void Dispose() => _tmp.Dispose();
+        }
+
+        private static IReadOnlyDictionary<string, object> DataOf(FakeSignalIngressSink.PostedSignal posted) =>
+            Assert.IsAssignableFrom<IReadOnlyDictionary<string, object>>(posted.TypedPayload);
+
+        [Fact]
+        public void RunTimezoneAutoSet_on_a_cloud_pc_reports_the_skip_never_sets_and_closes_the_step()
+        {
+            using var rig = new TimezoneRig();
+
+            rig.Run("Europe/Berlin", isCloudPc: true);
+
+            Assert.Empty(rig.SetCalls);
+            var posted = Assert.Single(rig.Sink.Posted);
+            Assert.Equal(Constants.EventTypes.TimezoneAutoSet, posted.Payload![SignalPayloadKeys.EventType]);
+            Assert.Equal("Info", posted.Payload![SignalPayloadKeys.Severity]);
+            Assert.StartsWith("Timezone not set: Windows 365 Cloud PC (stays ", posted.Payload![SignalPayloadKeys.Message]);
+            Assert.Equal(true, DataOf(posted)["skipped"]);
+            Assert.Equal("cloud_pc", DataOf(posted)["skipReason"]);
+            Assert.Equal("Europe/Berlin", DataOf(posted)["ianaTimezone"]);
+            Assert.True(rig.Gate.AlreadySucceeded(Constants.EventTypes.TimezoneAutoSet));
+        }
+
+        [Fact]
+        public void RunTimezoneAutoSet_on_a_cloud_pc_skips_also_without_a_provider_zone()
+        {
+            // A country-only location (DO geo) must not keep the step open on a Cloud PC: every
+            // restart would repeat the geo lookup for a zone the agent will never set.
+            using var rig = new TimezoneRig();
+
+            rig.Run(null, isCloudPc: true);
+
+            Assert.Empty(rig.SetCalls);
+            var posted = Assert.Single(rig.Sink.Posted);
+            Assert.Equal(true, DataOf(posted)["skipped"]);
+            Assert.Equal("", DataOf(posted)["ianaTimezone"]);
+            Assert.True(rig.Gate.AlreadySucceeded(Constants.EventTypes.TimezoneAutoSet));
+        }
+
+        [Fact]
+        public void RunTimezoneAutoSet_on_a_physical_device_sets_the_zone_and_closes_the_step_on_success()
+        {
+            using var rig = new TimezoneRig();
+
+            rig.Run("Europe/Sarajevo", isCloudPc: false);
+
+            Assert.Equal(new[] { "Europe/Sarajevo" }, rig.SetCalls);
+            var posted = Assert.Single(rig.Sink.Posted);
+            Assert.Equal("Info", posted.Payload![SignalPayloadKeys.Severity]);
+            Assert.Equal(true, DataOf(posted)["success"]);
+            Assert.Equal(false, DataOf(posted)["skipped"]);
+            Assert.True(rig.Gate.AlreadySucceeded(Constants.EventTypes.TimezoneAutoSet));
+        }
+
+        [Fact]
+        public void RunTimezoneAutoSet_failure_is_a_warning_and_leaves_the_step_open_for_the_next_start()
+        {
+            using var rig = new TimezoneRig();
+
+            rig.Run("Europe/Sarajevo", isCloudPc: false, setterSucceeds: false);
+
+            var posted = Assert.Single(rig.Sink.Posted);
+            Assert.Equal("Warning", posted.Payload![SignalPayloadKeys.Severity]);
+            Assert.False(rig.Gate.AlreadySucceeded(Constants.EventTypes.TimezoneAutoSet));
+        }
+
+        [Fact]
+        public void RunTimezoneAutoSet_on_a_physical_device_without_a_provider_zone_does_nothing_and_stays_open()
+        {
+            using var rig = new TimezoneRig();
+
+            rig.Run(null, isCloudPc: false);
+
+            Assert.Empty(rig.SetCalls);
+            Assert.Empty(rig.Sink.Posted);
+            Assert.False(rig.Gate.AlreadySucceeded(Constants.EventTypes.TimezoneAutoSet));
+        }
+
+        [Fact]
+        public void RunTimezoneAutoSet_after_a_closed_step_neither_probes_nor_sets()
+        {
+            using var rig = new TimezoneRig();
+            rig.Gate.MarkSucceeded(Constants.EventTypes.TimezoneAutoSet);
+
+            StartupEnvironmentProbes.RunTimezoneAutoSet(
+                Config(tzAutoSet: true), rig.Logger, rig.Post, rig.Gate, "Europe/Berlin",
+                () => throw new Xunit.Sdk.XunitException("Cloud PC probe must not run after a closed step"),
+                rig.Setter(success: true));
+
+            Assert.Empty(rig.SetCalls);
+            Assert.Empty(rig.Sink.Posted);
         }
 
         // ================================================================= NTP
