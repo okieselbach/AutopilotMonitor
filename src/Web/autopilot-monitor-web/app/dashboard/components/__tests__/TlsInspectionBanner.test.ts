@@ -13,7 +13,7 @@ describe("TlsInspectionBanner", () => {
     expect(html).toContain("TLS inspection is blocking device monitoring.");
     expect(html).toContain(
       "At least 3 devices reported in the last 7 days that TLS inspection intercepted their connection to Autopilot Monitor. " +
-        "Exclude the Autopilot Monitor API host from TLS inspection.",
+        "Exclude agent.autopilotmonitor.com from TLS inspection.",
     );
   });
 

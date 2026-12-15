@@ -2,10 +2,12 @@
 
 import { useEffect } from "react";
 import Link from "next/link";
-import { DOCS_URL } from "@/lib/config";
+import { DEVICE_API_URL_PROD, DOCS_URL } from "@/lib/config";
 import { DOCS_PATHS } from "@/lib/docsPaths";
 import { trackEvent } from "@/lib/appInsights";
 import { tlsInspectionUrl } from "@/lib/routes";
+
+const DEVICE_HOST = new URL(DEVICE_API_URL_PROD).host;
 
 interface TlsInspectionBannerProps {
   /** Devices that reported TLS inspection within the window; above zero. */
@@ -34,7 +36,7 @@ export function TlsInspectionBanner({ devices, windowDays, canOpenSettings }: Tl
   const text =
     `At least ${devices} ${one ? "device" : "devices"} reported in the last ${windowDays} days that TLS inspection ` +
     `intercepted ${one ? "its" : "their"} connection to Autopilot Monitor. ` +
-    "Exclude the Autopilot Monitor API host from TLS inspection.";
+    `Exclude ${DEVICE_HOST} from TLS inspection.`;
 
   return (
     <div className="mb-6 bg-amber-50 border border-amber-300 rounded-lg px-4 py-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 dark:bg-amber-950/30 dark:border-amber-700/50">
