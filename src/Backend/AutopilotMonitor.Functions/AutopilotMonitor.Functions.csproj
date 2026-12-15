@@ -58,7 +58,7 @@
     <PackageReference Include="Microsoft.Extensions.Http.Polly" Version="10.0.15" />
     <!-- No code uses this package directly: the identity packages bring it in at a version with a
          known advisory, and this reference lifts it. Remove it once they require 10.0.16 or later. -->
-    <PackageReference Include="Microsoft.Bcl.Cryptography" Version="10.0.16" />
+    <PackageReference Include="Microsoft.Bcl.Cryptography" Version="11.0.0" />
   </ItemGroup>
 
   <ItemGroup>
