@@ -39,6 +39,8 @@ updates:
         update-types: ['version-update:semver-major']
       - dependency-name: 'Microsoft.Extensions.Http.Polly'
         update-types: ['version-update:semver-major']
+      - dependency-name: 'Microsoft.Bcl.Cryptography'
+        update-types: ['version-update:semver-major']
 
   - package-ecosystem: npm
     directory: /src/Web/autopilot-monitor-web
