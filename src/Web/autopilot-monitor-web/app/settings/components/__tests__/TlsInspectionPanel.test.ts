@@ -58,20 +58,30 @@ const response = (issuers: TlsInspectionIssuerItem[], deviceCount: number, total
 const render = (data: TlsInspectionResponse) => renderToStaticMarkup(createElement(TlsInspectionPanel, { data }));
 
 describe("TlsInspectionPanel", () => {
-  it("names both device hosts to exclude, in the order the wildcard sentence relies on", () => {
+  it("names the device host to exclude, then the legacy host with the devices that still use it", () => {
     const html = render(response([inspection], 2, 3));
-    // The two hosts a device certificate travels to, spelled out. The portal API has its own host,
-    // which no device certificate reaches: it is not offered.
+    // The hosts a device certificate travels to, spelled out. The portal API host, which no device
+    // certificate reaches, is not offered.
+    const lead = html.indexOf("Exclude this host from TLS inspection (SSL bypass) in your proxy or security client");
     const deviceHost = html.indexOf(">agent.autopilotmonitor.com</code>");
-    const previousHost = html.indexOf(">autopilotmonitor-api-eu.azurewebsites.net</code>");
-    expect(deviceHost).toBeGreaterThan(-1);
-    expect(previousHost).toBeGreaterThan(deviceHost);
+    const legacyNote = html.indexOf(
+      "Devices that received the agent on or before 14 December 2026 still use the legacy host. Exclude it too while you hand over such devices;",
+    );
+    const legacyHost = html.indexOf(">autopilotmonitor-api-eu.azurewebsites.net</code>");
+    const closing = html.indexOf("New reports stop once the exclusion works.");
+    expect(lead).toBeGreaterThan(-1);
+    expect(deviceHost).toBeGreaterThan(lead);
+    expect(legacyNote).toBeGreaterThan(deviceHost);
+    expect(legacyHost).toBeGreaterThan(legacyNote);
+    expect(closing).toBeGreaterThan(legacyHost);
+    expect(html).toContain("including device traffic before sign-in");
+    expect(html).toContain('a rule for <code class="font-mono">*.autopilotmonitor.com</code> does not cover it:');
+    // The two hosts are no longer offered as a pair.
+    expect(html).not.toContain("Exclude these hosts");
+    expect(html).not.toContain("covers only the first");
     expect(html.match(/>Copy<\/button>/g)?.length).toBe(2);
     expect(html).toContain('aria-label="Copy agent.autopilotmonitor.com"');
     expect(html).toContain('aria-label="Copy autopilotmonitor-api-eu.azurewebsites.net"');
-    expect(html).toContain("Exclude these hosts from TLS inspection");
-    expect(html).toContain("including device traffic before sign-in");
-    expect(html).toContain("A rule for <code class=\"font-mono\">*.autopilotmonitor.com</code> covers only the first.");
     expect(html).toContain(`href="${DOCS_URL}/troubleshooting-and-support/tls-inspection-blocks-devices"`);
   });
 

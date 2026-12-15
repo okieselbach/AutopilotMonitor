@@ -14,11 +14,14 @@ interface TlsInspectionInsightsProps {
   getAccessToken: () => Promise<string | null>;
 }
 
+/** The host devices report to, by name: the exclusion has to name exactly this host. */
+const DEVICE_HOST = new URL(DEVICE_API_URL_PROD).host;
+
 /**
- * The hosts devices report to, by name: the exclusion has to name exactly these. The order carries the
- * sentence below them: a wildcard rule for the product domain covers the first and not the second.
+ * The legacy device host, which agents installed before the move to the device host still use. It is
+ * outside the product domain, so a wildcard rule for that domain does not cover it.
  */
-const DEVICE_HOSTS = [new URL(DEVICE_API_URL_PROD).host, new URL(AGENT_API_URL_PROD).host];
+const LEGACY_DEVICE_HOST = new URL(AGENT_API_URL_PROD).host;
 
 const SUBTITLE =
   "A proxy or security client inspected the TLS connection of these devices. The device certificate cannot pass through TLS inspection, so their monitoring stopped.";
@@ -137,28 +140,20 @@ export function TlsInspectionPanel({ data }: { data: TlsInspectionResponse }) {
       <div className="px-6 pt-4">
         <div className="bg-amber-50 border border-amber-200 rounded-lg p-3 space-y-2 text-xs text-amber-800">
           <p>
-            Exclude these hosts from TLS inspection (SSL bypass) in your proxy or security client, including device
+            Exclude this host from TLS inspection (SSL bypass) in your proxy or security client, including device
             traffic before sign-in:
           </p>
-          {DEVICE_HOSTS.map((host) => (
-            <div key={host} className="flex flex-wrap items-center gap-2">
-              <code className="text-sm bg-white text-gray-900 border border-amber-200 rounded px-2 py-0.5">{host}</code>
-              <button
-                type="button"
-                onClick={() => void copy(host, host)}
-                // Two buttons with the same text: the name tells them apart for a screen reader.
-                aria-label={`${copied === host ? "Copied" : "Copy"} ${host}`}
-                className="text-xs text-green-700 hover:text-green-800"
-              >
-                {copied === host ? "Copied" : "Copy"}
-              </button>
-            </div>
-          ))}
+          <HostToExclude host={DEVICE_HOST} copied={copied} copy={copy} />
           <p>
-            A rule for{" "}
+            Devices that received the agent on or before 14 December 2026 still use the legacy host. Exclude it too
+            while you hand over such devices; a rule for{" "}
             <code className="font-mono">*.autopilotmonitor.com</code>
-            {" "}covers only the first. New reports stop once the exclusion works. Values are reported by devices before
-            authentication and are unverified.{" "}
+            {" "}does not cover it:
+          </p>
+          <HostToExclude host={LEGACY_DEVICE_HOST} copied={copied} copy={copy} />
+          <p>
+            New reports stop once the exclusion works. Values are reported by devices before authentication and are
+            unverified.{" "}
             <a
               href={`${DOCS_URL}${DOCS_PATHS.tlsInspection}`}
               target="_blank"
@@ -231,6 +226,30 @@ export function TlsInspectionPanel({ data }: { data: TlsInspectionResponse }) {
           {`${plural(data.totalRawReports, "report")} from ${plural(data.deviceCount, "device")}. Reports are rate-limited, so more devices can be affected.`}
         </p>
       </div>
+    </div>
+  );
+}
+
+interface HostToExcludeProps {
+  host: string;
+  copied: string | null;
+  copy: (value: string, key: string) => Promise<void>;
+}
+
+/** A host to exclude with its copy button; the buttons of one panel share one copy state, keyed by host. */
+function HostToExclude({ host, copied, copy }: HostToExcludeProps) {
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <code className="text-sm bg-white text-gray-900 border border-amber-200 rounded px-2 py-0.5">{host}</code>
+      <button
+        type="button"
+        onClick={() => void copy(host, host)}
+        // Two buttons with the same text: the name tells them apart for a screen reader.
+        aria-label={`${copied === host ? "Copied" : "Copy"} ${host}`}
+        className="text-xs text-green-700 hover:text-green-800"
+      >
+        {copied === host ? "Copied" : "Copy"}
+      </button>
     </div>
   );
 }
