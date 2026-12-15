@@ -8,7 +8,7 @@ import { useContinueSetup, type SetupChecklistState } from "@/hooks/useSetupChec
 import { api } from "@/lib/api";
 import { apiErrorText, fetchJson } from "@/lib/apiClient";
 import { trackEvent } from "@/lib/appInsights";
-import { DOCS_URL } from "@/lib/config";
+import { DEVICE_API_URL_PROD, DOCS_URL } from "@/lib/config";
 import { DOCS_PATHS } from "@/lib/docsPaths";
 import type {
   DeviceNotRegisteredItem,
@@ -22,6 +22,8 @@ import { route } from "@/lib/routes";
 import { SETUP_STEPS, type SetupStepId } from "@/lib/setupGuide";
 import { markSetup, openSetupGuide } from "@/lib/setupGuideStore";
 import { recordSetupGuideStep, writeGuideConfigFields } from "@/lib/setupGuideWrites";
+
+const DEVICE_HOST = new URL(DEVICE_API_URL_PROD).host;
 
 const ROWS: Record<SetupStepId, { title: string; required: boolean; open: string; done: string; cta: string }> = {
   settings: {
@@ -290,7 +292,7 @@ function WaitingDetails({ canEdit, tenantId }: { canEdit: boolean; tenantId: str
           <li>The test device is fresh: reset or new, and switched on for less than 12 hours.</li>
           <li>Virtual machines report their own manufacturer. It has to be on the hardware whitelist.</li>
           <li>
-            The Autopilot Monitor API host is excluded from TLS inspection:{" "}
+            {DEVICE_HOST} is excluded from TLS inspection:{" "}
             <a href={`${DOCS_URL}${DOCS_PATHS.networkEndpointsTlsInspection}`} target="_blank" rel="noopener noreferrer" className="font-medium text-green-700 hover:underline dark:text-green-400">
               Network endpoints
             </a>
