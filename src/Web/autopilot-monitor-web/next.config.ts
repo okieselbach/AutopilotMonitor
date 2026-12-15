@@ -37,6 +37,9 @@ const nextConfig: NextConfig = {
       "@microsoft/signalr",
       "@azure/msal-react",
     ],
+    // Off: upgrades arrive as Dependabot pull requests. With reminders on, next dev and next build
+    // halt a coding agent's run, and next dev adds an upgrade block to AGENTS.md.
+    agentUpgrade: false,
   },
   // rewrites()/headers() are unsupported under output:'export' — the keys are
   // dev-gated so `next build` stays warning-free while `next dev` keeps the
