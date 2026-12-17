@@ -9,6 +9,7 @@ using System.Threading.Tasks;
 using AutopilotMonitor.Functions.Services.Maintenance;
 using AutopilotMonitor.Shared.DataAccess;
 using AutopilotMonitor.Shared.Models;
+using AutopilotMonitor.Shared.Services;
 using Azure.Storage.Blobs;
 using Azure.Storage.Blobs.Models;
 using Microsoft.Extensions.Logging;
@@ -443,7 +444,7 @@ namespace AutopilotMonitor.Functions.Services
             foreach (var (session, breakdown) in pairs)
             {
                 var date = fixedDateKey ?? session.StartedAt.ToString("yyyy-MM-dd");
-                var cls = TimeAttributionCalculator.GetEnrollmentClass(session);
+                var cls = EnrollmentClasses.Of(session);
                 foreach (var tenantKey in new[] { session.TenantId, "global" })
                 {
                     var key = (tenantKey, date, cls);
@@ -467,7 +468,7 @@ namespace AutopilotMonitor.Functions.Services
             foreach (var session in missing)
             {
                 var date = fixedDateKey ?? session.StartedAt.ToString("yyyy-MM-dd");
-                var cls = TimeAttributionCalculator.GetEnrollmentClass(session);
+                var cls = EnrollmentClasses.Of(session);
                 foreach (var tenantKey in new[] { session.TenantId, "global" })
                 {
                     var key = (tenantKey, date, cls);

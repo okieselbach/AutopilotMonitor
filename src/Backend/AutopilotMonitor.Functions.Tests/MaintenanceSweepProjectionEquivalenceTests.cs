@@ -5,6 +5,7 @@ using Azure.Data.Tables;
 using AutopilotMonitor.Functions.Helpers;
 using AutopilotMonitor.Functions.Services;
 using AutopilotMonitor.Shared.Models;
+using AutopilotMonitor.Shared.Services;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 using Xunit;
@@ -101,7 +102,7 @@ public class MaintenanceSweepProjectionEquivalenceTests
         // Time attribution: Status/DurationSeconds/DeletionState/EventCount + enrollment class
         Assert.Equal(full.DurationSeconds, proj.DurationSeconds);
         Assert.Equal(full.EventCount, proj.EventCount);
-        Assert.Equal(TimeAttributionCalculator.GetEnrollmentClass(full), TimeAttributionCalculator.GetEnrollmentClass(proj));
+        Assert.Equal(EnrollmentClasses.Of(full), EnrollmentClasses.Of(proj));
 
         // Device journeys: BuildSessionRef + BuildDeviceHistoryRow display fields
         Assert.Equal(full.SerialNumber, proj.SerialNumber);

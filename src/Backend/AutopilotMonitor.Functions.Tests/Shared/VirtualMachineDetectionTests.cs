@@ -1,15 +1,17 @@
-using AutopilotMonitor.Agent.V2.Core.Monitoring.Telemetry.DeviceInfo;
+#nullable enable
+using AutopilotMonitor.Shared.Services;
 using Xunit;
 
-namespace AutopilotMonitor.Agent.V2.Core.Tests.Telemetry.DeviceInfo;
+namespace AutopilotMonitor.Functions.Tests.Shared;
 
 /// <summary>
-/// Pins the VM-detection allowlist used by the rule engine's preconditions feature
-/// (see ANALYZE-SEC-001 "skip on virtual machines"). Conservative-bias: false negatives
+/// Pins the VM-detection allowlist the agent reports as <c>isVirtualMachine</c> for the rule
+/// engine's preconditions (ANALYZE-SEC-001 "skip on virtual machines") and the backend uses to
+/// leave virtual machines out of the peer benchmark. Conservative bias: false negatives
 /// (a misclassified physical box → rule still fires) are preferred over false positives
 /// (a misclassified VM → rule silently skipped, user-visible regression).
 /// </summary>
-public class DeviceInfoProviderVmDetectionTests
+public class VirtualMachineDetectionTests
 {
     [Theory]
     // ===== Hyper-V =====
@@ -41,5 +43,5 @@ public class DeviceInfoProviderVmDetectionTests
     [InlineData(null, null, false)]
     [InlineData("", "", false)]
     public void IsVirtualMachine_classifies(string? manufacturer, string? model, bool expected) =>
-        Assert.Equal(expected, DeviceInfoProvider.IsVirtualMachine(manufacturer!, model!));
+        Assert.Equal(expected, VirtualMachineDetection.IsVirtualMachine(manufacturer, model));
 }

@@ -5,6 +5,7 @@ using System.Linq;
 using System.Threading.Tasks;
 using AutopilotMonitor.Shared.DataAccess;
 using AutopilotMonitor.Shared.Models;
+using AutopilotMonitor.Shared.Services;
 using Microsoft.Extensions.Logging;
 using AutopilotMonitor.Functions.Helpers;
 
@@ -342,7 +343,7 @@ namespace AutopilotMonitor.Functions.Services
             => (session.TenantId, DeviceJourneyCalculator.NormalizeSerial(session.SerialNumber) ?? "session:" + session.SessionId);
 
         /// <summary>
-        /// Splits the window by the fleet enrollment class (<see cref="TimeAttributionCalculator.GetEnrollmentClass"/>),
+        /// Splits the window by the fleet enrollment class (<see cref="EnrollmentClasses.Of"/>),
         /// so the deployment modes exclude each other and sum to the Autopilot v1 count. The session's
         /// IsUserDriven flag is no input: the agent sets it at every registration, self-deploying and
         /// device preparation included.
@@ -352,11 +353,11 @@ namespace AutopilotMonitor.Functions.Services
             int devicePreparation = 0, selfDeploying = 0, whiteGlove = 0, userDriven = 0, hybridJoin = 0;
             foreach (var session in sessions)
             {
-                switch (TimeAttributionCalculator.GetEnrollmentClass(session))
+                switch (EnrollmentClasses.Of(session))
                 {
-                    case "device_preparation": devicePreparation++; break;
-                    case "self_deploying": selfDeploying++; break;
-                    case "whiteglove": whiteGlove++; break;
+                    case EnrollmentClasses.DevicePreparation: devicePreparation++; break;
+                    case EnrollmentClasses.SelfDeploying: selfDeploying++; break;
+                    case EnrollmentClasses.WhiteGlove: whiteGlove++; break;
                     default: userDriven++; break;
                 }
                 if (session.IsHybridJoin) hybridJoin++;

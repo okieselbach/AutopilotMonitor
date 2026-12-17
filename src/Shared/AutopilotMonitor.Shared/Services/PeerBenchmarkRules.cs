@@ -1,0 +1,54 @@
+using AutopilotMonitor.Shared.Models;
+
+namespace AutopilotMonitor.Shared.Services
+{
+    /// <summary>
+    /// Which peer benchmark group an enrollment belongs to, and the fixed window and minimum of
+    /// each group. The rules never depend on how many organizations a group has today, so a
+    /// group's figures keep their meaning as the platform grows.
+    /// </summary>
+    public static class PeerBenchmarkRules
+    {
+        /// <summary>Every figure about other organizations combines at least this many of them.</summary>
+        public const int MinOtherOrganizations = 10;
+
+        /// <summary>Window of Entra-joined user-driven and pre-provisioning, the two large groups.</summary>
+        public const int ShortWindowDays = 30;
+
+        /// <summary>Window of every other group; also the longest window any group reads.</summary>
+        public const int LongWindowDays = 60;
+
+        /// <summary>
+        /// The enrollment's group, or null for a virtual machine. A Cloud PC is its own group before
+        /// any class: it reports the Hyper-V model, so the Cloud PC check runs before the VM check.
+        /// The join type splits user-driven and pre-provisioning only; self-deploying and device
+        /// preparation are Entra join only.
+        /// </summary>
+        public static string? GroupOf(SessionSummary session)
+        {
+            if (session.IsCloudPc) return PeerBenchmarkGroups.CloudPc;
+            if (VirtualMachineDetection.IsVirtualMachine(session.Manufacturer, session.Model)) return null;
+
+            switch (EnrollmentClasses.Of(session))
+            {
+                case EnrollmentClasses.WhiteGlove:
+                    return session.IsHybridJoin ? PeerBenchmarkGroups.PreProvisioningHybrid : PeerBenchmarkGroups.PreProvisioning;
+                case EnrollmentClasses.DevicePreparation:
+                    return PeerBenchmarkGroups.DevicePreparation;
+                case EnrollmentClasses.SelfDeploying:
+                    return PeerBenchmarkGroups.SelfDeploying;
+                default:
+                    return session.IsHybridJoin ? PeerBenchmarkGroups.UserDrivenHybrid : PeerBenchmarkGroups.UserDriven;
+            }
+        }
+
+        /// <summary>Window of the group in days: 30 for Entra-joined user-driven and pre-provisioning, 60 for every other group.</summary>
+        public static int WindowDaysOf(string group) => IsLargeGroup(group) ? ShortWindowDays : LongWindowDays;
+
+        /// <summary>Succeeded enrollments an organization needs in the group's window: 20 with the 30-day window, 10 with the 60-day window.</summary>
+        public static int MinEnrollmentsOf(string group) => IsLargeGroup(group) ? 20 : 10;
+
+        private static bool IsLargeGroup(string group)
+            => group == PeerBenchmarkGroups.UserDriven || group == PeerBenchmarkGroups.PreProvisioning;
+    }
+}

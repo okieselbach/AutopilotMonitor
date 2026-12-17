@@ -1,6 +1,7 @@
 using AutopilotMonitor.Functions.Helpers;
 using AutopilotMonitor.Functions.Services;
 using AutopilotMonitor.Shared.Models;
+using AutopilotMonitor.Shared.Services;
 using Xunit;
 
 namespace AutopilotMonitor.Functions.Tests;
@@ -218,13 +219,13 @@ public class TimeAttributionPersistenceAndAggregationTests
     [Fact]
     public void EnrollmentClass_Precedence_WhiteGlove_Wdp_SelfDeploying_UserDriven()
     {
-        Assert.Equal("whiteglove", TimeAttributionCalculator.GetEnrollmentClass(
+        Assert.Equal("whiteglove", EnrollmentClasses.Of(
             new SessionSummary { IsPreProvisioned = true, EnrollmentType = "v2", IsSelfDeployingProfile = true }));
-        Assert.Equal("device_preparation", TimeAttributionCalculator.GetEnrollmentClass(
+        Assert.Equal("device_preparation", EnrollmentClasses.Of(
             new SessionSummary { EnrollmentType = "v2", IsSelfDeployingProfile = true }));
-        Assert.Equal("self_deploying", TimeAttributionCalculator.GetEnrollmentClass(
+        Assert.Equal("self_deploying", EnrollmentClasses.Of(
             new SessionSummary { IsSelfDeployingProfile = true }));
-        Assert.Equal("user_driven", TimeAttributionCalculator.GetEnrollmentClass(new SessionSummary()));
+        Assert.Equal("user_driven", EnrollmentClasses.Of(new SessionSummary()));
     }
 
     // ── what-if bound ───────────────────────────────────────────────────────

@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Management;
 using AutopilotMonitor.Shared;
+using AutopilotMonitor.Shared.Services;
 
 namespace AutopilotMonitor.Agent.V2.Core.Monitoring.Telemetry.DeviceInfo
 {
@@ -51,7 +52,7 @@ namespace AutopilotMonitor.Agent.V2.Core.Monitoring.Telemetry.DeviceInfo
                 var model = DeviceInfoProvider.GetModel();
                 data["systemManufacturer"] = manufacturer;
                 data["systemModel"] = model;
-                data["isVirtualMachine"] = DeviceInfoProvider.IsVirtualMachine(manufacturer, model);
+                data["isVirtualMachine"] = VirtualMachineDetection.IsVirtualMachine(manufacturer, model);
             }
             catch (Exception ex)
             {

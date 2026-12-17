@@ -87,20 +87,6 @@ public static class TimeAttributionCalculator
     // exit is the window's own; OsUpdates carry the outcome and split installed from not installed KBs.
     public const int CurrentVersion = 5;
 
-    /// <summary>
-    /// Enrollment class for fleet aggregation — classes are NEVER mixed in one aggregate (a
-    /// WhiteGlove or WDP flow has a structurally different time profile than user-driven ESP).
-    /// Precedence: WhiteGlove (both parts live in one session row) → Windows Device Preparation
-    /// (EnrollmentType "v2" — different phase machinery) → self-deploying profile → user-driven.
-    /// </summary>
-    public static string GetEnrollmentClass(SessionSummary session)
-    {
-        if (session.IsPreProvisioned) return "whiteglove";
-        if (session.EnrollmentType == "v2") return "device_preparation";
-        if (session.IsSelfDeployingProfile) return "self_deploying";
-        return "user_driven";
-    }
-
     /// <summary>Cap for the persisted per-app interval list (spec: top 20 by duration + uncapped count).</summary>
     internal const int MaxBlockingAppIntervals = 20;
 
