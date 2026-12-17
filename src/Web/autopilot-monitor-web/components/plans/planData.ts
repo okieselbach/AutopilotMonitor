@@ -19,6 +19,7 @@ export const sharedFeatures = [
   "Live session monitoring & progress portal",
   "Full rules engine, including custom rules",
   "Fleet analytics, notifications & diagnostics",
+  "Anonymous comparison with other organizations",
   "AI integration (MCP) within usage limits",
 ];
 
@@ -30,6 +31,7 @@ export const communityFeatures = [
 
 export const proExtras = [
   `Extended data retention — ${PRO_RETENTION_DAYS} days (vs ${COMMUNITY_RETENTION_DAYS})`,
+  "Comparison in depth — month by month, by enrollment segment and by app",
   "Higher portal & agent API rate limits",
   "Larger AI (MCP) usage quota",
   "Delegated (MSP) administration across tenants — 2 managed tenants included, additional tenants as add-ons",

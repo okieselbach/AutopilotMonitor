@@ -2,7 +2,7 @@ import { LandingNavbar } from "../../components/landing/LandingNavbar";
 import { SiteFooter } from "../../components/SiteFooter";
 import { DOCS_URL, IMPRINT_URL } from "@/lib/config";
 
-const LAST_UPDATED = "30 November 2026";
+const LAST_UPDATED = "24 December 2026";
 // Public GitBook path: the "Trust & Security" group publishes under trust-and-security/, not the repo folder trust/.
 const DOCS_SECURITY_FAQ = `${DOCS_URL}/trust-and-security/security-faq`;
 const DOCS_DPA = `${DOCS_URL}/legal/data-privacy-agreement-dpa`;
@@ -104,7 +104,7 @@ export default function TermsPage() {
           <h2 className="text-lg font-semibold text-gray-900">Intellectual Property &amp; Licensing</h2>
           <div className="space-y-2 text-gray-700">
             <p><strong>Open source.</strong> The Autopilot Monitor source code is published on <a href="https://github.com/okieselbach/AutopilotMonitor" target="_blank" rel="noopener noreferrer" className="text-[var(--lp-accent-ink)] hover:opacity-80 underline">GitHub</a> under the licence stated in that repository. That licence governs the code — it does not grant rights to the hosted service, its infrastructure, its data, or the Autopilot Monitor name and branding.</p>
-            <p><strong>Your data stays yours.</strong> Enrollment telemetry, configuration, and diagnostics belong to your organization. Using the service grants only the rights needed to operate it for you, as described in the <a href="/privacy/" className="text-[var(--lp-accent-ink)] hover:opacity-80 underline">Privacy Policy</a>.</p>
+            <p><strong>Your data stays yours.</strong> Enrollment telemetry, configuration, and diagnostics belong to your organization. Using the service grants only the rights needed to operate it for you, as described in the <a href="/privacy/" className="text-[var(--lp-accent-ink)] hover:opacity-80 underline">Privacy Policy</a>. In addition, we may combine figures per organization, such as the median enrollment time, into anonymous comparison values that show each organization how it compares with others; no comparison value identifies an organization.</p>
             <p><strong>Rules you contribute</strong> are covered by the licence grant described under &quot;Your Data, Suspension and Termination&quot; below.</p>
             <p><strong>Third-party components</strong> remain the property of their respective owners and are used under their own licences; see the attributions below.</p>
           </div>

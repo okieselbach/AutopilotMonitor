@@ -2,7 +2,7 @@ import { LandingNavbar } from "../../components/landing/LandingNavbar";
 import { SiteFooter } from "../../components/SiteFooter";
 import { DOCS_URL, IMPRINT_URL } from "@/lib/config";
 
-const LAST_UPDATED = "15 December 2026";
+const LAST_UPDATED = "24 December 2026";
 // Public GitBook paths: the "Trust & Security" group publishes under trust-and-security/, not the repo folder trust/.
 const DOCS_SECURITY_FAQ = `${DOCS_URL}/trust-and-security/security-faq`;
 const DOCS_DATA_FLOWS = `${DOCS_URL}/trust-and-security/data-flows`;
@@ -157,6 +157,14 @@ export default function PrivacyPage() {
           <p className="text-gray-700">
             Delegated administration is a Pro capability and is off unless explicitly granted. Full detail on the
             isolation model is in the <DocsLink href={DOCS_SECURITY_FAQ}>Security &amp; Privacy FAQ</DocsLink>.
+          </p>
+          <p className="text-gray-700">
+            <strong>Comparison with other organizations.</strong> Fleet Health shows each organization how its
+            enrollments compare with those of other organizations of the same kind. To do this, the service combines
+            figures per organization, such as the median enrollment time, into anonymous comparison values. A value
+            appears only when at least 10 other organizations contribute to it. It never names an organization and never
+            shows another organization&apos;s figures, devices, users or sessions. Your own figures over the months follow
+            your retention period; the anonymous comparison values are kept for up to 12 months.
           </p>
 
           <h2 className="text-lg font-semibold text-gray-900 mt-6">External Services</h2>
