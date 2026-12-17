@@ -19086,7 +19086,7 @@
             "kind": "primitive",
             "name": "number"
           },
-          "doc": "Share of the other organizations, 0–100, whose value the own value beats; ties count half."
+          "doc": "Share of the other organizations, 0–100, whose value the own value beats; ties count half. In steps of PeerBenchmarkRules.PositionStepPct percent when that is above 1, so the size of the group cannot be read back from the steps: exactly 0 and 100 stay, a share between them stays at least one step away from both."
         }
       ]
     },

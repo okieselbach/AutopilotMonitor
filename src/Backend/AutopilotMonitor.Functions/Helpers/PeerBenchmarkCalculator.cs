@@ -352,8 +352,20 @@ public static class PeerBenchmarkCalculator
             Typical = MetricsMath.InterpolatedPercentile(sorted, 50),
             P25 = MetricsMath.InterpolatedPercentile(sorted, 25),
             P75 = MetricsMath.InterpolatedPercentile(sorted, 75),
-            BetterThanPct = Round(100.0 * (beaten + 0.5 * ties) / sorted.Count),
+            BetterThanPct = RoundPosition(100.0 * (beaten + 0.5 * ties) / sorted.Count, PeerBenchmarkRules.PositionStepPct),
         };
+    }
+
+    /// <summary>
+    /// A position in steps of <paramref name="step"/> percent. Exactly 0 and 100 stay, so "faster than every other
+    /// organization" stays true; every share between them stays at least one step away from both, so rounding never
+    /// turns "most" into "every". A step of 1 keeps the exact share.
+    /// </summary>
+    internal static double RoundPosition(double pct, int step)
+    {
+        if (step <= 1 || pct <= 0 || pct >= 100) return Round(pct);
+        var stepped = Math.Round(pct / step, MidpointRounding.AwayFromZero) * step;
+        return Math.Clamp(stepped, step, 100 - step);
     }
 
     private static List<double> Sorted(IEnumerable<double> values)

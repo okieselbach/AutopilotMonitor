@@ -1,5 +1,6 @@
 using AutopilotMonitor.Functions.Helpers;
 using AutopilotMonitor.Shared.Models;
+using AutopilotMonitor.Shared.Services;
 
 namespace AutopilotMonitor.Functions.Tests;
 
@@ -219,6 +220,54 @@ public class PeerBenchmarkCalculatorTests
             Assert.Single(r.NotCompared);
             Assert.Equal(7, r.OtherOrganizations[PeerBenchmarkGroups.UserDriven]);
         });
+    }
+
+    [Theory]
+    [InlineData(0, 0)]
+    [InlineData(100, 100)]
+    [InlineData(0.1, 5)]         // above 0 never reads as "slower than every other organization"
+    [InlineData(2.4, 5)]
+    [InlineData(9.1, 10)]        // 1 of 11
+    [InlineData(42.4, 40)]
+    [InlineData(42.5, 45)]       // a midpoint rounds away from zero
+    [InlineData(70, 70)]
+    [InlineData(90.9, 90)]       // 10 of 11
+    [InlineData(97.6, 95)]       // below 100 never reads as "faster than every other organization"
+    [InlineData(99.9, 95)]
+    public void A_step_of_five_keeps_0_and_100_and_puts_every_other_share_on_a_step_inside_them(double exact, double reported)
+        => Assert.Equal(reported, PeerBenchmarkCalculator.RoundPosition(exact, 5));
+
+    [Theory]
+    [InlineData(0, 0)]
+    [InlineData(0.1, 0.1)]
+    [InlineData(9.09, 9.1)]
+    [InlineData(64.3, 64.3)]
+    [InlineData(99.9, 99.9)]
+    [InlineData(100, 100)]
+    public void A_step_of_one_keeps_the_exact_share(double exact, double reported)
+        => Assert.Equal(reported, PeerBenchmarkCalculator.RoundPosition(exact, 1));
+
+    [Fact]
+    public void A_step_of_five_hides_the_group_size_that_exact_shares_reveal()
+    {
+        // Eleven other organizations put exact shares on a grid of 100 / 11 ≈ 9.1 %.
+        var shares = Enumerable.Range(0, 12).Select(beaten => 100.0 * beaten / 11);
+
+        Assert.Equal(new double[] { 0, 10, 20, 25, 35, 45, 55, 65, 75, 80, 90, 100 },
+            shares.Select(s => PeerBenchmarkCalculator.RoundPosition(s, 5)));
+    }
+
+    [Fact]
+    public void The_comparison_reports_positions_in_the_configured_step()
+    {
+        // The organization takes the place of each of the eleven others in turn: 11, 10, … 0 of them are slower.
+        var reported = Enumerable.Range(0, 12)
+            .Select(i => Assert.Single(PeerBenchmarkCalculator.ComputeResults(
+                Orgs(11, n => 1800 + 60 * n).Append(Org("own", durationSeconds: 1770 + 60 * i)).ToList(), NoneExcluded, Now)
+                .Single(r => r.TenantId == "own").Groups).Duration.BetterThanPct);
+
+        Assert.Equal(Enumerable.Range(0, 12).Select(i => PeerBenchmarkCalculator.RoundPosition(100.0 * (11 - i) / 11, PeerBenchmarkRules.PositionStepPct)),
+            reported);
     }
 
     [Fact]

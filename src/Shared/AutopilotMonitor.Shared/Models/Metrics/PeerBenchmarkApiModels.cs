@@ -131,7 +131,11 @@ namespace AutopilotMonitor.Shared.Models
         /// <summary>75th percentile of the other organizations' values (the other edge of the middle half).</summary>
         public double P75 { get; set; }
 
-        /// <summary>Share of the other organizations, 0–100, whose value the own value beats; ties count half.</summary>
+        /// <summary>
+        /// Share of the other organizations, 0–100, whose value the own value beats; ties count half. In steps of
+        /// PeerBenchmarkRules.PositionStepPct percent when that is above 1, so the size of the group cannot be read
+        /// back from the steps: exactly 0 and 100 stay, a share between them stays at least one step away from both.
+        /// </summary>
         public double BetterThanPct { get; set; }
     }
 

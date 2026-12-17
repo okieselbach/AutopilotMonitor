@@ -18,6 +18,13 @@ namespace AutopilotMonitor.Shared.Services
         /// </summary>
         public const int SmallGroupOrganizations = 20;
 
+        /// <summary>
+        /// Positions (<see cref="PeerBenchmarkMetric.BetterThanPct"/>) are reported in steps of this many percent.
+        /// With n other organizations an exact share moves in steps of 100 / n, which would tell how many
+        /// organizations a group has. 1 reports the exact share (one decimal) instead.
+        /// </summary>
+        public const int PositionStepPct = 5;
+
         /// <summary>Window of Entra-joined user-driven and pre-provisioning, the two large groups.</summary>
         public const int ShortWindowDays = 30;
 
