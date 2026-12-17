@@ -64,11 +64,13 @@ const ROLES: Role[] = [
   // Raised 2026-12-17 by +117 (every role): get_peer_benchmark explains viewOnly, an organization whose own figures
   // include its virtual machines and count in no other organization's comparison (measured 99,964, 83,220, 55,539,
   // 52,348 and 56,713 chars).
-  { label: 'global-admin', isGlobalAdmin: true, isGlobalReader: false, maxCatalogChars: 99_968 },
+  // Raised 2026-12-17 by +41 (GA and tenant-admin; the other roles stayed under their ceilings): get_peer_benchmark
+  // says its durations leave out the wait for RealmJoin to begin (measured 100,005 and 55,580 chars).
+  { label: 'global-admin', isGlobalAdmin: true, isGlobalReader: false, maxCatalogChars: 100_009 },
   { label: 'global-reader', isGlobalAdmin: false, isGlobalReader: true, maxCatalogChars: 83_276 },
   // Raised 2026-11-04 by +400: search_sessions gained the groupTag filter and five Autopilot
   // projection keys (measured 53,318 chars; the other roles stayed under their ceilings).
-  { label: 'tenant-admin', isGlobalAdmin: false, isGlobalReader: false, tenantRole: 'Admin', maxCatalogChars: 55_546 },
+  { label: 'tenant-admin', isGlobalAdmin: false, isGlobalReader: false, tenantRole: 'Admin', maxCatalogChars: 55_587 },
   // Lowered 2026-10-11: Operators/Viewers and delegated callers without the home Admin role no longer
   // list the two rule dry-runs (measured 49,385 and 53,645 chars).
   { label: 'tenant-user', isGlobalAdmin: false, isGlobalReader: false, maxCatalogChars: 52_442 },

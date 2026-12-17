@@ -2323,15 +2323,15 @@ export function registerAdminTools(server: McpServer, ga: boolean, strictGa: boo
       title: 'Peer Benchmark',
       description:
         'How does this organization compare with other organizations? Per comparison group: its median duration of ' +
-        'succeeded enrollments (seconds), success rate and first-time-right rate, each next to the typical organization ' +
-        '(median of the others), their middle half (p25-p75) and betterThanPct (share of organizations it beats; lower ' +
-        'is better for durations and counts, higher for rates). Groups never mix: enrollment class by join type, Cloud ' +
-        'PCs apart, virtual machines in no group. Entra-joined user-driven and pre-provisioning: last 30 days, at least ' +
-        '20 succeeded enrollments per organization; every other group 60 days and 10. Each figure combines at least 10 ' +
-        'other organizations; their number is never reported (smallGroup: few so far, the typical value can still ' +
-        'shift). notCompared says why a group has no comparison; details only when detailsIncluded. viewOnly: its ' +
-        'figures include its virtual machines (every group 60 days and 10) and count for no other organization. ' +
-        'Recomputed daily.',
+        'succeeded enrollments (seconds, without the wait for RealmJoin to begin), success rate and first-time-right ' +
+        'rate, each next to the typical organization (median of the others), their middle half (p25-p75) and ' +
+        'betterThanPct (share of organizations it beats; lower is better for durations and counts, higher for rates). ' +
+        'Groups never mix: enrollment class by join type, Cloud PCs apart, virtual machines in no group. Entra-joined ' +
+        'user-driven and pre-provisioning: last 30 days, at least 20 succeeded enrollments per organization; every ' +
+        'other group 60 days and 10. Each figure combines at least 10 other organizations; their number is never ' +
+        'reported (smallGroup: few so far, the typical value can still shift). notCompared says why a group has no ' +
+        'comparison; details only when detailsIncluded. viewOnly: its figures include its virtual machines (every group ' +
+        '60 days and 10) and count for no other organization. Recomputed daily.',
       inputSchema: {
         tenantId: z.string().optional().describe(tenantIdDescription(ga, delegated, 'Scope to one tenant; omit for your own tenant.')),
       },
