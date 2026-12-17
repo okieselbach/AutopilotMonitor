@@ -678,18 +678,16 @@ namespace AutopilotMonitor.DecisionCore.Engine
                 // SelfDeploying terminal is no longer appropriate: clear the deferred flag, reset
                 // the DeviceOnly hypothesis (would otherwise corrupt the WhiteGlove classifier),
                 // and fall through to classicReady / bookkeeping evaluation.
-                var monotonicModeConflict =
-                    state.ScenarioProfile.Confidence == ProfileConfidence.High
-                    && state.ScenarioProfile.Mode != EnrollmentMode.Unknown
-                    && state.ScenarioProfile.Mode != EnrollmentMode.SelfDeploying;
                 // Kiosk waiver (session 320b3bf7): on a registry-confirmed self-deploying
                 // profile the AccountSetup entry is the IME false positive and must not
                 // abort the deferred terminal — otherwise a hybrid+self-deploying session
                 // would clear the deferred flag here and park forever. Same waiver as the
                 // DeviceOnlyEspDetection sites (AccountSetupEntryVetoesSelfDeploying).
-                var accountSetupEntered = AccountSetupEntryVetoesSelfDeploying(state);
-
-                if (accountSetupEntered || monotonicModeConflict)
+                if (!SelfDeployingDeferralHolds(
+                        state.RealmJoinFacts,
+                        state.ScenarioProfile,
+                        state.AccountSetupEnteredUtc,
+                        state.AccountSetupProvisioningSucceededUtc))
                 {
                     // Clear on preparedBuilder.* (not state.*) — the caller has already written
                     // WithResolved(...) / WithTimeoutOutcome(...) into preparedBuilder, and using

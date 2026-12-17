@@ -36,6 +36,13 @@ namespace AutopilotMonitor.DecisionCore.Tests
                 payload: payload);
         }
 
+        private static IEnumerable<DecisionEffect> CompletionWaitingEffects(DecisionStep step) =>
+            step.Effects.Where(e =>
+                e.Kind == DecisionEffectKind.EmitEventTimelineEntry
+                && e.Parameters != null
+                && e.Parameters.TryGetValue("eventType", out var et)
+                && et == "completion_waiting");
+
         private static DecisionState PrimeClassicAwaitingDesktop(DecisionEngine engine)
         {
             var state = DecisionState.CreateInitial("rj-sess", "rj-tenant", T0);
@@ -742,6 +749,9 @@ namespace AutopilotMonitor.DecisionCore.Tests
             var deferred = deferredStep.NewState;
             Assert.NotEqual(SessionStage.Completed, deferred.Stage);
             Assert.True(deferred.RealmJoinFacts.SelfDeployingDeferredCompletion?.Value);
+            // The deferral says what completion now waits on: RealmJoin alone.
+            var waiting = Assert.Single(CompletionWaitingEffects(deferredStep));
+            Assert.Equal("realmjoin_resolution", waiting.Parameters!["missingPrerequisites"]);
 
             // RealmJoinResolved releases the deferred SelfDeploying terminal.
             var step = engine.Reduce(deferred, MakeSignal(5, DecisionSignalKind.RealmJoinResolved, T0.AddMinutes(10),
@@ -749,6 +759,8 @@ namespace AutopilotMonitor.DecisionCore.Tests
 
             Assert.Equal(SessionStage.Completed, step.NewState.Stage);
             Assert.Equal(SessionOutcome.EnrollmentComplete, step.NewState.Outcome);
+            Assert.Equal(nameof(DecisionSignalKind.RealmJoinResolved) + ":SelfDeployingDeferred", step.Transition.Trigger);
+            Assert.Empty(CompletionWaitingEffects(step));
             // Direct Completed path emits enrollment_complete; no FinalizingGrace deadline needed
             // because the RJ-deferred branch clears deadlines.
             Assert.DoesNotContain(step.NewState.Deadlines, d => d.Name == DeadlineNames.FinalizingGrace);
@@ -762,6 +774,60 @@ namespace AutopilotMonitor.DecisionCore.Tests
             Assert.Equal("selfdeploying_deadline_confirmed", step.NewState.ScenarioProfile.Reason);
             // RJ gate is open post-release (the WithResolved fact survived ClearSelfDeployingDeferred).
             Assert.NotNull(step.NewState.RealmJoinFacts.ResolvedUtc);
+        }
+
+        [Fact]
+        public void SelfDeploying_gate_holding_rearm_after_deferral_reports_realmjoin_alone()
+        {
+            // Registry-confirmed self-deploying device without a user: the IME's false-positive
+            // AccountSetup entry plus the ESP exit arm the advisory resolution window, then the
+            // DeviceOnly deadline defers on the closed RealmJoin gate. The window's re-arm while the
+            // gate holds must report the deferral's missing set, not the Classic one (account
+            // setup, desktop), whose facts never arrive on this device.
+            var engine = new DecisionEngine();
+            var state = DecisionState.CreateInitial("rj-sd-4", "rj-tenant", T0);
+            state = engine.Reduce(state, MakeSignal(0, DecisionSignalKind.SessionStarted, T0)).NewState;
+            state = engine.Reduce(state, MakeSignal(1, DecisionSignalKind.EnrollmentFactsObserved, T0.AddSeconds(1),
+                new Dictionary<string, string>
+                {
+                    [SignalPayloadKeys.EnrollmentType] = "v1",
+                    [SignalPayloadKeys.IsHybridJoin] = "false",
+                    [SignalPayloadKeys.IsSelfDeployingProfile] = "true",
+                })).NewState;
+            state = engine.Reduce(state, MakeSignal(2, DecisionSignalKind.EspPhaseChanged, T0.AddMinutes(1),
+                new Dictionary<string, string> { [SignalPayloadKeys.EspPhase] = "DeviceSetup" })).NewState;
+            state = engine.Reduce(state, MakeSignal(3, DecisionSignalKind.RealmJoinDetected, T0.AddMinutes(2),
+                new Dictionary<string, string> { [DecisionEngine.RealmJoinPayloadKeys.DeploymentPhase] = "0" })).NewState;
+            state = engine.Reduce(state, MakeSignal(4, DecisionSignalKind.EspPhaseChanged, T0.AddMinutes(3),
+                new Dictionary<string, string> { [SignalPayloadKeys.EspPhase] = "AccountSetup" })).NewState;
+            var exitStep = engine.Reduce(state, MakeSignal(5, DecisionSignalKind.EspExiting, T0.AddMinutes(4)));
+            Assert.Equal(
+                "account_setup_provisioning_complete,hello_resolution,desktop_arrival,realmjoin_resolution",
+                Assert.Single(CompletionWaitingEffects(exitStep)).Parameters!["missingPrerequisites"]);
+            state = engine.Reduce(exitStep.NewState, MakeSignal(6, DecisionSignalKind.DeviceSetupProvisioningComplete, T0.AddMinutes(5))).NewState;
+
+            var deferredStep = engine.Reduce(state, MakeSignal(7, DecisionSignalKind.DeadlineFired, T0.AddMinutes(10),
+                new Dictionary<string, string> { [SignalPayloadKeys.Deadline] = DeadlineNames.DeviceOnlyEspDetection }));
+            Assert.True(deferredStep.NewState.RealmJoinFacts.SelfDeployingDeferredCompletion?.Value);
+            Assert.Equal(
+                "realmjoin_resolution",
+                Assert.Single(CompletionWaitingEffects(deferredStep)).Parameters!["missingPrerequisites"]);
+
+            var window = Assert.Single(deferredStep.NewState.Deadlines, d => d.Name == DeadlineNames.AdvisoryCompletion);
+            var rearmStep = engine.Reduce(deferredStep.NewState, MakeSignal(8, DecisionSignalKind.DeadlineFired, window.DueAtUtc,
+                new Dictionary<string, string> { [SignalPayloadKeys.Deadline] = DeadlineNames.AdvisoryCompletion }));
+
+            Assert.Equal($"DeadlineFired:{DeadlineNames.AdvisoryCompletion}:CompletionGateHolding", rearmStep.Transition.Trigger);
+            Assert.Equal(
+                "realmjoin_resolution",
+                Assert.Single(CompletionWaitingEffects(rearmStep)).Parameters!["missingPrerequisites"]);
+
+            // The RealmJoin timeout still releases the deferred SelfDeploying terminal.
+            var rjTimeout = Assert.Single(rearmStep.NewState.Deadlines, d => d.Name == DeadlineNames.RealmJoinTimeout);
+            var releaseStep = engine.Reduce(rearmStep.NewState, MakeSignal(9, DecisionSignalKind.DeadlineFired, rjTimeout.DueAtUtc,
+                new Dictionary<string, string> { [SignalPayloadKeys.Deadline] = DeadlineNames.RealmJoinTimeout }));
+            Assert.Equal(SessionStage.Completed, releaseStep.NewState.Stage);
+            Assert.Equal($"DeadlineFired:{DeadlineNames.RealmJoinTimeout}:SelfDeployingDeferred", releaseStep.Transition.Trigger);
         }
 
         // ============================================================== Per-package tracking

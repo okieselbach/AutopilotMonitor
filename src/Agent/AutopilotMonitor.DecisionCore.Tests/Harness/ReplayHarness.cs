@@ -48,12 +48,14 @@ namespace AutopilotMonitor.DecisionCore.Tests.Harness
             var agentBootUtc = signals.Count > 0 ? signals[0].OccurredAtUtc : DateTime.UtcNow;
             var state = DecisionState.CreateInitial(sessionId, tenantId, agentBootUtc);
             var transitions = new List<DecisionTransition>(signals.Count);
+            var effects = new List<DecisionEffect>();
 
             foreach (var signal in signals)
             {
                 var step = _engine.Reduce(state, signal);
                 state = step.NewState;
                 transitions.Add(step.Transition);
+                effects.AddRange(step.Effects);
             }
 
             // Plan §5 Fix 6: if the fixture ended with the reducer parked in Finalizing
@@ -86,12 +88,14 @@ namespace AutopilotMonitor.DecisionCore.Tests.Harness
                     var autoStep = _engine.Reduce(state, autoFire);
                     state = autoStep.NewState;
                     transitions.Add(autoStep.Transition);
+                    effects.AddRange(autoStep.Effects);
                 }
             }
 
             return new ReplayResult(
                 finalState: state,
                 transitions: transitions,
+                effects: effects,
                 finalStepHash: ComputeStepHash(state));
         }
 
@@ -167,16 +171,21 @@ namespace AutopilotMonitor.DecisionCore.Tests.Harness
         public ReplayResult(
             DecisionState finalState,
             IReadOnlyList<DecisionTransition> transitions,
+            IReadOnlyList<DecisionEffect> effects,
             string finalStepHash)
         {
             FinalState = finalState;
             Transitions = transitions;
+            Effects = effects;
             FinalStepHash = finalStepHash;
         }
 
         public DecisionState FinalState { get; }
 
         public IReadOnlyList<DecisionTransition> Transitions { get; }
+
+        /// <summary>Every effect the reducer returned, in step order.</summary>
+        public IReadOnlyList<DecisionEffect> Effects { get; }
 
         public string FinalStepHash { get; }
     }

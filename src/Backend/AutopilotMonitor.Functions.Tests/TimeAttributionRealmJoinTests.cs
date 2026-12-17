@@ -495,6 +495,51 @@ public class TimeAttributionRealmJoinTests
     }
 
     [Fact]
+    public void SelfDeployingDeferral_WaitsFromTheDeferralToTheTimeout()
+    {
+        // Self-deploying: the IME's AccountSetup entry, then neither a desktop nor a user part. The
+        // device-only ESP deadline finds RealmJoin open and defers the end; RealmJoin never begins.
+        var events = InTimeOrder(new[]
+        {
+            Declared(At(0), EnrollmentPhase.DeviceSetup),
+            Detected(At(60)),
+            Declared(At(120), EnrollmentPhase.AppsDevice),
+            Declared(At(600), EnrollmentPhase.AccountSetup),
+            Waiting(At(900), "realmjoin_resolution", "DeadlineFired:device_only_esp_detection:RealmJoinGateClosed"),
+            TimedOut(At(3660), lastSeenPhase: 0),
+            Finalizing(3660),
+            Complete(3660),
+            Evt(At(3660), "enrollment_complete", data: new() { ["trigger"] = "DeadlineFired:realmjoin_timeout:SelfDeployingDeferred" }),
+        });
+
+        var b = TimeAttributionCalculator.Compute(Input(events, At(3660), 3660))!;
+
+        AssertExactPartition(b);
+        Assert.Equal(120, Total(b, TimeAttributionSegments.DevicePrep));
+        Assert.Equal(480, Total(b, TimeAttributionSegments.EspApps));
+        Assert.Equal(300, Total(b, TimeAttributionSegments.IdentityHello));
+        Assert.Equal(2760, Total(b, TimeAttributionSegments.WaitingForRealmJoin));
+        Assert.Equal(0, Total(b, TimeAttributionSegments.RealmJoin));
+        Assert.Equal(0, b.UnattributedSeconds);
+        var wait = Assert.Single(b.Segments, s => s.SegmentKey == TimeAttributionSegments.WaitingForRealmJoin);
+        Assert.Equal((At(900), At(3660)), (wait.StartUtc, wait.EndUtc));
+
+        var rj = b.RealmJoin!;
+        Assert.Equal(RealmJoinOutcomes.NotStarted, rj.Outcome);
+        Assert.Equal(At(900), rj.EverythingElseDoneUtc);
+        Assert.Null(rj.StartedUtc);
+        Assert.Equal(At(3660), rj.EndedUtc);
+        Assert.Equal(2760, rj.WaitSeconds);
+        Assert.Equal(0, rj.RunSeconds);
+
+        // Without the deferral's report the whole wait stays in identity_hello.
+        var withoutReport = TimeAttributionCalculator.Compute(
+            Input(InTimeOrder(events.Where(e => e.EventType != "completion_waiting")), At(3660), 3660))!;
+        Assert.Equal(3060, Total(withoutReport, TimeAttributionSegments.IdentityHello));
+        Assert.Equal(0, Total(withoutReport, TimeAttributionSegments.WaitingForRealmJoin));
+    }
+
+    [Fact]
     public void DetectionAfterAnAgentRestart_CarriesTheRunningPhase()
     {
         // The first agent run's phase change was not uploaded; the next run detects RealmJoin at 101.

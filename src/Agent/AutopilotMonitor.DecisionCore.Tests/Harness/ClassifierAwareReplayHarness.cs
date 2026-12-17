@@ -45,6 +45,7 @@ namespace AutopilotMonitor.DecisionCore.Tests.Harness
             var agentBootUtc = signals.Count > 0 ? signals[0].OccurredAtUtc : System.DateTime.UtcNow;
             var state = DecisionState.CreateInitial(sessionId, tenantId, agentBootUtc);
             var allTransitions = new List<DecisionTransition>(signals.Count * 2);
+            var allEffects = new List<DecisionEffect>();
             ClassifierRunStats = new Dictionary<string, int>();
 
             long nextSyntheticOrdinal = long.MinValue; // reassigned once we know the max real ordinal.
@@ -62,6 +63,7 @@ namespace AutopilotMonitor.DecisionCore.Tests.Harness
                 var step = _engine.Reduce(state, signal);
                 state = step.NewState;
                 allTransitions.Add(step.Transition);
+                allEffects.AddRange(step.Effects);
 
                 // Process effects: the only effect kind the harness acts on is RunClassifier;
                 // scheduling / cancellation / event emission are bookkept by state + the
@@ -117,6 +119,7 @@ namespace AutopilotMonitor.DecisionCore.Tests.Harness
                     var verdictStep = _engine.Reduce(state, verdictSignal);
                     state = verdictStep.NewState;
                     allTransitions.Add(verdictStep.Transition);
+                    allEffects.AddRange(verdictStep.Effects);
                 }
             }
 
@@ -156,12 +159,14 @@ namespace AutopilotMonitor.DecisionCore.Tests.Harness
                     var autoStep = _engine.Reduce(state, autoFire);
                     state = autoStep.NewState;
                     allTransitions.Add(autoStep.Transition);
+                    allEffects.AddRange(autoStep.Effects);
                 }
             }
 
             return new ReplayResult(
                 finalState: state,
                 transitions: allTransitions,
+                effects: allEffects,
                 finalStepHash: ComputeStepHash(state));
         }
 

@@ -52,23 +52,56 @@ namespace AutopilotMonitor.DecisionCore.Engine
         /// </para>
         /// </summary>
         internal static bool HasHighConfidenceSelfDeployingProfile(DecisionState state) =>
-            state.ScenarioProfile.Mode == EnrollmentMode.SelfDeploying
-            && state.ScenarioProfile.Confidence == ProfileConfidence.High;
+            HasHighConfidenceSelfDeployingProfile(state.ScenarioProfile);
+
+        private static bool HasHighConfidenceSelfDeployingProfile(EnrollmentScenarioProfile profile) =>
+            profile.Mode == EnrollmentMode.SelfDeploying
+            && profile.Confidence == ProfileConfidence.High;
 
         /// <summary>
         /// The AccountSetup-entered fact blocks the SelfDeploying path (short-circuits the
         /// deadline arm, trips race guard B) — EXCEPT when the profile is registry-confirmed
         /// self-deploying and user ESP never made real progress. In that combination the
         /// AccountSetup entry is the known IME false positive (see
-        /// <see cref="HasHighConfidenceSelfDeployingProfile"/>) and must not veto completion.
+        /// <see cref="HasHighConfidenceSelfDeployingProfile(DecisionState)"/>) and must not veto
+        /// completion.
         /// A genuine <see cref="DecisionState.AccountSetupProvisioningSucceededUtc"/> re-enables
         /// the veto: if a real user ESP succeeded on a self-deploying-bits session (anomaly),
         /// the engine falls back to the Classic completion path.
         /// </summary>
         private static bool AccountSetupEntryVetoesSelfDeploying(DecisionState state) =>
-            state.AccountSetupEnteredUtc != null
-            && !(HasHighConfidenceSelfDeployingProfile(state)
-                 && state.AccountSetupProvisioningSucceededUtc == null);
+            AccountSetupEntryVetoesSelfDeploying(
+                state.ScenarioProfile,
+                state.AccountSetupEnteredUtc,
+                state.AccountSetupProvisioningSucceededUtc);
+
+        private static bool AccountSetupEntryVetoesSelfDeploying(
+            EnrollmentScenarioProfile profile,
+            SignalFact<DateTime>? accountSetupEntered,
+            SignalFact<DateTime>? accountSetupSucceeded) =>
+            accountSetupEntered != null
+            && !(HasHighConfidenceSelfDeployingProfile(profile)
+                 && accountSetupSucceeded == null);
+
+        /// <summary>
+        /// True while the RealmJoin release would complete the deferred SelfDeploying terminal
+        /// (<see cref="CompleteIfDeferredOrBookkeep"/>): the deferral was recorded, and neither a
+        /// vetoing AccountSetup entry nor a high-confidence classification as another mode has
+        /// arrived since. Fact-based so the builder-based <see cref="BuildCompletionWaitingEffect"/> reads
+        /// in-flight values. The release and the <c>completion_waiting</c> missing set both read
+        /// this predicate; if they diverged, the event would name prerequisites the release does
+        /// not wait for, or hide ones it does.
+        /// </summary>
+        private static bool SelfDeployingDeferralHolds(
+            RealmJoinFacts realmJoin,
+            EnrollmentScenarioProfile profile,
+            SignalFact<DateTime>? accountSetupEntered,
+            SignalFact<DateTime>? accountSetupSucceeded) =>
+            realmJoin.SelfDeployingDeferredCompletion?.Value == true
+            && !AccountSetupEntryVetoesSelfDeploying(profile, accountSetupEntered, accountSetupSucceeded)
+            && !(profile.Confidence == ProfileConfidence.High
+                 && profile.Mode != EnrollmentMode.Unknown
+                 && profile.Mode != EnrollmentMode.SelfDeploying);
 
         /// <summary>
         /// Handle <see cref="DecisionSignalKind.DeviceSetupProvisioningComplete"/>.
@@ -399,14 +432,24 @@ namespace AutopilotMonitor.DecisionCore.Engine
                 deferredBuilder.ClassifierOutcomes = state.ClassifierOutcomes.WithDeviceOnlyDeployment(confirmedDeviceOnly);
                 deferredBuilder.RealmJoinFacts = state.RealmJoinFacts.WithSelfDeployingDeferred(signal.SessionSignalOrdinal);
 
+                // Built after the deferred flag is set and before Build(): the flag reduces the
+                // missing set to the RealmJoin gate alone, and the effect advances the dedupe
+                // fingerprint on the builder. It is the only report that RealmJoin alone still
+                // holds a session without a user; the time attribution starts the RealmJoin wait here.
+                var deferredTrigger = $"DeadlineFired:{DeadlineNames.DeviceOnlyEspDetection}:RealmJoinGateClosed";
+                var waitingEffect = BuildCompletionWaitingEffect(state, deferredBuilder, signal, deferredTrigger);
+
                 var deferredState = deferredBuilder.Build();
                 var deferredTransition = BuildTakenTransition(
                     before: state,
                     signal: signal,
                     toStage: state.Stage,
                     nextStepIndex: nextStep,
-                    trigger: $"DeadlineFired:{DeadlineNames.DeviceOnlyEspDetection}:RealmJoinGateClosed");
-                return new DecisionStep(deferredState, deferredTransition, Array.Empty<DecisionEffect>());
+                    trigger: deferredTrigger);
+                return new DecisionStep(
+                    deferredState,
+                    deferredTransition,
+                    AppendEffect(Array.Empty<DecisionEffect>(), waitingEffect));
             }
 
             // Terminal SelfDeploying branch.

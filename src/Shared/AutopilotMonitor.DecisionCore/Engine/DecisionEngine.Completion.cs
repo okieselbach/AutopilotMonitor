@@ -227,7 +227,12 @@ namespace AutopilotMonitor.DecisionCore.Engine
                     state.EspFinalExitUtc,
                     state.ImeUserSessionCompletedUtc,
                     state.DesktopArrivedUtc),
-                devicePreparation: state.ScenarioProfile.Mode == EnrollmentMode.DevicePreparation);
+                devicePreparation: state.ScenarioProfile.Mode == EnrollmentMode.DevicePreparation,
+                selfDeployingDeferred: SelfDeployingDeferralHolds(
+                    state.RealmJoinFacts,
+                    state.ScenarioProfile,
+                    state.AccountSetupEnteredUtc,
+                    state.AccountSetupProvisioningSucceededUtc));
 
         /// <summary>
         /// Arm C of <c>ShouldTransitionToAwaitingHello</c> (session a4537c36) restated over raw
@@ -259,9 +264,20 @@ namespace AutopilotMonitor.DecisionCore.Engine
             bool desktopArrived,
             bool realmJoinGateOpen,
             bool postEspUserSessionEvidence = false,
-            bool devicePreparation = false)
+            bool devicePreparation = false,
+            bool selfDeployingDeferred = false)
         {
             var missing = new List<string>(4);
+            // A deferred SelfDeploying terminal completes on the RealmJoin release alone
+            // (CompleteIfDeferredOrBookkeep): none of the prerequisites below applies while the
+            // deferral holds, and listing them would hide that RealmJoin is the last blocker.
+            if (selfDeployingDeferred)
+            {
+                if (!realmJoinGateOpen)
+                    missing.Add(CompletionPrerequisites.RealmJoinResolution);
+                return missing;
+            }
+
             // Device Preparation has no ESP: AccountSetupCategory.Status is never written
             // there, so the provisioning gate is unsatisfiable by construction and must not
             // be reported as a missing prerequisite (afee7ae0 — mirrors the skipUserEsp
@@ -310,7 +326,12 @@ namespace AutopilotMonitor.DecisionCore.Engine
                     builder.EspFinalExitUtc,
                     builder.ImeUserSessionCompletedUtc,
                     builder.DesktopArrivedUtc),
-                devicePreparation: builder.ScenarioProfile.Mode == EnrollmentMode.DevicePreparation);
+                devicePreparation: builder.ScenarioProfile.Mode == EnrollmentMode.DevicePreparation,
+                selfDeployingDeferred: SelfDeployingDeferralHolds(
+                    builder.RealmJoinFacts,
+                    builder.ScenarioProfile,
+                    builder.AccountSetupEnteredUtc,
+                    builder.AccountSetupProvisioningSucceededUtc));
             if (missing.Count == 0) return null;
 
             var fingerprint = string.Join(",", missing);

@@ -273,6 +273,18 @@ namespace AutopilotMonitor.DecisionCore.Tests.Scenarios
                 t => t.Trigger != null && t.Trigger.EndsWith(":SelfDeployingDeferred"));
             Assert.True(releaseTransition.Taken);
             Assert.Equal(SessionStage.Completed, releaseTransition.ToStage);
+
+            // The deferral is the session's only completion attempt, and it names the RealmJoin
+            // gate alone: the false-positive AccountSetup entry adds no Classic prerequisite.
+            var waiting = Assert.Single(result.Effects, e =>
+                e.Kind == DecisionEffectKind.EmitEventTimelineEntry
+                && e.Parameters != null
+                && e.Parameters.TryGetValue("eventType", out var et)
+                && et == "completion_waiting");
+            Assert.Equal("realmjoin_resolution", waiting.Parameters!["missingPrerequisites"]);
+            Assert.Equal(
+                $"DeadlineFired:{DeadlineNames.DeviceOnlyEspDetection}:RealmJoinGateClosed",
+                waiting.Parameters["trigger"]);
         }
     }
 }
