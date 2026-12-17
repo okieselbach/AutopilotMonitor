@@ -37,6 +37,7 @@ const RESPONSE: PeerBenchmarkResponse = {
   groups: [],
   notCompared: [{ group: 'cloud_pc', reason: 'too_few_organizations', windowDays: 60, minEnrollments: 10, ownSucceeded: 4 }],
   virtualMachineEnrollments: 0,
+  viewOnly: false,
 };
 
 describe('get_peer_benchmark', () => {

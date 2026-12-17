@@ -35,12 +35,13 @@ namespace AutopilotMonitor.Shared.Services
         /// The enrollment's group, or null for a virtual machine. A Cloud PC is its own group before
         /// any class: it reports the Hyper-V model, so the Cloud PC check runs before the VM check.
         /// The join type splits user-driven and pre-provisioning only; self-deploying and device
-        /// preparation are Entra join only.
+        /// preparation are Entra join only. A view-only organization
+        /// (<see cref="TenantConfiguration.PeerBenchmarkViewOnly"/>) counts its virtual machines in their class.
         /// </summary>
-        public static string? GroupOf(SessionSummary session)
+        public static string? GroupOf(SessionSummary session, bool viewOnly = false)
         {
             if (session.IsCloudPc) return PeerBenchmarkGroups.CloudPc;
-            if (VirtualMachineDetection.IsVirtualMachine(session.Manufacturer, session.Model)) return null;
+            if (!viewOnly && VirtualMachineDetection.IsVirtualMachine(session.Manufacturer, session.Model)) return null;
 
             switch (EnrollmentClasses.Of(session))
             {
@@ -55,13 +56,16 @@ namespace AutopilotMonitor.Shared.Services
             }
         }
 
-        /// <summary>Window of the group in days: 30 for Entra-joined user-driven and pre-provisioning, 60 for every other group.</summary>
-        public static int WindowDaysOf(string group) => IsLargeGroup(group) ? ShortWindowDays : LongWindowDays;
+        /// <summary>
+        /// Window of the group in days: 30 for Entra-joined user-driven and pre-provisioning, 60 for every other
+        /// group and for every group of a view-only organization.
+        /// </summary>
+        public static int WindowDaysOf(string group, bool viewOnly = false) => UsesShortWindow(group, viewOnly) ? ShortWindowDays : LongWindowDays;
 
         /// <summary>Succeeded enrollments an organization needs in the group's window: 20 with the 30-day window, 10 with the 60-day window.</summary>
-        public static int MinEnrollmentsOf(string group) => IsLargeGroup(group) ? 20 : 10;
+        public static int MinEnrollmentsOf(string group, bool viewOnly = false) => UsesShortWindow(group, viewOnly) ? 20 : 10;
 
-        private static bool IsLargeGroup(string group)
-            => group == PeerBenchmarkGroups.UserDriven || group == PeerBenchmarkGroups.PreProvisioning;
+        private static bool UsesShortWindow(string group, bool viewOnly)
+            => !viewOnly && (group == PeerBenchmarkGroups.UserDriven || group == PeerBenchmarkGroups.PreProvisioning);
     }
 }

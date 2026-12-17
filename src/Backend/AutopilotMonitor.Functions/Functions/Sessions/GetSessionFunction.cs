@@ -78,8 +78,9 @@ namespace AutopilotMonitor.Functions.Functions.Sessions
 
         /// <summary>
         /// The session's peer benchmark group, only for a caller who sees the comparison of the session's tenant
-        /// (<see cref="PeerBenchmarkVisibility"/>, the rule of the peer benchmark route). The page needs it only for a
-        /// hint, so a failed read leaves it out instead of failing the session.
+        /// (<see cref="PeerBenchmarkVisibility"/>, the rule of the peer benchmark route). A view-only tenant's virtual
+        /// machines have a group, as in its comparison. The page needs it only for a hint, so a failed read leaves it
+        /// out instead of failing the session.
         /// </summary>
         private async Task<string?> PeerBenchmarkGroupAsync(RequestContext requestCtx, string tenantId, SessionSummary session)
         {
@@ -89,7 +90,7 @@ namespace AutopilotMonitor.Functions.Functions.Sessions
                 if (config == null) return null;
                 var switchOn = (await _adminConfig.GetConfigurationAsync()).PeerBenchmarkVisibleToTenants;
                 return PeerBenchmarkVisibility.IsVisible(switchOn, requestCtx.IsGlobalAdmin, config)
-                    ? PeerBenchmarkRules.GroupOf(session)
+                    ? PeerBenchmarkRules.GroupOf(session, config.PeerBenchmarkViewOnly)
                     : null;
             }
             catch (Exception ex)

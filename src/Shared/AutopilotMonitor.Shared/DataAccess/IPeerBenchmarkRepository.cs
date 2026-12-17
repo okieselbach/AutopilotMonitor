@@ -25,6 +25,9 @@ namespace AutopilotMonitor.Shared.DataAccess
         /// <summary>The tenants whose configuration carries <c>PeerBenchmarkExcluded</c>, read from the store on every call.</summary>
         Task<HashSet<string>> GetExcludedTenantIdsAsync(CancellationToken cancellationToken);
 
+        /// <summary>The tenants whose configuration carries <c>PeerBenchmarkViewOnly</c>, read from the store on every call.</summary>
+        Task<HashSet<string>> GetViewOnlyTenantIdsAsync(CancellationToken cancellationToken);
+
         /// <summary>Replaces the tenant's stats partition with <paramref name="stats"/>.</summary>
         Task SaveTenantStatsAsync(PeerBenchmarkTenantStats stats, CancellationToken cancellationToken);
 

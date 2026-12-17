@@ -63,8 +63,14 @@ namespace AutopilotMonitor.Shared.Models
         /// <summary>Groups the organization enrolled in within their window that have no comparison, with the reason.</summary>
         public List<PeerBenchmarkNotCompared> NotCompared { get; set; } = new List<PeerBenchmarkNotCompared>();
 
-        /// <summary>The organization's virtual-machine enrollments of the last 60 days, which no group includes.</summary>
+        /// <summary>The organization's virtual-machine enrollments of the last 60 days, which no group includes; 0 with <see cref="ViewOnly"/>.</summary>
         public int VirtualMachineEnrollments { get; set; }
+
+        /// <summary>
+        /// The organization is view only: its own figures include its virtual machines and every group covers the
+        /// last 60 days with at least 10 succeeded enrollments, and it counts in no other organization's comparison.
+        /// </summary>
+        public bool ViewOnly { get; set; }
     }
 
     /// <summary>One compared group: the organization next to the other organizations of the same group.</summary>

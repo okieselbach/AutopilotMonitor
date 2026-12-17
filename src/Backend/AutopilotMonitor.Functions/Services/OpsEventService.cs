@@ -410,7 +410,7 @@ namespace AutopilotMonitor.Functions.Services
         public virtual Task RecordPeerBenchmarkCompletedAsync(PeerBenchmarkRunSummary summary, string triggeredBy)
             => WriteAsync(OpsEventCategory.Maintenance, OpsEventTypes.PeerBenchmarkCompleted, OpsEventSeverity.Info,
                 $"Peer benchmark computed: {summary.Organizations} organizations, {summary.Compared} groups compared, "
-                    + $"{summary.NotCompared} not compared, {summary.Excluded} excluded, {summary.Removed} removed"
+                    + $"{summary.NotCompared} not compared, {summary.Excluded} excluded, {summary.ViewOnly} view only, {summary.Removed} removed"
                     + (summary.Failed > 0 ? $", {summary.Failed} failed" : string.Empty),
                 null, triggeredBy,
                 new
@@ -420,6 +420,7 @@ namespace AutopilotMonitor.Functions.Services
                     compared = summary.Compared,
                     notCompared = summary.NotCompared,
                     excluded = summary.Excluded,
+                    viewOnly = summary.ViewOnly,
                     removed = summary.Removed,
                     failed = summary.Failed,
                     durationMs = summary.DurationMs,

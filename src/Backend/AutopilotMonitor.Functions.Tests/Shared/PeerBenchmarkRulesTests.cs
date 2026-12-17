@@ -74,6 +74,23 @@ public class PeerBenchmarkRulesTests
         Assert.Null(PeerBenchmarkRules.GroupOf(Session(manufacturer, model, preProvisioned: true)));
     }
 
+    [Theory]
+    [InlineData("Microsoft Corporation", "Virtual Machine")]
+    [InlineData("VMware, Inc.", "VMware20,1")]
+    public void A_view_only_organization_counts_a_virtual_machine_in_its_class(string manufacturer, string model)
+    {
+        Assert.Equal(PeerBenchmarkGroups.UserDriven, PeerBenchmarkRules.GroupOf(Session(manufacturer, model), viewOnly: true));
+        Assert.Equal(PeerBenchmarkGroups.PreProvisioningHybrid,
+            PeerBenchmarkRules.GroupOf(Session(manufacturer, model, hybrid: true, preProvisioned: true), viewOnly: true));
+    }
+
+    [Fact]
+    public void A_cloud_pc_stays_its_own_group_for_a_view_only_organization()
+    {
+        Assert.Equal(PeerBenchmarkGroups.CloudPc,
+            PeerBenchmarkRules.GroupOf(Session("Microsoft Corporation", "Virtual Machine", cloudPc: true), viewOnly: true));
+    }
+
     [Fact]
     public void A_surface_is_physical_hardware()
     {
@@ -92,6 +109,16 @@ public class PeerBenchmarkRulesTests
     {
         Assert.Equal(windowDays, PeerBenchmarkRules.WindowDaysOf(group));
         Assert.Equal(minEnrollments, PeerBenchmarkRules.MinEnrollmentsOf(group));
+    }
+
+    [Fact]
+    public void A_view_only_organization_uses_sixty_days_and_ten_enrollments_in_every_group()
+    {
+        foreach (var group in PeerBenchmarkGroups.All)
+        {
+            Assert.Equal(PeerBenchmarkRules.LongWindowDays, PeerBenchmarkRules.WindowDaysOf(group, viewOnly: true));
+            Assert.Equal(10, PeerBenchmarkRules.MinEnrollmentsOf(group, viewOnly: true));
+        }
     }
 
     [Fact]

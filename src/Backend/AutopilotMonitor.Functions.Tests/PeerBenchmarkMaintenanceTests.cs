@@ -20,9 +20,11 @@ public class PeerBenchmarkMaintenanceTests
     {
         public List<SessionSummary> Sessions { get; } = new();
         public HashSet<string> Excluded { get; } = new(StringComparer.OrdinalIgnoreCase);
+        public HashSet<string> ViewOnly { get; } = new(StringComparer.OrdinalIgnoreCase);
         public Dictionary<string, PeerBenchmarkTenantStats> Stats { get; } = new(StringComparer.OrdinalIgnoreCase);
         public Dictionary<string, PeerBenchmarkTenantResult> Results { get; } = new(StringComparer.OrdinalIgnoreCase);
         public bool ExcludedReadFails { get; set; }
+        public bool ViewOnlyReadFails { get; set; }
         public string? BreakdownReadFailsFor { get; set; }
         public int Writes { get; private set; }
 
@@ -39,6 +41,9 @@ public class PeerBenchmarkMaintenanceTests
 
         public Task<HashSet<string>> GetExcludedTenantIdsAsync(CancellationToken cancellationToken)
             => ExcludedReadFails ? throw new InvalidOperationException("storage unavailable") : Task.FromResult(new HashSet<string>(Excluded));
+
+        public Task<HashSet<string>> GetViewOnlyTenantIdsAsync(CancellationToken cancellationToken)
+            => ViewOnlyReadFails ? throw new InvalidOperationException("storage unavailable") : Task.FromResult(new HashSet<string>(ViewOnly));
 
         public Task SaveTenantStatsAsync(PeerBenchmarkTenantStats stats, CancellationToken cancellationToken)
         {
@@ -86,14 +91,14 @@ public class PeerBenchmarkMaintenanceTests
         return new PeerBenchmarkMaintenance(_repo, metrics.Object, opsEvents, NullLogger<PeerBenchmarkMaintenance>.Instance, new TestTimeProvider(Now));
     }
 
-    private void Enroll(string tenantId, int succeeded = 20)
+    private void Enroll(string tenantId, int succeeded = 20, string manufacturer = "LENOVO", string model = "20XW00JEMZ")
     {
         for (var i = 0; i < succeeded; i++)
         {
             _repo.Sessions.Add(new SessionSummary
             {
                 TenantId = tenantId, SessionId = $"{tenantId}-{i}", Status = SessionStatus.Succeeded, StartedAt = Now.AddDays(-1),
-                DurationSeconds = 1800, Manufacturer = "LENOVO", Model = "20XW00JEMZ",
+                DurationSeconds = 1800, Manufacturer = manufacturer, Model = model,
             });
         }
     }
@@ -153,6 +158,37 @@ public class PeerBenchmarkMaintenanceTests
     {
         Enroll("t");
         _repo.ExcludedReadFails = true;
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => Sut().RunAsync(new MaintenanceTaskReporter(), "test", CancellationToken.None));
+
+        Assert.Equal(0, _repo.Writes);
+    }
+
+    [Fact]
+    public async Task A_view_only_tenant_is_computed_with_its_virtual_machines_and_counts_for_nobody()
+    {
+        for (var i = 0; i < 10; i++) Enroll($"t{i:00}");
+        Enroll("demo", succeeded: 10, manufacturer: "Microsoft Corporation", model: "Virtual Machine");
+        _repo.ViewOnly.Add("demo");
+        var report = new MaintenanceTaskReporter();
+
+        await Sut().RunAsync(report, "test", CancellationToken.None);
+
+        Assert.True(_repo.Stats["demo"].ViewOnly);
+        var demo = _repo.Results["demo"];
+        Assert.True(demo.ViewOnly);
+        Assert.Equal(0, demo.VirtualMachineEnrollments);
+        Assert.Equal(10, Assert.Single(demo.Groups).OwnSucceeded);
+        Assert.All(_repo.Results.Values.Where(r => r.TenantId != "demo"),
+            r => Assert.Equal(PeerBenchmarkNotComparedReasons.TooFewOrganizations, Assert.Single(r.NotCompared).Reason));
+        Assert.Equal(0, report.FailureCount);
+    }
+
+    [Fact]
+    public async Task A_failed_read_of_the_view_only_list_fails_the_task_before_any_write()
+    {
+        Enroll("t");
+        _repo.ViewOnlyReadFails = true;
 
         await Assert.ThrowsAsync<InvalidOperationException>(() => Sut().RunAsync(new MaintenanceTaskReporter(), "test", CancellationToken.None));
 

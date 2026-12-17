@@ -87,6 +87,7 @@ namespace AutopilotMonitor.Functions.Functions.Metrics
                 Groups = groups,
                 NotCompared = result?.NotCompared ?? new List<PeerBenchmarkNotCompared>(),
                 VirtualMachineEnrollments = result?.VirtualMachineEnrollments ?? 0,
+                ViewOnly = result?.ViewOnly ?? false,
             };
         }
     }

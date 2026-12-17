@@ -4111,8 +4111,10 @@ export interface PeerBenchmarkResponse {
   groups: PeerBenchmarkGroupResult[];
   /** Groups the organization enrolled in within their window that have no comparison, with the reason. */
   notCompared: PeerBenchmarkNotCompared[];
-  /** The organization's virtual-machine enrollments of the last 60 days, which no group includes. */
+  /** The organization's virtual-machine enrollments of the last 60 days, which no group includes; 0 with ViewOnly. */
   virtualMachineEnrollments: number;
+  /** The organization is view only: its own figures include its virtual machines and every group covers the last 60 days with at least 10 succeeded enrollments, and it counts in no other organization's comparison. */
+  viewOnly: boolean;
 }
 
 /** One time-attribution segment next to the other organizations. */
@@ -6215,7 +6217,9 @@ export interface TenantConfiguration {
   detectionImprovementOptOutReason?: string | null;
   /** Operator control: the tenant is out of the peer benchmark. It sees no comparison, Global Admins included, and contributes no values to the comparisons of other organizations; the next computation removes its stored figures. For a contract that requires it and for operator, demo and test tenants. Global Admin only. Default: false */
   peerBenchmarkExcluded: boolean;
-  /** Optional operator note for PeerBenchmarkExcluded, e.g. the contract or the ticket. */
+  /** Operator control: the tenant sees its own peer benchmark but contributes no values to the comparisons of other organizations. Its own figures include its virtual machines, and every group uses the 60-day window with at least 10 succeeded enrollments. For a demo tenant whose enrollments run on virtual machines. PeerBenchmarkExcluded wins when both are set. Global Admin only. Default: false */
+  peerBenchmarkViewOnly: boolean;
+  /** Optional operator note for PeerBenchmarkExcluded or PeerBenchmarkViewOnly, e.g. the contract, the ticket or the demo. */
   peerBenchmarkExcludedReason?: string | null;
   /** Optional per-tenant override for the device (agent/cert) API rate limit. If null, the effective limit is the global AdminConfiguration.GlobalRateLimitRequestsPerMinute. If set, this value takes precedence. Global-Admin-only (TenantConfigPatchService.GaOnlyFields). */
   customRateLimitRequestsPerMinute?: number | null;

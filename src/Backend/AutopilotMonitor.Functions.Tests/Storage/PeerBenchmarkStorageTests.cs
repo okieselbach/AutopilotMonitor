@@ -47,10 +47,11 @@ public class PeerBenchmarkStorageTests
         return (storage, new TablePeerBenchmarkRepository(storage));
     }
 
-    private static async Task ConfigureAsync(AzuriteTables tables, string tenantId, bool excluded = false)
+    private static async Task ConfigureAsync(AzuriteTables tables, string tenantId, bool excluded = false, bool viewOnly = false)
     {
         var config = TenantConfiguration.CreateDefault(tenantId);
         config.PeerBenchmarkExcluded = excluded;
+        config.PeerBenchmarkViewOnly = viewOnly;
         await tables[Constants.TableNames.TenantConfiguration].UpsertEntityAsync(TableConfigRepository.ConvertToTenantTableEntity(config));
     }
 
@@ -169,6 +170,43 @@ public class PeerBenchmarkStorageTests
 
         Assert.Equal(new[] { OtherTenant }, excluded);
         Assert.Contains(OtherTenant.ToUpperInvariant(), excluded);
+        Assert.Empty(await repo.GetViewOnlyTenantIdsAsync(CancellationToken.None));
+    }
+
+    [Theory, AzuriteStore]
+    public async Task View_only_tenants_come_from_their_configuration_flag(string store)
+    {
+        _ = store;
+        await using var tables = await AzuriteTables.CreateAsync(Tables);
+        var (_, repo) = Create(tables);
+        await ConfigureAsync(tables, Tenant, viewOnly: true);
+        await ConfigureAsync(tables, OtherTenant, excluded: true);
+
+        var viewOnly = await repo.GetViewOnlyTenantIdsAsync(CancellationToken.None);
+
+        Assert.Equal(new[] { Tenant }, viewOnly);
+        Assert.Contains(Tenant.ToUpperInvariant(), viewOnly);
+        Assert.Equal(new[] { OtherTenant }, await repo.GetExcludedTenantIdsAsync(CancellationToken.None));
+    }
+
+    [Theory, AzuriteStore]
+    public async Task The_view_only_marker_reads_back_with_the_stats_and_the_comparison(string store)
+    {
+        _ = store;
+        await using var tables = await AzuriteTables.CreateAsync(Tables);
+        var (_, repo) = Create(tables);
+        var computedAt = new DateTime(2026, 12, 17, 2, 0, 0, DateTimeKind.Utc);
+
+        await repo.SaveTenantStatsAsync(new PeerBenchmarkTenantStats { TenantId = Tenant, ComputedAtUtc = computedAt, ViewOnly = true }, CancellationToken.None);
+        await repo.SaveTenantStatsAsync(new PeerBenchmarkTenantStats { TenantId = OtherTenant, ComputedAtUtc = computedAt }, CancellationToken.None);
+        await repo.SaveResultAsync(new PeerBenchmarkTenantResult { TenantId = Tenant, ComputedAtUtc = computedAt, ViewOnly = true }, CancellationToken.None);
+        await repo.SaveResultAsync(new PeerBenchmarkTenantResult { TenantId = OtherTenant, ComputedAtUtc = computedAt }, CancellationToken.None);
+
+        var stats = (await repo.GetAllTenantStatsAsync(CancellationToken.None)).ToDictionary(s => s.TenantId);
+        Assert.True(stats[Tenant].ViewOnly);
+        Assert.False(stats[OtherTenant].ViewOnly);
+        Assert.True((await repo.GetResultAsync(Tenant, CancellationToken.None))!.ViewOnly);
+        Assert.False((await repo.GetResultAsync(OtherTenant, CancellationToken.None))!.ViewOnly);
     }
 
     [Theory, AzuriteStore]

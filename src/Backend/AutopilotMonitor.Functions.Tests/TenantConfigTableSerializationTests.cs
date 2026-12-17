@@ -61,7 +61,28 @@ public class TenantConfigTableSerializationTests
             TableConfigRepository.ConvertToTenantTableEntity(config));
 
         Assert.True(mapped.PeerBenchmarkExcluded);
+        Assert.False(mapped.PeerBenchmarkViewOnly);
         Assert.Equal("contract clause, ticket 4711", mapped.PeerBenchmarkExcludedReason);
+    }
+
+    [Fact]
+    public void Roundtrip_PeerBenchmarkViewOnly_SurvivesStoreAndMap()
+    {
+        var config = new TenantConfiguration
+        {
+            TenantId = TenantId,
+            DomainName = "contoso.com",
+            UpdatedBy = "admin@contoso.com",
+            PeerBenchmarkViewOnly = true,
+            PeerBenchmarkExcludedReason = "demo tenant",
+        };
+
+        var mapped = TableConfigRepository.ConvertFromTenantTableEntity(
+            TableConfigRepository.ConvertToTenantTableEntity(config));
+
+        Assert.True(mapped.PeerBenchmarkViewOnly);
+        Assert.False(mapped.PeerBenchmarkExcluded);
+        Assert.Equal("demo tenant", mapped.PeerBenchmarkExcludedReason);
     }
 
     [Fact]
@@ -70,6 +91,7 @@ public class TenantConfigTableSerializationTests
         var mapped = TableConfigRepository.ConvertFromTenantTableEntity(new TableEntity(TenantId, "config"));
 
         Assert.False(mapped.PeerBenchmarkExcluded);
+        Assert.False(mapped.PeerBenchmarkViewOnly);
         Assert.Null(mapped.PeerBenchmarkExcludedReason);
     }
 

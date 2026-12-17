@@ -41,9 +41,10 @@ namespace AutopilotMonitor.Functions.Helpers
             // lets a fleet sweep see which tenants platform scope leaves out.
             ("detectionImprovementOptOut",       c => c.DetectionImprovementOptOut),
             ("detectionImprovementOptOutReason", c => c.DetectionImprovementOptOutReason),
-            // Taken out of the peer benchmark by an operator — a flag plus the operator's note; the GA tenant list
-            // renders both.
+            // Taken out of the peer benchmark or made view only by an operator — the flags plus the operator's
+            // note; the GA tenant list renders them.
             ("peerBenchmarkExcluded",       c => c.PeerBenchmarkExcluded),
+            ("peerBenchmarkViewOnly",       c => c.PeerBenchmarkViewOnly),
             ("peerBenchmarkExcludedReason", c => c.PeerBenchmarkExcludedReason),
             ("onboardedAt",       c => c.OnboardedAt),
             ("onboardedBy",       c => c.OnboardedBy),

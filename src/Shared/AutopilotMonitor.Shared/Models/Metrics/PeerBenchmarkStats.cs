@@ -13,8 +13,15 @@ namespace AutopilotMonitor.Shared.Models
         public string TenantId { get; set; } = string.Empty;
         public DateTime ComputedAtUtc { get; set; }
 
-        /// <summary>Virtual-machine enrollments of the longest window, which no group includes.</summary>
+        /// <summary>Virtual-machine enrollments of the longest window, which no group includes; 0 under view-only rules, which count them in their group.</summary>
         public int VirtualMachineEnrollments { get; set; }
+
+        /// <summary>
+        /// Computed under view-only rules (<see cref="TenantConfiguration.PeerBenchmarkViewOnly"/>): virtual machines
+        /// counted, every group with the 60-day window and the minimum of 10. Such figures are never compared for
+        /// another organization, whatever the tenant's flag says later.
+        /// </summary>
+        public bool ViewOnly { get; set; }
 
         /// <summary>Every group with at least one enrollment in its window.</summary>
         public List<PeerBenchmarkGroupStats> Groups { get; set; } = new List<PeerBenchmarkGroupStats>();
@@ -79,6 +86,10 @@ namespace AutopilotMonitor.Shared.Models
         public string TenantId { get; set; } = string.Empty;
         public DateTime ComputedAtUtc { get; set; }
         public int VirtualMachineEnrollments { get; set; }
+
+        /// <summary>The comparison of figures computed under view-only rules (<see cref="PeerBenchmarkTenantStats.ViewOnly"/>).</summary>
+        public bool ViewOnly { get; set; }
+
         public List<PeerBenchmarkGroupResult> Groups { get; set; } = new List<PeerBenchmarkGroupResult>();
         public List<PeerBenchmarkNotCompared> NotCompared { get; set; } = new List<PeerBenchmarkNotCompared>();
 

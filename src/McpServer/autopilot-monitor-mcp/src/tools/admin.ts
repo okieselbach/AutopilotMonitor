@@ -190,6 +190,8 @@ export const TENANT_SAFE_FIELDS: ReadonlySet<string> = new Set([
   'detectionImprovementOptOut',
   // Taken out of the peer benchmark: sees no comparison and counts in no other organization's figures.
   'peerBenchmarkExcluded',
+  // View only in the peer benchmark: sees its comparison and counts in no other organization's figures.
+  'peerBenchmarkViewOnly',
   'onboardedAt', 'onboardedBy', 'dpaVersion', 'lastUpdated', 'dataRetentionDays',
   'dpaAcceptancePending', 'dpaAcceptedBy', 'dpaAcceptedAt',
   'tenantRegionScope', 'tenantRegionSubScope', 'entraTenantNotFoundSince',
@@ -2327,7 +2329,9 @@ export function registerAdminTools(server: McpServer, ga: boolean, strictGa: boo
         'PCs apart, virtual machines in no group. Entra-joined user-driven and pre-provisioning: last 30 days, at least ' +
         '20 succeeded enrollments per organization; every other group 60 days and 10. Each figure combines at least 10 ' +
         'other organizations; their number is never reported (smallGroup: few so far, the typical value can still ' +
-        'shift). notCompared says why a group has no comparison; details only when detailsIncluded. Recomputed daily.',
+        'shift). notCompared says why a group has no comparison; details only when detailsIncluded. viewOnly: its ' +
+        'figures include its virtual machines (every group 60 days and 10) and count for no other organization. ' +
+        'Recomputed daily.',
       inputSchema: {
         tenantId: z.string().optional().describe(tenantIdDescription(ga, delegated, 'Scope to one tenant; omit for your own tenant.')),
       },

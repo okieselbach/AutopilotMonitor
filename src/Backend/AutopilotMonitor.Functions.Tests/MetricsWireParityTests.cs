@@ -1447,6 +1447,7 @@ public class MetricsWireParityTests
         groups = new[] { GroupShape(details) },
         notCompared = new[] { new { group = "cloud_pc", reason = "too_few_organizations", windowDays = 60, minEnrollments = 10, ownSucceeded = 4 } },
         virtualMachineEnrollments = 3,
+        viewOnly = false,
     };
 
     [Fact]
@@ -1478,6 +1479,7 @@ public class MetricsWireParityTests
                 groups = Array.Empty<object>(),
                 notCompared = Array.Empty<object>(),
                 virtualMachineEnrollments = 0,
+                viewOnly = false,
             },
             Functions.Metrics.GetPeerBenchmarkFunction.BuildResponse(null, detailsIncluded: true));
 

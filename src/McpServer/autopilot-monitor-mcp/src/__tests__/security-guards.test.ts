@@ -659,6 +659,7 @@ describe('list_tenants — extractTenantList keep-list projection', () => {
     detectionImprovementOptOut: true,
     detectionImprovementOptOutReason: 'Ticket 4711, 2026-11-30',
     peerBenchmarkExcluded: true,
+    peerBenchmarkViewOnly: true,
     peerBenchmarkExcludedReason: 'Contract clause 7',
     lastUpdated: '2026-05-01T00:00:00Z',
     dataRetentionDays: 90,
@@ -686,7 +687,7 @@ describe('list_tenants — extractTenantList keep-list projection', () => {
       'onboardedAt', 'onboardedBy', 'dpaVersion', 'lastUpdated', 'dataRetentionDays',
       'dpaAcceptancePending', 'dpaAcceptedBy', 'dpaAcceptedAt',
       'tenantRegionScope', 'tenantRegionSubScope', 'entraTenantNotFoundSince',
-      'detectionImprovementOptOut', 'peerBenchmarkExcluded',
+      'detectionImprovementOptOut', 'peerBenchmarkExcluded', 'peerBenchmarkViewOnly',
     ]) {
       expect(t).toHaveProperty(present);
     }

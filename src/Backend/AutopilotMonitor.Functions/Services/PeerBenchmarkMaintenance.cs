@@ -10,7 +10,7 @@ namespace AutopilotMonitor.Functions.Services
 {
     /// <summary>What one computation of the peer benchmark did, for its ops event.</summary>
     public sealed record PeerBenchmarkRunSummary(
-        int Organizations, int Groups, int Compared, int NotCompared, int Excluded, int Removed, int Failed, long DurationMs);
+        int Organizations, int Groups, int Compared, int NotCompared, int Excluded, int ViewOnly, int Removed, int Failed, long DurationMs);
 
     /// <summary>
     /// The maintenance task <c>peerBenchmark</c> (<see cref="PeerBenchmarkCalculator"/>). Step A computes every
@@ -19,10 +19,12 @@ namespace AutopilotMonitor.Functions.Services
     /// <c>PeerBenchmarkResults</c>.
     /// <para>
     /// A tenant with <see cref="TenantConfiguration.PeerBenchmarkExcluded"/> is skipped in both steps and its rows
-    /// are deleted, as are the rows of a tenant without a session in the window. The exclusion list and the
-    /// sessions are read before anything is written, and a failed read fails the task: an excluded tenant must
-    /// never be computed because its flag could not be read. A tenant whose own figures fail keeps its previous
-    /// ones for step B and makes the task partial.
+    /// are deleted, as are the rows of a tenant without a session in the window. A tenant with
+    /// <see cref="TenantConfiguration.PeerBenchmarkViewOnly"/> (and not excluded) gets its figures under view-only
+    /// rules and its comparison, and counts for no other organization. The exclusion list, the view-only list
+    /// and the sessions are read before anything is written, and a failed read fails the task: an excluded or
+    /// view-only tenant must never be compared for others because its flag could not be read. A tenant whose
+    /// own figures fail keeps its previous ones for step B and makes the task partial.
     /// </para>
     /// </summary>
     public class PeerBenchmarkMaintenance
@@ -68,6 +70,7 @@ namespace AutopilotMonitor.Functions.Services
             var sinceUtc = nowUtc.AddDays(-PeerBenchmarkRules.LongWindowDays);
 
             var excluded = await _repo.GetExcludedTenantIdsAsync(stopping);
+            var viewOnly = await _repo.GetViewOnlyTenantIdsAsync(stopping);
             var sessionsByTenant = (await _repo.GetSessionsSinceAsync(sinceUtc, stopping))
                 .Where(s => !excluded.Contains(s.TenantId))
                 .GroupBy(s => s.TenantId, StringComparer.OrdinalIgnoreCase)
@@ -82,7 +85,7 @@ namespace AutopilotMonitor.Functions.Services
                     var apps = await _repo.GetAppInstallsSinceAsync(tenantId, sinceUtc, ct);
                     var histories = await _metricsRepo.GetDeviceHistoriesByTenantAsync(tenantId);
                     var stats = PeerBenchmarkCalculator.ComputeTenantStats(
-                        tenantId, sessionsByTenant[tenantId], breakdowns, apps, histories, nowUtc);
+                        tenantId, sessionsByTenant[tenantId], breakdowns, apps, histories, nowUtc, viewOnly.Contains(tenantId));
                     await _repo.SaveTenantStatsAsync(stats, ct);
                     return new List<TenantOutcome> { new(tenantId, null) };
                 }
@@ -119,7 +122,7 @@ namespace AutopilotMonitor.Functions.Services
             }
 
             // Step B: the comparisons, from the stored figures only.
-            var results = PeerBenchmarkCalculator.ComputeResults(await _repo.GetAllTenantStatsAsync(stopping), excluded, nowUtc);
+            var results = PeerBenchmarkCalculator.ComputeResults(await _repo.GetAllTenantStatsAsync(stopping), excluded, viewOnly, nowUtc);
             foreach (var result in results)
             {
                 try
@@ -140,6 +143,7 @@ namespace AutopilotMonitor.Functions.Services
                 Compared: results.Sum(r => r.Groups.Count),
                 NotCompared: results.Sum(r => r.NotCompared.Count),
                 Excluded: excluded.Count,
+                ViewOnly: results.Count(r => r.ViewOnly),
                 Removed: removed,
                 Failed: failed,
                 DurationMs: stopwatch.ElapsedMilliseconds);
@@ -148,6 +152,7 @@ namespace AutopilotMonitor.Functions.Services
             report.Count("compared", summary.Compared);
             report.Count("not compared", summary.NotCompared);
             report.Count("excluded", summary.Excluded);
+            report.Count("view only", summary.ViewOnly);
             report.Count("removed", summary.Removed);
             await _opsEvents.RecordPeerBenchmarkCompletedAsync(summary, triggeredBy);
         }

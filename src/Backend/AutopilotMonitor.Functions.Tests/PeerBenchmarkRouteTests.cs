@@ -168,6 +168,37 @@ public class PeerBenchmarkRouteTests
         Assert.Equal(0, body.GetProperty("notCompared").GetArrayLength());
     }
 
+    // ── view only ────────────────────────────────────────────────────────────
+
+    [Fact]
+    public async Task A_view_only_tenant_sees_its_comparison_and_the_response_says_so()
+    {
+        var config = TenantConfiguration.CreateDefault(Tenant);
+        config.PeerBenchmarkViewOnly = true;
+
+        var response = await RunAsync(Caller("Member"), switchOn: true, config, Stored(viewOnly: true));
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var body = Body(response);
+        Assert.True(body.GetProperty("viewOnly").GetBoolean());
+        Assert.Equal(0, body.GetProperty("virtualMachineEnrollments").GetInt32());
+        Assert.Equal("user_driven", body.GetProperty("groups")[0].GetProperty("group").GetString());
+    }
+
+    [Fact]
+    public async Task A_virtual_machine_session_of_a_view_only_tenant_names_its_class()
+    {
+        var config = TenantConfiguration.CreateDefault(Tenant);
+        config.PeerBenchmarkViewOnly = true;
+        var configRepo = new Mock<IConfigRepository>();
+        configRepo.BackWithRow(config);
+        var vm = new SessionSummary { Manufacturer = "Microsoft Corporation", Model = "Virtual Machine" };
+
+        var body = await GetSessionAsync(Caller("Member"), switchOn: true, configRepo, vm);
+
+        Assert.Equal("user_driven", body.GetProperty("peerBenchmarkGroup").GetString());
+    }
+
     // ── the session's group ──────────────────────────────────────────────────
 
     public static TheoryData<string, bool, bool, string?> SessionGroup => new()
@@ -246,13 +277,14 @@ public class PeerBenchmarkRouteTests
 
     // ── helpers ──────────────────────────────────────────────────────────────
 
-    private static Mock<IPeerBenchmarkRepository> Stored()
+    private static Mock<IPeerBenchmarkRepository> Stored(bool viewOnly = false)
     {
         var repo = new Mock<IPeerBenchmarkRepository>();
         repo.Setup(r => r.GetResultAsync(Tenant, It.IsAny<CancellationToken>())).ReturnsAsync(() => new PeerBenchmarkTenantResult
         {
             TenantId = Tenant,
             ComputedAtUtc = new DateTime(2026, 12, 17, 2, 4, 0, DateTimeKind.Utc),
+            ViewOnly = viewOnly,
             Groups =
             {
                 new PeerBenchmarkGroupResult

@@ -19,6 +19,7 @@ namespace AutopilotMonitor.Functions.DataAccess.TableStorage
         private const string JsonColumn = "Json";
         private const string KindColumn = "Kind";
         private const string OtherOrganizationsColumn = "OtherOrganizations";
+        private const string ViewOnlyColumn = "ViewOnly";
         private const string NotComparedKind = "not_compared";
 
         /// <summary>The session columns the computation reads; all of them are mirrored on SessionsIndex.</summary>
@@ -92,9 +93,14 @@ namespace AutopilotMonitor.Functions.DataAccess.TableStorage
                 await _storage.QueryTenantIdsWithConfigFlagAsync(nameof(TenantConfiguration.PeerBenchmarkExcluded), cancellationToken),
                 StringComparer.OrdinalIgnoreCase);
 
+        public async Task<HashSet<string>> GetViewOnlyTenantIdsAsync(CancellationToken cancellationToken)
+            => new HashSet<string>(
+                await _storage.QueryTenantIdsWithConfigFlagAsync(nameof(TenantConfiguration.PeerBenchmarkViewOnly), cancellationToken),
+                StringComparer.OrdinalIgnoreCase);
+
         public Task SaveTenantStatsAsync(PeerBenchmarkTenantStats stats, CancellationToken cancellationToken)
         {
-            var rows = new List<TableEntity> { TenantRow(stats.TenantId, stats.ComputedAtUtc, stats.VirtualMachineEnrollments) };
+            var rows = new List<TableEntity> { TenantRow(stats.TenantId, stats.ComputedAtUtc, stats.VirtualMachineEnrollments, stats.ViewOnly) };
             rows.AddRange(stats.Groups.Select(g => JsonRow(stats.TenantId, g.Group, g, kind: null)));
             return ReplacePartitionAsync(_stats, stats.TenantId, rows, cancellationToken);
         }
@@ -111,6 +117,7 @@ namespace AutopilotMonitor.Functions.DataAccess.TableStorage
                 {
                     stats.ComputedAtUtc = entity.GetDateTimeOffset("ComputedAt")?.UtcDateTime ?? DateTime.MinValue;
                     stats.VirtualMachineEnrollments = entity.GetInt32("VirtualMachineEnrollments") ?? 0;
+                    stats.ViewOnly = entity.GetBoolean(ViewOnlyColumn) ?? false;
                 }
                 else
                 {
@@ -122,7 +129,7 @@ namespace AutopilotMonitor.Functions.DataAccess.TableStorage
 
         public Task SaveResultAsync(PeerBenchmarkTenantResult result, CancellationToken cancellationToken)
         {
-            var rows = new List<TableEntity> { TenantRow(result.TenantId, result.ComputedAtUtc, result.VirtualMachineEnrollments) };
+            var rows = new List<TableEntity> { TenantRow(result.TenantId, result.ComputedAtUtc, result.VirtualMachineEnrollments, result.ViewOnly) };
             rows.AddRange(result.Groups.Select(g => JsonRow(result.TenantId, g.Group, g, kind: null)));
             rows.AddRange(result.NotCompared.Select(n => JsonRow(result.TenantId, n.Group, n, NotComparedKind)));
             // The count stays beside the JSON, for the operator: the response is built from the JSON alone.
@@ -146,6 +153,7 @@ namespace AutopilotMonitor.Functions.DataAccess.TableStorage
                     found = true;
                     result.ComputedAtUtc = entity.GetDateTimeOffset("ComputedAt")?.UtcDateTime ?? DateTime.MinValue;
                     result.VirtualMachineEnrollments = entity.GetInt32("VirtualMachineEnrollments") ?? 0;
+                    result.ViewOnly = entity.GetBoolean(ViewOnlyColumn) ?? false;
                 }
                 else
                 {
@@ -206,11 +214,17 @@ namespace AutopilotMonitor.Functions.DataAccess.TableStorage
                 await table.SubmitTransactionAsync(actions, cancellationToken);
         }
 
-        private static TableEntity TenantRow(string tenantId, DateTime computedAtUtc, int virtualMachineEnrollments)
+        /// <summary>
+        /// The row of the figures that belong to no group. <paramref name="viewOnly"/> is the marker that keeps
+        /// stats computed under view-only rules out of every other organization's comparison; it lives in this
+        /// row, which each save writes in the same transaction as the group rows.
+        /// </summary>
+        private static TableEntity TenantRow(string tenantId, DateTime computedAtUtc, int virtualMachineEnrollments, bool viewOnly)
             => new TableEntity(tenantId, TenantRowKey)
             {
                 ["ComputedAt"] = DateTime.SpecifyKind(computedAtUtc, DateTimeKind.Utc),
                 ["VirtualMachineEnrollments"] = virtualMachineEnrollments,
+                [ViewOnlyColumn] = viewOnly,
             };
 
         private static TableEntity JsonRow<T>(string tenantId, string group, T value, string? kind)

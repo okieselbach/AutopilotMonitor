@@ -295,7 +295,17 @@ namespace AutopilotMonitor.Shared.Models
         public bool PeerBenchmarkExcluded { get; set; } = false;
 
         /// <summary>
-        /// Optional operator note for <see cref="PeerBenchmarkExcluded"/>, e.g. the contract or the ticket.
+        /// Operator control: the tenant sees its own peer benchmark but contributes no values to the comparisons
+        /// of other organizations. Its own figures include its virtual machines, and every group uses the 60-day
+        /// window with at least 10 succeeded enrollments. For a demo tenant whose enrollments run on virtual
+        /// machines. <see cref="PeerBenchmarkExcluded"/> wins when both are set. Global Admin only.
+        /// Default: false
+        /// </summary>
+        public bool PeerBenchmarkViewOnly { get; set; } = false;
+
+        /// <summary>
+        /// Optional operator note for <see cref="PeerBenchmarkExcluded"/> or <see cref="PeerBenchmarkViewOnly"/>,
+        /// e.g. the contract, the ticket or the demo.
         /// </summary>
         public string? PeerBenchmarkExcludedReason { get; set; }
 
@@ -1186,6 +1196,7 @@ namespace AutopilotMonitor.Shared.Models
                 DetectionImprovementOptOut = false,
                 DetectionImprovementOptOutReason = null,
                 PeerBenchmarkExcluded = false,
+                PeerBenchmarkViewOnly = false,
                 PeerBenchmarkExcludedReason = null,
                 CustomRateLimitRequestsPerMinute = null,
                 CustomUserRateLimitRequestsPerMinute = null,

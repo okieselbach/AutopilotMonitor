@@ -51,7 +51,9 @@ public static class PeerBenchmarkCalculator
     /// <summary>
     /// One organization's figures per group. <paramref name="sessions"/> are its sessions of the longest
     /// window; each group counts those of its own window. Detail figures (segments, blocking apps, the
-    /// OOBE update share, apps) come from succeeded enrollments only.
+    /// OOBE update share, apps) come from succeeded enrollments only. Under view-only rules
+    /// (<paramref name="viewOnly"/>) virtual machines count in their class and every group uses the long window;
+    /// the figures carry the marker that keeps them out of every other organization's comparison.
     /// </summary>
     public static PeerBenchmarkTenantStats ComputeTenantStats(
         string tenantId,
@@ -59,9 +61,10 @@ public static class PeerBenchmarkCalculator
         IReadOnlyList<SessionTimeBreakdown> breakdowns,
         IReadOnlyList<AppInstallSummary> appInstalls,
         IReadOnlyList<DeviceHistory> deviceHistories,
-        DateTime nowUtc)
+        DateTime nowUtc,
+        bool viewOnly = false)
     {
-        var stats = new PeerBenchmarkTenantStats { TenantId = tenantId, ComputedAtUtc = nowUtc };
+        var stats = new PeerBenchmarkTenantStats { TenantId = tenantId, ComputedAtUtc = nowUtc, ViewOnly = viewOnly };
         var longStart = nowUtc.AddDays(-PeerBenchmarkRules.LongWindowDays);
         var groupOfSession = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var inWindow = new Dictionary<string, List<SessionSummary>>(StringComparer.Ordinal);
@@ -69,14 +72,14 @@ public static class PeerBenchmarkCalculator
         foreach (var session in sessions)
         {
             if (session.StartedAt < longStart) continue;
-            var group = PeerBenchmarkRules.GroupOf(session);
+            var group = PeerBenchmarkRules.GroupOf(session, viewOnly);
             if (group == null)
             {
                 stats.VirtualMachineEnrollments++;
                 continue;
             }
             groupOfSession[session.SessionId] = group;
-            if (session.StartedAt < WindowStart(group, nowUtc)) continue;
+            if (session.StartedAt < WindowStart(group, nowUtc, viewOnly)) continue;
             if (!inWindow.TryGetValue(group, out var list))
                 inWindow[group] = list = new List<SessionSummary>();
             list.Add(session);
@@ -91,26 +94,26 @@ public static class PeerBenchmarkCalculator
             .GroupBy(a => a.SessionId, StringComparer.OrdinalIgnoreCase)
             .ToDictionary(g => g.Key, g => g.ToList(), StringComparer.OrdinalIgnoreCase);
 
-        var journeys = CompletedJourneysByGroup(deviceHistories, groupOfSession, nowUtc);
+        var journeys = CompletedJourneysByGroup(deviceHistories, groupOfSession, nowUtc, viewOnly);
 
         foreach (var group in PeerBenchmarkGroups.All)
         {
             if (!inWindow.TryGetValue(group, out var groupSessions)) continue;
             journeys.TryGetValue(group, out var journeyCounts);
-            stats.Groups.Add(ComputeGroupStats(group, groupSessions, breakdownBySession, appsBySession, journeyCounts));
+            stats.Groups.Add(ComputeGroupStats(group, groupSessions, breakdownBySession, appsBySession, journeyCounts, viewOnly));
         }
 
         return stats;
     }
 
-    private static DateTime WindowStart(string group, DateTime nowUtc) => nowUtc.AddDays(-PeerBenchmarkRules.WindowDaysOf(group));
+    private static DateTime WindowStart(string group, DateTime nowUtc, bool viewOnly) => nowUtc.AddDays(-PeerBenchmarkRules.WindowDaysOf(group, viewOnly));
 
     /// <summary>
     /// Completed device journeys per group: a journey belongs to the group of the session that completed
     /// it and counts when that session started inside the group's window.
     /// </summary>
     private static Dictionary<string, (int Completed, int FirstTime)> CompletedJourneysByGroup(
-        IReadOnlyList<DeviceHistory> histories, IReadOnlyDictionary<string, string> groupOfSession, DateTime nowUtc)
+        IReadOnlyList<DeviceHistory> histories, IReadOnlyDictionary<string, string> groupOfSession, DateTime nowUtc, bool viewOnly)
     {
         var counts = new Dictionary<string, (int Completed, int FirstTime)>(StringComparer.Ordinal);
         foreach (var history in histories)
@@ -119,7 +122,7 @@ public static class PeerBenchmarkCalculator
             {
                 var completing = journey.CompletingRef;
                 if (completing == null || !groupOfSession.TryGetValue(completing.SessionId, out var group)) continue;
-                if (completing.StartedAt < WindowStart(group, nowUtc)) continue;
+                if (completing.StartedAt < WindowStart(group, nowUtc, viewOnly)) continue;
                 counts.TryGetValue(group, out var current);
                 counts[group] = (current.Completed + 1, current.FirstTime + (journey.Attempts.Count == 1 ? 1 : 0));
             }
@@ -132,7 +135,8 @@ public static class PeerBenchmarkCalculator
         List<SessionSummary> sessions,
         IReadOnlyDictionary<string, SessionTimeBreakdown> breakdownBySession,
         IReadOnlyDictionary<string, List<AppInstallSummary>> appsBySession,
-        (int Completed, int FirstTime) journeys)
+        (int Completed, int FirstTime) journeys,
+        bool viewOnly)
     {
         var succeeded = sessions.Where(s => s.Status == SessionStatus.Succeeded).ToList();
         var failed = sessions.Count(s => s.Status == SessionStatus.Failed);
@@ -168,7 +172,7 @@ public static class PeerBenchmarkCalculator
         {
             var totals = clean.Select(b => (Breakdown: b, Totals: b.GetSegmentTotals())).ToList();
             var withRealmJoin = totals.Where(t => t.Breakdown.RealmJoin != null).ToList();
-            var realmJoinUsed = withRealmJoin.Count >= PeerBenchmarkRules.MinEnrollmentsOf(group);
+            var realmJoinUsed = withRealmJoin.Count >= PeerBenchmarkRules.MinEnrollmentsOf(group, viewOnly);
             foreach (var key in SegmentKeys)
             {
                 var realmJoinSegment = IsRealmJoinSegment(key);
@@ -237,17 +241,22 @@ public static class PeerBenchmarkCalculator
 
     /// <summary>
     /// The comparison of every organization in <paramref name="allStats"/> that is not excluded. An
-    /// excluded organization gets no result and contributes to no other one.
+    /// excluded organization gets no result and contributes to no other one. A view-only organization gets
+    /// its result under the rules its figures were computed with and contributes to no other one — neither
+    /// while <paramref name="viewOnlyTenantIds"/> names it nor while its stored figures carry the view-only
+    /// marker, whatever its flag says now (its own figures may have failed after the flag changed).
     /// </summary>
     public static List<PeerBenchmarkTenantResult> ComputeResults(
-        IReadOnlyList<PeerBenchmarkTenantStats> allStats, IReadOnlySet<string> excludedTenantIds, DateTime nowUtc)
+        IReadOnlyList<PeerBenchmarkTenantStats> allStats, IReadOnlySet<string> excludedTenantIds,
+        IReadOnlySet<string> viewOnlyTenantIds, DateTime nowUtc)
     {
         var participants = allStats.Where(s => !excludedTenantIds.Contains(s.TenantId)).ToList();
 
-        // Per group, every organization that reaches the group's minimum and has a duration.
+        // Per group, every organization that reaches the group's minimum and has a duration; never a view-only one.
         var eligible = new Dictionary<string, List<(string TenantId, PeerBenchmarkGroupStats Stats)>>(StringComparer.Ordinal);
         foreach (var tenant in participants)
         {
+            if (tenant.ViewOnly || viewOnlyTenantIds.Contains(tenant.TenantId)) continue;
             foreach (var group in tenant.Groups)
             {
                 if (group.Succeeded < PeerBenchmarkRules.MinEnrollmentsOf(group.Group) || group.MedianDurationSeconds == null) continue;
@@ -265,6 +274,7 @@ public static class PeerBenchmarkCalculator
                 TenantId = tenant.TenantId,
                 ComputedAtUtc = nowUtc,
                 VirtualMachineEnrollments = tenant.VirtualMachineEnrollments,
+                ViewOnly = tenant.ViewOnly,
             };
 
             foreach (var own in tenant.Groups)
@@ -274,7 +284,7 @@ public static class PeerBenchmarkCalculator
                     : new List<PeerBenchmarkGroupStats>();
 
                 result.OtherOrganizations[own.Group] = others.Count;
-                var minEnrollments = PeerBenchmarkRules.MinEnrollmentsOf(own.Group);
+                var minEnrollments = PeerBenchmarkRules.MinEnrollmentsOf(own.Group, tenant.ViewOnly);
                 string? reason = others.Count < PeerBenchmarkRules.MinOtherOrganizations
                     ? PeerBenchmarkNotComparedReasons.TooFewOrganizations
                     : own.Succeeded < minEnrollments || own.MedianDurationSeconds == null
@@ -287,14 +297,14 @@ public static class PeerBenchmarkCalculator
                     {
                         Group = own.Group,
                         Reason = reason,
-                        WindowDays = PeerBenchmarkRules.WindowDaysOf(own.Group),
+                        WindowDays = PeerBenchmarkRules.WindowDaysOf(own.Group, tenant.ViewOnly),
                         MinEnrollments = minEnrollments,
                         OwnSucceeded = own.Succeeded,
                     });
                     continue;
                 }
 
-                result.Groups.Add(Compare(own, others));
+                result.Groups.Add(Compare(own, others, tenant.ViewOnly));
             }
 
             result.Groups = result.Groups
@@ -309,7 +319,7 @@ public static class PeerBenchmarkCalculator
         return results;
     }
 
-    private static PeerBenchmarkGroupResult Compare(PeerBenchmarkGroupStats own, List<PeerBenchmarkGroupStats> others)
+    private static PeerBenchmarkGroupResult Compare(PeerBenchmarkGroupStats own, List<PeerBenchmarkGroupStats> others, bool viewOnly)
     {
         var details = new PeerBenchmarkDetails();
         var ownSegments = new List<PeerBenchmarkOwnSegment>();
@@ -345,8 +355,8 @@ public static class PeerBenchmarkCalculator
         return new PeerBenchmarkGroupResult
         {
             Group = own.Group,
-            WindowDays = PeerBenchmarkRules.WindowDaysOf(own.Group),
-            MinEnrollments = PeerBenchmarkRules.MinEnrollmentsOf(own.Group),
+            WindowDays = PeerBenchmarkRules.WindowDaysOf(own.Group, viewOnly),
+            MinEnrollments = PeerBenchmarkRules.MinEnrollmentsOf(own.Group, viewOnly),
             OwnSucceeded = own.Succeeded,
             OwnFailed = own.Failed,
             SmallGroup = others.Count < PeerBenchmarkRules.SmallGroupOrganizations,

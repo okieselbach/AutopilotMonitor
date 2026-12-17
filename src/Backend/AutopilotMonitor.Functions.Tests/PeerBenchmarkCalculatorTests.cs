@@ -12,6 +12,7 @@ public class PeerBenchmarkCalculatorTests
 {
     private static readonly DateTime Now = new(2026, 12, 17, 3, 0, 0, DateTimeKind.Utc);
     private static readonly IReadOnlySet<string> NoneExcluded = new HashSet<string>();
+    private static readonly IReadOnlySet<string> NoneViewOnly = new HashSet<string>();
 
     private static SessionSummary Session(
         string tenantId, string sessionId, SessionStatus status = SessionStatus.Succeeded, double daysAgo = 1, int? durationSeconds = 1800,
@@ -236,7 +237,7 @@ public class PeerBenchmarkCalculatorTests
     [Fact]
     public void Step_B_compares_with_every_other_organization_and_never_with_itself()
     {
-        var results = PeerBenchmarkCalculator.ComputeResults(Orgs(11), NoneExcluded, Now);
+        var results = PeerBenchmarkCalculator.ComputeResults(Orgs(11), NoneExcluded, NoneViewOnly, Now);
 
         Assert.Equal(11, results.Count);
         Assert.All(results, r =>
@@ -250,8 +251,8 @@ public class PeerBenchmarkCalculatorTests
     [Fact]
     public void Step_B_marks_a_group_of_fewer_than_twenty_other_organizations_as_small()
     {
-        var nineteenOthers = PeerBenchmarkCalculator.ComputeResults(Orgs(20), NoneExcluded, Now);
-        var twentyOthers = PeerBenchmarkCalculator.ComputeResults(Orgs(21), NoneExcluded, Now);
+        var nineteenOthers = PeerBenchmarkCalculator.ComputeResults(Orgs(20), NoneExcluded, NoneViewOnly, Now);
+        var twentyOthers = PeerBenchmarkCalculator.ComputeResults(Orgs(21), NoneExcluded, NoneViewOnly, Now);
 
         Assert.All(nineteenOthers, r => Assert.True(Assert.Single(r.Groups).SmallGroup));
         Assert.All(twentyOthers, r => Assert.False(Assert.Single(r.Groups).SmallGroup));
@@ -260,7 +261,7 @@ public class PeerBenchmarkCalculatorTests
     [Fact]
     public void Step_B_keeps_the_count_of_a_group_it_does_not_compare_for_the_operator()
     {
-        var results = PeerBenchmarkCalculator.ComputeResults(Orgs(8), NoneExcluded, Now);
+        var results = PeerBenchmarkCalculator.ComputeResults(Orgs(8), NoneExcluded, NoneViewOnly, Now);
 
         Assert.All(results, r =>
         {
@@ -310,7 +311,7 @@ public class PeerBenchmarkCalculatorTests
         // The organization takes the place of each of the eleven others in turn: 11, 10, … 0 of them are slower.
         var reported = Enumerable.Range(0, 12)
             .Select(i => Assert.Single(PeerBenchmarkCalculator.ComputeResults(
-                Orgs(11, n => 1800 + 60 * n).Append(Org("own", durationSeconds: 1770 + 60 * i)).ToList(), NoneExcluded, Now)
+                Orgs(11, n => 1800 + 60 * n).Append(Org("own", durationSeconds: 1770 + 60 * i)).ToList(), NoneExcluded, NoneViewOnly, Now)
                 .Single(r => r.TenantId == "own").Groups).Duration.BetterThanPct);
 
         Assert.Equal(Enumerable.Range(0, 12).Select(i => PeerBenchmarkCalculator.RoundPosition(100.0 * (11 - i) / 11, PeerBenchmarkRules.PositionStepPct)),
@@ -334,7 +335,7 @@ public class PeerBenchmarkCalculatorTests
     [Fact]
     public void Step_B_needs_ten_other_organizations()
     {
-        var results = PeerBenchmarkCalculator.ComputeResults(Orgs(10), NoneExcluded, Now);
+        var results = PeerBenchmarkCalculator.ComputeResults(Orgs(10), NoneExcluded, NoneViewOnly, Now);
 
         Assert.All(results, r =>
         {
@@ -351,8 +352,8 @@ public class PeerBenchmarkCalculatorTests
     {
         var small = Org("small", succeeded: 5);
 
-        var nineOthers = PeerBenchmarkCalculator.ComputeResults(Orgs(9).Append(small).ToList(), NoneExcluded, Now).Single(r => r.TenantId == "small");
-        var tenOthers = PeerBenchmarkCalculator.ComputeResults(Orgs(10).Append(small).ToList(), NoneExcluded, Now).Single(r => r.TenantId == "small");
+        var nineOthers = PeerBenchmarkCalculator.ComputeResults(Orgs(9).Append(small).ToList(), NoneExcluded, NoneViewOnly, Now).Single(r => r.TenantId == "small");
+        var tenOthers = PeerBenchmarkCalculator.ComputeResults(Orgs(10).Append(small).ToList(), NoneExcluded, NoneViewOnly, Now).Single(r => r.TenantId == "small");
 
         Assert.Equal(PeerBenchmarkNotComparedReasons.TooFewOrganizations, Assert.Single(nineOthers.NotCompared).Reason);
         Assert.Equal(PeerBenchmarkNotComparedReasons.TooFewOwn, Assert.Single(tenOthers.NotCompared).Reason);
@@ -366,7 +367,7 @@ public class PeerBenchmarkCalculatorTests
         var minutes = new[] { 10, 20, 30, 30, 40, 50, 60, 70, 80, 90 };
         var stats = minutes.Select((m, i) => Org($"o{i}", durationSeconds: m * 60)).Append(Org("own", durationSeconds: 30 * 60)).ToList();
 
-        var own = PeerBenchmarkCalculator.ComputeResults(stats, NoneExcluded, Now).Single(r => r.TenantId == "own");
+        var own = PeerBenchmarkCalculator.ComputeResults(stats, NoneExcluded, NoneViewOnly, Now).Single(r => r.TenantId == "own");
         var duration = Assert.Single(own.Groups).Duration;
 
         Assert.Equal(1800, duration.Own);
@@ -382,7 +383,7 @@ public class PeerBenchmarkCalculatorTests
         var stats = Orgs(11);
         var excluded = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "T00" };
 
-        var results = PeerBenchmarkCalculator.ComputeResults(stats, excluded, Now);
+        var results = PeerBenchmarkCalculator.ComputeResults(stats, excluded, NoneViewOnly, Now);
 
         Assert.DoesNotContain(results, r => r.TenantId == "t00");
         Assert.Equal(10, results.Count);
@@ -404,7 +405,7 @@ public class PeerBenchmarkCalculatorTests
             .Append(WithApps("own", "Common", "Rare"))
             .ToList();
 
-        var details = Assert.Single(PeerBenchmarkCalculator.ComputeResults(stats, NoneExcluded, Now).Single(r => r.TenantId == "own").Groups).Details!;
+        var details = Assert.Single(PeerBenchmarkCalculator.ComputeResults(stats, NoneExcluded, NoneViewOnly, Now).Single(r => r.TenantId == "own").Groups).Details!;
 
         Assert.Equal("Common", Assert.Single(details.Apps).AppName);
     }
@@ -417,7 +418,7 @@ public class PeerBenchmarkCalculatorTests
             .Append(RealmJoinOrg("own"))
             .ToList();
 
-        var results = PeerBenchmarkCalculator.ComputeResults(stats, NoneExcluded, Now);
+        var results = PeerBenchmarkCalculator.ComputeResults(stats, NoneExcluded, NoneViewOnly, Now);
 
         var own = Assert.Single(results.Single(r => r.TenantId == "own").Groups);
         var realmJoin = Assert.Single(own.Details!.Segments, s => s.SegmentKey == TimeAttributionSegments.RealmJoin).Duration;
@@ -441,11 +442,94 @@ public class PeerBenchmarkCalculatorTests
             .Append(RealmJoinOrg("own"))
             .ToList();
 
-        var own = Assert.Single(PeerBenchmarkCalculator.ComputeResults(stats, NoneExcluded, Now).Single(r => r.TenantId == "own").Groups);
+        var own = Assert.Single(PeerBenchmarkCalculator.ComputeResults(stats, NoneExcluded, NoneViewOnly, Now).Single(r => r.TenantId == "own").Groups);
 
         Assert.Contains(own.Details!.Segments, s => s.SegmentKey == TimeAttributionSegments.EspApps);
         Assert.DoesNotContain(own.Details.Segments, s => s.SegmentKey == TimeAttributionSegments.RealmJoin);
         Assert.Contains(own.OwnSegments, s => s.SegmentKey == TimeAttributionSegments.RealmJoin);
+    }
+
+    // ── View only ──
+
+    /// <summary>A demo organization's user-driven enrollments, all on virtual machines and older than 30 days.</summary>
+    private static List<SessionSummary> DemoSessions(string tenantId, int count)
+        => Enumerable.Range(0, count).Select(i => Session(tenantId, $"{tenantId}-vm{i}", daysAgo: 40,
+            manufacturer: "Microsoft Corporation", model: "Virtual Machine")).ToList();
+
+    private static PeerBenchmarkTenantStats ViewOnlyStatsOf(string tenantId, IReadOnlyList<SessionSummary> sessions)
+        => PeerBenchmarkCalculator.ComputeTenantStats(tenantId, sessions, [], [], [], Now, viewOnly: true);
+
+    [Fact]
+    public void Step_A_a_view_only_organization_counts_its_virtual_machines_over_sixty_days()
+    {
+        var sessions = DemoSessions("demo", 10);
+
+        var normal = StatsOf("demo", sessions);
+        Assert.Empty(normal.Groups);
+        Assert.Equal(10, normal.VirtualMachineEnrollments);
+        Assert.False(normal.ViewOnly);
+
+        var viewOnly = ViewOnlyStatsOf("demo", sessions);
+        var group = Assert.Single(viewOnly.Groups);
+        Assert.Equal(PeerBenchmarkGroups.UserDriven, group.Group);
+        Assert.Equal(10, group.Succeeded);
+        Assert.Equal(0, viewOnly.VirtualMachineEnrollments);
+        Assert.True(viewOnly.ViewOnly);
+    }
+
+    [Fact]
+    public void Step_B_a_view_only_organization_is_compared_from_ten_enrollments_and_is_nobodys_peer()
+    {
+        var stats = Orgs(10).Append(ViewOnlyStatsOf("demo", DemoSessions("demo", 10))).ToList();
+
+        var results = PeerBenchmarkCalculator.ComputeResults(stats, NoneExcluded, new HashSet<string> { "demo" }, Now);
+
+        var demo = results.Single(r => r.TenantId == "demo");
+        Assert.True(demo.ViewOnly);
+        var group = Assert.Single(demo.Groups);
+        Assert.Equal(60, group.WindowDays);
+        Assert.Equal(10, group.MinEnrollments);
+        // Each of the ten others sees nine organizations: the demo organization is none of them.
+        Assert.All(results.Where(r => r.TenantId != "demo"),
+            r => Assert.Equal(PeerBenchmarkNotComparedReasons.TooFewOrganizations, Assert.Single(r.NotCompared).Reason));
+    }
+
+    [Fact]
+    public void Step_B_figures_computed_as_view_only_are_nobodys_peer_after_the_flag_is_gone()
+    {
+        // The flag was removed, and the organization's own figures failed since: its stored row keeps the marker.
+        var demo = ViewOnlyStatsOf("demo", Enumerable.Range(0, 20).Select(i => Session("demo", $"demo-s{i}")).ToList());
+
+        var results = PeerBenchmarkCalculator.ComputeResults(Orgs(10).Append(demo).ToList(), NoneExcluded, NoneViewOnly, Now);
+
+        Assert.True(results.Single(r => r.TenantId == "demo").ViewOnly);
+        Assert.All(results.Where(r => r.TenantId != "demo"),
+            r => Assert.Equal(PeerBenchmarkNotComparedReasons.TooFewOrganizations, Assert.Single(r.NotCompared).Reason));
+    }
+
+    [Fact]
+    public void Step_B_the_flag_keeps_figures_computed_before_it_out_of_every_comparison()
+    {
+        // The flag was set, and the organization's own figures failed since: its stored row has no marker yet.
+        var results = PeerBenchmarkCalculator.ComputeResults(Orgs(11), NoneExcluded, new HashSet<string> { "t00" }, Now);
+
+        var flagged = results.Single(r => r.TenantId == "t00");
+        Assert.False(flagged.ViewOnly);                    // its figures follow the rules they were computed with
+        Assert.Equal(20, Assert.Single(flagged.Groups).MinEnrollments);
+        Assert.All(results.Where(r => r.TenantId != "t00"),
+            r => Assert.Equal(PeerBenchmarkNotComparedReasons.TooFewOrganizations, Assert.Single(r.NotCompared).Reason));
+    }
+
+    [Fact]
+    public void Step_B_the_exclusion_wins_over_view_only()
+    {
+        var both = new HashSet<string> { "demo" };
+
+        var results = PeerBenchmarkCalculator.ComputeResults(
+            Orgs(11).Append(ViewOnlyStatsOf("demo", DemoSessions("demo", 10))).ToList(), both, both, Now);
+
+        Assert.DoesNotContain(results, r => r.TenantId == "demo");
+        Assert.All(results, r => Assert.Single(r.Groups));
     }
 
     [Fact]
@@ -457,7 +541,7 @@ public class PeerBenchmarkCalculatorTests
 
         var stats = Enumerable.Range(0, 10).Select(i => Mixed($"o{i}", 20, 10)).Append(Mixed("own", 25, 40)).ToList();
 
-        var own = PeerBenchmarkCalculator.ComputeResults(stats, NoneExcluded, Now).Single(r => r.TenantId == "own");
+        var own = PeerBenchmarkCalculator.ComputeResults(stats, NoneExcluded, NoneViewOnly, Now).Single(r => r.TenantId == "own");
 
         Assert.Equal(new[] { PeerBenchmarkGroups.UserDrivenHybrid, PeerBenchmarkGroups.UserDriven }, own.Groups.Select(g => g.Group));
         Assert.Equal(60, own.Groups[0].WindowDays);

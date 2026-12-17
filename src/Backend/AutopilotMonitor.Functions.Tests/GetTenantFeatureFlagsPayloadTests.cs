@@ -549,6 +549,19 @@ public class GetTenantFeatureFlagsPayloadTests
         Assert.Equal(expected, payload.PeerBenchmarkVisible);
     }
 
+    [Theory]
+    [InlineData(false, false)]   // view only changes nothing about who sees the comparison
+    [InlineData(true, true)]
+    public void Payload_PeerBenchmarkVisible_ViewOnlyTenantSeesItsComparison(bool switchOn, bool expected)
+    {
+        var config = TenantConfiguration.CreateDefault("t");
+        config.PeerBenchmarkViewOnly = true;
+
+        var payload = GetTenantFeatureFlagsFunction.BuildPayload(config, Now, peerBenchmarkSwitchOn: switchOn, callerIsGlobalAdmin: false);
+
+        Assert.Equal(expected, payload.PeerBenchmarkVisible);
+    }
+
     // ── setup guide ──
 
     [Fact]

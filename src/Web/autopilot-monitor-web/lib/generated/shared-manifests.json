@@ -149,6 +149,7 @@
       "detectionImprovementOptOut",
       "detectionImprovementOptOutReason",
       "peerBenchmarkExcluded",
+      "peerBenchmarkViewOnly",
       "peerBenchmarkExcludedReason",
       "customRateLimitRequestsPerMinute",
       "customUserRateLimitRequestsPerMinute",
@@ -273,6 +274,7 @@
       "detectionImprovementOptOut": false,
       "detectionImprovementOptOutReason": null,
       "peerBenchmarkExcluded": false,
+      "peerBenchmarkViewOnly": false,
       "peerBenchmarkExcludedReason": null,
       "customRateLimitRequestsPerMinute": null,
       "customUserRateLimitRequestsPerMinute": null,
@@ -19217,7 +19219,15 @@
             "kind": "primitive",
             "name": "number"
           },
-          "doc": "The organization's virtual-machine enrollments of the last 60 days, which no group includes."
+          "doc": "The organization's virtual-machine enrollments of the last 60 days, which no group includes; 0 with ViewOnly."
+        },
+        {
+          "name": "viewOnly",
+          "type": {
+            "kind": "primitive",
+            "name": "boolean"
+          },
+          "doc": "The organization is view only: its own figures include its virtual machines and every group covers the last 60 days with at least 10 succeeded enrollments, and it counts in no other organization's comparison."
         }
       ]
     },
@@ -28329,6 +28339,14 @@
           "doc": "Operator control: the tenant is out of the peer benchmark. It sees no comparison, Global Admins included, and contributes no values to the comparisons of other organizations; the next computation removes its stored figures. For a contract that requires it and for operator, demo and test tenants. Global Admin only. Default: false"
         },
         {
+          "name": "peerBenchmarkViewOnly",
+          "type": {
+            "kind": "primitive",
+            "name": "boolean"
+          },
+          "doc": "Operator control: the tenant sees its own peer benchmark but contributes no values to the comparisons of other organizations. Its own figures include its virtual machines, and every group uses the 60-day window with at least 10 succeeded enrollments. For a demo tenant whose enrollments run on virtual machines. PeerBenchmarkExcluded wins when both are set. Global Admin only. Default: false"
+        },
+        {
           "name": "peerBenchmarkExcludedReason",
           "type": {
             "kind": "primitive",
@@ -28336,7 +28354,7 @@
             "nullable": true
           },
           "optional": true,
-          "doc": "Optional operator note for PeerBenchmarkExcluded, e.g. the contract or the ticket."
+          "doc": "Optional operator note for PeerBenchmarkExcluded or PeerBenchmarkViewOnly, e.g. the contract, the ticket or the demo."
         },
         {
           "name": "customRateLimitRequestsPerMinute",
