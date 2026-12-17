@@ -7,6 +7,7 @@ import type {
   PeerBenchmarkResponse,
 } from "@/lib/generated/wire-types.generated";
 import { peerBenchmarkGroupLabel } from "@/lib/enrollmentClass";
+import { REALMJOIN_SEGMENT, WAITING_FOR_REALMJOIN_SEGMENT } from "@/components/timeAttributionSegments";
 
 /**
  * Presentation logic of the peer benchmark ("How you compare" on Fleet Health, its hints in Time
@@ -325,6 +326,19 @@ export function standouts(details: PeerBenchmarkDetails): PeerStandout[] {
 /** Segment rows worth a table line: not the remainder, and not zero on both sides. */
 export function segmentRows(details: PeerBenchmarkDetails) {
   return comparableSegments(details).filter((s) => s.duration.own >= 3 || s.duration.typical >= 3);
+}
+
+/**
+ * The note under the segment rows when RealmJoin is among them or the organization waited for it:
+ * RealmJoin is compared only among organizations that use it, and the wait is not compared at all.
+ */
+export function realmJoinNote(details: PeerBenchmarkDetails, ownSegments: PeerBenchmarkOwnSegment[]): string | null {
+  const compared = segmentRows(details).some((s) => s.segmentKey === REALMJOIN_SEGMENT);
+  const ownWait = (ownSegments ?? []).find((s) => s.segmentKey === WAITING_FOR_REALMJOIN_SEGMENT)?.medianSeconds ?? 0;
+  if (!compared && ownWait <= 0) return null;
+  const waiting = ownWait > 0 ? `Waiting for RealmJoin (yours: ${formatPeerMinutes(ownWait, 1)})` : "Waiting for RealmJoin";
+  const wait = `${waiting} is not compared and does not count toward your median enrollment time.`;
+  return compared ? `RealmJoin is compared only among organizations that use it. ${wait}` : wait;
 }
 
 /** Apps, the ones most organizations install faster first. */

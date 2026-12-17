@@ -39,6 +39,8 @@ import TimeAttributionLane from "./components/TimeAttributionLane";
 import PeerBenchmarkSessionHint from "./components/PeerBenchmarkSessionHint";
 import { HOW_YOU_COMPARE_ANCHOR } from "@/lib/peerBenchmark";
 import OsUpdateLiveHint from "./components/OsUpdateLiveHint";
+import RealmJoinHint from "./components/RealmJoinHint";
+import { realmJoinStep } from "./lib/realmJoinStep";
 import EventTimeline from "./components/EventTimeline";
 import AnalysisResultsSection from "./components/AnalysisResultsSection";
 import { DiagnosticsSetupHint } from "./components/DiagnosticsSetupHint";
@@ -224,6 +226,7 @@ function SessionDetailContent() {
     lastIngestAtMs,
     standbySeconds,
     osUpdateLive,
+    realmJoinFacts,
     isSkipUserStatusPage,
     isWhiteGloveSession,
     whiteGloveSplitSequence,
@@ -234,6 +237,8 @@ function SessionDetailContent() {
     preProvGrouped,
     userEnrollGrouped,
   } = derived;
+  // RealmJoin's step: live from the events, its minutes from the time attribution once the session ended.
+  const realmJoin = realmJoinFacts && session ? realmJoinStep(realmJoinFacts, session.status, timeBreakdown) : null;
 
   // Observation end for the progress panels: once the session is terminal, or no data has arrived
   // for a while, a row without a terminal event stops being "still running" — its timer is bounded
@@ -704,9 +709,13 @@ function SessionDetailContent() {
                     isPreProvisioned={isWhiteGloveSession}
                     isSkipUserStatusPage={isSkipUserStatusPage}
                     onPhaseClick={scrollToPhase}
+                    realmJoin={realmJoin}
                   />
                   {/* Not before the first full load: its oldest-first pages would show a state the session has left. */}
                   {osUpdateLive && eventsApi.initialWalkComplete && <OsUpdateLiveHint facts={osUpdateLive} />}
+                  {realmJoinFacts && realmJoin && eventsApi.initialWalkComplete && (
+                    <RealmJoinHint facts={realmJoinFacts} step={realmJoin} sessionStatus={session.status} lastReportMs={lastObservedAtMs} />
+                  )}
                   {timeBreakdown && <TimeAttributionLane breakdown={timeBreakdown} />}
                   {timeBreakdown && session.status === "Succeeded" && (
                     <PeerBenchmarkSessionHint

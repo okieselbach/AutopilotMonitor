@@ -2,7 +2,8 @@
 
 import React, { useMemo } from "react";
 import { EnrollmentEvent } from "@/types";
-import { resolvePhaseLayout } from "../lib/phaseConstants";
+import { REALMJOIN_STEP_ID, resolvePhaseLayout, withRealmJoinStep } from "../lib/phaseConstants";
+import type { RealmJoinStep } from "../lib/realmJoinStep";
 import { summarizeEventsByPhase } from "./phaseEventSummary";
 
 interface PhaseTimelineProps {
@@ -14,10 +15,20 @@ interface PhaseTimelineProps {
   isPreProvisioned?: boolean;
   isSkipUserStatusPage?: boolean;
   onPhaseClick?: (phaseName: string) => void;
+  /** RealmJoin's step, in sessions where the agent found RealmJoin; it sits right before Finalizing. */
+  realmJoin?: RealmJoinStep | null;
 }
 
-export default function PhaseTimeline({ currentPhase, completedPhases, events = [], sessionStatus, enrollmentType, isPreProvisioned, isSkipUserStatusPage, onPhaseClick }: PhaseTimelineProps) {
-  const { phases, useSkipLayout, skippedPhaseIds } = resolvePhaseLayout({ enrollmentType, isSkipUserStatusPage, isPreProvisioned });
+export default function PhaseTimeline({ currentPhase, completedPhases, events = [], sessionStatus, enrollmentType, isPreProvisioned, isSkipUserStatusPage, onPhaseClick, realmJoin = null }: PhaseTimelineProps) {
+  const layout = resolvePhaseLayout({ enrollmentType, isSkipUserStatusPage, isPreProvisioned });
+  const { useSkipLayout, skippedPhaseIds } = layout;
+  const phases = realmJoin ? withRealmJoinStep(layout.phases) : layout.phases;
+  const realmJoinIndex = phases.findIndex(p => p.id === REALMJOIN_STEP_ID);
+  // Windows setup was done when RealmJoin's step began: the steps before it end there, however
+  // late their own events run, and the step after them is RealmJoin's.
+  const realmJoinBeginMs = realmJoin?.beginMs ?? null;
+  // While RealmJoin holds the session, every step before it is done and every step after it waits.
+  const realmJoinHolds = realmJoin?.state === 'waiting' || realmJoin?.state === 'running';
 
   // One pass over the list per change of `events`: first/last timestamps, live activity and the
   // WhiteGlove signals per phase. Every per-phase helper below is a lookup into this.
@@ -44,6 +55,13 @@ export default function PhaseTimeline({ currentPhase, completedPhases, events = 
     return `${Math.floor(durationSec / 3600)}h ${Math.floor((durationSec % 3600) / 60)}m`;
   };
 
+  // The start of Finalizing as the end of the phases before it — RealmJoin's step when there is one.
+  const getNextStepStart = (phaseId: number): number | null =>
+    phaseId === 6 && realmJoinBeginMs !== null ? realmJoinBeginMs : getFirstEventTime(phaseId);
+
+  const capAtRealmJoin = (phaseId: number, end: number | null): number | null =>
+    end !== null && realmJoinBeginMs !== null && phaseIndex(phaseId) < realmJoinIndex ? Math.min(end, realmJoinBeginMs) : end;
+
   // Calculate phase durations using phase-transition timestamps
   // Parent phases (Device Setup, Account Setup) span until the next major phase starts
   // Sub-phases (Apps Device, Apps User) show only their own event range
@@ -64,7 +82,7 @@ export default function PhaseTimeline({ currentPhase, completedPhases, events = 
 
       const nextPhaseMap: Record<number, number> = { 3: 6, 6: 7 };
       const nextPhase = nextPhaseMap[phaseId];
-      const end = (nextPhase !== undefined ? getFirstEventTime(nextPhase) : null) ?? getLastEventTime(phaseId);
+      const end = capAtRealmJoin(phaseId, (nextPhase !== undefined ? getNextStepStart(nextPhase) : null) ?? getLastEventTime(phaseId));
       if (!end || end <= start) return null;
 
       return formatDuration(end - start);
@@ -81,7 +99,7 @@ export default function PhaseTimeline({ currentPhase, completedPhases, events = 
       // AccountSetup/AppsUser render as 'skipped' so no duration is shown for them.
       switch (phaseId) {
         case 2: // Device Setup → ends when Finalizing Setup starts
-          end = getFirstEventTime(6) ?? getLastEventTime(3) ?? getLastEventTime(2);
+          end = getNextStepStart(6) ?? getLastEventTime(3) ?? getLastEventTime(2);
           break;
         case 3: // Apps (Device) — sub-phase, own event range
           end = getLastEventTime(3);
@@ -108,7 +126,7 @@ export default function PhaseTimeline({ currentPhase, completedPhases, events = 
           end = getLastEventTime(3);
           break;
         case 4: // Account Setup → ends when Finalizing starts
-          end = getFirstEventTime(6) ?? getLastEventTime(5) ?? getLastEventTime(4);
+          end = getNextStepStart(6) ?? getLastEventTime(5) ?? getLastEventTime(4);
           break;
         case 5: // Apps (User) — sub-phase, own event range
           end = getLastEventTime(5);
@@ -122,6 +140,7 @@ export default function PhaseTimeline({ currentPhase, completedPhases, events = 
       }
     }
 
+    end = capAtRealmJoin(phaseId, end);
     if (!end || end <= start) return null;
     return formatDuration(end - start);
   };
@@ -204,7 +223,28 @@ export default function PhaseTimeline({ currentPhase, completedPhases, events = 
     return phaseIndex(maxEventPhase) >= phaseIndex(currentPhase) ? maxEventPhase : currentPhase;
   })();
 
-  const getPhaseStatus = (phaseId: number) => {
+  const getRealmJoinStatus = (): string => {
+    switch (realmJoin?.state) {
+      case 'waiting':
+      case 'running':
+        return 'current';
+      case 'done':
+        return 'completed';
+      case 'not_started':
+      case 'stopped':
+        return 'attention';
+      default: {
+        // Not reached, or no evidence how it went: it is behind the session once the step after it is.
+        const next = phases[realmJoinIndex + 1];
+        const nextStatus = next ? getPhaseStatus(next.id) : 'pending';
+        return nextStatus === 'pending' || nextStatus === 'skipped' ? 'pending' : 'completed';
+      }
+    }
+  };
+
+  const getPhaseStatus = (phaseId: number): string => {
+    if (phaseId === REALMJOIN_STEP_ID) return getRealmJoinStatus();
+
     // Skipped wins over everything: ESP policy explicitly disables the phase, so it can
     // never be "current" or "completed" regardless of stray phase-tagged events.
     if (skippedPhaseIds.has(phaseId)) return 'skipped';
@@ -215,6 +255,8 @@ export default function PhaseTimeline({ currentPhase, completedPhases, events = 
 
     // If phase is completed, show as completed (green)
     if (completedPhases.includes(phaseId)) return 'completed';
+
+    if (realmJoinHolds) return phaseIndex(phaseId) < realmJoinIndex ? 'completed' : 'pending';
 
     // Use display-order index for phase comparisons (handles non-sequential IDs)
     const thisIdx = phaseIndex(phaseId);
@@ -245,6 +287,7 @@ export default function PhaseTimeline({ currentPhase, completedPhases, events = 
       case 'completed': return 'bg-green-500 text-white border-green-500';
       case 'current': return 'bg-blue-500 text-white border-blue-500 ring-4 ring-blue-200';
       case 'failed': return 'bg-red-500 text-white border-red-500 ring-4 ring-red-200';
+      case 'attention': return 'bg-amber-500 text-white border-amber-500';
       case 'skipped': return 'bg-gray-100 text-gray-400 border-gray-300 border-dashed';
       case 'pending': return 'bg-gray-200 text-gray-500 border-gray-300';
       default: return 'bg-gray-200 text-gray-500 border-gray-300';
@@ -255,7 +298,49 @@ export default function PhaseTimeline({ currentPhase, completedPhases, events = 
     const fromStatus = getPhaseStatus(fromPhase);
     if (fromStatus === 'completed') return 'bg-green-500';
     if (fromStatus === 'failed') return 'bg-red-500';
+    if (fromStatus === 'attention') return 'bg-amber-500';
     return 'bg-gray-300';
+  };
+
+  // Numbers follow the phase ids; RealmJoin's step takes Finalizing's number and moves the steps after it on by one.
+  const getStepNumber = (phase: typeof phases[number]): number => {
+    if (realmJoinIndex < 0) return phase.id + 1;
+    if (phase.id === REALMJOIN_STEP_ID) {
+      const next = phases[realmJoinIndex + 1];
+      return next ? next.id + 1 : phases[realmJoinIndex - 1].id + 2;
+    }
+    return phaseIndex(phase.id) > realmJoinIndex ? phase.id + 2 : phase.id + 1;
+  };
+
+  // Under RealmJoin's circle: what it installs, how long it took and waited, or that it did not start.
+  const renderRealmJoinDetail = (status: string) => {
+    if (!realmJoin) return null;
+    if (status === 'current') {
+      return realmJoin.activity && (
+        <div className="mt-1 max-w-[140px]">
+          <div className="text-[10px] text-blue-600 font-medium line-clamp-2 animate-pulse" title={realmJoin.activity}>
+            {realmJoin.activity}
+          </div>
+        </div>
+      );
+    }
+    const wait = realmJoin.waitSeconds !== null ? formatDuration(realmJoin.waitSeconds * 1000) : null;
+    if (realmJoin.state === 'not_started') {
+      return (
+        <>
+          <div className="mt-0.5 text-[10px] text-amber-700 font-semibold">Did not start</div>
+          {wait && <div className="text-[10px] text-amber-700">waited {wait}</div>}
+        </>
+      );
+    }
+    if (status !== 'completed' && status !== 'attention') return null;
+    const run = realmJoin.runSeconds !== null ? formatDuration(realmJoin.runSeconds * 1000) : null;
+    return (
+      <>
+        {run && <div className="mt-0.5 text-[10px] text-gray-500 font-medium">{run}</div>}
+        {wait && <div className={`${run ? '' : 'mt-0.5 '}text-[10px] text-gray-500 italic`}>after {wait} wait</div>}
+      </>
+    );
   };
 
   // WhiteGlove V1: determine where to visually split pre-provisioning from user enrollment.
@@ -267,6 +352,7 @@ export default function PhaseTimeline({ currentPhase, completedPhases, events = 
     : -1;
 
   const renderPhaseNode = (phase: typeof phases[number], index: number) => {
+    const isRealmJoinStep = phase.id === REALMJOIN_STEP_ID;
     const status = getPhaseStatus(phase.id);
     const prevStatus = index > 0 ? getPhaseStatus(phases[index - 1].id) : null;
     const connColor = index > 0 ? getConnectorColor(phases[index - 1].id) : '';
@@ -305,14 +391,14 @@ export default function PhaseTimeline({ currentPhase, completedPhases, events = 
             />
           </div>
         )}
-        {/* Circle + Labels — clickable to scroll to phase in timeline */}
+        {/* Circle + Labels — clickable to scroll to phase in timeline (RealmJoin's step has no phase section there) */}
         <div
-          className={onPhaseClick && status !== 'skipped' ? 'cursor-pointer' : ''}
-          onClick={onPhaseClick && status !== 'skipped' ? () => onPhaseClick(phase.name) : undefined}
+          className={onPhaseClick && status !== 'skipped' && !isRealmJoinStep ? 'cursor-pointer' : ''}
+          onClick={onPhaseClick && status !== 'skipped' && !isRealmJoinStep ? () => onPhaseClick(phase.name) : undefined}
           title={status === 'skipped' ? 'Skipped — SkipUserStatusPage policy is enabled' : undefined}
         >
           <div className={`relative z-10 w-12 h-12 rounded-full flex items-center justify-center border-2 transition-all font-semibold mx-auto ${getPhaseColor(status)}`}>
-            {status === 'completed' ? '✓' : status === 'failed' ? '✕' : status === 'skipped' ? '⊘' : phase.id + 1}
+            {status === 'completed' ? '✓' : status === 'failed' ? '✕' : status === 'skipped' ? '⊘' : status === 'attention' ? '!' : getStepNumber(phase)}
           </div>
           <div className="mt-3 text-center">
             {/* No whitespace-nowrap: long names ("Device Preparation") wrap inside their own
@@ -320,6 +406,7 @@ export default function PhaseTimeline({ currentPhase, completedPhases, events = 
             <div className={`text-xs font-medium break-words px-0.5 ${status === 'skipped' ? 'text-gray-400' : 'text-gray-700'}`}>
               {phase.shortName}
             </div>
+          {isRealmJoinStep ? renderRealmJoinDetail(status) : (<>
           {(status === 'completed' || status === 'failed') && getPhaseDuration(phase.id) && (
             <div className={`mt-0.5 text-[10px] ${
               status === 'failed' ? 'text-red-400' :
@@ -341,6 +428,7 @@ export default function PhaseTimeline({ currentPhase, completedPhases, events = 
               </div>
             </div>
           )}
+          </>)}
           </div>
         </div>
       </div>

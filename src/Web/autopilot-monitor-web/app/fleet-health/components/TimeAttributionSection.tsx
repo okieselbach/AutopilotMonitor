@@ -6,6 +6,7 @@ import { enrollmentClassLabel } from "@/lib/enrollmentClass";
 import { formatPeerMinutes, HOW_YOU_COMPARE_ANCHOR, timeAttributionPeerHint } from "@/lib/peerBenchmark";
 import { TIME_ATTRIBUTION_SEGMENTS, timeAttributionSegmentLabel } from "@/components/timeAttributionSegments";
 import { PeersIcon } from "./peerBenchmarkVisuals";
+import { realmJoinNotStartedText } from "../lib/realmJoinNotStarted";
 
 /**
  * F1 fleet time attribution (insights spec §F1 "Surfaces"): renders the sweep-maintained
@@ -43,6 +44,10 @@ export interface TimeAttributionAggregateDto {
   missingBreakdownCount: number;
   segmentStats: TimeAttributionSegmentStatDto[];
   topBlockingApps: TimeAttributionBlockingAppStatDto[];
+  /** Sessions of the window in which the agent found RealmJoin. */
+  realmJoinSessionCount?: number;
+  /** Of those, the sessions in which RealmJoin never started. */
+  realmJoinNotStartedCount?: number;
 }
 
 export interface TimeAttributionResponseDto {
@@ -82,6 +87,18 @@ function PeerHint({ enrollmentClass, peer }: { enrollmentClass: string; peer: Pe
         </a>
       </span>
     </div>
+  );
+}
+
+/** One class's sessions in which RealmJoin never started, from 3 on. */
+function RealmJoinNotStartedLine({ cls }: { cls: TimeAttributionAggregateDto }) {
+  const text = realmJoinNotStartedText(cls.realmJoinNotStartedCount, cls.realmJoinSessionCount);
+  if (!text) return null;
+  return (
+    <p className="mt-2.5 flex flex-wrap items-center gap-x-2 text-xs leading-[18px] text-gray-600">
+      <span className="h-2 w-2 flex-none rounded-full bg-amber-500" aria-hidden="true" />
+      {text}
+    </p>
   );
 }
 
@@ -143,6 +160,7 @@ export default function TimeAttributionSection({
                       {excludedNote ? ` · ${excludedNote}` : ""}
                     </span>
                   </div>
+                  <RealmJoinNotStartedLine cls={cls} />
                 </div>
               );
             }
@@ -188,6 +206,7 @@ export default function TimeAttributionSection({
                     </span>
                   ))}
                 </div>
+                <RealmJoinNotStartedLine cls={cls} />
                 <PeerHint enrollmentClass={cls.enrollmentClass} peer={peer} />
               </div>
             );

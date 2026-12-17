@@ -48,6 +48,18 @@ export function resolvePhaseLayout(params: {
   };
 }
 
+// RealmJoin's step: not an enrollment phase of its own, so its id is no phase number (those are
+// -1, 0–7 and 99) and no event carries it. It sits right before Finalizing Setup in every layout.
+export const REALMJOIN_STEP_ID = -2;
+const FINALIZING_PHASE_ID = 6;
+
+/** The layout's steps with RealmJoin's step before Finalizing Setup. */
+export function withRealmJoinStep(phases: PhaseDescriptor[]): PhaseDescriptor[] {
+  const step: PhaseDescriptor = { id: REALMJOIN_STEP_ID, name: "RealmJoin", shortName: "RealmJoin" };
+  const at = phases.findIndex(p => p.id === FINALIZING_PHASE_ID);
+  return at < 0 ? [...phases, step] : [...phases.slice(0, at), step, ...phases.slice(at)];
+}
+
 // Lookup by phase number — Phase 3 has different names per enrollment type
 export const V1_PHASE_NAMES: Record<number, string> = { [-1]: "Unknown", 0: "Start", 1: "Device Preparation", 2: "Device Setup", 3: "Apps (Device)",    4: "Account Setup", 5: "Apps (User)", 6: "Finalizing Setup", 7: "Complete", 99: "Failed" };
 export const V2_PHASE_NAMES: Record<number, string> = { [-1]: "Unknown", 0: "Start", 1: "Device Preparation", 2: "Device Setup", 3: "App Installation", 4: "Account Setup", 5: "Apps (User)", 6: "Finalizing Setup", 7: "Complete", 99: "Failed" };

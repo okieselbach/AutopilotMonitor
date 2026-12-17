@@ -8,6 +8,7 @@ import { computeWhiteGloveDurations, computeWhiteGloveSplitSequence, groupEvents
 import type { WhiteGloveDurations } from "../lib/eventHelpers";
 import { enrollmentWindowOf, sumStandbySeconds } from "@/lib/standby";
 import { deriveOsUpdateLive, type OsUpdateLiveFacts } from "@/lib/osUpdateLive";
+import { deriveRealmJoinFacts, type RealmJoinFacts } from "../lib/realmJoinStep";
 
 interface PhaseGrouping {
   eventsByPhase: Record<string, EnrollmentEvent[]>;
@@ -35,6 +36,8 @@ export interface UseSessionDerivedDataReturn {
   standbySeconds: number | null;
   /** The OOBE quality update of a running session (null otherwise); its label depends on the clock. */
   osUpdateLive: OsUpdateLiveFacts | null;
+  /** RealmJoin in this session, when the agent found it. */
+  realmJoinFacts: RealmJoinFacts | null;
   phaseNamesMap: Record<number, string>;
   phaseOrder: string[];
   isSkipUserStatusPage: boolean;
@@ -199,6 +202,8 @@ export function useSessionDerivedData(
     [events, sessionStatus, sessionStartedAt, sessionResumedAt, sessionIsPreProvisioned],
   );
 
+  const realmJoinFacts = useMemo(() => deriveRealmJoinFacts(events), [events]);
+
   const phaseNamesMap = session?.enrollmentType === "v2" ? V2_PHASE_NAMES : V1_PHASE_NAMES;
   const phaseOrder = session?.enrollmentType === "v2" ? V2_PHASE_ORDER : V1_PHASE_ORDER;
 
@@ -287,6 +292,7 @@ export function useSessionDerivedData(
     lastIngestAtMs,
     standbySeconds,
     osUpdateLive,
+    realmJoinFacts,
     phaseNamesMap,
     phaseOrder,
     isSkipUserStatusPage,

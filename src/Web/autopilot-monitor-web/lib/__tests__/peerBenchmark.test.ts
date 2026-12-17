@@ -20,6 +20,7 @@ import {
   notComparedLine,
   positionPercentText,
   positionSentence,
+  realmJoinNote,
   segmentAssessment,
   segmentRows,
   sessionDurationClause,
@@ -293,6 +294,34 @@ describe("what stands out", () => {
     });
     expect(segmentRows(d).map((s) => s.segmentKey)).toEqual(["esp_apps"]);
     expect(appRows(d).map((a) => a.appName)).toEqual(["Microsoft 365 Apps", "Company Portal"]);
+  });
+});
+
+describe("RealmJoin in the comparison", () => {
+  const withRealmJoin = details({
+    segments: [
+      { segmentKey: "user_esp", duration: metric(126, 120, 50) },
+      { segmentKey: "realmjoin", duration: metric(2334, 1884, 30) },
+    ],
+  });
+
+  it("explains a RealmJoin row and names the own wait without counting organizations", () => {
+    expect(realmJoinNote(withRealmJoin, [{ segmentKey: "waiting_for_realmjoin", medianSeconds: 246 }])).toBe(
+      "RealmJoin is compared only among organizations that use it. " +
+        "Waiting for RealmJoin (yours: 4.1 min) is not compared and does not count toward your median enrollment time.",
+    );
+    expect(realmJoinNote(withRealmJoin, [])).toBe(
+      "RealmJoin is compared only among organizations that use it. " +
+        "Waiting for RealmJoin is not compared and does not count toward your median enrollment time.",
+    );
+  });
+
+  it("names only the wait without a RealmJoin row, and nothing without RealmJoin", () => {
+    expect(realmJoinNote(details(), [{ segmentKey: "waiting_for_realmjoin", medianSeconds: 246 }])).toBe(
+      "Waiting for RealmJoin (yours: 4.1 min) is not compared and does not count toward your median enrollment time.",
+    );
+    expect(realmJoinNote(details(), [{ segmentKey: "waiting_for_realmjoin", medianSeconds: 0 }])).toBeNull();
+    expect(realmJoinNote(details(), [{ segmentKey: "user_esp", medianSeconds: 120 }])).toBeNull();
   });
 });
 

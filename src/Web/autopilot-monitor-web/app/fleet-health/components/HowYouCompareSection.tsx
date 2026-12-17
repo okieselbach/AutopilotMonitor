@@ -318,7 +318,7 @@ export default function HowYouCompareSection({
           <ProDetailsToggle open={detailsOpen} onToggle={() => setDetailsOpen(v => !v)} />
           {detailsOpen && (
             <div id={DETAILS_ID}>
-              <PeerBenchmarkDetails key={group.group} details={group.details} />
+              <PeerBenchmarkDetails key={group.group} details={group.details} ownSegments={group.ownSegments} />
             </div>
           )}
         </>

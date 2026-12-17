@@ -1,13 +1,14 @@
 "use client";
 
 import { useState } from "react";
-import type { PeerBenchmarkDetails as PeerBenchmarkDetailsDto } from "@/lib/generated/wire-types.generated";
+import type { PeerBenchmarkDetails as PeerBenchmarkDetailsDto, PeerBenchmarkOwnSegment } from "@/lib/generated/wire-types.generated";
 import {
   appRows,
   formatPeerMinutes,
   middleHalfText,
   PEER_BENCHMARK_MIN_ORGANIZATIONS,
   positionPercentText,
+  realmJoinNote,
   segmentAssessment,
   segmentRows,
   standouts,
@@ -90,9 +91,10 @@ const STANDOUT_DOTS: Record<PeerStandout["kind"], string> = {
 };
 
 /** Pro: where the time differs, what stands out, and the apps next to other organizations. */
-export default function PeerBenchmarkDetails({ details }: { details: PeerBenchmarkDetailsDto }) {
+export default function PeerBenchmarkDetails({ details, ownSegments }: { details: PeerBenchmarkDetailsDto; ownSegments: PeerBenchmarkOwnSegment[] }) {
   const [allApps, setAllApps] = useState(false);
   const segments = [...segmentRows(details)].sort((a, b) => segmentOrder(a.segmentKey) - segmentOrder(b.segmentKey));
+  const realmJoin = realmJoinNote(details, ownSegments);
   const items = standouts(details);
   const apps = appRows(details);
   const shownApps = allApps ? apps : apps.slice(0, APP_ROWS_COLLAPSED);
@@ -150,6 +152,7 @@ export default function PeerBenchmarkDetails({ details }: { details: PeerBenchma
               </tbody>
             </table>
           </div>
+          {realmJoin && <p className="mt-3 text-xs leading-[18px] text-gray-500">{realmJoin}</p>}
         </>
       )}
 
