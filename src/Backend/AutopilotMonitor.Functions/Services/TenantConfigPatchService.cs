@@ -152,6 +152,7 @@ namespace AutopilotMonitor.Functions.Services
             "Disabled", "DisabledReason", "DisabledUntil",
             "McpDisabled", "McpDisabledReason",
             "DetectionImprovementOptOut", "DetectionImprovementOptOutReason",
+            "PeerBenchmarkExcluded", "PeerBenchmarkExcludedReason",
             "AllowInsecureAgentRequests", "BootstrapTokenEnabled",
             "UnrestrictedModeEnabled", "EntraAppRolesEnabled",
             "EnableEspContinueAnywayObservation",
@@ -178,8 +179,10 @@ namespace AutopilotMonitor.Functions.Services
             "SetupGuideSettingsReviewedAt", "SetupGuideHardwareReviewedAt", "SetupGuideDismissedAt", "SetupGuideDismissedBy",
             "PlanTier", "TrialExpiresUtc", "TrialStartedUtc", "TrialConsumed", "TrialGrantedBy",
             "ProDowngradedUtc", "MaxDelegatedTenantsOverride", "McpUsagePlanOverride", "PayingCustomer",
-            // A withdrawn detection-improvement instruction must never come back with an old snapshot.
+            // A withdrawn detection-improvement instruction must never come back with an old snapshot,
+            // and neither may a tenant taken out of the peer benchmark.
             "DetectionImprovementOptOut", "DetectionImprovementOptOutReason",
+            "PeerBenchmarkExcluded", "PeerBenchmarkExcludedReason",
         };
 
         private static readonly Dictionary<string, PropertyInfo> ModelProperties =

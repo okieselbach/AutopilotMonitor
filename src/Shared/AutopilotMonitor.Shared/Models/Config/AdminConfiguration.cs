@@ -508,7 +508,8 @@ namespace AutopilotMonitor.Shared.Models
         /// <summary>
         /// When true, every member of a tenant sees the peer benchmark: the "How you compare" section on
         /// Fleet Health, <c>GET metrics/peer-benchmark</c> and its MCP tool. Global Admins see it either
-        /// way, and the daily computation runs either way. Default false.
+        /// way, and the daily computation runs either way; an excluded tenant
+        /// (<see cref="TenantConfiguration.PeerBenchmarkExcluded"/>) sees it in no case. Default false.
         /// </summary>
         public bool PeerBenchmarkVisibleToTenants { get; set; } = false;
 

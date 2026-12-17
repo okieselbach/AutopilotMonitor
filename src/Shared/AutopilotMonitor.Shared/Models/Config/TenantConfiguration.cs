@@ -286,9 +286,10 @@ namespace AutopilotMonitor.Shared.Models
         public string? DetectionImprovementOptOutReason { get; set; }
 
         /// <summary>
-        /// Operator control: the tenant contributes no values to the peer benchmark of other organizations,
-        /// for a contract that requires it and for operator, demo and test tenants. The tenant still sees
-        /// its own comparison. Global Admin only.
+        /// Operator control: the tenant is out of the peer benchmark. It sees no comparison, Global Admins
+        /// included, and contributes no values to the comparisons of other organizations; the next
+        /// computation removes its stored figures. For a contract that requires it and for operator, demo
+        /// and test tenants. Global Admin only.
         /// Default: false
         /// </summary>
         public bool PeerBenchmarkExcluded { get; set; } = false;

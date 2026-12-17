@@ -914,7 +914,7 @@ namespace AutopilotMonitor.Shared.Models
         public bool? TenantDetectionImprovementOptOut { get; set; }
         /// <summary>
         /// The session's peer benchmark group (<see cref="PeerBenchmarkGroups"/>), for the comparison hint on
-        /// the session page. Absent for a virtual machine.
+        /// the session page. Absent for a virtual machine and when the caller does not see the peer benchmark.
         /// </summary>
         public string? PeerBenchmarkGroup { get; set; }
     }

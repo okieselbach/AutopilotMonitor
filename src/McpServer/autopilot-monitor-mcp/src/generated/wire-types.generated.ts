@@ -184,7 +184,7 @@ export interface AdminConfiguration {
   maxImeMsiDownloadSizeMB: number;
   /** When true, the dual app-registration self-service homing flip is active: the Graph consent flow funnels legacy-homed tenants to the primary (new) app registration and auto-flips TenantConfiguration.HomedAppClientId once admin consent for the primary app is verified; tenant admins may also flip manually via POST config/{tenantId}/app-homing. When false (kill switch) all of the above stops immediately — consent URLs mint for the homed app again and only Global Admins can flip. Default false — the operator enables it after the dual-app config swap. Round-tripped via the 4-file web chain (memory feedback_admin_config_ui_roundtrip). */
   selfServiceAppHomingEnabled: boolean;
-  /** When true, every member of a tenant sees the peer benchmark: the "How you compare" section on Fleet Health, GET metrics/peer-benchmark and its MCP tool. Global Admins see it either way, and the daily computation runs either way. Default false. */
+  /** When true, every member of a tenant sees the peer benchmark: the "How you compare" section on Fleet Health, GET metrics/peer-benchmark and its MCP tool. Global Admins see it either way, and the daily computation runs either way; an excluded tenant (PeerBenchmarkExcluded) sees it in no case. Default false. */
   peerBenchmarkVisibleToTenants: boolean;
   /** Global emergency kill-switch for the cascade-deletion subsystem (Plan §1 P8 / §9). When true: cascade producers return 503 Service Unavailable;the cascade worker returns its message to the queue on entry without processing. Round-tripped via the 4-file web chain (memory feedback_admin_config_ui_roundtrip) so admin saves preserve it. Default false. */
   sessionDeletionKillSwitch: boolean;
@@ -2651,7 +2651,7 @@ export interface GetSessionResponse {
   session: SessionSummary;
   /** Platform-role callers only: true when the session's tenant withdrew detection-improvement analysis, so this read serves that tenant's support case only. Absent for every other caller and tenant. */
   tenantDetectionImprovementOptOut?: boolean;
-  /** The session's peer benchmark group (PeerBenchmarkGroups), for the comparison hint on the session page. Absent for a virtual machine. */
+  /** The session's peer benchmark group (PeerBenchmarkGroups), for the comparison hint on the session page. Absent for a virtual machine and when the caller does not see the peer benchmark. */
   peerBenchmarkGroup?: string;
 }
 
@@ -6193,7 +6193,7 @@ export interface TenantConfiguration {
   detectionImprovementOptOut: boolean;
   /** Optional operator note for DetectionImprovementOptOut, e.g. the support ticket and its date. */
   detectionImprovementOptOutReason?: string | null;
-  /** Operator control: the tenant contributes no values to the peer benchmark of other organizations, for a contract that requires it and for operator, demo and test tenants. The tenant still sees its own comparison. Global Admin only. Default: false */
+  /** Operator control: the tenant is out of the peer benchmark. It sees no comparison, Global Admins included, and contributes no values to the comparisons of other organizations; the next computation removes its stored figures. For a contract that requires it and for operator, demo and test tenants. Global Admin only. Default: false */
   peerBenchmarkExcluded: boolean;
   /** Optional operator note for PeerBenchmarkExcluded, e.g. the contract or the ticket. */
   peerBenchmarkExcludedReason?: string | null;
@@ -6474,7 +6474,7 @@ export interface TenantFeatureFlagsResponse {
   setupGuideDismissed: boolean;
   /** Whether the tenant ever registered an enrollment session. Omitted when unknown: not read while the setup guide is hidden, or the read failed. The guide shows only on an explicit false. */
   hasEnrollmentSessions?: boolean;
-  /** The caller sees the peer benchmark: the platform switch is on, or the caller is a Global Admin. */
+  /** The caller sees the peer benchmark: the platform switch is on or the caller is a Global Admin, and the tenant is not excluded from it. */
   peerBenchmarkVisible: boolean;
   entitlements: TenantFeatureEntitlements;
 }

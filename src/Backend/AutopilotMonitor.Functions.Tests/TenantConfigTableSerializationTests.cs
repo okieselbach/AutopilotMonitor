@@ -46,6 +46,48 @@ public class TenantConfigTableSerializationTests
     }
 
     [Fact]
+    public void Roundtrip_PeerBenchmarkExclusion_SurvivesStoreAndMap()
+    {
+        var config = new TenantConfiguration
+        {
+            TenantId = TenantId,
+            DomainName = "contoso.com",
+            UpdatedBy = "admin@contoso.com",
+            PeerBenchmarkExcluded = true,
+            PeerBenchmarkExcludedReason = "contract clause, ticket 4711",
+        };
+
+        var mapped = TableConfigRepository.ConvertFromTenantTableEntity(
+            TableConfigRepository.ConvertToTenantTableEntity(config));
+
+        Assert.True(mapped.PeerBenchmarkExcluded);
+        Assert.Equal("contract clause, ticket 4711", mapped.PeerBenchmarkExcludedReason);
+    }
+
+    [Fact]
+    public void Map_LegacyRow_WithoutPeerBenchmarkColumns_IsNotExcluded()
+    {
+        var mapped = TableConfigRepository.ConvertFromTenantTableEntity(new TableEntity(TenantId, "config"));
+
+        Assert.False(mapped.PeerBenchmarkExcluded);
+        Assert.Null(mapped.PeerBenchmarkExcludedReason);
+    }
+
+    [Fact]
+    public void Roundtrip_PeerBenchmarkSwitch_SurvivesStoreAndMap()
+    {
+        var mapped = TableConfigRepository.ConvertFromAdminTableEntity(
+            TableConfigRepository.ConvertToAdminTableEntity(new AdminConfiguration { PeerBenchmarkVisibleToTenants = true }));
+        // A row stored before the column existed keeps the benchmark hidden from tenants.
+        var legacyRow = TableConfigRepository.ConvertToAdminTableEntity(new AdminConfiguration { PeerBenchmarkVisibleToTenants = true });
+        Assert.True(legacyRow.Remove("PeerBenchmarkVisibleToTenants"));
+        var legacy = TableConfigRepository.ConvertFromAdminTableEntity(legacyRow);
+
+        Assert.True(mapped.PeerBenchmarkVisibleToTenants);
+        Assert.False(legacy.PeerBenchmarkVisibleToTenants);
+    }
+
+    [Fact]
     public void Roundtrip_NoTrial_NullsStayNull()
     {
         var config = new TenantConfiguration

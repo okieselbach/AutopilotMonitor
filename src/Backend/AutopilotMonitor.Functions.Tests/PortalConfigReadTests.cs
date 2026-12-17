@@ -86,9 +86,10 @@ public sealed class PortalConfigReadTests
         var (service, store) = Service(Row("Dell*"));
         store.ThrowOnRead = new InvalidOperationException("storage unavailable");
         var (req, _) = EndpointHarness.Request(TenantId);
-        // The read fails before the homing service or the enrollment counter is asked.
+        // The read fails before the homing service, the enrollment counter or the admin switch is asked.
         var function = new GetTenantFeatureFlagsFunction(
-            NullLogger<GetTenantFeatureFlagsFunction>.Instance, service, appHomingService: null!, Mock.Of<IMetricsRepository>());
+            NullLogger<GetTenantFeatureFlagsFunction>.Instance, service, appHomingService: null!, Mock.Of<IMetricsRepository>(),
+            adminConfigService: null!);
 
         var response = await function.Run(req, TenantId);
 

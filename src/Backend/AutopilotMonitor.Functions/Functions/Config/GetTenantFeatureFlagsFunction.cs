@@ -19,6 +19,7 @@ namespace AutopilotMonitor.Functions.Functions.Config
         private readonly TenantConfigurationService _configService;
         private readonly AppHomingService _appHomingService;
         private readonly IMetricsRepository _metricsRepository;
+        private readonly AdminConfigurationService _adminConfigService;
 
         /// <summary>
         /// Tenants whose enrollment counter was seen above zero. The counter only grows, so a seen
@@ -31,12 +32,14 @@ namespace AutopilotMonitor.Functions.Functions.Config
             ILogger<GetTenantFeatureFlagsFunction> logger,
             TenantConfigurationService configService,
             AppHomingService appHomingService,
-            IMetricsRepository metricsRepository)
+            IMetricsRepository metricsRepository,
+            AdminConfigurationService adminConfigService)
         {
             _logger = logger;
             _configService = configService;
             _appHomingService = appHomingService;
             _metricsRepository = metricsRepository;
+            _adminConfigService = adminConfigService;
         }
 
         /// <summary>
@@ -70,8 +73,12 @@ namespace AutopilotMonitor.Functions.Functions.Config
                     ? await HasEnrollmentSessionsAsync(requestCtx.TargetTenantId)
                     : null;
 
+                var peerBenchmarkSwitchOn = (await _adminConfigService.GetConfigurationAsync()).PeerBenchmarkVisibleToTenants;
+
                 var response = req.CreateResponse(HttpStatusCode.OK);
-                await response.WriteAsJsonAsync(BuildPayload(config, DateTime.UtcNow, appHomingFunnelActive, hasEnrollmentSessions));
+                await response.WriteAsJsonAsync(BuildPayload(
+                    config, DateTime.UtcNow, appHomingFunnelActive, hasEnrollmentSessions,
+                    peerBenchmarkSwitchOn, requestCtx.IsGlobalAdmin));
                 return response;
             }
             catch (Exception ex)
@@ -104,7 +111,8 @@ namespace AutopilotMonitor.Functions.Functions.Config
         /// read-time edition resolution (trial expiry degrades automatically).
         /// </summary>
         internal static TenantFeatureFlagsResponse BuildPayload(
-            TenantConfiguration config, DateTime nowUtc, bool appHomingFunnelActive = false, bool? hasEnrollmentSessions = null)
+            TenantConfiguration config, DateTime nowUtc, bool appHomingFunnelActive = false, bool? hasEnrollmentSessions = null,
+            bool peerBenchmarkSwitchOn = false, bool callerIsGlobalAdmin = false)
         {
             // Edition + source in one resolution: Pro from the plan, from a trial, or conferred by the
             // managing tenant ("msp" — shown as "Pro (MSP)", entitlements without the delegation right).
@@ -169,6 +177,8 @@ namespace AutopilotMonitor.Functions.Functions.Config
                 SetupGuideHardwareDone = SetupGuideState.HardwareDone(config),
                 SetupGuideDismissed = config.SetupGuideDismissedAt != null,
                 HasEnrollmentSessions = hasEnrollmentSessions,
+                // The same rule as GET metrics/peer-benchmark, so the section never shows a 404.
+                PeerBenchmarkVisible = PeerBenchmarkVisibility.IsVisible(peerBenchmarkSwitchOn, callerIsGlobalAdmin, config),
                 Entitlements = new TenantFeatureEntitlements
                 {
                     RetentionCapDays = entitlements.RetentionCapDays,

@@ -64,6 +64,9 @@ public class GetTenantFeatureFlagsPayloadTests
             "graphAccessRejected",
             "intuneDeviceBindingPermissionMissing",
             "isTrial",
+            // Non-sensitive by review: bool only, derived from the platform switch, the caller's role
+            // and the tenant's exclusion; the exclusion reason stays in the admin-gated config.
+            "peerBenchmarkVisible",
             // Non-sensitive by review: booleans only; who hid the guide and when stays in the
             // admin-gated config. hasEnrollmentSessions is absent here: unknown → omitted.
             "setupGuideDismissed",
@@ -524,6 +527,26 @@ public class GetTenantFeatureFlagsPayloadTests
             new TenantConfiguration { CompanyName = "Secret Holdings" }, Now));
 
         Assert.DoesNotContain("Secret Holdings", json);
+    }
+
+    // ── peer benchmark visibility ──
+
+    [Theory]
+    [InlineData(false, false, false, false)] // switch off, member: hidden
+    [InlineData(true, false, false, true)]   // switch on: every member
+    [InlineData(false, true, false, true)]   // a Global Admin sees it before the switch
+    [InlineData(true, true, false, true)]
+    [InlineData(true, false, true, false)]   // an excluded tenant: hidden although the switch is on
+    [InlineData(false, true, true, false)]   // … and from Global Admins too
+    [InlineData(true, true, true, false)]
+    public void Payload_PeerBenchmarkVisible_FollowsSwitchRoleAndExclusion(bool switchOn, bool globalAdmin, bool excluded, bool expected)
+    {
+        var config = TenantConfiguration.CreateDefault("t");
+        config.PeerBenchmarkExcluded = excluded;
+
+        var payload = GetTenantFeatureFlagsFunction.BuildPayload(config, Now, peerBenchmarkSwitchOn: switchOn, callerIsGlobalAdmin: globalAdmin);
+
+        Assert.Equal(expected, payload.PeerBenchmarkVisible);
     }
 
     // ── setup guide ──
