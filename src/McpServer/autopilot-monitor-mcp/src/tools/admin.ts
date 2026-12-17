@@ -2232,7 +2232,7 @@ export function registerAdminTools(server: McpServer, ga: boolean, strictGa: boo
         'because a failed attempt and an evaluation pass still occupied the critical path), reboot outage ' +
         'spans, and data-quality flags. Omit sessionId ' +
         'for the fleet rollup: rolling 30-day median/p75/p90 per segment per enrollment class (classes are ' +
-        'never mixed), the sessions with RealmJoin and those in which it never began, plus the top ' +
+        'never mixed), the sessions with RealmJoin and those that waited for it in vain, plus the top ' +
         'time-consuming ESP-blocking apps with "up to" what-if savings bounds. ' +
         'breakdown=null means the session has no computable attribution (pre-feature, non-terminal, or ' +
         'Incomplete) — that is "unknown", never zero.',

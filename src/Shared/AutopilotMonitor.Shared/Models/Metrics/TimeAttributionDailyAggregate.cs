@@ -76,7 +76,11 @@ namespace AutopilotMonitor.Shared.Models
         /// <summary>Breakdowns of this bucket, flagged ones included, whose session found RealmJoin (<see cref="SessionTimeBreakdown.RealmJoin"/>).</summary>
         public int RealmJoinSessionCount { get; set; }
 
-        /// <summary>Of <see cref="RealmJoinSessionCount"/>, the sessions in which the agent's wait for RealmJoin ran out before RealmJoin began (<see cref="RealmJoinOutcomes.NotStarted"/>).</summary>
+        /// <summary>
+        /// Of <see cref="RealmJoinSessionCount"/>, the sessions that waited for RealmJoin until the agent's wait ran out
+        /// before RealmJoin began (<see cref="RealmJoinOutcomes.NotStarted"/> with <see cref="RealmJoinAttribution.WaitSeconds"/>
+        /// above 0). A wait that ran out before everything else was done held nothing up and is not counted.
+        /// </summary>
         public int RealmJoinNotStartedCount { get; set; }
 
         public List<TimeAttributionSegmentStat> SegmentStats { get; set; } = new List<TimeAttributionSegmentStat>();

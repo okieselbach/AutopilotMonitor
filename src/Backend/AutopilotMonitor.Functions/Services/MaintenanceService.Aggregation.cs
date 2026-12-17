@@ -420,7 +420,8 @@ namespace AutopilotMonitor.Functions.Services
         /// Rows are written even below the ≥20 UI gate — the UI needs the n (rule 4). Segment
         /// stats always carry the nine canonical segments + unattributed (a session without a
         /// span of a segment contributes 0 — the honest "per enrollment of this class" answer).
-        /// The RealmJoin counts include flagged breakdowns: they count outcomes, not durations.
+        /// The RealmJoin counts include flagged breakdowns: they count outcomes, not durations. A session
+        /// counts as "RealmJoin did not start" only when it waited for RealmJoin.
         /// Per-app rows gate at ≥5 sessions, order by median interval, cap 20.
         /// </summary>
         internal static List<TimeAttributionDailyAggregate> BuildTimeAttributionAggregates(
@@ -454,7 +455,9 @@ namespace AutopilotMonitor.Functions.Services
                     if (breakdown.RealmJoin != null)
                     {
                         Bump(realmJoinCounts, key);
-                        if (breakdown.RealmJoin.Outcome == RealmJoinOutcomes.NotStarted)
+                        // Only a session that waited for RealmJoin: a wait that ran out before everything else
+                        // was done held nothing up (not_started without a waiting_for_realmjoin span).
+                        if (breakdown.RealmJoin.Outcome == RealmJoinOutcomes.NotStarted && breakdown.RealmJoin.WaitSeconds > 0)
                             Bump(realmJoinNotStartedCounts, key);
                     }
                     if (TimeAttributionFlagQuality.ExcludesFromFleetStats(breakdown.QualityFlags))

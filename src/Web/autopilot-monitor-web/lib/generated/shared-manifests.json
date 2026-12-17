@@ -30263,7 +30263,7 @@
             "kind": "primitive",
             "name": "number"
           },
-          "doc": "Of RealmJoinSessionCount, the sessions in which the agent's wait for RealmJoin ran out before RealmJoin began (NotStarted)."
+          "doc": "Of RealmJoinSessionCount, the sessions that waited for RealmJoin until the agent's wait ran out before RealmJoin began (NotStarted with WaitSeconds above 0). A wait that ran out before everything else was done held nothing up and is not counted."
         },
         {
           "name": "segmentStats",

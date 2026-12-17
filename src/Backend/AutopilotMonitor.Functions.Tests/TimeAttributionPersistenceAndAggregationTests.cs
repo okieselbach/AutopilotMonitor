@@ -465,35 +465,38 @@ public class TimeAttributionPersistenceAndAggregationTests
     }
 
     [Fact]
-    public void Aggregates_RealmJoinCounts_IncludeFlaggedSessions_AndCountTheNotStarted()
+    public void Aggregates_RealmJoinCounts_IncludeFlaggedSessions_AndCountOnlyTheNotStartedThatWaited()
     {
-        static SessionTimeBreakdown WithRealmJoin(string outcome, TimeAttributionFlags flags = TimeAttributionFlags.None)
-        {
-            var breakdown = Breakdown(flags: flags);
-            breakdown.RealmJoin = new RealmJoinAttribution { Outcome = outcome };
-            return breakdown;
-        }
+        // The calculator's own breakdowns: "RealmJoin did not start" counts a session only when it waited
+        // for RealmJoin; a wait that ran out before everything else was done held nothing up.
+        var flagged = TimeAttributionRealmJoinTests.NotStartedAfterAWait();
+        flagged.QualityFlags |= TimeAttributionFlags.PartialObservation;
 
         var pairs = new List<(SessionSummary, SessionTimeBreakdown)>
         {
-            (Session(TenantA, T0), WithRealmJoin(RealmJoinOutcomes.Completed)),
-            (Session(TenantA, T0), WithRealmJoin(RealmJoinOutcomes.NotStarted)),
-            // Flagged: out of the duration stats, still a session in which RealmJoin did not start.
-            (Session(TenantA, T0), WithRealmJoin(RealmJoinOutcomes.NotStarted, TimeAttributionFlags.PartialObservation)),
+            (Session(TenantA, T0), TimeAttributionRealmJoinTests.CompletedAfterAWait()),
+            (Session(TenantA, T0), TimeAttributionRealmJoinTests.NotStartedAfterAWait()),
+            // Flagged: out of the duration stats, still a session that waited for a RealmJoin that did not start.
+            (Session(TenantA, T0), flagged),
+            (Session(TenantA, T0), TimeAttributionRealmJoinTests.NotStartedBeforeEverythingElseWasDone()),
             (Session(TenantA, T0), Breakdown()),
-            (Session(TenantB, T0), WithRealmJoin(RealmJoinOutcomes.TimedOut)),
+            (Session(TenantB, T0), TimeAttributionRealmJoinTests.NotStartedBeforeEverythingElseWasDone()),
         };
 
         var aggregates = MaintenanceService.BuildTimeAttributionAggregates(pairs, Array.Empty<SessionSummary>(), T0);
 
         var tenantA = aggregates.Single(a => a.TenantId == TenantA);
-        Assert.Equal(3, tenantA.CleanSessionCount);
+        Assert.Equal(4, tenantA.CleanSessionCount);
         Assert.Equal(1, tenantA.FlaggedExcludedCount);
-        Assert.Equal(3, tenantA.RealmJoinSessionCount);
+        Assert.Equal(4, tenantA.RealmJoinSessionCount);
         Assert.Equal(2, tenantA.RealmJoinNotStartedCount);
 
+        var tenantB = aggregates.Single(a => a.TenantId == TenantB);
+        Assert.Equal(1, tenantB.RealmJoinSessionCount);
+        Assert.Equal(0, tenantB.RealmJoinNotStartedCount);
+
         var global = aggregates.Single(a => a.TenantId == "global");
-        Assert.Equal(4, global.RealmJoinSessionCount);
+        Assert.Equal(5, global.RealmJoinSessionCount);
         Assert.Equal(2, global.RealmJoinNotStartedCount);
     }
 

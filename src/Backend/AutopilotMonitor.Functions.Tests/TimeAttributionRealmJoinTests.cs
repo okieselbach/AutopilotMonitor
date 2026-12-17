@@ -214,6 +214,20 @@ public class TimeAttributionRealmJoinTests
         Assert.Equal(0, b.RealmJoin.RunSeconds);
     }
 
+    // ── the writer's breakdowns for the fleet aggregate tests ──────────────
+
+    /// <summary>The never-started fixture: the device waited for RealmJoin until the agent's wait ran out.</summary>
+    internal static SessionTimeBreakdown NotStartedAfterAWait()
+        => TimeAttributionCalculator.Compute(Input(NeverStarted(), At(3708), 3708))!;
+
+    /// <summary>The same session with the agent's wait run out before everything else was done: nothing waited.</summary>
+    internal static SessionTimeBreakdown NotStartedBeforeEverythingElseWasDone()
+        => TimeAttributionCalculator.Compute(Input(InTimeOrder(NeverStarted().Where(e => e.EventType != "completion_waiting")), At(3708), 3708))!;
+
+    /// <summary>The started-after-the-desktop fixture: a wait, then a finished first deployment.</summary>
+    internal static SessionTimeBreakdown CompletedAfterAWait()
+        => TimeAttributionCalculator.Compute(Input(StartedAfterTheDesktop(), At(4151), 4151))!;
+
     // ── golden: RealmJoin started after the desktop (2026-11-17) ────────────
 
     private static List<EnrollmentEvent> StartedAfterTheDesktop()

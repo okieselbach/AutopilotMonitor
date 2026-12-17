@@ -6669,7 +6669,7 @@ export interface TimeAttributionDailyAggregate {
   missingBreakdownCount: number;
   /** Breakdowns of this bucket, flagged ones included, whose session found RealmJoin (RealmJoin). */
   realmJoinSessionCount: number;
-  /** Of RealmJoinSessionCount, the sessions in which the agent's wait for RealmJoin ran out before RealmJoin began (NotStarted). */
+  /** Of RealmJoinSessionCount, the sessions that waited for RealmJoin until the agent's wait ran out before RealmJoin began (NotStarted with WaitSeconds above 0). A wait that ran out before everything else was done held nothing up and is not counted. */
   realmJoinNotStartedCount: number;
   segmentStats: TimeAttributionSegmentStat[];
   /** Top blocking apps by median interval, gated at ≥5 sessions per app, capped at 20. */
