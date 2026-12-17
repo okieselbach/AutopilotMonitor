@@ -71,6 +71,12 @@ namespace AutopilotMonitor.Shared.Models
         /// last 60 days with at least 10 succeeded enrollments, and it counts in no other organization's comparison.
         /// </summary>
         public bool ViewOnly { get; set; }
+
+        /// <summary>
+        /// The organization's data retention in days, 0 = never deleted; only with <see cref="PeerBenchmarkGroupResult.Months"/>.
+        /// Its own month values are deleted with its data; the other organizations' values stay 12 months.
+        /// </summary>
+        public int? RetentionDays { get; set; }
     }
 
     /// <summary>One compared group: the organization next to the other organizations of the same group.</summary>
@@ -124,6 +130,13 @@ namespace AutopilotMonitor.Shared.Models
 
         /// <summary>Segments, standouts and apps next to the other organizations; only with <see cref="PeerBenchmarkResponse.DetailsIncluded"/>.</summary>
         public PeerBenchmarkDetails? Details { get; set; }
+
+        /// <summary>
+        /// The comparison month by month, oldest first: at most 12 finished months, each as it stood at its end, then the
+        /// current month as it stands now (<see cref="PeerBenchmarkMonth.SoFar"/>). Only with
+        /// <see cref="PeerBenchmarkResponse.DetailsIncluded"/>; never part of the stored comparison.
+        /// </summary>
+        public List<PeerBenchmarkMonth>? Months { get; set; }
     }
 
     /// <summary>
@@ -150,6 +163,64 @@ namespace AutopilotMonitor.Shared.Models
         /// back from the steps: exactly 0 and 100 stay, a share between them stays at least one step away from both.
         /// </summary>
         public double BetterThanPct { get; set; }
+    }
+
+    /// <summary>
+    /// One group's comparison as it stood at the end of one month (UTC): the same windows, minimums and steps as the
+    /// tiles, with the month's end as the day of the comparison. The other organizations' values are there whenever
+    /// at least 10 of them are; the organization's own values only when it had enough enrollments of its own in the
+    /// window and its data from then is still kept.
+    /// </summary>
+    public class PeerBenchmarkMonth
+    {
+        /// <summary>The month, "yyyy-MM" (UTC).</summary>
+        public string Month { get; set; } = string.Empty;
+
+        /// <summary>The current month as it stands now, with the values of the tiles; every other month is final.</summary>
+        public bool SoFar { get; set; }
+
+        /// <summary>The organization's succeeded enrollments in the group's window at the month's end; absent without own values.</summary>
+        public int? OwnSucceeded { get; set; }
+
+        /// <summary>Median duration of succeeded enrollments in seconds, each without its wait for RealmJoin to begin, as on the tile.</summary>
+        public PeerBenchmarkTrendMetric Duration { get; set; } = default!;
+
+        /// <summary>Succeeded / (Succeeded + Failed) in percent; incomplete enrollments do not count.</summary>
+        public PeerBenchmarkTrendMetric SuccessRate { get; set; } = default!;
+
+        /// <summary>
+        /// Device journeys that finished on the first attempt, in percent. Absent when fewer than 10 other organizations
+        /// have one; in the current month also when the organization has none, as on the tile.
+        /// </summary>
+        public PeerBenchmarkTrendMetric? FirstTimeRight { get; set; }
+    }
+
+    /// <summary>
+    /// One figure of a month next to the same figure of the other organizations, in the units of
+    /// <see cref="PeerBenchmarkMetric"/>. Lower is better for durations, higher for rates.
+    /// </summary>
+    public class PeerBenchmarkTrendMetric
+    {
+        /// <summary>
+        /// The organization's own value; absent when it had too few enrollments of its own in the window or its data
+        /// from that month is deleted.
+        /// </summary>
+        public double? Own { get; set; }
+
+        /// <summary>Median of the other organizations' values: the typical organization.</summary>
+        public double Typical { get; set; }
+
+        /// <summary>25th percentile of the other organizations' values (one edge of the middle half).</summary>
+        public double P25 { get; set; }
+
+        /// <summary>75th percentile of the other organizations' values (the other edge of the middle half).</summary>
+        public double P75 { get; set; }
+
+        /// <summary>
+        /// Share of the other organizations, 0–100, whose value the own value beats, in the steps of the tiles; absent
+        /// with <see cref="Own"/>.
+        /// </summary>
+        public double? BetterThanPct { get; set; }
     }
 
     /// <summary>The organization's own median of one time-attribution segment.</summary>

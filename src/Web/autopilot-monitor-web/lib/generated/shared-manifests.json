@@ -19050,6 +19050,18 @@
           },
           "optional": true,
           "doc": "Segments, standouts and apps next to the other organizations; only with DetailsIncluded."
+        },
+        {
+          "name": "months",
+          "type": {
+            "kind": "array",
+            "element": {
+              "kind": "ref",
+              "name": "PeerBenchmarkMonth"
+            }
+          },
+          "optional": true,
+          "doc": "The comparison month by month, oldest first: at most 12 finished months, each as it stood at its end, then the current month as it stands now (SoFar). Only with DetailsIncluded; never part of the stored comparison."
         }
       ]
     },
@@ -19096,6 +19108,62 @@
             "name": "number"
           },
           "doc": "Share of the other organizations, 0–100, whose value the own value beats; ties count half. In steps of PeerBenchmarkRules.PositionStepPct percent when that is above 1, so the size of the group cannot be read back from the steps: exactly 0 and 100 stay, a share between them stays at least one step away from both."
+        }
+      ]
+    },
+    "PeerBenchmarkMonth": {
+      "kind": "object",
+      "doc": "One group's comparison as it stood at the end of one month (UTC): the same windows, minimums and steps as the tiles, with the month's end as the day of the comparison. The other organizations' values are there whenever at least 10 of them are; the organization's own values only when it had enough enrollments of its own in the window and its data from then is still kept.",
+      "fields": [
+        {
+          "name": "month",
+          "type": {
+            "kind": "primitive",
+            "name": "string"
+          },
+          "doc": "The month, \"yyyy-MM\" (UTC)."
+        },
+        {
+          "name": "soFar",
+          "type": {
+            "kind": "primitive",
+            "name": "boolean"
+          },
+          "doc": "The current month as it stands now, with the values of the tiles; every other month is final."
+        },
+        {
+          "name": "ownSucceeded",
+          "type": {
+            "kind": "primitive",
+            "name": "number"
+          },
+          "optional": true,
+          "doc": "The organization's succeeded enrollments in the group's window at the month's end; absent without own values."
+        },
+        {
+          "name": "duration",
+          "type": {
+            "kind": "ref",
+            "name": "PeerBenchmarkTrendMetric"
+          },
+          "doc": "Median duration of succeeded enrollments in seconds, each without its wait for RealmJoin to begin, as on the tile."
+        },
+        {
+          "name": "successRate",
+          "type": {
+            "kind": "ref",
+            "name": "PeerBenchmarkTrendMetric"
+          },
+          "doc": "Succeeded / (Succeeded + Failed) in percent; incomplete enrollments do not count."
+        },
+        {
+          "name": "firstTimeRight",
+          "type": {
+            "kind": "ref",
+            "name": "PeerBenchmarkTrendMetric"
+          },
+          "optional": true,
+          "doc": "Device journeys that finished on the first attempt, in percent. Absent when fewer than 10 other organizations have one; in the current month also when the organization has none, as on the tile."
         }
       ]
     },
@@ -19228,6 +19296,15 @@
             "name": "boolean"
           },
           "doc": "The organization is view only: its own figures include its virtual machines and every group covers the last 60 days with at least 10 succeeded enrollments, and it counts in no other organization's comparison."
+        },
+        {
+          "name": "retentionDays",
+          "type": {
+            "kind": "primitive",
+            "name": "number"
+          },
+          "optional": true,
+          "doc": "The organization's data retention in days, 0 = never deleted; only with Months. Its own month values are deleted with its data; the other organizations' values stay 12 months."
         }
       ]
     },
@@ -19250,6 +19327,54 @@
             "name": "PeerBenchmarkMetric"
           },
           "doc": "Median seconds in this segment per enrollment."
+        }
+      ]
+    },
+    "PeerBenchmarkTrendMetric": {
+      "kind": "object",
+      "doc": "One figure of a month next to the same figure of the other organizations, in the units of PeerBenchmarkMetric. Lower is better for durations, higher for rates.",
+      "fields": [
+        {
+          "name": "own",
+          "type": {
+            "kind": "primitive",
+            "name": "number"
+          },
+          "optional": true,
+          "doc": "The organization's own value; absent when it had too few enrollments of its own in the window or its data from that month is deleted."
+        },
+        {
+          "name": "typical",
+          "type": {
+            "kind": "primitive",
+            "name": "number"
+          },
+          "doc": "Median of the other organizations' values: the typical organization."
+        },
+        {
+          "name": "p25",
+          "type": {
+            "kind": "primitive",
+            "name": "number"
+          },
+          "doc": "25th percentile of the other organizations' values (one edge of the middle half)."
+        },
+        {
+          "name": "p75",
+          "type": {
+            "kind": "primitive",
+            "name": "number"
+          },
+          "doc": "75th percentile of the other organizations' values (the other edge of the middle half)."
+        },
+        {
+          "name": "betterThanPct",
+          "type": {
+            "kind": "primitive",
+            "name": "number"
+          },
+          "optional": true,
+          "doc": "Share of the other organizations, 0–100, whose value the own value beats, in the steps of the tiles; absent with Own."
         }
       ]
     },

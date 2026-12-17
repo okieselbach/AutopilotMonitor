@@ -4066,6 +4066,8 @@ export interface PeerBenchmarkGroupResult {
   ownSegments: PeerBenchmarkOwnSegment[];
   /** Segments, standouts and apps next to the other organizations; only with DetailsIncluded. */
   details?: PeerBenchmarkDetails;
+  /** The comparison month by month, oldest first: at most 12 finished months, each as it stood at its end, then the current month as it stands now (SoFar). Only with DetailsIncluded; never part of the stored comparison. */
+  months?: PeerBenchmarkMonth[];
 }
 
 /** One figure next to the same figure of the other organizations. Lower is better for durations, counts and the share with an OOBE update; higher is better for rates. */
@@ -4080,6 +4082,22 @@ export interface PeerBenchmarkMetric {
   p75: number;
   /** Share of the other organizations, 0–100, whose value the own value beats; ties count half. In steps of PeerBenchmarkRules.PositionStepPct percent when that is above 1, so the size of the group cannot be read back from the steps: exactly 0 and 100 stay, a share between them stays at least one step away from both. */
   betterThanPct: number;
+}
+
+/** One group's comparison as it stood at the end of one month (UTC): the same windows, minimums and steps as the tiles, with the month's end as the day of the comparison. The other organizations' values are there whenever at least 10 of them are; the organization's own values only when it had enough enrollments of its own in the window and its data from then is still kept. */
+export interface PeerBenchmarkMonth {
+  /** The month, "yyyy-MM" (UTC). */
+  month: string;
+  /** The current month as it stands now, with the values of the tiles; every other month is final. */
+  soFar: boolean;
+  /** The organization's succeeded enrollments in the group's window at the month's end; absent without own values. */
+  ownSucceeded?: number;
+  /** Median duration of succeeded enrollments in seconds, each without its wait for RealmJoin to begin, as on the tile. */
+  duration: PeerBenchmarkTrendMetric;
+  /** Succeeded / (Succeeded + Failed) in percent; incomplete enrollments do not count. */
+  successRate: PeerBenchmarkTrendMetric;
+  /** Device journeys that finished on the first attempt, in percent. Absent when fewer than 10 other organizations have one; in the current month also when the organization has none, as on the tile. */
+  firstTimeRight?: PeerBenchmarkTrendMetric;
 }
 
 /** A group the organization enrolls in that has no comparison. */
@@ -4115,6 +4133,8 @@ export interface PeerBenchmarkResponse {
   virtualMachineEnrollments: number;
   /** The organization is view only: its own figures include its virtual machines and every group covers the last 60 days with at least 10 succeeded enrollments, and it counts in no other organization's comparison. */
   viewOnly: boolean;
+  /** The organization's data retention in days, 0 = never deleted; only with Months. Its own month values are deleted with its data; the other organizations' values stay 12 months. */
+  retentionDays?: number;
 }
 
 /** One time-attribution segment next to the other organizations. */
@@ -4123,6 +4143,20 @@ export interface PeerBenchmarkSegmentComparison {
   segmentKey: string;
   /** Median seconds in this segment per enrollment. */
   duration: PeerBenchmarkMetric;
+}
+
+/** One figure of a month next to the same figure of the other organizations, in the units of PeerBenchmarkMetric. Lower is better for durations, higher for rates. */
+export interface PeerBenchmarkTrendMetric {
+  /** The organization's own value; absent when it had too few enrollments of its own in the window or its data from that month is deleted. */
+  own?: number;
+  /** Median of the other organizations' values: the typical organization. */
+  typical: number;
+  /** 25th percentile of the other organizations' values (one edge of the middle half). */
+  p25: number;
+  /** 75th percentile of the other organizations' values (the other edge of the middle half). */
+  p75: number;
+  /** Share of the other organizations, 0–100, whose value the own value beats, in the steps of the tiles; absent with Own. */
+  betterThanPct?: number;
 }
 
 /** Distribution of a per-session statistic across a version bucket. */

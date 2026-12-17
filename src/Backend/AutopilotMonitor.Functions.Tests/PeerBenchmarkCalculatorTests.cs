@@ -325,7 +325,7 @@ public class PeerBenchmarkCalculatorTests
         {
             typeof(PeerBenchmarkResponse), typeof(PeerBenchmarkGroupResult), typeof(PeerBenchmarkMetric), typeof(PeerBenchmarkDetails),
             typeof(PeerBenchmarkSegmentComparison), typeof(PeerBenchmarkAppComparison), typeof(PeerBenchmarkNotCompared),
-            typeof(PeerBenchmarkOwnSegment),
+            typeof(PeerBenchmarkOwnSegment), typeof(PeerBenchmarkMonth), typeof(PeerBenchmarkTrendMetric),
         };
 
         Assert.Empty(wireTypes.SelectMany(t => t.GetProperties()).Where(p => p.Name.Contains("Organization", StringComparison.OrdinalIgnoreCase))
