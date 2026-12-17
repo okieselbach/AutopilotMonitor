@@ -14,6 +14,7 @@ import {
   hasBothJoinTypes,
   HOW_YOU_COMPARE_ANCHOR,
   introSentence,
+  joinTypeNote,
   middleHalfText,
   notComparedLine,
   positionSentence,
@@ -235,6 +236,8 @@ export default function HowYouCompareSection({
   if (groups.length === 0) return <EmptyStateView response={response} shell={shell} />;
 
   const group = groups.find(g => g.group === selectedGroup) ?? groups[0];
+  const bothJoinTypes = hasBothJoinTypes(response, group.group);
+  const joinNote = joinTypeNote(group, bothJoinTypes);
   const note = smallGroupNote(group);
   const tiles: TileSpec[] = [
     {
@@ -291,8 +294,10 @@ export default function HowYouCompareSection({
       )}
 
       <p className={`${groups.length >= 2 ? "mt-3" : "mt-2"} text-sm text-gray-600`}>
-        {introSentence(group, hasBothJoinTypes(response, group.group))}{" "}
-        <span className="text-gray-500">“Typical” is the median organization: half are faster, half are slower.</span>
+        {introSentence(group, bothJoinTypes)}{" "}
+        <span className="text-gray-500">
+          {joinNote && `${joinNote} `}“Typical” is the median organization: half are faster, half are slower.
+        </span>
       </p>
 
       {note && (

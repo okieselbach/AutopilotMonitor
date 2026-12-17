@@ -9,7 +9,7 @@ import { ProBadge } from "./peerBenchmarkVisuals";
 const INCLUDED: { title: string; detail: string }[] = [
   { title: "Where your time differs", detail: "each enrollment segment next to the typical organization" },
   { title: "What stands out", detail: "for example blocking apps or Windows updates during OOBE" },
-  { title: "Apps", detail: "install times compared with other organizations" },
+  { title: "Apps", detail: "install times next to other organizations" },
 ];
 
 /**

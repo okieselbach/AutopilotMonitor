@@ -15,6 +15,7 @@ import {
   formatPeerMinutes,
   hasBothJoinTypes,
   introSentence,
+  joinTypeNote,
   middleHalfText,
   notComparedLine,
   positionPercentText,
@@ -136,6 +137,13 @@ describe("section texts", () => {
     expect(introSentence(group(), false)).toBe("Your user-driven enrollments next to those of 45 other organizations.");
     expect(introSentence(hybrid, true)).toBe("Your hybrid-joined user-driven enrollments next to those of 10 other organizations with hybrid join.");
     expect(introSentence(group(), true)).toBe("Your Entra-joined user-driven enrollments next to those of 45 other organizations with Entra join.");
+  });
+
+  it("the hybrid variant says it is compared only with hybrid join, when the organization has both", () => {
+    const hybrid = group({ group: "user_driven_hybrid", otherOrganizations: 10 });
+    expect(joinTypeNote(hybrid, true)).toBe("Hybrid join is compared only with hybrid join.");
+    expect(joinTypeNote(hybrid, false)).toBeNull();
+    expect(joinTypeNote(group(), true)).toBeNull();
   });
 
   it("both join types count a variant that is not compared", () => {

@@ -153,6 +153,11 @@ export function introSentence(group: PeerBenchmarkGroupResult, bothJoinTypes: bo
     : `Your Entra-joined ${w.kind} enrollments next to those of ${n} other organizations with Entra join.`;
 }
 
+/** For the hybrid variant of a class the organization also enrolls Entra-joined: the comparison stays within hybrid join. */
+export function joinTypeNote(group: PeerBenchmarkGroupResult, bothJoinTypes: boolean): string | null {
+  return bothJoinTypes && words(group.group).hybrid ? "Hybrid join is compared only with hybrid join." : null;
+}
+
 /** The hint for a small comparison group, or null from 20 organizations on. */
 export function smallGroupNote(group: PeerBenchmarkGroupResult): string | null {
   if (group.otherOrganizations >= SMALL_GROUP_ORGANIZATIONS) return null;
