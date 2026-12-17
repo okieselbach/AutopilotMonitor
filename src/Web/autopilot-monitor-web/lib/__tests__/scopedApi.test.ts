@@ -92,6 +92,13 @@ describe("scopedApi routing", () => {
     expect(a).not.toContain("tenantId=");
   });
 
+  it("peerBenchmark has no /global/ twin: the cross-tenant read names the tenant on the one route", () => {
+    expect(scopedApi.peerBenchmark(tenantMode)).toBe("https://test.example/api/metrics/peer-benchmark");
+    expect(scopedApi.peerBenchmark(override)).toBe(`https://test.example/api/metrics/peer-benchmark?tenantId=${OTHER}`);
+    const corrupt: TenantScopeSelection = { routeGlobal: true, selectedTenantId: "not-a-guid", effectiveTenantId: "not-a-guid" };
+    expect(scopedApi.peerBenchmark(corrupt)).not.toContain("tenantId=");
+  });
+
   it("appSessions places every positional argument on both variants", () => {
     const t = scopedApi.appSessions(tenantMode, "My App", 7, "failed", 20, 10);
     const g = scopedApi.appSessions(override, "My App", 7, "failed", 20, 10);

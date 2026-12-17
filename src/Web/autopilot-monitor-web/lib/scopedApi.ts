@@ -51,8 +51,9 @@ export const scopedApi = {
   timeAttribution: (sel: TenantScopeSelection) =>
     sel.routeGlobal ? api.metrics.globalTimeAttribution(globalTenantParam(sel)) : api.metrics.timeAttribution(),
 
+  /** One route without a /global/ twin: the cross-tenant read names the tenant in ?tenantId=. */
   peerBenchmark: (sel: TenantScopeSelection) =>
-    sel.routeGlobal ? api.metrics.globalPeerBenchmark(globalTenantParam(sel)) : api.metrics.peerBenchmark(),
+    api.metrics.peerBenchmark(sel.routeGlobal ? globalTenantParam(sel) : undefined),
 
   deviceJourneys: (sel: TenantScopeSelection, days: number) =>
     sel.routeGlobal ? api.metrics.globalDeviceJourneys(days, globalTenantParam(sel)) : api.metrics.deviceJourneys(days),

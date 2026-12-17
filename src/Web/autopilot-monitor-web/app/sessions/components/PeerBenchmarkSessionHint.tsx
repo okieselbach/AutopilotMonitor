@@ -23,7 +23,7 @@ export default function PeerBenchmarkSessionHint({
 }: {
   /** The session's tenant (feature flags and the cross-tenant read). */
   tenantId: string | null;
-  /** The session belongs to another tenant than the caller's: read through the global route. */
+  /** The session belongs to another tenant than the caller's: name it in the read. */
   crossTenant: boolean;
   /** The session's comparison group; absent for a virtual machine. */
   group: string | undefined;
@@ -32,11 +32,7 @@ export default function PeerBenchmarkSessionHint({
   compareHref?: Route;
 }) {
   const visible = usePeerBenchmarkVisible(group && tenantId ? tenantId : null);
-  const endpoint = visible && tenantId
-    ? crossTenant
-      ? api.metrics.globalPeerBenchmark(tenantId)
-      : api.metrics.peerBenchmark()
-    : null;
+  const endpoint = visible && tenantId ? api.metrics.peerBenchmark(crossTenant ? tenantId : undefined) : null;
   const state = usePeerBenchmark(endpoint);
   if (state.status !== "ready" || !group) return null;
 

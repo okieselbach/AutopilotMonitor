@@ -335,11 +335,10 @@ export const api = {
       `${API_BASE_URL}/api/global/metrics/time-attribution${qs({ tenantId })}`,
     // Peer benchmark: each comparison group next to the other organizations (fixed windows per
     // group, computed daily). Answers 404 when the caller may not see it; the portal asks only
-    // after the tenant's feature flags say peerBenchmarkVisible.
-    peerBenchmark: () =>
-      `${API_BASE_URL}/api/metrics/peer-benchmark`,
-    globalPeerBenchmark: (tenantId?: string) =>
-      `${API_BASE_URL}/api/global/metrics/peer-benchmark${qs({ tenantId })}`,
+    // after the tenant's feature flags say peerBenchmarkVisible. One route for every caller:
+    // tenantId enables the GA/delegated cross-tenant read (TenantScoping.QueryParam).
+    peerBenchmark: (tenantId?: string) =>
+      `${API_BASE_URL}/api/metrics/peer-benchmark${qs({ tenantId })}`,
     // F2 device history: one device's terminal-session chain by serial; with sessionId the
     // response carries that session's server-computed attempt number (no client re-derivation).
     // tenantId enables the GA/delegated cross-tenant read (TenantScoping.QueryParam).
