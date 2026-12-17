@@ -1,7 +1,7 @@
 import type { SHARED_MANIFEST } from "@/lib/generated/shared-manifests.generated";
 
 /**
- * Display names of the fleet enrollment classes (backend `TimeAttributionCalculator.GetEnrollmentClass`:
+ * Display names of the fleet enrollment classes (shared `EnrollmentClasses.Of`:
  * pre-provisioning → device preparation → self-deploying → user-driven).
  */
 export const ENROLLMENT_CLASS_LABELS = {
