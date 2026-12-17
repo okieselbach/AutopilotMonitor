@@ -2,6 +2,7 @@
 
 import { Suspense, useEffect, useState, useRef, useMemo } from "react";
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import type { Route } from "next";
 import { dashboardUrl } from "@/lib/routes";
 import { buildSessionSearchQuery } from "../dashboard/lib/sessionSearchQuery";
@@ -15,6 +16,9 @@ import { scopedApi } from "@/lib/scopedApi";
 import { fetchJson } from "@/lib/apiClient";
 import { FleetStatRow, FleetStatRowSkeleton } from "./components/FleetStatCard";
 import TimeAttributionSection, { TimeAttributionResponseDto } from "./components/TimeAttributionSection";
+import HowYouCompareSection from "./components/HowYouCompareSection";
+import { usePeerBenchmark, usePeerBenchmarkVisible } from "@/hooks/usePeerBenchmark";
+import { HOW_YOU_COMPARE_ANCHOR } from "@/lib/peerBenchmark";
 import DeviceJourneySection, { DeviceJourneyResponseDto } from "./components/DeviceJourneySection";
 import TruncatedLabel from "../../components/TruncatedLabel";
 import { InstallSourcePill } from "../../components/InstallSourcePill";
@@ -82,7 +86,9 @@ function FleetHealthContent() {
   
   // Global admin tenant scope (aggregated-capable): tenant list, selection ("" = all tenants),
   // scope flags, and effectiveTenantId (empty in aggregated mode → skips the SignalR group).
-  const scope = useAggregatedAdminScope();
+  // ?tenantId= (the session page's comparison link) points a Global Admin at that tenant on first load.
+  const searchParams = useSearchParams();
+  const scope = useAggregatedAdminScope({ urlTenantId: searchParams.get("tenantId") ?? "" });
   const { isGlobalAdmin, routeGlobal, selectedTenantId, effectiveTenantId, scopeInitialized, scopeKey } = scope;
 
   // The window lives in the URL (?days=): page default 7, capped to the viewed tenant's edition.
@@ -145,6 +151,14 @@ function FleetHealthContent() {
     return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [scopeInitialized, scopeKey]);
+
+  // Peer benchmark: one tenant at a time, asked only after that tenant's feature flags say the
+  // caller sees it (a refused read stays invisible). Its windows are fixed per group, so the page's
+  // time range does not refetch it.
+  const peerVisible = usePeerBenchmarkVisible(
+    scopeInitialized && !scope.isAggregatedGlobalView && effectiveTenantId ? effectiveTenantId : null,
+  );
+  const peer = usePeerBenchmark(peerVisible ? scopedApi.peerBenchmark(scope) : null);
 
   // F2 first-time-right: daily FTR counts are additive, so this DOES follow the page's
   // window (window rate = ratio of summed daily rows). Fail-soft like the sections above.
@@ -257,6 +271,17 @@ function FleetHealthContent() {
   // interactive. On error the shell renders with empty data; the hook surfaces
   // the failure via a notification, matching the previous behavior.
   const pendingInitial = !data && !error;
+
+  // The comparison renders after the fleet data and its own read, later than the browser's jump to
+  // a #how-you-compare link: scroll once it is on the page.
+  const peerScrolled = useRef(false);
+  useEffect(() => {
+    if (peerScrolled.current || pendingInitial || peer.status !== "ready") return;
+    peerScrolled.current = true;
+    if (window.location.hash === `#${HOW_YOU_COMPARE_ANCHOR}`) {
+      document.getElementById(HOW_YOU_COMPARE_ANCHOR)?.scrollIntoView({ block: "start" });
+    }
+  }, [pendingInitial, peer.status]);
 
   return (
     <ProtectedRoute>
@@ -384,6 +409,12 @@ function FleetHealthContent() {
                 compact: { label: "Active now" },
               },
             ]}
+          />
+
+          <HowYouCompareSection
+            state={peer}
+            showUpgrade={!scope.isGlobalOverride}
+            headerNote={groupTagFilterActive ? <NotFilteredByGroupTag /> : undefined}
           />
 
           {/* Enrollments Timeline */}
@@ -753,6 +784,7 @@ function FleetHealthContent() {
           {/* Time attribution (F1) — sweep-maintained rolling 30d rollup per enrollment class */}
           <TimeAttributionSection
             data={timeAttribution}
+            peer={peer.status === "ready" ? peer.data : null}
             headerNote={groupTagFilterActive ? <NotFilteredByGroupTag /> : undefined}
           />
 

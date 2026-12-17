@@ -41,6 +41,7 @@ export const DOCS_PATHS = {
   guidedDiagnosis: "/portal-guide/session-details-and-diagnosis#guided-diagnosis",
   annotations: "/portal-guide/session-details-and-diagnosis#annotations",
   fleetHealth: "/portal-guide/fleet-health",
+  fleetHealthHowYouCompare: "/portal-guide/fleet-health#how-you-compare",
   geographicPerformance: "/portal-guide/geographic-performance",
   geographicPerformanceNumbers: "/portal-guide/geographic-performance#how-the-numbers-are-calculated",
   statistics: "/concepts/averages-medians-and-percentiles",

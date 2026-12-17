@@ -1,0 +1,319 @@
+import { describe, expect, it } from "vitest";
+import type {
+  PeerBenchmarkDetails,
+  PeerBenchmarkGroupResult,
+  PeerBenchmarkMetric,
+  PeerBenchmarkNotCompared,
+  PeerBenchmarkResponse,
+} from "@/lib/generated/wire-types.generated";
+import { SHARED_MANIFEST } from "@/lib/generated/shared-manifests.generated";
+import { PEER_BENCHMARK_GROUP_LABELS, peerBenchmarkGroupLabel } from "../enrollmentClass";
+import {
+  appRows,
+  emptyState,
+  footerText,
+  formatPeerMinutes,
+  hasBothJoinTypes,
+  introSentence,
+  middleHalfText,
+  notComparedLine,
+  positionPercentText,
+  positionSentence,
+  segmentAssessment,
+  segmentRows,
+  sessionDurationClause,
+  sessionSegmentStandout,
+  shareOfOwnFaster,
+  smallGroupNote,
+  standouts,
+  tileAssessment,
+  timeAttributionPeerHint,
+} from "../peerBenchmark";
+
+const metric = (own: number, typical: number, betterThanPct: number, p25 = typical * 0.7, p75 = typical * 1.3): PeerBenchmarkMetric => ({
+  own, typical, p25, p75, otherOrganizations: 45, betterThanPct,
+});
+
+const group = (over: Partial<PeerBenchmarkGroupResult> = {}): PeerBenchmarkGroupResult => ({
+  group: "user_driven",
+  windowDays: 30,
+  minEnrollments: 20,
+  ownSucceeded: 312,
+  ownFailed: 9,
+  otherOrganizations: 45,
+  duration: metric(34 * 60, 27 * 60, 36),
+  successRate: metric(97.1, 94, 64),
+  firstTimeRight: metric(89, 90, 47),
+  ownDurationPercentiles: Array.from({ length: 19 }, (_, i) => (i + 1) * 120),
+  ownSegments: [],
+  ...over,
+});
+
+const notCompared = (groupKey: string, reason: string, ownSucceeded = 0, windowDays = 60, minEnrollments = 10): PeerBenchmarkNotCompared => ({
+  group: groupKey, reason, windowDays, minEnrollments, ownSucceeded,
+});
+
+const response = (over: Partial<PeerBenchmarkResponse> = {}): PeerBenchmarkResponse => ({
+  success: true,
+  detailsIncluded: true,
+  groups: [group()],
+  notCompared: [],
+  virtualMachineEnrollments: 0,
+  ...over,
+});
+
+const details = (over: Partial<PeerBenchmarkDetails> = {}): PeerBenchmarkDetails => ({
+  segments: [
+    { segmentKey: "device_prep", duration: metric(114, 114, 49) },
+    { segmentKey: "esp_apps", duration: metric(1110, 420, 18) },
+    { segmentKey: "user_esp", duration: metric(174, 252, 61) },
+    { segmentKey: "unattributed", duration: metric(600, 60, 2) },
+  ],
+  apps: [],
+  ...over,
+});
+
+describe("group labels", () => {
+  it("name every group of the C# vocabulary and nothing else", () => {
+    expect(Object.keys(PEER_BENCHMARK_GROUP_LABELS).sort()).toEqual([...SHARED_MANIFEST.peerBenchmarkGroups].sort());
+  });
+
+  it("put the join type into the name and fall back to the key", () => {
+    expect(peerBenchmarkGroupLabel("user_driven_hybrid")).toBe("User-driven · Hybrid");
+    expect(peerBenchmarkGroupLabel("new_kind")).toBe("new_kind");
+  });
+});
+
+describe("assessments", () => {
+  it("tile chips: below up to 40, above from 60", () => {
+    expect(tileAssessment(40)).toBe("below");
+    expect(tileAssessment(40.5)).toBe("about");
+    expect(tileAssessment(59.9)).toBe("about");
+    expect(tileAssessment(60)).toBe("above");
+  });
+
+  it("segment chips add the outer quarters", () => {
+    expect(segmentAssessment(24.9)).toBe("behind");
+    expect(segmentAssessment(25)).toBe("below");
+    expect(segmentAssessment(75)).toBe("above");
+    expect(segmentAssessment(75.1)).toBe("ahead");
+  });
+
+  it("position sentences never round a share into 0% or 100%", () => {
+    expect(positionSentence("time", 36)).toBe("Faster than 36% of organizations");
+    expect(positionSentence("rate", 64.4)).toBe("Higher than 64% of organizations");
+    expect(positionSentence("time", 0.3)).toBe("Faster than 1% of organizations");
+    expect(positionSentence("time", 99.8)).toBe("Faster than 99% of organizations");
+    expect(positionSentence("time", 0)).toBe("Slower than every other organization");
+    expect(positionSentence("rate", 100)).toBe("Higher than every other organization");
+  });
+
+  it("table cells use the same clamps", () => {
+    expect(positionPercentText(49.4)).toBe("49%");
+    expect(positionPercentText(0.3)).toBe("1%");
+    expect(positionPercentText(99.8)).toBe("99%");
+    expect(positionPercentText(0)).toBe("0%");
+    expect(positionPercentText(100)).toBe("100%");
+  });
+});
+
+describe("formatting", () => {
+  it("minutes: whole for tiles, one decimal for segments", () => {
+    expect(formatPeerMinutes(34 * 60 + 10)).toBe("34 min");
+    expect(formatPeerMinutes(1110, 1)).toBe("18.5 min");
+  });
+
+  it("middle half runs low to high", () => {
+    expect(middleHalfText(metric(0, 0, 50, 41 * 60, 19 * 60), "minutes")).toBe("19–41 min");
+    expect(middleHalfText(metric(0, 94, 50, 88.2, 97.6), "percent")).toBe("88–98%");
+    expect(middleHalfText(metric(0, 0, 50, 90, 144), "minutes", 1)).toBe("1.5–2.4 min");
+  });
+});
+
+describe("section texts", () => {
+  it("intro names the join type only when the organization has both", () => {
+    const hybrid = group({ group: "user_driven_hybrid", otherOrganizations: 10 });
+    expect(introSentence(group(), false)).toBe("Your user-driven enrollments next to those of 45 other organizations.");
+    expect(introSentence(hybrid, true)).toBe("Your hybrid-joined user-driven enrollments next to those of 10 other organizations with hybrid join.");
+    expect(introSentence(group(), true)).toBe("Your Entra-joined user-driven enrollments next to those of 45 other organizations with Entra join.");
+  });
+
+  it("both join types count a variant that is not compared", () => {
+    const r = response({ notCompared: [notCompared("user_driven_hybrid", "too_few_organizations", 14)] });
+    expect(hasBothJoinTypes(r, "user_driven")).toBe(true);
+    expect(hasBothJoinTypes(r, "self_deploying")).toBe(false);
+    expect(hasBothJoinTypes(response(), "user_driven")).toBe(false);
+  });
+
+  it("small groups get the shift note below 20 organizations", () => {
+    expect(smallGroupNote(group({ otherOrganizations: 14 }))).toMatch(/^Only 14 organizations/);
+    expect(smallGroupNote(group({ otherOrganizations: 20 }))).toBeNull();
+  });
+
+  it("footer names the rule and explains the longer window", () => {
+    expect(footerText(group())).toBe(
+      "Compared with 45 other organizations that had at least 20 user-driven enrollments in the last 30 days. " +
+        "Each organization counts once, so large fleets don't set the typical value. " +
+        "A figure appears only when at least 10 organizations contribute, and no organization is named. Updated daily.",
+    );
+    const hybrid = footerText(group({ group: "user_driven_hybrid", windowDays: 60, minEnrollments: 10, otherOrganizations: 10 }));
+    expect(hybrid).toContain("at least 10 hybrid user-driven enrollments in the last 60 days.");
+    expect(hybrid).toContain("Fewer organizations use hybrid join, so its comparison covers a longer period.");
+    const selfDeploying = footerText(group({ group: "self_deploying", windowDays: 60, minEnrollments: 10, otherOrganizations: 24 }));
+    expect(selfDeploying).toContain("Fewer organizations use self-deploying mode, so its comparison covers a longer period.");
+  });
+
+  it("not-compared line lists kinds, own minimums and virtual machines", () => {
+    const r = response({
+      notCompared: [
+        notCompared("cloud_pc", "too_few_organizations", 3),
+        notCompared("device_preparation", "too_few_organizations", 5),
+        notCompared("self_deploying", "too_few_own", 4),
+      ],
+      virtualMachineEnrollments: 7,
+    });
+    expect(notComparedLine(r)).toBe(
+      "Not compared yet: Cloud PC and Device Preparation, because too few organizations enroll them so far. " +
+        "Self-deploying appears after 10 enrollments in 60 days; so far you have 4. Virtual machines are left out.",
+    );
+    expect(notComparedLine(response({ notCompared: [notCompared("self_deploying", "too_few_own", 4)] }))).toBe(
+      "Not compared yet: Self-deploying appears after 10 enrollments in 60 days; so far you have 4.",
+    );
+    expect(notComparedLine(response({ notCompared: [notCompared("cloud_pc", "too_few_organizations")] }))).toBe(
+      "Not compared yet: Cloud PC, because too few organizations enroll it so far.",
+    );
+    expect(notComparedLine(response())).toBeNull();
+  });
+
+  it("empty states: own minimum first, then too few organizations, then virtual machines only", () => {
+    const own = notCompared("user_driven", "too_few_own", 8, 30, 20);
+    const s1 = emptyState(response({ groups: [], notCompared: [notCompared("cloud_pc", "too_few_organizations", 9), own] }));
+    expect(s1).toEqual({ kind: "too_few_own", entry: own, text: "Your comparison appears after 20 user-driven enrollments in 30 days. So far you have 8." });
+
+    const s2 = emptyState(response({ groups: [], notCompared: [notCompared("device_preparation", "too_few_organizations", 12)] }));
+    expect(s2?.kind).toBe("too_few_organizations");
+    expect(s2 && "title" in s2 ? s2.title : "").toBe("Not enough organizations to compare yet");
+    expect(s2?.text).toBe("Fewer than 10 organizations had at least 10 Device Preparation enrollments in the last 60 days. The comparison appears here by itself once there are enough.");
+
+    const s3 = emptyState(response({ groups: [], notCompared: [notCompared("user_driven_hybrid", "too_few_organizations", 30)] }));
+    expect(s3 && "title" in s3 ? s3.title : "").toBe("Not enough organizations with hybrid join to compare yet");
+    expect(s3?.text).toContain("Fewer than 10 such organizations had at least 10 hybrid user-driven enrollments in the last 60 days.");
+
+    expect(emptyState(response({ groups: [], virtualMachineEnrollments: 4 }))?.kind).toBe("virtual_machines_only");
+    expect(emptyState(response({ groups: [] }))).toBeNull();
+    expect(emptyState(response())).toBeNull();
+  });
+});
+
+describe("what stands out", () => {
+  it("names the largest gap only when most organizations are faster there, with blocking apps on Apps (ESP)", () => {
+    const items = standouts(details({ blockingAppsPerEnrollment: metric(11, 6, 12), osUpdateSharePct: metric(38, 7, 9) }));
+    expect(items).toEqual([
+      { kind: "gap", segmentKey: "esp_apps", own: 1110, typical: 420, blockingApps: { own: 11, typical: 6 } },
+      { kind: "os_update", own: 38, typical: 7 },
+      { kind: "strength", segmentKey: "user_esp", own: 174, typical: 252 },
+    ]);
+  });
+
+  it("never calls the remainder segment a gap and states nothing the numbers do not carry", () => {
+    const d = details({
+      segments: [
+        { segmentKey: "esp_apps", duration: metric(900, 500, 45) },
+        { segmentKey: "identity_hello", duration: metric(60, 100, 58) },
+        { segmentKey: "unattributed", duration: metric(3000, 100, 1) },
+      ],
+      blockingAppsPerEnrollment: metric(7, 6, 45),
+      osUpdateSharePct: metric(12, 7, 20),
+    });
+    expect(standouts(d)).toEqual([]);
+  });
+
+  it("a strength needs an above-typical share and a full minute saved", () => {
+    const d = details({ segments: [{ segmentKey: "user_esp", duration: metric(174, 252, 60) }] });
+    expect(standouts(d)).toEqual([{ kind: "strength", segmentKey: "user_esp", own: 174, typical: 252 }]);
+    const tooSmall = details({ segments: [{ segmentKey: "user_esp", duration: metric(200, 252, 90) }] });
+    expect(standouts(tooSmall)).toEqual([]);
+  });
+
+  it("the largest gap is the one with the most minutes, not the lowest share", () => {
+    const d = details({
+      segments: [
+        { segmentKey: "device_prep", duration: metric(400, 200, 5) },
+        { segmentKey: "esp_apps", duration: metric(1800, 900, 20) },
+      ],
+    });
+    expect(standouts(d)[0]).toMatchObject({ kind: "gap", segmentKey: "esp_apps" });
+  });
+
+  it("a blocking-apps gap stands alone when Apps (ESP) is not the largest gap", () => {
+    const d = details({ segments: [], blockingAppsPerEnrollment: metric(9, 4, 10) });
+    expect(standouts(d)).toEqual([{ kind: "blocking_apps", own: 9, typical: 4 }]);
+  });
+
+  it("segment rows skip the remainder and zero-on-both-sides rows; apps sort worst first", () => {
+    const d = details({
+      segments: [
+        { segmentKey: "os_update", duration: metric(0, 1, 50) },
+        { segmentKey: "esp_apps", duration: metric(1110, 420, 18) },
+        { segmentKey: "unattributed", duration: metric(60, 60, 50) },
+      ],
+      apps: [
+        { appName: "Company Portal", installDuration: metric(42, 42, 50) },
+        { appName: "Microsoft 365 Apps", installDuration: metric(588, 366, 21) },
+      ],
+    });
+    expect(segmentRows(d).map((s) => s.segmentKey)).toEqual(["esp_apps"]);
+    expect(appRows(d).map((a) => a.appName)).toEqual(["Microsoft 365 Apps", "Company Portal"]);
+  });
+});
+
+describe("hints in other places", () => {
+  it("Time attribution: the gap, all typical, or nothing behind", () => {
+    const r = response({ groups: [group({ details: details() })] });
+    expect(timeAttributionPeerHint("user_driven", r)).toEqual({ kind: "gap", segmentKey: "esp_apps", own: 1110, typical: 420, longerThanPct: 82 });
+
+    const typical = response({ groups: [group({ details: details({ segments: [{ segmentKey: "esp_apps", duration: metric(400, 420, 52) }] }) })] });
+    expect(timeAttributionPeerHint("user_driven", typical)).toEqual({ kind: "typical" });
+
+    const ahead = response({ groups: [group({ details: details({ segments: [{ segmentKey: "esp_apps", duration: metric(100, 420, 90) }] }) })] });
+    expect(timeAttributionPeerHint("user_driven", ahead)).toEqual({ kind: "none_behind" });
+
+    const slightlyBehind = response({ groups: [group({ details: details({ segments: [{ segmentKey: "esp_apps", duration: metric(520, 420, 45) }] }) })] });
+    expect(timeAttributionPeerHint("user_driven", slightlyBehind)).toEqual({ kind: "typical" });
+  });
+
+  it("Time attribution: no line for a class with both join types, without details, or without a compared group", () => {
+    const both = response({
+      groups: [group({ details: details() })],
+      notCompared: [notCompared("user_driven_hybrid", "too_few_organizations", 12)],
+    });
+    expect(timeAttributionPeerHint("user_driven", both)).toBeNull();
+    expect(timeAttributionPeerHint("user_driven", response())).toBeNull();
+    expect(timeAttributionPeerHint("whiteglove", response({ groups: [group({ details: details() })] }))).toBeNull();
+    expect(timeAttributionPeerHint("user_driven", null)).toBeNull();
+  });
+
+  it("places one enrollment among the organization's own enrollments", () => {
+    const p = Array.from({ length: 19 }, (_, i) => (i + 1) * 100); // 5 % → 100 s … 95 % → 1900 s
+    expect(shareOfOwnFaster(p, 50)).toBe(5);
+    expect(shareOfOwnFaster(p, 5000)).toBe(95);
+    expect(shareOfOwnFaster(p, 1000)).toBe(50);
+    expect(shareOfOwnFaster(p, 1050)).toBeCloseTo(52.5);
+    expect(shareOfOwnFaster([1, 2, 3], 2)).toBeNull();
+
+    const g = group({ ownDurationPercentiles: p, windowDays: 30 });
+    expect(sessionDurationClause(g, 1800)).toBe("is slower than 90% of your user-driven enrollments in the last 30 days");
+    expect(sessionDurationClause(g, 300)).toBe("is faster than 85% of your user-driven enrollments in the last 30 days");
+  });
+
+  it("names a session segment only when it clearly exceeds the organization's own median", () => {
+    const own = [
+      { segmentKey: "esp_apps", medianSeconds: 1110 },
+      { segmentKey: "device_prep", medianSeconds: 60 },
+      { segmentKey: "unattributed", medianSeconds: 10 },
+    ];
+    const session = new Map([["esp_apps", 2160], ["device_prep", 150], ["unattributed", 900]]);
+    expect(sessionSegmentStandout(session, own)).toEqual({ segmentKey: "esp_apps", sessionSeconds: 2160, ownMedianSeconds: 1110 });
+    expect(sessionSegmentStandout(new Map([["esp_apps", 1300]]), own)).toBeNull();
+  });
+});

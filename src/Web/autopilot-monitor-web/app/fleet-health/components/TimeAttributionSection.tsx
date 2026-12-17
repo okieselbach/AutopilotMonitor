@@ -1,8 +1,11 @@
 "use client";
 
 import React from "react";
+import type { PeerBenchmarkResponse } from "@/lib/generated/wire-types.generated";
 import { enrollmentClassLabel } from "@/lib/enrollmentClass";
-import { TIME_ATTRIBUTION_SEGMENTS } from "@/components/timeAttributionSegments";
+import { formatPeerMinutes, HOW_YOU_COMPARE_ANCHOR, timeAttributionPeerHint } from "@/lib/peerBenchmark";
+import { TIME_ATTRIBUTION_SEGMENTS, timeAttributionSegmentLabel } from "@/components/timeAttributionSegments";
+import { PeersIcon } from "./peerBenchmarkVisuals";
 
 /**
  * F1 fleet time attribution (insights spec §F1 "Surfaces"): renders the sweep-maintained
@@ -52,6 +55,36 @@ export interface TimeAttributionResponseDto {
 /** UI gate for rendering class statistics (spec: ≥20 clean sessions per class). */
 const MIN_SESSIONS_FOR_PANEL = 20;
 
+/** Anchor of the section; the peer benchmark links here for the organization's own figures. */
+export const TIME_ATTRIBUTION_ANCHOR = "time-attribution";
+
+/** One class next to the other organizations (Pro details of the peer benchmark), or nothing. */
+function PeerHint({ enrollmentClass, peer }: { enrollmentClass: string; peer: PeerBenchmarkResponse | null }) {
+  const hint = timeAttributionPeerHint(enrollmentClass, peer);
+  if (!hint) return null;
+  return (
+    <div className="mt-2.5 flex items-start gap-2.5 rounded-md border border-gray-100 bg-gray-50 px-3 py-2 text-[13px] text-gray-700">
+      <PeersIcon className="mt-0.5 h-4 w-4 flex-none text-gray-500" />
+      <span className="min-w-0 flex-1">
+        {hint.kind === "gap" ? (
+          <>
+            <strong className="font-semibold text-gray-900">{timeAttributionSegmentLabel(hint.segmentKey)}</strong> takes{" "}
+            {formatPeerMinutes(hint.own, 1)} here and {formatPeerMinutes(hint.typical, 1)} at a typical organization — longer than at{" "}
+            {hint.longerThanPct}% of organizations.
+          </>
+        ) : hint.kind === "typical" ? (
+          "Every segment is within the typical range of other organizations."
+        ) : (
+          "No segment takes notably longer than at a typical organization."
+        )}{" "}
+        <a href={`#${HOW_YOU_COMPARE_ANCHOR}`} className="font-medium text-green-700 hover:underline">
+          How you compare
+        </a>
+      </span>
+    </div>
+  );
+}
+
 function formatMinutes(totalSeconds: number): string {
   const s = Math.max(0, Math.round(totalSeconds));
   if (s < 60) return `${s}s`;
@@ -62,16 +95,19 @@ function formatMinutes(totalSeconds: number): string {
 export default function TimeAttributionSection({
   data,
   headerNote,
+  peer = null,
 }: {
   data: TimeAttributionResponseDto | null;
   /** Rendered after the title, e.g. the "not filtered by group tag" marker. */
   headerNote?: React.ReactNode;
+  /** The peer benchmark, when the caller sees it: one comparison line per class (Pro details). */
+  peer?: PeerBenchmarkResponse | null;
 }) {
   if (!data || !data.success) return null;
   const classes = data.classes ?? [];
 
   return (
-    <div className="bg-white shadow rounded-lg p-6 mb-8">
+    <div id={TIME_ATTRIBUTION_ANCHOR} className="bg-white shadow rounded-lg p-6 mb-8 scroll-mt-20">
       <h2 className="text-lg font-semibold text-gray-900 mb-1">
         Time attribution
         <span
@@ -152,6 +188,7 @@ export default function TimeAttributionSection({
                     </span>
                   ))}
                 </div>
+                <PeerHint enrollmentClass={cls.enrollmentClass} peer={peer} />
               </div>
             );
           })}

@@ -9,3 +9,8 @@ export const TIME_ATTRIBUTION_SEGMENTS: { key: string; label: string; color: str
   { key: "desktop_handoff", label: "Desktop handoff", color: "bg-emerald-500" },
   { key: "unattributed", label: "Unattributed", color: "bg-gray-300" },
 ];
+
+/** The display label of a segment key; an unknown key shows as itself. */
+export function timeAttributionSegmentLabel(segmentKey: string): string {
+  return TIME_ATTRIBUTION_SEGMENTS.find(s => s.key === segmentKey)?.label ?? segmentKey;
+}
