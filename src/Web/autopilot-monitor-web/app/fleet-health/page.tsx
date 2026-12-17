@@ -21,6 +21,7 @@ import { InstallSourcePill } from "../../components/InstallSourcePill";
 import { useFleetHealth } from "./hooks/useFleetHealth";
 import { useGroupTagExclusion } from "./hooks/useGroupTagExclusion";
 import { describeGroupTagExclusion, isGroupTagExclusionActive } from "./lib/groupTagExclusion";
+import { COLLAPSED_GROUP_TAG_ROWS, collapsedGroupTagRows } from "./lib/groupTagRows";
 import NotFilteredByGroupTag from "./components/NotFilteredByGroupTag";
 import { useAggregatedAdminScope } from "@/hooks";
 import { GlobalAdminBanner, globalAdminSubtitle } from "@/components/GlobalAdminBanner";
@@ -70,6 +71,7 @@ function FleetHealthContent() {
   const [appMetrics, setAppMetrics] = useState<AppMetricsResponse | null>(null);
   const [timeAttribution, setTimeAttribution] = useState<TimeAttributionResponseDto | null>(null);
   const [deviceJourneys, setDeviceJourneys] = useState<DeviceJourneyResponseDto | null>(null);
+  const [groupTagsExpanded, setGroupTagsExpanded] = useState(false);
 
   const hasJoinedGroup = useRef(false);
 
@@ -198,6 +200,9 @@ function FleetHealthContent() {
   const p90Text = stats.p90Duration > 0 ? `P90 ${formatDuration(stats.p90Duration * 60)}` : null;
   const modelHealth = data?.modelHealth ?? [];
   const groupTagHealth = data?.groupTagHealth ?? [];
+  const collapsedGroupTags = collapsedGroupTagRows(groupTagHealth);
+  const groupTagsCollapsible = collapsedGroupTags.length < groupTagHealth.length;
+  const visibleGroupTags = groupTagsExpanded ? groupTagHealth : collapsedGroupTags;
   const slowestModels = data?.slowestModels ?? [];
 
   // Deep-link a group tag bucket into the dashboard like the model rows below; the
@@ -758,9 +763,9 @@ function FleetHealthContent() {
             headerNote={groupTagFilterActive ? <NotFilteredByGroupTag /> : undefined}
           />
 
-          {/* Health by Group Tag — over the whole window; hidden tags stay listed, dimmed */}
+          {/* Health by Group Tag — over the whole window; hidden tags stay listed, dimmed, collapsed too */}
           {groupTagHealth.length > 0 && (
-            <div className="bg-white shadow rounded-lg p-6 mb-8">
+            <div className={`bg-white shadow rounded-lg p-6 mb-8 ${groupTagsCollapsible ? "pb-0" : ""}`}>
               <h2 className="text-lg font-semibold text-gray-900 mb-4">
                 Health by Group Tag
                 <span
@@ -770,8 +775,8 @@ function FleetHealthContent() {
                   Autopilot group tag in Intune
                 </span>
               </h2>
-              <div className="space-y-3">
-                {groupTagHealth.map((g) => {
+              <div id="group-tag-health-rows" className="space-y-3">
+                {visibleGroupTags.map((g) => {
                   const finished = g.succeeded + g.failed;
                   const successRate = finished > 0 ? Math.round((g.succeeded / finished) * 100) : null;
                   const href = dashboardGroupTagHref(g);
@@ -808,6 +813,30 @@ function FleetHealthContent() {
                   );
                 })}
               </div>
+              {groupTagsCollapsible && (
+                <div className="-mx-6 mt-5 border-t border-gray-200">
+                  <button
+                    type="button"
+                    onClick={() => setGroupTagsExpanded((e) => !e)}
+                    aria-expanded={groupTagsExpanded}
+                    aria-controls="group-tag-health-rows"
+                    className="flex w-full min-h-12 items-center justify-center gap-1.5 rounded-b-lg text-sm font-medium text-green-700 hover:bg-gray-50 hover:text-green-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-green-500"
+                  >
+                    {groupTagsExpanded
+                      ? `Show top ${COLLAPSED_GROUP_TAG_ROWS} only`
+                      : `Show all ${groupTagHealth.length} group tags`}
+                    <svg
+                      className={`h-4 w-4 transition-transform ${groupTagsExpanded ? "rotate-180" : ""}`}
+                      fill="none"
+                      stroke="currentColor"
+                      viewBox="0 0 24 24"
+                      aria-hidden="true"
+                    >
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
+                    </svg>
+                  </button>
+                </div>
+              )}
             </div>
           )}
 
