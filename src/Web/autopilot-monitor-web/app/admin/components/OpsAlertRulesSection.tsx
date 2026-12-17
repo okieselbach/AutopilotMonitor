@@ -63,6 +63,8 @@ const OPS_EVENT_TYPES: Record<string, string[]> = {
     // A check of the tenants against Microsoft Entra (D-453): every "Check Now", and the 2-hourly
     // region fill when it changed a not-found mark. Info, with counts and the tenants concerned.
     "EntraTenantCheckCompleted",
+    // The daily peer benchmark computation finished. Info, one per computing run with its counts.
+    "PeerBenchmarkCompleted",
     "MaintenanceCompleted",
     "MaintenanceFailed",
     // Soft watchdog (Warning): a maintenance run completed but exceeded its soft threshold (timer run

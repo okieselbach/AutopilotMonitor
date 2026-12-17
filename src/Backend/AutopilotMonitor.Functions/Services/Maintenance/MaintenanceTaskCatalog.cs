@@ -21,7 +21,8 @@ namespace AutopilotMonitor.Functions.Services.Maintenance
     /// 2 hours"), <c>identityLeftovers</c> and <c>renameEvidence</c> every run (D-458), <c>pushRetention</c> every run
     /// (the <c>PushDeviceInventory</c> health marker), <c>emailUpdates</c> every run (the confirmation mail: "the request is
     /// deleted after 48 hours"), <c>platformStats</c> every run (the public figures move in
-    /// two-hour steps), <c>ruleRegressionRadar</c> daily (the rules docs say "once a day").
+    /// two-hour steps), <c>ruleRegressionRadar</c> daily (the rules docs say "once a day"), <c>peerBenchmark</c> daily
+    /// (the portal section says "Updated daily").
     /// </para>
     /// </summary>
     public static class MaintenanceTaskCatalog
@@ -55,6 +56,8 @@ namespace AutopilotMonitor.Functions.Services.Maintenance
                 "Recomputes the verdict-calibration buckets of the last 30 days from the merged device chains.", EveryFourHours, UsesSweepWindow: true),
             new MaintenanceTaskDefinition(N.VerdictCalibrationRadar, G.Radars,
                 "Compares a day's verdict calibration with its baseline and reports drift.", Daily, UsesSweepWindow: true, AcceptsDate: true),
+            new MaintenanceTaskDefinition(N.PeerBenchmark, G.Analyses,
+                "Recomputes every organization's peer benchmark figures of the last 60 days and its comparison with the others.", Daily),
             new MaintenanceTaskDefinition(N.UsageData, G.Cleanup,
                 "Deletes usage logs and rule statistics past their retention.", MaintenanceCadence.EveryRun),
             new MaintenanceTaskDefinition(N.DistressReports, G.Cleanup,
@@ -122,6 +125,7 @@ namespace AutopilotMonitor.Functions.Services.Maintenance
                 [N.DeviceJourneys] = ctx => s.Maintenance.SweepDeviceJourneysAsync(ctx.SweepWindow, ctx.Report),
                 [N.VerdictCalibration] = ctx => s.Maintenance.SweepVerdictCalibrationAsync(ctx.SweepWindow, ctx.Report),
                 [N.VerdictCalibrationRadar] = ctx => s.Maintenance.RunVerdictCalibrationRadarAsync(ctx.AnchorDay, ctx.SweepWindow, ctx.Report),
+                [N.PeerBenchmark] = ctx => s.PeerBenchmark.RunAsync(ctx.Report, ctx.TriggeredBy, ctx.Stopping),
                 [N.UsageData] = ctx => s.Maintenance.CleanupOldUsageDataAsync(ctx.Report),
                 [N.DistressReports] = ctx => s.Maintenance.CleanupOldDistressReportsAsync(ctx.Report),
                 [N.OpsEvents] = ctx => s.Maintenance.CleanupOldOpsEventsAsync(ctx.Report),

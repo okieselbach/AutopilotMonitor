@@ -403,6 +403,28 @@ namespace AutopilotMonitor.Functions.Services
                     foundAgainTenants = result.FoundAgainTenants.Select(t => new { tenantId = t.TenantId, domain = t.Domain }),
                 });
 
+        /// <summary>
+        /// A computation of the peer benchmark finished: the organizations it covered, how many of their
+        /// groups it compared, and the tenants it left out or removed.
+        /// </summary>
+        public virtual Task RecordPeerBenchmarkCompletedAsync(PeerBenchmarkRunSummary summary, string triggeredBy)
+            => WriteAsync(OpsEventCategory.Maintenance, OpsEventTypes.PeerBenchmarkCompleted, OpsEventSeverity.Info,
+                $"Peer benchmark computed: {summary.Organizations} organizations, {summary.Compared} groups compared, "
+                    + $"{summary.NotCompared} not compared, {summary.Excluded} excluded, {summary.Removed} removed"
+                    + (summary.Failed > 0 ? $", {summary.Failed} failed" : string.Empty),
+                null, triggeredBy,
+                new
+                {
+                    organizations = summary.Organizations,
+                    groups = summary.Groups,
+                    compared = summary.Compared,
+                    notCompared = summary.NotCompared,
+                    excluded = summary.Excluded,
+                    removed = summary.Removed,
+                    failed = summary.Failed,
+                    durationMs = summary.DurationMs,
+                });
+
         // ── Cascade-Delete Maintenance (Plan §5 PR6 / §16 R14) ─────────────────
         // Event types dispatched by SessionDeletionMaintenanceFunction: Started, LongRunning,
         // LongRunningSevere, BudgetExceeded, SkippedLocked, Failed, Completed, FanoutSkipped

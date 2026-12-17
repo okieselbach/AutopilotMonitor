@@ -85,6 +85,10 @@ namespace AutopilotMonitor.Functions.Services.Offboarding
             Constants.TableNames.DeviceJourneyAggregates,
             // Verdict calibration daily buckets (PK=TenantId) — regenerable from Sessions, wiped with the tenant.
             Constants.TableNames.VerdictCalibrationAggregates,
+            // Peer benchmark figures and comparison (PK=TenantId): regenerable from the sessions; the daily
+            // computation drops a tenant without sessions, the wipe removes them with the tenant at once.
+            Constants.TableNames.PeerBenchmarkTenantStats,
+            Constants.TableNames.PeerBenchmarkResults,
             // Pre-write config snapshots (PK=tenantId). Wiped in the bulk phase; the
             // TenantConfiguration row itself is deleted LAST via SafeWipe (a delete, not a
             // save), so the wipe cannot re-create a snapshot afterwards. The admin-config

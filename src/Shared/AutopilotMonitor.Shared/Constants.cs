@@ -1685,6 +1685,14 @@ namespace AutopilotMonitor.Shared
             // late-completion) the operator calibration matrix + drift radar read
             // (internal/docs/backend/verdict-calibration.md). Additive across days; 180d retention; regenerable.
             public const string VerdictCalibrationAggregates = "VerdictCalibrationAggregates";
+            // Peer benchmark, computed once a day by the maintenance task peerBenchmark. Both tables:
+            // PK=TenantId, RK=group key (PeerBenchmarkGroups) plus RK "tenant" for the figures that
+            // belong to no group. TenantStats holds one organization's own figures per group (step A),
+            // Results its comparison with the other organizations (step B, read by the route). Current
+            // state only: every run rewrites a tenant's partition and deletes the rows of tenants
+            // without sessions in the window or with PeerBenchmarkExcluded; offboarding wipes both.
+            public const string PeerBenchmarkTenantStats = "PeerBenchmarkTenantStats";
+            public const string PeerBenchmarkResults     = "PeerBenchmarkResults";
 
             // Configuration tables
             public const string TenantConfiguration = "TenantConfiguration";
@@ -1978,6 +1986,8 @@ namespace AutopilotMonitor.Shared
                 DeviceHistories,
                 DeviceJourneyAggregates,
                 VerdictCalibrationAggregates,
+                PeerBenchmarkTenantStats,
+                PeerBenchmarkResults,
                 TenantConfiguration,
                 AdminConfiguration,
                 GlobalAdmins,

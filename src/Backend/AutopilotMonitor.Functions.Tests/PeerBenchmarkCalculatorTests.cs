@@ -1,0 +1,298 @@
+using AutopilotMonitor.Functions.Helpers;
+using AutopilotMonitor.Shared.Models;
+
+namespace AutopilotMonitor.Functions.Tests;
+
+/// <summary>
+/// Step A and step B of the peer benchmark. Inputs are sample sessions, breakdowns, app installs and
+/// device histories as their writers store them; step B gets the figures step A computed from them.
+/// </summary>
+public class PeerBenchmarkCalculatorTests
+{
+    private static readonly DateTime Now = new(2026, 12, 17, 3, 0, 0, DateTimeKind.Utc);
+    private static readonly IReadOnlySet<string> NoneExcluded = new HashSet<string>();
+
+    private static SessionSummary Session(
+        string tenantId, string sessionId, SessionStatus status = SessionStatus.Succeeded, double daysAgo = 1, int? durationSeconds = 1800,
+        bool hybrid = false, string manufacturer = "LENOVO", string model = "20XW00JEMZ", bool cloudPc = false) => new()
+    {
+        TenantId = tenantId,
+        SessionId = sessionId,
+        Status = status,
+        StartedAt = Now.AddDays(-daysAgo),
+        DurationSeconds = durationSeconds,
+        IsHybridJoin = hybrid,
+        Manufacturer = manufacturer,
+        Model = model,
+        IsCloudPc = cloudPc,
+    };
+
+    private static PeerBenchmarkTenantStats StatsOf(string tenantId, IReadOnlyList<SessionSummary> sessions,
+        IReadOnlyList<SessionTimeBreakdown>? breakdowns = null, IReadOnlyList<AppInstallSummary>? apps = null,
+        IReadOnlyList<DeviceHistory>? histories = null)
+        => PeerBenchmarkCalculator.ComputeTenantStats(tenantId, sessions, breakdowns ?? [], apps ?? [], histories ?? [], Now);
+
+    /// <summary>An organization with <paramref name="succeeded"/> user-driven enrollments of the given duration.</summary>
+    private static PeerBenchmarkTenantStats Org(string tenantId, int succeeded = 20, int failed = 0, int durationSeconds = 1800)
+        => StatsOf(tenantId, Enumerable.Range(0, succeeded).Select(i => Session(tenantId, $"{tenantId}-s{i}", durationSeconds: durationSeconds))
+            .Concat(Enumerable.Range(0, failed).Select(i => Session(tenantId, $"{tenantId}-f{i}", SessionStatus.Failed)))
+            .ToList());
+
+    private static List<PeerBenchmarkTenantStats> Orgs(int count, Func<int, int>? durationOf = null)
+        => Enumerable.Range(0, count).Select(i => Org($"t{i:00}", durationSeconds: durationOf?.Invoke(i) ?? 1800)).ToList();
+
+    // ── Step A ──
+
+    [Fact]
+    public void Step_A_puts_each_enrollment_into_its_group_and_window()
+    {
+        var stats = StatsOf("t", new List<SessionSummary>
+        {
+            Session("t", "ud-recent", daysAgo: 10),
+            Session("t", "ud-old", daysAgo: 45),                         // outside the 30-day window of user-driven
+            Session("t", "hybrid-old", daysAgo: 45, hybrid: true),       // inside the 60-day window of hybrid
+            Session("t", "cloudpc", daysAgo: 50, manufacturer: "Microsoft Corporation", model: "Virtual Machine", cloudPc: true),
+            Session("t", "hyperv", daysAgo: 5, manufacturer: "Microsoft Corporation", model: "Virtual Machine"),
+            Session("t", "too-old", daysAgo: 70),
+        });
+
+        Assert.Equal(1, stats.VirtualMachineEnrollments);
+        Assert.Equal(new[] { PeerBenchmarkGroups.UserDriven, PeerBenchmarkGroups.UserDrivenHybrid, PeerBenchmarkGroups.CloudPc },
+            stats.Groups.Select(g => g.Group));
+        Assert.All(stats.Groups, g => Assert.Equal(1, g.Succeeded));
+    }
+
+    [Fact]
+    public void Step_A_success_rate_leaves_incomplete_enrollments_out()
+    {
+        var sessions = Enumerable.Range(0, 8).Select(i => Session("t", $"s{i}"))
+            .Append(Session("t", "f1", SessionStatus.Failed)).Append(Session("t", "f2", SessionStatus.Failed))
+            .Append(Session("t", "i1", SessionStatus.Incomplete)).Append(Session("t", "p1", SessionStatus.InProgress))
+            .ToList();
+
+        var group = Assert.Single(StatsOf("t", sessions).Groups);
+
+        Assert.Equal(8, group.Succeeded);
+        Assert.Equal(2, group.Failed);
+        Assert.Equal(80, group.SuccessRatePct);
+    }
+
+    [Fact]
+    public void Step_A_durations_are_interpolated_and_come_from_succeeded_enrollments()
+    {
+        var sessions = new List<SessionSummary>
+        {
+            Session("t", "a", durationSeconds: 100), Session("t", "b", durationSeconds: 200),
+            Session("t", "c", durationSeconds: 300), Session("t", "d", durationSeconds: 400),
+            Session("t", "no-duration", durationSeconds: null),
+            Session("t", "failed", SessionStatus.Failed, durationSeconds: 9000),
+        };
+
+        var group = Assert.Single(StatsOf("t", sessions).Groups);
+
+        Assert.Equal(250, group.MedianDurationSeconds);   // nearest rank would give 200
+        Assert.Equal(19, group.DurationPercentiles.Count);
+        Assert.Equal(115, group.DurationPercentiles[0]);   // 5 %
+        Assert.Equal(385, group.DurationPercentiles[^1]);  // 95 %
+    }
+
+    private static SessionTimeBreakdown Breakdown(string sessionId, int espApps, int unattributed = 60, int blockingApps = 3,
+        TimeAttributionFlags flags = TimeAttributionFlags.None, int version = TimeAttributionCalculator.CurrentVersion, bool installedUpdate = false) => new()
+    {
+        TenantId = "t",
+        SessionId = sessionId,
+        AttributionVersion = version,
+        UnattributedSeconds = unattributed,
+        BlockingAppCount = blockingApps,
+        QualityFlags = flags,
+        Segments = { new TimeAttributionSpan { SegmentKey = TimeAttributionSegments.EspApps, Seconds = espApps } },
+        OsUpdates = installedUpdate ? [new OsUpdateSpan { Outcome = OsUpdateOutcomes.Installed, Seconds = 600 }] : [],
+    };
+
+    [Fact]
+    public void Step_A_details_need_five_clean_breakdowns_of_succeeded_enrollments()
+    {
+        var sessions = Enumerable.Range(0, 6).Select(i => Session("t", $"s{i}")).Append(Session("t", "failed", SessionStatus.Failed)).ToList();
+        var breakdowns = new List<SessionTimeBreakdown>
+        {
+            Breakdown("s0", 100, installedUpdate: true), Breakdown("s1", 200), Breakdown("s2", 300),
+            Breakdown("s3", 400, flags: TimeAttributionFlags.BlockingSetUnknown, blockingApps: 0),  // durations fine, blocking set unknown
+            Breakdown("s4", 500, flags: TimeAttributionFlags.PartialObservation),                    // durations unfit
+            Breakdown("s5", 600, version: TimeAttributionCalculator.CurrentVersion - 1),             // older definition
+            Breakdown("failed", 5000, installedUpdate: true),                                       // not succeeded
+        };
+
+        var fourClean = Assert.Single(StatsOf("t", sessions, breakdowns).Groups);
+        Assert.Empty(fourClean.SegmentMedians);
+        Assert.Null(fourClean.OsUpdateSharePct);
+        Assert.Null(fourClean.MedianBlockingApps);
+
+        sessions.Add(Session("t", "s6"));
+        breakdowns.Add(Breakdown("s6", 700, blockingApps: 5));
+        var fiveClean = Assert.Single(StatsOf("t", sessions, breakdowns).Groups);
+
+        Assert.Equal(300, fiveClean.SegmentMedians[TimeAttributionSegments.EspApps]);   // 100, 200, 300, 400, 700
+        Assert.Equal(60, fiveClean.SegmentMedians[TimeAttributionSegments.Unattributed]);
+        Assert.Equal(0, fiveClean.SegmentMedians[TimeAttributionSegments.UserEsp]);      // a missing segment counts as zero
+        Assert.Equal(20, fiveClean.OsUpdateSharePct);
+        // Four breakdowns know their blocking set, one short of the minimum.
+        Assert.Null(fiveClean.MedianBlockingApps);
+    }
+
+    private static AppInstallSummary App(string sessionId, string name, int seconds, string source = "", bool collision = false, string status = "Succeeded")
+        => new() { TenantId = "t", SessionId = sessionId, AppName = name, Source = source, Status = status, DurationSeconds = seconds, AppIdCollision = collision };
+
+    [Fact]
+    public void Step_A_apps_need_five_measured_installs_and_meet_by_normalized_name()
+    {
+        var sessions = Enumerable.Range(0, 6).Select(i => Session("t", $"s{i}")).Append(Session("t", "failed", SessionStatus.Failed)).ToList();
+        var apps = new List<AppInstallSummary>
+        {
+            App("s0", "Company Portal", 60), App("s1", "company  portal", 70), App("s2", " Company Portal ", 80),
+            App("s3", "Company Portal", 90), App("s4", "Company Portal", 100),
+            App("s5", "Company Portal", 0),                       // start never observed
+            App("failed", "Company Portal", 500),                 // not a succeeded enrollment
+            App("s0", "Office", 300), App("s1", "Office", 300), App("s2", "Office", 300), App("s3", "Office", 300),
+            App("s4", "Office", 300, collision: true),            // the id matched two apps
+        };
+
+        var group = Assert.Single(StatsOf("t", sessions, apps: apps).Groups);
+
+        var app = Assert.Single(group.Apps);
+        Assert.Equal("ime|company portal", app.Key);
+        Assert.Equal("Company Portal", app.AppName);
+        Assert.Equal(5, app.Installs);
+        Assert.Equal(80, app.MedianSeconds);
+    }
+
+    [Fact]
+    public void Step_A_first_time_right_counts_journeys_completed_in_the_window()
+    {
+        var sessions = new List<SessionSummary> { Session("t", "one-shot", daysAgo: 3), Session("t", "retry-ok", daysAgo: 2), Session("t", "old-ok", daysAgo: 40) };
+        DeviceSessionRef Ref(string id, string status, double daysAgo) => new() { SessionId = id, Status = status, StartedAt = Now.AddDays(-daysAgo), CompletedAt = Now.AddDays(-daysAgo).AddHours(1) };
+        var histories = new List<DeviceHistory>
+        {
+            new() { TenantId = "t", Chain = { Ref("one-shot", "Succeeded", 3) } },
+            new() { TenantId = "t", Chain = { Ref("retry-fail", "Failed", 4), Ref("retry-ok", "Succeeded", 2) } },
+            new() { TenantId = "t", Chain = { Ref("old-ok", "Succeeded", 40) } },   // completed outside the 30-day window
+        };
+
+        var group = Assert.Single(StatsOf("t", sessions, histories: histories).Groups);
+
+        Assert.Equal(2, group.CompletedJourneys);
+        Assert.Equal(50, group.FirstTimeRightPct);
+    }
+
+    // ── Step B ──
+
+    [Fact]
+    public void Step_B_compares_with_every_other_organization_and_never_with_itself()
+    {
+        var results = PeerBenchmarkCalculator.ComputeResults(Orgs(11), NoneExcluded, Now);
+
+        Assert.Equal(11, results.Count);
+        Assert.All(results, r =>
+        {
+            var group = Assert.Single(r.Groups);
+            Assert.Equal(10, group.OtherOrganizations);
+            Assert.Equal(10, group.Duration.OtherOrganizations);
+            Assert.Empty(r.NotCompared);
+        });
+    }
+
+    [Fact]
+    public void Step_B_needs_ten_other_organizations()
+    {
+        var results = PeerBenchmarkCalculator.ComputeResults(Orgs(10), NoneExcluded, Now);
+
+        Assert.All(results, r =>
+        {
+            Assert.Empty(r.Groups);
+            var notCompared = Assert.Single(r.NotCompared);
+            Assert.Equal(PeerBenchmarkNotComparedReasons.TooFewOrganizations, notCompared.Reason);
+            Assert.Equal(30, notCompared.WindowDays);
+            Assert.Equal(20, notCompared.MinEnrollments);
+        });
+    }
+
+    [Fact]
+    public void Step_B_too_few_organizations_wins_over_too_few_own_enrollments()
+    {
+        var small = Org("small", succeeded: 5);
+
+        var nineOthers = PeerBenchmarkCalculator.ComputeResults(Orgs(9).Append(small).ToList(), NoneExcluded, Now).Single(r => r.TenantId == "small");
+        var tenOthers = PeerBenchmarkCalculator.ComputeResults(Orgs(10).Append(small).ToList(), NoneExcluded, Now).Single(r => r.TenantId == "small");
+
+        Assert.Equal(PeerBenchmarkNotComparedReasons.TooFewOrganizations, Assert.Single(nineOthers.NotCompared).Reason);
+        Assert.Equal(PeerBenchmarkNotComparedReasons.TooFewOwn, Assert.Single(tenOthers.NotCompared).Reason);
+        Assert.Equal(5, tenOthers.NotCompared[0].OwnSucceeded);
+    }
+
+    [Fact]
+    public void Step_B_typical_is_the_interpolated_median_and_ties_count_half()
+    {
+        // Others: 10, 20, 30, 30, 40, … 90 minutes; the organization itself takes 30 minutes.
+        var minutes = new[] { 10, 20, 30, 30, 40, 50, 60, 70, 80, 90 };
+        var stats = minutes.Select((m, i) => Org($"o{i}", durationSeconds: m * 60)).Append(Org("own", durationSeconds: 30 * 60)).ToList();
+
+        var own = PeerBenchmarkCalculator.ComputeResults(stats, NoneExcluded, Now).Single(r => r.TenantId == "own");
+        var duration = Assert.Single(own.Groups).Duration;
+
+        Assert.Equal(1800, duration.Own);
+        Assert.Equal(2700, duration.Typical);          // between 40 and 50 minutes
+        Assert.Equal(1800, duration.P25);
+        Assert.Equal(4050, duration.P75);          // three quarters of the way from 60 to 70 minutes
+        Assert.Equal(70, duration.BetterThanPct);       // faster than 6, level with 2: (6 + 2 / 2) / 10
+    }
+
+    [Fact]
+    public void Step_B_an_excluded_tenant_neither_contributes_nor_gets_a_comparison()
+    {
+        var stats = Orgs(11);
+        var excluded = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "T00" };
+
+        var results = PeerBenchmarkCalculator.ComputeResults(stats, excluded, Now);
+
+        Assert.DoesNotContain(results, r => r.TenantId == "t00");
+        Assert.Equal(10, results.Count);
+        // Without the excluded tenant, every other one has 9 others left.
+        Assert.All(results, r => Assert.Equal(PeerBenchmarkNotComparedReasons.TooFewOrganizations, Assert.Single(r.NotCompared).Reason));
+    }
+
+    [Fact]
+    public void Step_B_an_app_needs_ten_other_organizations_that_install_it()
+    {
+        PeerBenchmarkTenantStats WithApps(string tenantId, params string[] names)
+        {
+            var sessions = Enumerable.Range(0, 20).Select(i => Session(tenantId, $"{tenantId}-s{i}")).ToList();
+            var apps = names.SelectMany(name => sessions.Take(5).Select(s => App(s.SessionId, name, 120))).ToList();
+            return StatsOf(tenantId, sessions, apps: apps);
+        }
+
+        var stats = Enumerable.Range(0, 10).Select(i => i < 9 ? WithApps($"o{i}", "Common", "Rare") : WithApps($"o{i}", "Common"))
+            .Append(WithApps("own", "Common", "Rare"))
+            .ToList();
+
+        var details = Assert.Single(PeerBenchmarkCalculator.ComputeResults(stats, NoneExcluded, Now).Single(r => r.TenantId == "own").Groups).Details!;
+
+        var app = Assert.Single(details.Apps);
+        Assert.Equal("Common", app.AppName);
+        Assert.Equal(10, app.InstallDuration.OtherOrganizations);
+    }
+
+    [Fact]
+    public void Step_B_orders_groups_by_own_enrollments()
+    {
+        static PeerBenchmarkTenantStats Mixed(string tenantId, int userDriven, int hybrid)
+            => StatsOf(tenantId, Enumerable.Range(0, userDriven).Select(i => Session(tenantId, $"{tenantId}-u{i}"))
+                .Concat(Enumerable.Range(0, hybrid).Select(i => Session(tenantId, $"{tenantId}-h{i}", hybrid: true))).ToList());
+
+        var stats = Enumerable.Range(0, 10).Select(i => Mixed($"o{i}", 20, 10)).Append(Mixed("own", 25, 40)).ToList();
+
+        var own = PeerBenchmarkCalculator.ComputeResults(stats, NoneExcluded, Now).Single(r => r.TenantId == "own");
+
+        Assert.Equal(new[] { PeerBenchmarkGroups.UserDrivenHybrid, PeerBenchmarkGroups.UserDriven }, own.Groups.Select(g => g.Group));
+        Assert.Equal(60, own.Groups[0].WindowDays);
+        Assert.Equal(10, own.Groups[0].MinEnrollments);
+    }
+}

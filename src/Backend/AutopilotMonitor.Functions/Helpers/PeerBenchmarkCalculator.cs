@@ -1,0 +1,367 @@
+using System.Text;
+using AutopilotMonitor.Shared.Models;
+using AutopilotMonitor.Shared.Services;
+
+namespace AutopilotMonitor.Functions.Helpers;
+
+/// <summary>
+/// I/O-free core of the peer benchmark. Step A (<see cref="ComputeTenantStats"/>) turns one
+/// organization's sessions into its own figures per group; step B (<see cref="ComputeResults"/>)
+/// compares each organization with the figures of the others. Step B never sees a session: what
+/// leaves an organization is its per-group figure set, and every figure about others combines at
+/// least <see cref="PeerBenchmarkRules.MinOtherOrganizations"/> of them, the organization itself
+/// never among them.
+/// </summary>
+public static class PeerBenchmarkCalculator
+{
+    /// <summary>Enrollments (or installs, for an app) behind one organization's detail figure.</summary>
+    internal const int MinDetailSamples = 5;
+
+    /// <summary>Apps kept per organization and group, the most installed first; bounds the stored row.</summary>
+    internal const int MaxStoredApps = 80;
+
+    /// <summary>Apps in one comparison, the ones that take longest compared with the others first.</summary>
+    internal const int MaxComparedApps = 20;
+
+    /// <summary>Longest app name kept; longer names are cut, which bounds the stored row.</summary>
+    internal const int MaxAppNameLength = 120;
+
+    private static readonly int[] OwnPercentiles =
+        { 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55, 60, 65, 70, 75, 80, 85, 90, 95 };
+
+    /// <summary>The partition of a breakdown: the seven segments plus the unattributed remainder.</summary>
+    private static readonly string[] SegmentKeys =
+    {
+        TimeAttributionSegments.DevicePrep, TimeAttributionSegments.EspApps, TimeAttributionSegments.OsUpdate,
+        TimeAttributionSegments.AwaitingSignIn, TimeAttributionSegments.IdentityHello, TimeAttributionSegments.UserEsp,
+        TimeAttributionSegments.DesktopHandoff, TimeAttributionSegments.Unattributed,
+    };
+
+    // ── Step A: one organization ──
+
+    /// <summary>
+    /// One organization's figures per group. <paramref name="sessions"/> are its sessions of the longest
+    /// window; each group counts those of its own window. Detail figures (segments, blocking apps, the
+    /// OOBE update share, apps) come from succeeded enrollments only.
+    /// </summary>
+    public static PeerBenchmarkTenantStats ComputeTenantStats(
+        string tenantId,
+        IReadOnlyList<SessionSummary> sessions,
+        IReadOnlyList<SessionTimeBreakdown> breakdowns,
+        IReadOnlyList<AppInstallSummary> appInstalls,
+        IReadOnlyList<DeviceHistory> deviceHistories,
+        DateTime nowUtc)
+    {
+        var stats = new PeerBenchmarkTenantStats { TenantId = tenantId, ComputedAtUtc = nowUtc };
+        var longStart = nowUtc.AddDays(-PeerBenchmarkRules.LongWindowDays);
+        var groupOfSession = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var inWindow = new Dictionary<string, List<SessionSummary>>(StringComparer.Ordinal);
+
+        foreach (var session in sessions)
+        {
+            if (session.StartedAt < longStart) continue;
+            var group = PeerBenchmarkRules.GroupOf(session);
+            if (group == null)
+            {
+                stats.VirtualMachineEnrollments++;
+                continue;
+            }
+            groupOfSession[session.SessionId] = group;
+            if (session.StartedAt < WindowStart(group, nowUtc)) continue;
+            if (!inWindow.TryGetValue(group, out var list))
+                inWindow[group] = list = new List<SessionSummary>();
+            list.Add(session);
+        }
+
+        var breakdownBySession = new Dictionary<string, SessionTimeBreakdown>(StringComparer.OrdinalIgnoreCase);
+        foreach (var breakdown in breakdowns)
+            breakdownBySession[breakdown.SessionId] = breakdown;
+
+        var appsBySession = appInstalls
+            .Where(a => !a.AppIdCollision && MetricsMath.IsInstalled(a) && MetricsMath.HasMeasuredDuration(a))
+            .GroupBy(a => a.SessionId, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(g => g.Key, g => g.ToList(), StringComparer.OrdinalIgnoreCase);
+
+        var journeys = CompletedJourneysByGroup(deviceHistories, groupOfSession, nowUtc);
+
+        foreach (var group in PeerBenchmarkGroups.All)
+        {
+            if (!inWindow.TryGetValue(group, out var groupSessions)) continue;
+            journeys.TryGetValue(group, out var journeyCounts);
+            stats.Groups.Add(ComputeGroupStats(group, groupSessions, breakdownBySession, appsBySession, journeyCounts));
+        }
+
+        return stats;
+    }
+
+    private static DateTime WindowStart(string group, DateTime nowUtc) => nowUtc.AddDays(-PeerBenchmarkRules.WindowDaysOf(group));
+
+    /// <summary>
+    /// Completed device journeys per group: a journey belongs to the group of the session that completed
+    /// it and counts when that session started inside the group's window.
+    /// </summary>
+    private static Dictionary<string, (int Completed, int FirstTime)> CompletedJourneysByGroup(
+        IReadOnlyList<DeviceHistory> histories, IReadOnlyDictionary<string, string> groupOfSession, DateTime nowUtc)
+    {
+        var counts = new Dictionary<string, (int Completed, int FirstTime)>(StringComparer.Ordinal);
+        foreach (var history in histories)
+        {
+            foreach (var journey in DeviceJourneyCalculator.GroupJourneys(history.Chain))
+            {
+                var completing = journey.CompletingRef;
+                if (completing == null || !groupOfSession.TryGetValue(completing.SessionId, out var group)) continue;
+                if (completing.StartedAt < WindowStart(group, nowUtc)) continue;
+                counts.TryGetValue(group, out var current);
+                counts[group] = (current.Completed + 1, current.FirstTime + (journey.Attempts.Count == 1 ? 1 : 0));
+            }
+        }
+        return counts;
+    }
+
+    private static PeerBenchmarkGroupStats ComputeGroupStats(
+        string group,
+        List<SessionSummary> sessions,
+        IReadOnlyDictionary<string, SessionTimeBreakdown> breakdownBySession,
+        IReadOnlyDictionary<string, List<AppInstallSummary>> appsBySession,
+        (int Completed, int FirstTime) journeys)
+    {
+        var succeeded = sessions.Where(s => s.Status == SessionStatus.Succeeded).ToList();
+        var failed = sessions.Count(s => s.Status == SessionStatus.Failed);
+        var durations = Sorted(succeeded.Where(s => s.DurationSeconds is > 0).Select(s => (double)s.DurationSeconds!.Value));
+
+        var stats = new PeerBenchmarkGroupStats
+        {
+            Group = group,
+            Succeeded = succeeded.Count,
+            Failed = failed,
+            MedianDurationSeconds = durations.Count > 0 ? MetricsMath.InterpolatedPercentile(durations, 50) : null,
+            DurationPercentiles = durations.Count > 0
+                ? OwnPercentiles.Select(p => MetricsMath.InterpolatedPercentile(durations, p)).ToList()
+                : new List<double>(),
+            SuccessRatePct = succeeded.Count + failed > 0 ? Round(100.0 * succeeded.Count / (succeeded.Count + failed)) : null,
+            CompletedJourneys = journeys.Completed,
+            FirstTimeRightPct = journeys.Completed > 0 ? Round(100.0 * journeys.FirstTime / journeys.Completed) : null,
+        };
+
+        // Breakdowns of the current definition whose durations are fit for fleet statistics.
+        var clean = succeeded
+            .Select(s => breakdownBySession.TryGetValue(s.SessionId, out var b) ? b : null)
+            .Where(b => b != null
+                && b.AttributionVersion == TimeAttributionCalculator.CurrentVersion
+                && !TimeAttributionFlagQuality.ExcludesFromFleetStats(b.QualityFlags))
+            .Select(b => b!)
+            .ToList();
+
+        if (clean.Count >= MinDetailSamples)
+        {
+            var totals = clean.Select(b => (Breakdown: b, Totals: b.GetSegmentTotals())).ToList();
+            foreach (var key in SegmentKeys)
+            {
+                var values = Sorted(totals.Select(t => (double)(key == TimeAttributionSegments.Unattributed
+                    ? t.Breakdown.UnattributedSeconds
+                    : t.Totals.TryGetValue(key, out var seconds) ? seconds : 0)));
+                stats.SegmentMedians[key] = MetricsMath.InterpolatedPercentile(values, 50);
+            }
+
+            var withInstalledUpdate = clean.Count(b => b.OsUpdates.Any(u => u.Outcome == OsUpdateOutcomes.Installed));
+            stats.OsUpdateSharePct = Round(100.0 * withInstalledUpdate / clean.Count);
+        }
+
+        // An unknown blocking set says nothing about the number of blocking apps.
+        var blockingCounts = Sorted(clean
+            .Where(b => (b.QualityFlags & TimeAttributionFlags.BlockingSetUnknown) == 0)
+            .Select(b => (double)b.BlockingAppCount));
+        if (blockingCounts.Count >= MinDetailSamples)
+            stats.MedianBlockingApps = MetricsMath.InterpolatedPercentile(blockingCounts, 50);
+
+        stats.Apps = succeeded
+            .SelectMany(s => appsBySession.TryGetValue(s.SessionId, out var apps) ? apps : Enumerable.Empty<AppInstallSummary>())
+            .GroupBy(AppKey, StringComparer.Ordinal)
+            .Where(g => g.Count() >= MinDetailSamples)
+            .Select(g => new PeerBenchmarkAppStats
+            {
+                Key = g.Key,
+                AppName = Truncate(g.GroupBy(a => a.AppName.Trim(), StringComparer.Ordinal)
+                    .OrderByDescending(n => n.Count()).ThenBy(n => n.Key, StringComparer.Ordinal).First().Key),
+                Installs = g.Count(),
+                MedianSeconds = MetricsMath.InterpolatedPercentile(Sorted(g.Select(a => (double)a.DurationSeconds)), 50),
+            })
+            .OrderByDescending(a => a.Installs).ThenBy(a => a.Key, StringComparer.Ordinal)
+            .Take(MaxStoredApps)
+            .ToList();
+
+        return stats;
+    }
+
+    /// <summary>Install source and the name lowercased with its whitespace collapsed, so organizations that name an app alike meet.</summary>
+    internal static string AppKey(AppInstallSummary app)
+    {
+        var name = new StringBuilder();
+        foreach (var part in app.AppName.Trim().ToLowerInvariant().Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (name.Length > 0) name.Append(' ');
+            name.Append(part);
+        }
+        return AppInstallSources.Normalize(app.Source) + "|" + Truncate(name.ToString());
+    }
+
+    private static string Truncate(string value) => value.Length <= MaxAppNameLength ? value : value.Substring(0, MaxAppNameLength);
+
+    // ── Step B: the comparison ──
+
+    /// <summary>
+    /// The comparison of every organization in <paramref name="allStats"/> that is not excluded. An
+    /// excluded organization gets no result and contributes to no other one.
+    /// </summary>
+    public static List<PeerBenchmarkTenantResult> ComputeResults(
+        IReadOnlyList<PeerBenchmarkTenantStats> allStats, IReadOnlySet<string> excludedTenantIds, DateTime nowUtc)
+    {
+        var participants = allStats.Where(s => !excludedTenantIds.Contains(s.TenantId)).ToList();
+
+        // Per group, every organization that reaches the group's minimum and has a duration.
+        var eligible = new Dictionary<string, List<(string TenantId, PeerBenchmarkGroupStats Stats)>>(StringComparer.Ordinal);
+        foreach (var tenant in participants)
+        {
+            foreach (var group in tenant.Groups)
+            {
+                if (group.Succeeded < PeerBenchmarkRules.MinEnrollmentsOf(group.Group) || group.MedianDurationSeconds == null) continue;
+                if (!eligible.TryGetValue(group.Group, out var list))
+                    eligible[group.Group] = list = new List<(string, PeerBenchmarkGroupStats)>();
+                list.Add((tenant.TenantId, group));
+            }
+        }
+
+        var results = new List<PeerBenchmarkTenantResult>();
+        foreach (var tenant in participants)
+        {
+            var result = new PeerBenchmarkTenantResult
+            {
+                TenantId = tenant.TenantId,
+                ComputedAtUtc = nowUtc,
+                VirtualMachineEnrollments = tenant.VirtualMachineEnrollments,
+            };
+
+            foreach (var own in tenant.Groups)
+            {
+                var others = eligible.TryGetValue(own.Group, out var candidates)
+                    ? candidates.Where(c => !string.Equals(c.TenantId, tenant.TenantId, StringComparison.OrdinalIgnoreCase)).Select(c => c.Stats).ToList()
+                    : new List<PeerBenchmarkGroupStats>();
+
+                var minEnrollments = PeerBenchmarkRules.MinEnrollmentsOf(own.Group);
+                string? reason = others.Count < PeerBenchmarkRules.MinOtherOrganizations
+                    ? PeerBenchmarkNotComparedReasons.TooFewOrganizations
+                    : own.Succeeded < minEnrollments || own.MedianDurationSeconds == null
+                        ? PeerBenchmarkNotComparedReasons.TooFewOwn
+                        : null;
+
+                if (reason != null)
+                {
+                    result.NotCompared.Add(new PeerBenchmarkNotCompared
+                    {
+                        Group = own.Group,
+                        Reason = reason,
+                        WindowDays = PeerBenchmarkRules.WindowDaysOf(own.Group),
+                        MinEnrollments = minEnrollments,
+                        OwnSucceeded = own.Succeeded,
+                    });
+                    continue;
+                }
+
+                result.Groups.Add(Compare(own, others));
+            }
+
+            result.Groups = result.Groups
+                .OrderByDescending(g => g.OwnSucceeded).ThenBy(g => Array.IndexOf(PeerBenchmarkGroups.All, g.Group))
+                .ToList();
+            result.NotCompared = result.NotCompared
+                .OrderBy(n => Array.IndexOf(PeerBenchmarkGroups.All, n.Group))
+                .ToList();
+            results.Add(result);
+        }
+
+        return results;
+    }
+
+    private static PeerBenchmarkGroupResult Compare(PeerBenchmarkGroupStats own, List<PeerBenchmarkGroupStats> others)
+    {
+        var details = new PeerBenchmarkDetails();
+        var ownSegments = new List<PeerBenchmarkOwnSegment>();
+
+        foreach (var key in SegmentKeys)
+        {
+            if (!own.SegmentMedians.TryGetValue(key, out var ownSeconds)) continue;
+            if (ownSeconds > 0)
+                ownSegments.Add(new PeerBenchmarkOwnSegment { SegmentKey = key, MedianSeconds = ownSeconds });
+
+            var metric = Metric(ownSeconds, others.Where(o => o.SegmentMedians.ContainsKey(key)).Select(o => o.SegmentMedians[key]), lowerIsBetter: true);
+            // A segment neither this organization nor the typical other one spends time in says nothing.
+            if (metric != null && (ownSeconds > 0 || metric.P75 > 0))
+                details.Segments.Add(new PeerBenchmarkSegmentComparison { SegmentKey = key, Duration = metric });
+        }
+
+        if (own.MedianBlockingApps is double blocking)
+            details.BlockingAppsPerEnrollment = Metric(blocking, others.Where(o => o.MedianBlockingApps != null).Select(o => o.MedianBlockingApps!.Value), lowerIsBetter: true);
+        if (own.OsUpdateSharePct is double osUpdate)
+            details.OsUpdateSharePct = Metric(osUpdate, others.Where(o => o.OsUpdateSharePct != null).Select(o => o.OsUpdateSharePct!.Value), lowerIsBetter: true);
+
+        details.Apps = own.Apps
+            .Select(app => (App: app, Metric: Metric(app.MedianSeconds,
+                others.SelectMany(o => o.Apps).Where(a => a.Key == app.Key).Select(a => a.MedianSeconds), lowerIsBetter: true)))
+            .Where(x => x.Metric != null)
+            .OrderByDescending(x => x.Metric!.Own - x.Metric.Typical).ThenBy(x => x.App.Key, StringComparer.Ordinal)
+            .Take(MaxComparedApps)
+            .Select(x => new PeerBenchmarkAppComparison { AppName = x.App.AppName, InstallDuration = x.Metric! })
+            .ToList();
+
+        return new PeerBenchmarkGroupResult
+        {
+            Group = own.Group,
+            WindowDays = PeerBenchmarkRules.WindowDaysOf(own.Group),
+            MinEnrollments = PeerBenchmarkRules.MinEnrollmentsOf(own.Group),
+            OwnSucceeded = own.Succeeded,
+            OwnFailed = own.Failed,
+            OtherOrganizations = others.Count,
+            Duration = Metric(own.MedianDurationSeconds!.Value, others.Select(o => o.MedianDurationSeconds!.Value), lowerIsBetter: true)!,
+            SuccessRate = Metric(own.SuccessRatePct!.Value, others.Select(o => o.SuccessRatePct!.Value), lowerIsBetter: false)!,
+            FirstTimeRight = own.FirstTimeRightPct is double ftr
+                ? Metric(ftr, others.Where(o => o.FirstTimeRightPct != null).Select(o => o.FirstTimeRightPct!.Value), lowerIsBetter: false)
+                : null,
+            OwnDurationPercentiles = own.DurationPercentiles,
+            OwnSegments = ownSegments,
+            Details = details,
+        };
+    }
+
+    /// <summary>
+    /// One figure next to the same figure of other organizations, or null with fewer than
+    /// <see cref="PeerBenchmarkRules.MinOtherOrganizations"/> of them.
+    /// </summary>
+    internal static PeerBenchmarkMetric? Metric(double own, IEnumerable<double> otherValues, bool lowerIsBetter)
+    {
+        var sorted = Sorted(otherValues.Select(Round));
+        if (sorted.Count < PeerBenchmarkRules.MinOtherOrganizations) return null;
+
+        var ownRounded = Round(own);
+        var beaten = sorted.Count(v => lowerIsBetter ? ownRounded < v : ownRounded > v);
+        var ties = sorted.Count(v => v == ownRounded);
+
+        return new PeerBenchmarkMetric
+        {
+            Own = ownRounded,
+            Typical = MetricsMath.InterpolatedPercentile(sorted, 50),
+            P25 = MetricsMath.InterpolatedPercentile(sorted, 25),
+            P75 = MetricsMath.InterpolatedPercentile(sorted, 75),
+            OtherOrganizations = sorted.Count,
+            BetterThanPct = Round(100.0 * (beaten + 0.5 * ties) / sorted.Count),
+        };
+    }
+
+    private static List<double> Sorted(IEnumerable<double> values)
+    {
+        var list = values.ToList();
+        list.Sort();
+        return list;
+    }
+
+    private static double Round(double value) => Math.Round(value, 1, MidpointRounding.AwayFromZero);
+}

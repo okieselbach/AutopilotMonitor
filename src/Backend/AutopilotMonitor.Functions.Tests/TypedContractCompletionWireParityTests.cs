@@ -397,6 +397,7 @@ public class TypedContractCompletionWireParityTests
                 setupGuideHardwareDone = false,
                 setupGuideDismissed = false,
                 hasEnrollmentSessions = false,
+                peerBenchmarkVisible = true,
                 entitlements = new
                 {
                     retentionCapDays = 90,
@@ -432,6 +433,7 @@ public class TypedContractCompletionWireParityTests
                 SetupGuideHardwareDone = false,
                 SetupGuideDismissed = false,
                 HasEnrollmentSessions = false,
+                PeerBenchmarkVisible = true,
                 Entitlements = new TenantFeatureEntitlements
                 {
                     RetentionCapDays = 90,

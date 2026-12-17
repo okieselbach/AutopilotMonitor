@@ -93,5 +93,6 @@ namespace AutopilotMonitor.Functions.Services.Maintenance
         OrphanSessionSweeper OrphanSweeper,
         AdminIdentityBindingService IdentityBindings,
         IPrincipalRenameService Renames,
-        AiClientRefusalMaintenance AiClientRefusals);
+        AiClientRefusalMaintenance AiClientRefusals,
+        PeerBenchmarkMaintenance PeerBenchmark);
 }

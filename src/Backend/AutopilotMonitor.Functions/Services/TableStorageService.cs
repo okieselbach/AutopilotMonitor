@@ -139,13 +139,18 @@ namespace AutopilotMonitor.Functions.Services
 
         /// <summary>Cached ids of the tenants that withdrew detection-improvement analysis (see the note above).</summary>
         internal Task<IReadOnlySet<string>> GetDetectionOptOutTenantIdsCachedAsync()
-            => _detectionOptOutCache.GetOrAddAsync(TenantIdCacheKey, TenantIdCacheTtl, ct => QueryDetectionOptOutTenantIdsAsync(ct));
+            => _detectionOptOutCache.GetOrAddAsync(TenantIdCacheKey, TenantIdCacheTtl,
+                ct => QueryTenantIdsWithConfigFlagAsync(nameof(TenantConfiguration.DetectionImprovementOptOut), ct));
 
-        private async Task<IReadOnlySet<string>> QueryDetectionOptOutTenantIdsAsync(CancellationToken cancellationToken)
+        /// <summary>
+        /// Uncached ids of the tenants whose configuration row carries the boolean column
+        /// <paramref name="flagColumn"/> as true. Throws on a storage failure.
+        /// </summary>
+        internal async Task<IReadOnlySet<string>> QueryTenantIdsWithConfigFlagAsync(string flagColumn, CancellationToken cancellationToken)
         {
             var tableClient = _tableServiceClient.GetTableClient(Constants.TableNames.TenantConfiguration);
             var query = tableClient.QueryAsync<TableEntity>(
-                filter: $"RowKey eq 'config' and {nameof(TenantConfiguration.DetectionImprovementOptOut)} eq true",
+                filter: $"RowKey eq 'config' and {flagColumn} eq true",
                 select: new[] { "PartitionKey" },
                 cancellationToken: cancellationToken);
 

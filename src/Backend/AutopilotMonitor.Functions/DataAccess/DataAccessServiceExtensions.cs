@@ -47,6 +47,7 @@ namespace AutopilotMonitor.Functions.DataAccess
             services.AddSingleton<IMcpClientRegistrationRepository, TableMcpClientRegistrationRepository>();
             services.AddSingleton<IDistressReportRepository, TableDistressReportRepository>();
             services.AddSingleton<IOpsEventRepository, TableOpsEventRepository>();
+            services.AddSingleton<IPeerBenchmarkRepository, TablePeerBenchmarkRepository>();
 
             // V2 Decision Engine repositories (Plan §M5).
             services.AddSingleton<ISignalRepository, TableSignalRepository>();

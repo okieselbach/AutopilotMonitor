@@ -65,6 +65,9 @@ public class MaintenanceTaskCatalogTests
     [InlineData(N.AggregateMetrics, N.RuleRegressionRadar)]
     [InlineData(N.DeviceJourneys, N.VerdictCalibration)]
     [InlineData(N.VerdictCalibration, N.VerdictCalibrationRadar)]
+    // The peer benchmark reads the breakdowns and the device chains these sweeps heal.
+    [InlineData(N.TimeAttribution, N.PeerBenchmark)]
+    [InlineData(N.DeviceJourneys, N.PeerBenchmark)]
     public void A_task_runs_after_the_one_whose_output_it_reads(string writer, string reader)
     {
         var order = MaintenanceTaskNames.All.ToList();
@@ -88,6 +91,8 @@ public class MaintenanceTaskCatalogTests
         new object[] { N.AiClientRefusals, MaintenanceCadence.EveryRun },
         // The rules docs: regressions are checked "once a day".
         new object[] { N.RuleRegressionRadar, MaintenanceTaskCatalog.Daily },
+        // The peer benchmark section says "Updated daily".
+        new object[] { N.PeerBenchmark, MaintenanceTaskCatalog.Daily },
         // Decided with the catalog: the analyses and the app-version radar every 4 hours from 02:00.
         new object[] { N.AppVersionRadar, MaintenanceTaskCatalog.EveryFourHours },
         new object[] { N.TimeAttribution, MaintenanceTaskCatalog.EveryFourHours },
@@ -120,7 +125,7 @@ public class MaintenanceTaskCatalogTests
     public void Binding_gives_every_catalog_task_a_body()
     {
         // The bodies only reach the services when they run, so the binding itself needs none.
-        var bound = MaintenanceTaskCatalog.Bind(new MaintenanceTaskServices(null!, null!, null!, null!, null!, null!, null!, null!, null!, null!, null!));
+        var bound = MaintenanceTaskCatalog.Bind(new MaintenanceTaskServices(null!, null!, null!, null!, null!, null!, null!, null!, null!, null!, null!, null!));
 
         Assert.Equal(MaintenanceTaskNames.All, bound.Tasks.Select(t => t.Name));
         Assert.All(bound.Tasks, t => Assert.Same(MaintenanceTaskCatalog.Find(t.Name), t.Definition));

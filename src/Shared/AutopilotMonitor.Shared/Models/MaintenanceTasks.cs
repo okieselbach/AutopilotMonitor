@@ -17,6 +17,7 @@ namespace AutopilotMonitor.Shared.Models
         public const string DeviceJourneys = "deviceJourneys";
         public const string VerdictCalibration = "verdictCalibration";
         public const string VerdictCalibrationRadar = "verdictCalibrationRadar";
+        public const string PeerBenchmark = "peerBenchmark";
         public const string UsageData = "usageData";
         public const string DistressReports = "distressReports";
         public const string OpsEvents = "opsEvents";
@@ -41,7 +42,7 @@ namespace AutopilotMonitor.Shared.Models
         public static readonly string[] All =
         {
             EnsureTables, StalledSessions, ExcessiveEvents, AggregateMetrics, RuleRegressionRadar, AppVersionRadar,
-            TimeAttribution, DeviceJourneys, VerdictCalibration, VerdictCalibrationRadar, UsageData, DistressReports,
+            TimeAttribution, DeviceJourneys, VerdictCalibration, VerdictCalibrationRadar, PeerBenchmark, UsageData, DistressReports,
             OpsEvents, UnboundedTables, IdentityLeftovers, RenameEvidence, AgentBlobStorage, EmbeddedCertExpiry,
             PoisonQueues, AiClientRefusals, PlatformStats, PushRetention, EmailUpdates, ChannelHealth, GraphAccessRecheck,
             TenantRegion, OrphanSweep, SignalRQuota, SessionIndexBackfill,

@@ -544,6 +544,7 @@ builder.Services.AddSingleton<AutopilotMonitor.Functions.Services.GraphAccessRec
 builder.Services.AddEntraDiscoveryLookups();
 builder.Services.AddSingleton<AutopilotMonitor.Functions.Services.TenantRegionMaintenance>();
 builder.Services.AddSingleton<AutopilotMonitor.Functions.Services.AiClientRefusalMaintenance>();
+builder.Services.AddSingleton<AutopilotMonitor.Functions.Services.PeerBenchmarkMaintenance>();
 builder.Services.AddSingleton<AutopilotMonitor.Functions.Security.GraphTokenService>();
 builder.Services.AddSingleton<AutopilotMonitor.Functions.Security.AutopilotDeviceValidator>();
 builder.Services.AddSingleton<AutopilotMonitor.Functions.Security.CorporateIdentifierValidator>();
