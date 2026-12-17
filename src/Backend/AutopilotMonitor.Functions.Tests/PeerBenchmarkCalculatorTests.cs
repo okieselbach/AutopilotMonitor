@@ -140,6 +140,53 @@ public class PeerBenchmarkCalculatorTests
         Assert.Null(fiveClean.MedianBlockingApps);
     }
 
+    /// <summary>A breakdown whose enrollment waited for RealmJoin, then ran it, after everything else was done.</summary>
+    private static SessionTimeBreakdown RealmJoinBreakdown(string sessionId, int waitSeconds = 300, int runSeconds = 900)
+    {
+        var breakdown = Breakdown(sessionId, 600);
+        breakdown.Segments.Add(new TimeAttributionSpan { SegmentKey = TimeAttributionSegments.WaitingForRealmJoin, Seconds = waitSeconds });
+        breakdown.Segments.Add(new TimeAttributionSpan { SegmentKey = TimeAttributionSegments.RealmJoin, Seconds = runSeconds });
+        breakdown.RealmJoin = new RealmJoinAttribution { Outcome = RealmJoinOutcomes.Completed, WaitSeconds = waitSeconds, RunSeconds = runSeconds };
+        return breakdown;
+    }
+
+    /// <summary>An organization with <paramref name="withRealmJoin"/> one-hour enrollments that used RealmJoin and <paramref name="without"/> that did not.</summary>
+    private static PeerBenchmarkTenantStats RealmJoinOrg(string tenantId, int withRealmJoin = 20, int without = 0, int runSeconds = 900)
+    {
+        var sessions = Enumerable.Range(0, withRealmJoin + without).Select(i => Session(tenantId, $"{tenantId}-s{i}", durationSeconds: 3600)).ToList();
+        var breakdowns = sessions.Select((s, i) => i < withRealmJoin ? RealmJoinBreakdown(s.SessionId, runSeconds: runSeconds) : Breakdown(s.SessionId, 600)).ToList();
+        return StatsOf(tenantId, sessions, breakdowns);
+    }
+
+    [Fact]
+    public void Step_A_durations_leave_out_the_wait_for_RealmJoin_to_begin()
+    {
+        var sessions = Enumerable.Range(0, 4).Select(i => Session("t", $"s{i}", durationSeconds: 3600)).ToList();
+        var breakdowns = new List<SessionTimeBreakdown>
+        {
+            RealmJoinBreakdown("s0", waitSeconds: 1200, runSeconds: 600), RealmJoinBreakdown("s1", waitSeconds: 600, runSeconds: 600),
+        };
+
+        var group = Assert.Single(StatsOf("t", sessions, breakdowns).Groups);
+
+        // 2400, 3000, 3600, 3600: the run stays in the duration, the wait does not.
+        Assert.Equal(3300, group.MedianDurationSeconds);
+    }
+
+    [Fact]
+    public void Step_A_RealmJoin_segments_come_from_enrollments_with_RealmJoin_once_the_group_minimum_had_it()
+    {
+        var nineteen = Assert.Single(RealmJoinOrg("t", withRealmJoin: 19, without: 26).Groups);
+        Assert.Equal(600, nineteen.SegmentMedians[TimeAttributionSegments.EspApps]);
+        Assert.False(nineteen.SegmentMedians.ContainsKey(TimeAttributionSegments.RealmJoin));
+        Assert.False(nineteen.SegmentMedians.ContainsKey(TimeAttributionSegments.WaitingForRealmJoin));
+
+        // Twenty of 45: across all enrollments the medians would be 0.
+        var twenty = Assert.Single(RealmJoinOrg("t", withRealmJoin: 20, without: 25).Groups);
+        Assert.Equal(900, twenty.SegmentMedians[TimeAttributionSegments.RealmJoin]);
+        Assert.Equal(300, twenty.SegmentMedians[TimeAttributionSegments.WaitingForRealmJoin]);
+    }
+
     private static AppInstallSummary App(string sessionId, string name, int seconds, string source = "", bool collision = false, string status = "Succeeded")
         => new() { TenantId = "t", SessionId = sessionId, AppName = name, Source = source, Status = status, DurationSeconds = seconds, AppIdCollision = collision };
 
@@ -360,6 +407,45 @@ public class PeerBenchmarkCalculatorTests
         var details = Assert.Single(PeerBenchmarkCalculator.ComputeResults(stats, NoneExcluded, Now).Single(r => r.TenantId == "own").Groups).Details!;
 
         Assert.Equal("Common", Assert.Single(details.Apps).AppName);
+    }
+
+    [Fact]
+    public void Step_B_compares_RealmJoin_only_among_organizations_that_use_it_and_never_the_wait()
+    {
+        var stats = Enumerable.Range(0, 10).Select(i => RealmJoinOrg($"o{i}", runSeconds: 600 + i * 60))
+            .Append(RealmJoinOrg("plain", withRealmJoin: 0, without: 20))
+            .Append(RealmJoinOrg("own"))
+            .ToList();
+
+        var results = PeerBenchmarkCalculator.ComputeResults(stats, NoneExcluded, Now);
+
+        var own = Assert.Single(results.Single(r => r.TenantId == "own").Groups);
+        var realmJoin = Assert.Single(own.Details!.Segments, s => s.SegmentKey == TimeAttributionSegments.RealmJoin).Duration;
+        Assert.Equal(900, realmJoin.Own);
+        Assert.Equal(870, realmJoin.Typical);           // the ten organizations with RealmJoin, not the one without
+        Assert.DoesNotContain(own.Details.Segments, s => s.SegmentKey == TimeAttributionSegments.WaitingForRealmJoin);
+        Assert.Equal(300, Assert.Single(own.OwnSegments, s => s.SegmentKey == TimeAttributionSegments.WaitingForRealmJoin).MedianSeconds);
+        Assert.Equal(3300, own.Duration.Own);
+
+        var plain = Assert.Single(results.Single(r => r.TenantId == "plain").Groups);
+        Assert.DoesNotContain(plain.OwnSegments, s => s.SegmentKey is TimeAttributionSegments.RealmJoin or TimeAttributionSegments.WaitingForRealmJoin);
+        Assert.DoesNotContain(plain.Details!.Segments, s => s.SegmentKey is TimeAttributionSegments.RealmJoin or TimeAttributionSegments.WaitingForRealmJoin);
+    }
+
+    [Fact]
+    public void Step_B_RealmJoin_needs_ten_other_organizations_that_use_it()
+    {
+        var stats = Enumerable.Range(0, 9).Select(i => RealmJoinOrg($"o{i}"))
+            .Append(RealmJoinOrg("plain1", withRealmJoin: 0, without: 20))
+            .Append(RealmJoinOrg("plain2", withRealmJoin: 0, without: 20))
+            .Append(RealmJoinOrg("own"))
+            .ToList();
+
+        var own = Assert.Single(PeerBenchmarkCalculator.ComputeResults(stats, NoneExcluded, Now).Single(r => r.TenantId == "own").Groups);
+
+        Assert.Contains(own.Details!.Segments, s => s.SegmentKey == TimeAttributionSegments.EspApps);
+        Assert.DoesNotContain(own.Details.Segments, s => s.SegmentKey == TimeAttributionSegments.RealmJoin);
+        Assert.Contains(own.OwnSegments, s => s.SegmentKey == TimeAttributionSegments.RealmJoin);
     }
 
     [Fact]

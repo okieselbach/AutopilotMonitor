@@ -73,6 +73,12 @@ namespace AutopilotMonitor.Shared.Models
         /// <summary>Terminal sessions of this bucket without a computable breakdown (e.g. events aged out before backfill).</summary>
         public int MissingBreakdownCount { get; set; }
 
+        /// <summary>Breakdowns of this bucket, flagged ones included, whose session found RealmJoin (<see cref="SessionTimeBreakdown.RealmJoin"/>).</summary>
+        public int RealmJoinSessionCount { get; set; }
+
+        /// <summary>Of <see cref="RealmJoinSessionCount"/>, the sessions in which the agent's wait for RealmJoin ran out before RealmJoin began (<see cref="RealmJoinOutcomes.NotStarted"/>).</summary>
+        public int RealmJoinNotStartedCount { get; set; }
+
         public List<TimeAttributionSegmentStat> SegmentStats { get; set; } = new List<TimeAttributionSegmentStat>();
 
         /// <summary>Top blocking apps by median interval, gated at ≥5 sessions per app, capped at 20.</summary>

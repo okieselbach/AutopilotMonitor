@@ -564,6 +564,13 @@ export const SHARED_MANIFEST = {
     "skipped",
     "unknown"
   ],
+  "realmJoinOutcomes": [
+    "completed",
+    "first_deployment_incomplete",
+    "timed_out",
+    "not_started",
+    "unknown"
+  ],
   "peerBenchmarkGroups": [
     "user_driven",
     "user_driven_hybrid",

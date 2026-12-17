@@ -418,8 +418,9 @@ namespace AutopilotMonitor.Functions.Services
         /// contributes no per-app intervals); excluded and missing ones are counted, never
         /// silently dropped (rule 7).
         /// Rows are written even below the ≥20 UI gate — the UI needs the n (rule 4). Segment
-        /// stats always carry the seven canonical segments + unattributed (a session without a
+        /// stats always carry the nine canonical segments + unattributed (a session without a
         /// span of a segment contributes 0 — the honest "per enrollment of this class" answer).
+        /// The RealmJoin counts include flagged breakdowns: they count outcomes, not durations.
         /// Per-app rows gate at ≥5 sessions, order by median interval, cap 20.
         /// </summary>
         internal static List<TimeAttributionDailyAggregate> BuildTimeAttributionAggregates(
@@ -434,6 +435,8 @@ namespace AutopilotMonitor.Functions.Services
             var buckets = new Dictionary<(string TenantId, string Date, string Class), List<SessionTimeBreakdown>>();
             var flaggedCounts = new Dictionary<(string, string, string), int>();
             var missingCounts = new Dictionary<(string, string, string), int>();
+            var realmJoinCounts = new Dictionary<(string, string, string), int>();
+            var realmJoinNotStartedCounts = new Dictionary<(string, string, string), int>();
 
             void Bump(Dictionary<(string, string, string), int> map, (string, string, string) key)
             {
@@ -448,6 +451,12 @@ namespace AutopilotMonitor.Functions.Services
                 foreach (var tenantKey in new[] { session.TenantId, "global" })
                 {
                     var key = (tenantKey, date, cls);
+                    if (breakdown.RealmJoin != null)
+                    {
+                        Bump(realmJoinCounts, key);
+                        if (breakdown.RealmJoin.Outcome == RealmJoinOutcomes.NotStarted)
+                            Bump(realmJoinNotStartedCounts, key);
+                    }
                     if (TimeAttributionFlagQuality.ExcludesFromFleetStats(breakdown.QualityFlags))
                     {
                         Bump(flaggedCounts, key);
@@ -485,6 +494,8 @@ namespace AutopilotMonitor.Functions.Services
                 TimeAttributionSegments.AwaitingSignIn,
                 TimeAttributionSegments.IdentityHello,
                 TimeAttributionSegments.UserEsp,
+                TimeAttributionSegments.WaitingForRealmJoin,
+                TimeAttributionSegments.RealmJoin,
                 TimeAttributionSegments.DesktopHandoff,
                 TimeAttributionSegments.Unattributed,
             };
@@ -504,6 +515,8 @@ namespace AutopilotMonitor.Functions.Services
                     CleanSessionCount = clean.Count,
                     FlaggedExcludedCount = flaggedCounts.TryGetValue(entry.Key, out var f) ? f : 0,
                     MissingBreakdownCount = missingCounts.TryGetValue(entry.Key, out var m) ? m : 0,
+                    RealmJoinSessionCount = realmJoinCounts.TryGetValue(entry.Key, out var rj) ? rj : 0,
+                    RealmJoinNotStartedCount = realmJoinNotStartedCounts.TryGetValue(entry.Key, out var rjNotStarted) ? rjNotStarted : 0,
                     ComputedAt = computedAtUtc,
                 };
 

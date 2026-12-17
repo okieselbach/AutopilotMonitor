@@ -4032,7 +4032,7 @@ export interface PeerBenchmarkAppComparison {
 
 /** Where the time differs and what stands out, next to the other organizations of the group. */
 export interface PeerBenchmarkDetails {
-  /** Median seconds per segment; only segments with at least 10 other organizations. */
+  /** Median seconds per segment; only segments with at least 10 other organizations. RealmJoin is compared only among organizations whose enrollments use it, the wait for RealmJoin never. */
   segments: PeerBenchmarkSegmentComparison[];
   /** Median number of ESP-blocking apps per enrollment. */
   blockingAppsPerEnrollment?: PeerBenchmarkMetric;
@@ -4054,7 +4054,7 @@ export interface PeerBenchmarkGroupResult {
   ownFailed: number;
   /** Few organizations take part in this group so far, so the typical value can still shift as more join. How many is never sent: the count would tell how many organizations use the platform. */
   smallGroup: boolean;
-  /** Median duration of succeeded enrollments in seconds; pre-provisioning without the pause between the technician and the user phase. */
+  /** Median duration of succeeded enrollments in seconds, each without its wait for RealmJoin to begin; pre-provisioning without the pause between the technician and the user phase. */
   duration: PeerBenchmarkMetric;
   /** Succeeded / (Succeeded + Failed) in percent; incomplete enrollments do not count. */
   successRate: PeerBenchmarkMetric;
@@ -4062,7 +4062,7 @@ export interface PeerBenchmarkGroupResult {
   firstTimeRight?: PeerBenchmarkMetric;
   /** The organization's own durations of succeeded enrollments in this group: seconds at 5, 10, …, 95 % (19 values), so a page can place one enrollment among the organization's own enrollments. */
   ownDurationPercentiles: number[];
-  /** The organization's own median per time-attribution segment; its own data, so every edition gets it. */
+  /** The organization's own median per time-attribution segment; its own data, so every edition gets it. The two RealmJoin segments come from its enrollments with RealmJoin and appear only when at least MinEnrollments of them had it. */
   ownSegments: PeerBenchmarkOwnSegment[];
   /** Segments, standouts and apps next to the other organizations; only with DetailsIncluded. */
   details?: PeerBenchmarkDetails;
@@ -4439,6 +4439,26 @@ export interface RateLimitInfo {
   windowDurationSeconds: number;
   /** Seconds to wait before retrying */
   retryAfterSeconds: number;
+}
+
+/** RealmJoin in one session (v6, D-512): what the WaitingForRealmJoin and RealmJoin spans hold and how RealmJoin ended. Annotation like OsUpdateSpan; the partition itself is in Segments. */
+export interface RealmJoinAttribution {
+  /** How RealmJoin ended — one of RealmJoinOutcomes. */
+  outcome: string;
+  /** Seconds of the WaitingForRealmJoin spans; 0 without a wait. */
+  waitSeconds: number;
+  /** Seconds of the RealmJoin spans; 0 when RealmJoin was done before everything else or never began. */
+  runSeconds: number;
+  /** When the agent first found RealmJoin on the device. */
+  detectedUtc?: string;
+  /** When everything else was done and only RealmJoin kept the enrollment open; null when the agent never reported that moment (RealmJoin was done first, ended first, or the agent predates the report) — the partition is then the phase partition unchanged. */
+  everythingElseDoneUtc?: string;
+  /** RealmJoin's first deployment phase of 100 or above; null when it never began. */
+  startedUtc?: string;
+  /** RealmJoin's end (phase 110, the aborted first deployment, or the timeout); null when the session ended first. */
+  endedUtc?: string;
+  /** Packages RealmJoin reported finished (installed or failed), each scope and package once. */
+  completedPackages: number;
 }
 
 /** One observed reboot outage: the gap between the last pre-reboot event and the first post-reboot event, located via the lastBootUtc payload (audit Q7: the system_reboot_detected event itself is detection-time-stamped by the NEXT agent run and is never used as the reboot moment). */
@@ -5561,6 +5581,8 @@ export interface SessionTimeBreakdown {
   sleepSpans: SleepSpan[];
   /** The OOBE quality updates behind the OsUpdate spans (at most one per observation window). */
   osUpdates: OsUpdateSpan[];
+  /** RealmJoin in this session, behind the WaitingForRealmJoin and RealmJoin spans; null when the agent never found RealmJoin. */
+  realmJoin?: RealmJoinAttribution;
   /** Install intervals of ESP-blocking apps (positive-evidence join against the latest esp_config_detected lists), top 20 by duration. BlockingAppCount carries the uncapped count of matched blocking apps (including those without a measurable interval, e.g. unobserved start). */
   blockingApps: BlockingAppInterval[];
   /** Uncapped count of apps matched against the blocking set (see BlockingApps). */
@@ -6641,6 +6663,10 @@ export interface TimeAttributionDailyAggregate {
   flaggedExcludedCount: number;
   /** Terminal sessions of this bucket without a computable breakdown (e.g. events aged out before backfill). */
   missingBreakdownCount: number;
+  /** Breakdowns of this bucket, flagged ones included, whose session found RealmJoin (RealmJoin). */
+  realmJoinSessionCount: number;
+  /** Of RealmJoinSessionCount, the sessions in which the agent's wait for RealmJoin ran out before RealmJoin began (NotStarted). */
+  realmJoinNotStartedCount: number;
   segmentStats: TimeAttributionSegmentStat[];
   /** Top blocking apps by median interval, gated at ≥5 sessions per app, capped at 20. */
   topBlockingApps: TimeAttributionBlockingAppStat[];

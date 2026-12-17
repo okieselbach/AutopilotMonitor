@@ -88,7 +88,10 @@ namespace AutopilotMonitor.Shared.Models
         /// </summary>
         public bool SmallGroup { get; set; }
 
-        /// <summary>Median duration of succeeded enrollments in seconds; pre-provisioning without the pause between the technician and the user phase.</summary>
+        /// <summary>
+        /// Median duration of succeeded enrollments in seconds, each without its wait for RealmJoin to begin;
+        /// pre-provisioning without the pause between the technician and the user phase.
+        /// </summary>
         public PeerBenchmarkMetric Duration { get; set; } = default!;
 
         /// <summary>Succeeded / (Succeeded + Failed) in percent; incomplete enrollments do not count.</summary>
@@ -106,7 +109,11 @@ namespace AutopilotMonitor.Shared.Models
         /// </summary>
         public List<double> OwnDurationPercentiles { get; set; } = new List<double>();
 
-        /// <summary>The organization's own median per time-attribution segment; its own data, so every edition gets it.</summary>
+        /// <summary>
+        /// The organization's own median per time-attribution segment; its own data, so every edition gets it. The
+        /// two RealmJoin segments come from its enrollments with RealmJoin and appear only when at least
+        /// <see cref="MinEnrollments"/> of them had it.
+        /// </summary>
         public List<PeerBenchmarkOwnSegment> OwnSegments { get; set; } = new List<PeerBenchmarkOwnSegment>();
 
         /// <summary>Segments, standouts and apps next to the other organizations; only with <see cref="PeerBenchmarkResponse.DetailsIncluded"/>.</summary>
@@ -151,7 +158,10 @@ namespace AutopilotMonitor.Shared.Models
     /// <summary>Where the time differs and what stands out, next to the other organizations of the group.</summary>
     public class PeerBenchmarkDetails
     {
-        /// <summary>Median seconds per segment; only segments with at least 10 other organizations.</summary>
+        /// <summary>
+        /// Median seconds per segment; only segments with at least 10 other organizations. RealmJoin is compared only
+        /// among organizations whose enrollments use it, the wait for RealmJoin never.
+        /// </summary>
         public List<PeerBenchmarkSegmentComparison> Segments { get; set; } = new List<PeerBenchmarkSegmentComparison>();
 
         /// <summary>Median number of ESP-blocking apps per enrollment.</summary>

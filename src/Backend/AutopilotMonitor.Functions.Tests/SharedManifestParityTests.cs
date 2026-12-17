@@ -100,6 +100,8 @@ public sealed class SharedManifestParityTests
             ["sessionAnchorIneligibleSources"] = Constants.EventSources.SessionAnchorIneligible,
             // How an OOBE quality update ended (OsUpdateSpan.Outcome in the time attribution).
             ["osUpdateOutcomes"] = OsUpdateOutcomes.All,
+            // How RealmJoin ended in a session (RealmJoinAttribution.Outcome in the time attribution).
+            ["realmJoinOutcomes"] = RealmJoinOutcomes.All,
             // Comparison groups of the peer benchmark and why a group has no comparison.
             ["peerBenchmarkGroups"] = PeerBenchmarkGroups.All,
             ["peerBenchmarkNotComparedReasons"] = PeerBenchmarkNotComparedReasons.All,

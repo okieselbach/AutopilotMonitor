@@ -27,10 +27,10 @@ namespace AutopilotMonitor.Shared.Models
         public int Succeeded { get; set; }
         public int Failed { get; set; }
 
-        /// <summary>Median duration of succeeded enrollments in seconds; null when none has a duration.</summary>
+        /// <summary>Median duration of succeeded enrollments in seconds, each without its wait for RealmJoin to begin; null when none has a duration.</summary>
         public double? MedianDurationSeconds { get; set; }
 
-        /// <summary>Durations of succeeded enrollments at 5, 10, …, 95 %; empty when none has a duration.</summary>
+        /// <summary>Durations of succeeded enrollments (as <see cref="MedianDurationSeconds"/> counts them) at 5, 10, …, 95 %; empty when none has a duration.</summary>
         public List<double> DurationPercentiles { get; set; } = new List<double>();
 
         /// <summary>Succeeded / (Succeeded + Failed) in percent; null without a finished enrollment.</summary>
@@ -41,7 +41,10 @@ namespace AutopilotMonitor.Shared.Models
         /// <summary>Completed device journeys that needed one attempt, in percent; null without a completed journey.</summary>
         public double? FirstTimeRightPct { get; set; }
 
-        /// <summary>Median seconds per time-attribution segment; empty below the detail minimum.</summary>
+        /// <summary>
+        /// Median seconds per time-attribution segment; empty below the detail minimum. The two RealmJoin segments come
+        /// from the enrollments with RealmJoin and only when at least the group's minimum of enrollments had it.
+        /// </summary>
         public Dictionary<string, double> SegmentMedians { get; set; } = new Dictionary<string, double>();
 
         /// <summary>Median ESP-blocking apps per enrollment; null below the detail minimum.</summary>

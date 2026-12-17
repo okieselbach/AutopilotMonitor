@@ -39,6 +39,24 @@ namespace AutopilotMonitor.Shared.Models
         /// <summary>User-scope ESP apps phase (EnrollmentPhase.AppsUser spans), when present.</summary>
         public const string UserEsp = "user_esp";
 
+        /// <summary>
+        /// Everything else the enrollment waited for is done and RealmJoin has not begun (v6,
+        /// D-512): from the first <c>completion_waiting</c> whose missing set is exactly
+        /// <c>realmjoin_resolution</c> to RealmJoin's first deployment phase (100 or above), or to
+        /// RealmJoin's end when it never began. Takes the time from the phase segment it overlaps;
+        /// <see cref="SessionTimeBreakdown.RealmJoin"/> names the outcome.
+        /// </summary>
+        public const string WaitingForRealmJoin = "waiting_for_realmjoin";
+
+        /// <summary>
+        /// RealmJoin deploys after everything else is done (v6, D-512): from its first deployment
+        /// phase, or from the moment only RealmJoin was left when it began earlier, to its end —
+        /// phase 110, the release after an aborted first deployment or the agent's timeout — or the
+        /// session end. What RealmJoin does before everything else is done runs alongside Intune
+        /// and stays in the phase segment.
+        /// </summary>
+        public const string RealmJoin = "realmjoin";
+
         /// <summary>Last phase exit (desktop_arrived / Complete declaration) → terminal timestamp.</summary>
         public const string DesktopHandoff = "desktop_handoff";
 
@@ -232,6 +250,66 @@ namespace AutopilotMonitor.Shared.Models
     }
 
     /// <summary>
+    /// RealmJoin in one session (v6, D-512): what the <see cref="TimeAttributionSegments.WaitingForRealmJoin"/>
+    /// and <see cref="TimeAttributionSegments.RealmJoin"/> spans hold and how RealmJoin ended. Annotation
+    /// like <see cref="OsUpdateSpan"/>; the partition itself is in <see cref="SessionTimeBreakdown.Segments"/>.
+    /// </summary>
+    public class RealmJoinAttribution
+    {
+        /// <summary>How RealmJoin ended — one of <see cref="RealmJoinOutcomes"/>.</summary>
+        public string Outcome { get; set; } = RealmJoinOutcomes.Unknown;
+
+        /// <summary>Seconds of the <see cref="TimeAttributionSegments.WaitingForRealmJoin"/> spans; 0 without a wait.</summary>
+        public int WaitSeconds { get; set; }
+
+        /// <summary>Seconds of the <see cref="TimeAttributionSegments.RealmJoin"/> spans; 0 when RealmJoin was done before everything else or never began.</summary>
+        public int RunSeconds { get; set; }
+
+        /// <summary>When the agent first found RealmJoin on the device.</summary>
+        public DateTime? DetectedUtc { get; set; }
+
+        /// <summary>
+        /// When everything else was done and only RealmJoin kept the enrollment open; null when the
+        /// agent never reported that moment (RealmJoin was done first, ended first, or the agent
+        /// predates the report) — the partition is then the phase partition unchanged.
+        /// </summary>
+        public DateTime? EverythingElseDoneUtc { get; set; }
+
+        /// <summary>RealmJoin's first deployment phase of 100 or above; null when it never began.</summary>
+        public DateTime? StartedUtc { get; set; }
+
+        /// <summary>RealmJoin's end (phase 110, the aborted first deployment, or the timeout); null when the session ended first.</summary>
+        public DateTime? EndedUtc { get; set; }
+
+        /// <summary>Packages RealmJoin reported finished (installed or failed), each scope and package once.</summary>
+        public int CompletedPackages { get; set; }
+    }
+
+    /// <summary>
+    /// How RealmJoin ended in a session (<see cref="RealmJoinAttribution.Outcome"/>), decided by its first
+    /// end after everything else was done. Exported to the portal via shared-manifests.json.
+    /// </summary>
+    public static class RealmJoinOutcomes
+    {
+        /// <summary>RealmJoin finished its first deployment (phase 110).</summary>
+        public const string Completed = "completed";
+
+        /// <summary>RealmJoin left its first deployment without finishing it (phase 200 or 210 without 110), typically after someone signed in during it.</summary>
+        public const string FirstDeploymentIncomplete = "first_deployment_incomplete";
+
+        /// <summary>RealmJoin began, then the agent's wait for it ran out.</summary>
+        public const string TimedOut = "timed_out";
+
+        /// <summary>The agent's wait for RealmJoin ran out before RealmJoin began.</summary>
+        public const string NotStarted = "not_started";
+
+        /// <summary>The session ended before RealmJoin reached an end.</summary>
+        public const string Unknown = "unknown";
+
+        public static readonly string[] All = { Completed, FirstDeploymentIncomplete, TimedOut, NotStarted, Unknown };
+    }
+
+    /// <summary>
     /// Per-session enrollment time attribution (F1, insights spec) — an exact partition of the
     /// session's authoritative wall clock into named segments plus an explicit unattributed
     /// remainder. Invariant (unit-enforced): sum of all span seconds + <see cref="UnattributedSeconds"/>
@@ -278,6 +356,9 @@ namespace AutopilotMonitor.Shared.Models
 
         /// <summary>The OOBE quality updates behind the <see cref="TimeAttributionSegments.OsUpdate"/> spans (at most one per observation window).</summary>
         public List<OsUpdateSpan> OsUpdates { get; set; } = new List<OsUpdateSpan>();
+
+        /// <summary>RealmJoin in this session, behind the <see cref="TimeAttributionSegments.WaitingForRealmJoin"/> and <see cref="TimeAttributionSegments.RealmJoin"/> spans; null when the agent never found RealmJoin.</summary>
+        public RealmJoinAttribution? RealmJoin { get; set; }
 
         /// <summary>
         /// Install intervals of ESP-blocking apps (positive-evidence join against the latest

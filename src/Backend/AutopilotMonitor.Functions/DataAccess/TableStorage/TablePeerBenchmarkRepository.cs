@@ -32,7 +32,7 @@ namespace AutopilotMonitor.Functions.DataAccess.TableStorage
         internal static readonly string[] BreakdownProjection =
         {
             "PartitionKey", "RowKey", "AttributionVersion", "UnattributedSeconds", "BlockingAppCount", "QualityFlags",
-            "SegmentsJson", "OsUpdatesJson",
+            "SegmentsJson", "OsUpdatesJson", "RealmJoinJson",
         };
 
         internal static readonly string[] AppInstallProjection =

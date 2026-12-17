@@ -1,7 +1,10 @@
 using System.Globalization;
 using System.Text.RegularExpressions;
+using AutopilotMonitor.DecisionCore.State;
+using AutopilotMonitor.Functions.Services.Diagnosis;
 using AutopilotMonitor.Shared;
 using AutopilotMonitor.Shared.Models;
+using RealmJoinPayloadKeys = AutopilotMonitor.DecisionCore.Engine.DecisionEngine.RealmJoinPayloadKeys;
 
 namespace AutopilotMonitor.Functions.Helpers;
 
@@ -72,6 +75,13 @@ public sealed class TimeAttributionInput
 /// evidence before the user is back, then — after a restart — <c>awaiting_sign_in</c> until the
 /// first evidence of the user. Without update evidence (the page cancelled or found nothing) the
 /// partition is the phase partition unchanged. The latest outcome evidence names the outcome.</item>
+/// <item><b>RealmJoin after everything else takes its time from the phase segments</b> (v6, D-512):
+/// once the agent reports that only RealmJoin keeps the enrollment open (the first
+/// <c>completion_waiting</c> whose missing set is exactly <c>realmjoin_resolution</c>),
+/// <c>waiting_for_realmjoin</c> runs until RealmJoin's first deployment phase and <c>realmjoin</c>
+/// from then until RealmJoin's end — phase 110, the aborted first deployment or the agent's
+/// timeout — or the session end. Cut after the update, so the two never claim the same second.
+/// Without that report the partition is the phase partition unchanged.</item>
 /// </list>
 /// </summary>
 public static class TimeAttributionCalculator
@@ -85,7 +95,9 @@ public static class TimeAttributionCalculator
     // its restart, cut out of the phase segment they overlap (D-314), with OsUpdates naming the KBs.
     // v5: an update whose page start the agent missed begins at its first evidence; the device-ESP
     // exit is the window's own; OsUpdates carry the outcome and split installed from not installed KBs.
-    public const int CurrentVersion = 5;
+    // v6: waiting_for_realmjoin + realmjoin — the wait for RealmJoin and its deployment once nothing
+    // else keeps the enrollment open, cut out of the phase segment they overlap (D-512); RealmJoin names the outcome.
+    public const int CurrentVersion = 6;
 
     /// <summary>Cap for the persisted per-app interval list (spec: top 20 by duration + uncapped count).</summary>
     internal const int MaxBlockingAppIntervals = 20;
@@ -144,6 +156,13 @@ public static class TimeAttributionCalculator
         var rebootGaps = FindRebootGaps(events);
         var osUpdates = BuildOsUpdates(events, windows, anchors, rebootGaps);
         spans = ApplyOsUpdates(spans, windows, osUpdates);
+
+        // D-512: once only RealmJoin keeps the enrollment open, the wait for it and its deployment
+        // take their time from the phase segment they overlap. This cut runs after the update's,
+        // so it also cuts the update spans and no second is claimed twice.
+        var realmJoin = BuildRealmJoin(events, windows);
+        if (realmJoin != null)
+            spans = CutOut(spans, windows, realmJoin.Intervals);
 
         var attributedSeconds = spans.Sum(s => s.Seconds);
         var unattributed = wallClock - attributedSeconds;
@@ -206,6 +225,19 @@ public static class TimeAttributionCalculator
                     RebootCount = u.RebootCount,
                 })
                 .ToList(),
+            RealmJoin = realmJoin == null
+                ? null
+                : new RealmJoinAttribution
+                {
+                    Outcome = realmJoin.Outcome,
+                    WaitSeconds = spans.Where(s => s.SegmentKey == TimeAttributionSegments.WaitingForRealmJoin).Sum(s => s.Seconds),
+                    RunSeconds = spans.Where(s => s.SegmentKey == TimeAttributionSegments.RealmJoin).Sum(s => s.Seconds),
+                    DetectedUtc = realmJoin.DetectedUtc,
+                    EverythingElseDoneUtc = realmJoin.EverythingElseDoneUtc,
+                    StartedUtc = realmJoin.StartedUtc,
+                    EndedUtc = realmJoin.EndedUtc,
+                    CompletedPackages = realmJoin.CompletedPackages,
+                },
             BlockingApps = blockingApps
                 .OrderByDescending(a => a.Seconds)
                 .ThenBy(a => a.AppName, StringComparer.OrdinalIgnoreCase)
@@ -1135,14 +1167,11 @@ public static class TimeAttributionCalculator
 
     /// <summary>
     /// Cuts the update and the wait for the user out of the phase spans and adds them as their
-    /// own spans, clipped to the windows — a hole inside the interval is filled, the WhiteGlove
-    /// pause never. Sessions without an update keep their phase partition unchanged.
+    /// own spans (<see cref="CutOut"/>). Sessions without an update keep their phase partition unchanged.
     /// </summary>
     private static List<TimeAttributionSpan> ApplyOsUpdates(
         List<TimeAttributionSpan> spans, List<Window> windows, List<OsUpdate> updates)
     {
-        if (updates.Count == 0) return spans;
-
         var overrides = new List<(DateTime Start, DateTime End, string Key)>();
         foreach (var update in updates)
         {
@@ -1150,6 +1179,19 @@ public static class TimeAttributionCalculator
             if (update.AwaitingSignInEnd.HasValue)
                 overrides.Add((update.End, update.AwaitingSignInEnd.Value, TimeAttributionSegments.AwaitingSignIn));
         }
+        return CutOut(spans, windows, overrides);
+    }
+
+    /// <summary>
+    /// Cuts the override intervals out of the spans and adds them as their own spans, clipped to
+    /// the windows — a hole inside an interval is filled, the WhiteGlove pause never. Without
+    /// overrides the spans stay as they are. The overrides of one call must not overlap each
+    /// other: each would add its own span over the shared seconds and break the exact partition.
+    /// </summary>
+    private static List<TimeAttributionSpan> CutOut(
+        List<TimeAttributionSpan> spans, List<Window> windows, List<(DateTime Start, DateTime End, string Key)> overrides)
+    {
+        if (overrides.Count == 0) return spans;
 
         var result = new List<TimeAttributionSpan>();
         foreach (var span in spans)
@@ -1186,6 +1228,123 @@ public static class TimeAttributionCalculator
 
         return result.OrderBy(sp => sp.StartUtc).ToList();
     }
+
+    // ── RealmJoin (v6, D-512) ───────────────────────────────────────────────
+    //
+    // The agent's RealmJoin watcher writes the events, its DecisionEngine the completion_waiting
+    // and the end events (DecisionEngine.RealmJoin.cs, DecisionEngine.Completion.cs).
+
+    /// <summary>RealmJoin's deployment phases from here on mean it began: 100/101 the first deployment, 110 its end, 200/210 a regular deployment.</summary>
+    private const int RealmJoinDeploymentBeganPhase = 100;
+
+    private sealed class RealmJoinRun
+    {
+        public DateTime? DetectedUtc;
+        public DateTime? EverythingElseDoneUtc;
+        public DateTime? StartedUtc;
+        public DateTime? EndedUtc;
+        public string Outcome = RealmJoinOutcomes.Unknown;
+        public int CompletedPackages;
+
+        /// <summary>The wait and the deployment after everything else was done; empty without that moment.</summary>
+        public List<(DateTime Start, DateTime End, string Key)> Intervals = new();
+    }
+
+    /// <summary>
+    /// RealmJoin in the session, or null when the agent never found it. <b>Everything else done:</b>
+    /// the first <c>completion_waiting</c> whose missing set is exactly <c>realmjoin_resolution</c>.
+    /// <b>Start:</b> the first deployment phase of 100 or above — from <c>realmjoin_phase_changed</c>,
+    /// or from <c>realmjoin_detected</c> when the agent restarted while RealmJoin ran. <b>End:</b> the
+    /// first <c>realmjoin_resolved</c>, <c>realmjoin_first_deployment_incomplete</c> or
+    /// <c>realmjoin_timeout</c> at or after everything else was done (an earlier one belongs to a wait
+    /// that was armed again after it); without one, the session end. <b>Intervals:</b>
+    /// <c>waiting_for_realmjoin</c> from everything else done to the start or the end, when RealmJoin
+    /// began later or never; <c>realmjoin</c> from the later of the start and everything else done to
+    /// the end.
+    /// </summary>
+    private static RealmJoinRun? BuildRealmJoin(List<EnrollmentEvent> events, List<Window> windows)
+    {
+        var run = new RealmJoinRun();
+        var packages = new HashSet<(string Scope, string PackageId)>();
+        foreach (var evt in events)
+        {
+            switch (evt.EventType)
+            {
+                case Constants.EventTypes.RealmJoinDetected:
+                    run.DetectedUtc = Earliest(run.DetectedUtc, evt.Timestamp);
+                    if (DeploymentBegan(evt)) run.StartedUtc = Earliest(run.StartedUtc, evt.Timestamp);
+                    break;
+                case Constants.EventTypes.RealmJoinPhaseChanged:
+                    if (DeploymentBegan(evt)) run.StartedUtc = Earliest(run.StartedUtc, evt.Timestamp);
+                    break;
+                case Constants.EventTypes.CompletionWaiting:
+                    if (OnlyRealmJoinMissing(evt)) run.EverythingElseDoneUtc = Earliest(run.EverythingElseDoneUtc, evt.Timestamp);
+                    break;
+                case Constants.EventTypes.RealmJoinPackageCompleted:
+                    var packageId = EventDataReader.String(evt, RealmJoinPayloadKeys.PackageId)?.Trim();
+                    if (!string.IsNullOrEmpty(packageId))
+                        packages.Add((RealmJoinPackageFact.NormalizeScope(EventDataReader.String(evt, RealmJoinPayloadKeys.Scope)), packageId!));
+                    break;
+            }
+        }
+        if (run.DetectedUtc == null && run.EverythingElseDoneUtc == null) return null;
+        run.CompletedPackages = packages.Count;
+
+        EnrollmentEvent? end = null;
+        foreach (var evt in events)
+        {
+            if (!IsRealmJoinEnd(evt.EventType)) continue;
+            if (run.EverythingElseDoneUtc.HasValue && evt.Timestamp < run.EverythingElseDoneUtc.Value) continue;
+            if (end == null || evt.Timestamp < end.Timestamp) end = evt;
+        }
+        if (end != null)
+        {
+            run.EndedUtc = end.Timestamp;
+            run.Outcome = end.EventType switch
+            {
+                Constants.EventTypes.RealmJoinResolved => RealmJoinOutcomes.Completed,
+                Constants.EventTypes.RealmJoinFirstDeploymentIncomplete => RealmJoinOutcomes.FirstDeploymentIncomplete,
+                _ => run.StartedUtc < end.Timestamp ? RealmJoinOutcomes.TimedOut : RealmJoinOutcomes.NotStarted,
+            };
+        }
+
+        if (run.EverythingElseDoneUtc is DateTime othersDone)
+        {
+            var until = run.EndedUtc ?? windows[windows.Count - 1].End;
+            var started = run.StartedUtc;
+            if (started == null || started.Value > othersDone)
+            {
+                var waitEnd = started.HasValue && started.Value < until ? started.Value : until;
+                if (waitEnd > othersDone)
+                    run.Intervals.Add((othersDone, waitEnd, TimeAttributionSegments.WaitingForRealmJoin));
+            }
+            if (started.HasValue && started.Value < until)
+            {
+                var runStart = started.Value > othersDone ? started.Value : othersDone;
+                if (until > runStart)
+                    run.Intervals.Add((runStart, until, TimeAttributionSegments.RealmJoin));
+            }
+        }
+
+        return run;
+    }
+
+    private static bool DeploymentBegan(EnrollmentEvent evt)
+        => EventDataReader.Long(evt.Data, RealmJoinPayloadKeys.DeploymentPhase) >= RealmJoinDeploymentBeganPhase;
+
+    private static bool OnlyRealmJoinMissing(EnrollmentEvent evt)
+    {
+        var missing = DiagnosisEspEvidence.SplitList(EventDataReader.String(evt, "missingPrerequisites"));
+        return missing.Count == 1 && missing[0] == DiagnosisPrerequisites.RealmJoinResolution;
+    }
+
+    private static bool IsRealmJoinEnd(string eventType) =>
+        eventType == Constants.EventTypes.RealmJoinResolved ||
+        eventType == Constants.EventTypes.RealmJoinFirstDeploymentIncomplete ||
+        eventType == Constants.EventTypes.RealmJoinTimeout;
+
+    private static DateTime Earliest(DateTime? current, DateTime candidate)
+        => current.HasValue && current.Value <= candidate ? current.Value : candidate;
 
     // ── sleep spans ─────────────────────────────────────────────────────────
 

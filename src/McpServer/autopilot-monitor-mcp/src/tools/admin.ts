@@ -2218,16 +2218,20 @@ export function registerAdminTools(server: McpServer, ga: boolean, strictGa: boo
       description:
         'Answer "where did the enrollment time go?". Two modes: pass sessionId for one terminal session\'s ' +
         'time breakdown — wall-clock partition into device_prep / esp_apps / os_update / awaiting_sign_in / ' +
-        'identity_hello / user_esp / desktop_handoff spans plus an EXPLICIT unattributed remainder (sums are exact ' +
+        'identity_hello / user_esp / waiting_for_realmjoin / realmjoin / desktop_handoff spans plus an EXPLICIT ' +
+        'unattributed remainder (sums are exact ' +
         'against the session\'s authoritative duration; the WhiteGlove pause is excluded by design; os_update = the ' +
         'OOBE quality update, its outcome, installed and not installed KBs and restarts in osUpdates; ' +
-        'awaiting_sign_in = after that update\'s restart until the user is back), the ESP-blocking app install ' +
+        'awaiting_sign_in = after that update\'s restart until the user is back; waiting_for_realmjoin = only ' +
+        'RealmJoin was left and had not begun, realmjoin = its deployment from then on, outcome and packages in ' +
+        'realmJoin), the ESP-blocking app install ' +
         'intervals with critical-path occupancy (an app\'s seconds = its ACTIVE install time summed across all ' +
         'IME passes/attempts — deliberately broader than get_app_install_metrics\' final-attempt duration, ' +
         'because a failed attempt and an evaluation pass still occupied the critical path), reboot outage ' +
         'spans, and data-quality flags. Omit sessionId ' +
         'for the fleet rollup: rolling 30-day median/p75/p90 per segment per enrollment class (classes are ' +
-        'never mixed) plus the top time-consuming ESP-blocking apps with "up to" what-if savings bounds. ' +
+        'never mixed), the sessions with RealmJoin and those in which it never began, plus the top ' +
+        'time-consuming ESP-blocking apps with "up to" what-if savings bounds. ' +
         'breakdown=null means the session has no computable attribution (pre-feature, non-terminal, or ' +
         'Incomplete) — that is "unknown", never zero.',
       inputSchema: {

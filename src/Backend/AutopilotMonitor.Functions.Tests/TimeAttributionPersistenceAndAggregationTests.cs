@@ -61,6 +61,12 @@ public class TimeAttributionPersistenceAndAggregationTests
                     Outcome = OsUpdateOutcomes.Failed, RebootCount = 2,
                 },
             },
+            RealmJoin = new RealmJoinAttribution
+            {
+                Outcome = RealmJoinOutcomes.TimedOut, WaitSeconds = 120, RunSeconds = 420,
+                DetectedUtc = T0.AddMinutes(1), EverythingElseDoneUtc = T0.AddMinutes(20),
+                StartedUtc = T0.AddMinutes(22), EndedUtc = T0.AddMinutes(29), CompletedPackages = 7,
+            },
             BlockingApps = new List<BlockingAppInterval>
             {
                 new() { AppId = AppX, AppName = "App X", StartUtc = T0.AddMinutes(6), EndUtc = T0.AddMinutes(16), Seconds = 600 },
@@ -108,6 +114,16 @@ public class TimeAttributionPersistenceAndAggregationTests
         Assert.Equal(OsUpdateOutcomes.Failed, update.Outcome);
         Assert.Equal(2, update.RebootCount);
 
+        var realmJoin = mapped.RealmJoin!;
+        Assert.Equal(RealmJoinOutcomes.TimedOut, realmJoin.Outcome);
+        Assert.Equal(120, realmJoin.WaitSeconds);
+        Assert.Equal(420, realmJoin.RunSeconds);
+        Assert.Equal(T0.AddMinutes(1), realmJoin.DetectedUtc);
+        Assert.Equal(T0.AddMinutes(20), realmJoin.EverythingElseDoneUtc);
+        Assert.Equal(T0.AddMinutes(22), realmJoin.StartedUtc);
+        Assert.Equal(T0.AddMinutes(29), realmJoin.EndedUtc);
+        Assert.Equal(7, realmJoin.CompletedPackages);
+
         var app = Assert.Single(mapped.BlockingApps);
         Assert.Equal(AppX, app.AppId);
         Assert.Equal("App X", app.AppName);
@@ -123,6 +139,17 @@ public class TimeAttributionPersistenceAndAggregationTests
         entity.Remove("OsUpdatesJson");
 
         Assert.Empty(TableStorageService.MapToSessionTimeBreakdown(entity).OsUpdates);
+    }
+
+    [Fact]
+    public void BreakdownEntity_WithoutRealmJoin_WritesNoColumn_AndMapsToNull()
+    {
+        // Absent = the agent never found RealmJoin; rows before v6 lack the column until the sweep recomputes them.
+        var entity = TableStorageService.BuildSessionTimeBreakdownEntity(
+            new SessionTimeBreakdown { TenantId = TenantA, SessionId = "s-1", WallClockSeconds = 600 });
+
+        Assert.False(entity.ContainsKey("RealmJoinJson"));
+        Assert.Null(TableStorageService.MapToSessionTimeBreakdown(entity).RealmJoin);
     }
 
     [Fact]
@@ -176,6 +203,8 @@ public class TimeAttributionPersistenceAndAggregationTests
             CleanSessionCount = 23,
             FlaggedExcludedCount = 4,
             MissingBreakdownCount = 1,
+            RealmJoinSessionCount = 9,
+            RealmJoinNotStartedCount = 2,
             ComputedAt = T0,
             SegmentStats = new List<TimeAttributionSegmentStat>
             {
@@ -202,6 +231,8 @@ public class TimeAttributionPersistenceAndAggregationTests
         Assert.Equal(23, mapped.CleanSessionCount);
         Assert.Equal(4, mapped.FlaggedExcludedCount);
         Assert.Equal(1, mapped.MissingBreakdownCount);
+        Assert.Equal(9, mapped.RealmJoinSessionCount);
+        Assert.Equal(2, mapped.RealmJoinNotStartedCount);
 
         var segment = Assert.Single(mapped.SegmentStats);
         Assert.Equal(TimeAttributionSegments.EspApps, segment.SegmentKey);
@@ -421,13 +452,49 @@ public class TimeAttributionPersistenceAndAggregationTests
                 pairs, Array.Empty<SessionSummary>(), T0)
             .Single(a => a.TenantId == TenantA);
 
-        Assert.Equal(8, aggregate.SegmentStats.Count); // 7 canonical + unattributed — the full stack
+        Assert.Equal(10, aggregate.SegmentStats.Count); // 9 canonical + unattributed — the full stack
         // The fixture has no user_esp span → honest 0, not absent.
         Assert.Equal(0, aggregate.SegmentStats.Single(s => s.SegmentKey == TimeAttributionSegments.UserEsp).MedianSeconds);
         // A session without an OOBE update contributes 0 to the update and the wait.
         Assert.Equal(0, aggregate.SegmentStats.Single(s => s.SegmentKey == TimeAttributionSegments.OsUpdate).MedianSeconds);
         Assert.Equal(0, aggregate.SegmentStats.Single(s => s.SegmentKey == TimeAttributionSegments.AwaitingSignIn).MedianSeconds);
+        // … and a session without RealmJoin 0 to its wait and its run.
+        Assert.Equal(0, aggregate.SegmentStats.Single(s => s.SegmentKey == TimeAttributionSegments.WaitingForRealmJoin).MedianSeconds);
+        Assert.Equal(0, aggregate.SegmentStats.Single(s => s.SegmentKey == TimeAttributionSegments.RealmJoin).MedianSeconds);
         Assert.Equal(42, aggregate.SegmentStats.Single(s => s.SegmentKey == TimeAttributionSegments.Unattributed).MedianSeconds);
+    }
+
+    [Fact]
+    public void Aggregates_RealmJoinCounts_IncludeFlaggedSessions_AndCountTheNotStarted()
+    {
+        static SessionTimeBreakdown WithRealmJoin(string outcome, TimeAttributionFlags flags = TimeAttributionFlags.None)
+        {
+            var breakdown = Breakdown(flags: flags);
+            breakdown.RealmJoin = new RealmJoinAttribution { Outcome = outcome };
+            return breakdown;
+        }
+
+        var pairs = new List<(SessionSummary, SessionTimeBreakdown)>
+        {
+            (Session(TenantA, T0), WithRealmJoin(RealmJoinOutcomes.Completed)),
+            (Session(TenantA, T0), WithRealmJoin(RealmJoinOutcomes.NotStarted)),
+            // Flagged: out of the duration stats, still a session in which RealmJoin did not start.
+            (Session(TenantA, T0), WithRealmJoin(RealmJoinOutcomes.NotStarted, TimeAttributionFlags.PartialObservation)),
+            (Session(TenantA, T0), Breakdown()),
+            (Session(TenantB, T0), WithRealmJoin(RealmJoinOutcomes.TimedOut)),
+        };
+
+        var aggregates = MaintenanceService.BuildTimeAttributionAggregates(pairs, Array.Empty<SessionSummary>(), T0);
+
+        var tenantA = aggregates.Single(a => a.TenantId == TenantA);
+        Assert.Equal(3, tenantA.CleanSessionCount);
+        Assert.Equal(1, tenantA.FlaggedExcludedCount);
+        Assert.Equal(3, tenantA.RealmJoinSessionCount);
+        Assert.Equal(2, tenantA.RealmJoinNotStartedCount);
+
+        var global = aggregates.Single(a => a.TenantId == "global");
+        Assert.Equal(4, global.RealmJoinSessionCount);
+        Assert.Equal(2, global.RealmJoinNotStartedCount);
     }
 
     [Fact]

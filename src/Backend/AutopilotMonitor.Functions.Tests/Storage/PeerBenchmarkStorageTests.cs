@@ -122,6 +122,7 @@ public class PeerBenchmarkStorageTests
             QualityFlags = TimeAttributionFlags.BlockingSetTruncated,
             Segments = { new TimeAttributionSpan { SegmentKey = TimeAttributionSegments.EspApps, Seconds = 1500 } },
             OsUpdates = { new OsUpdateSpan { Outcome = OsUpdateOutcomes.Installed, Seconds = 600 } },
+            RealmJoin = new RealmJoinAttribution { Outcome = RealmJoinOutcomes.Completed, RunSeconds = 900 },
         }));
         Assert.True(await storage.StoreAppInstallSummaryAsync(new AppInstallSummary
         {
@@ -139,6 +140,8 @@ public class PeerBenchmarkStorageTests
         Assert.Equal(TimeAttributionFlags.BlockingSetTruncated, breakdown.QualityFlags);
         Assert.Equal(1500, breakdown.GetSegmentTotals()[TimeAttributionSegments.EspApps]);
         Assert.Equal(OsUpdateOutcomes.Installed, Assert.Single(breakdown.OsUpdates).Outcome);
+        Assert.Equal(RealmJoinOutcomes.Completed, breakdown.RealmJoin?.Outcome);
+        Assert.Equal(900, breakdown.RealmJoin?.RunSeconds);
 
         Assert.Equal(HybridLaptop, app.SessionId);
         Assert.Equal("Company Portal", app.AppName);

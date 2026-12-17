@@ -131,6 +131,9 @@ namespace AutopilotMonitor.Functions.Services
             // mapper must yield null, never 0 (truthfulness rule 1).
             if (b.EspAppsOccupancySeconds.HasValue)
                 entity["EspAppsOccupancySeconds"] = b.EspAppsOccupancySeconds.Value;
+            // Absent column = the agent never found RealmJoin (and every row before v6).
+            if (b.RealmJoin != null)
+                entity["RealmJoinJson"] = JsonSerializer.Serialize(b.RealmJoin);
             return entity;
         }
 
@@ -153,20 +156,24 @@ namespace AutopilotMonitor.Functions.Services
                 RebootSpans = DeserializeJsonColumn<RebootSpan>(entity.GetString("RebootSpansJson")),
                 SleepSpans = DeserializeJsonColumn<SleepSpan>(entity.GetString("SleepSpansJson")),
                 OsUpdates = DeserializeJsonColumn<OsUpdateSpan>(entity.GetString("OsUpdatesJson")),
+                RealmJoin = DeserializeJsonObject<RealmJoinAttribution>(entity.GetString("RealmJoinJson")),
                 BlockingApps = DeserializeJsonColumn<BlockingAppInterval>(entity.GetString("BlockingAppsJson")),
             };
         }
 
-        private static List<T> DeserializeJsonColumn<T>(string? json)
+        private static List<T> DeserializeJsonColumn<T>(string? json) =>
+            DeserializeJsonObject<List<T>>(json) ?? new List<T>();
+
+        private static T? DeserializeJsonObject<T>(string? json) where T : class
         {
-            if (string.IsNullOrEmpty(json)) return new List<T>();
+            if (string.IsNullOrEmpty(json)) return null;
             try
             {
-                return JsonSerializer.Deserialize<List<T>>(json!) ?? new List<T>();
+                return JsonSerializer.Deserialize<T>(json!);
             }
             catch (JsonException)
             {
-                return new List<T>(); // corrupt/truncated column — degrade to empty, never throw on read
+                return null; // corrupt/truncated column — degrade to absent/empty, never throw on read
             }
         }
 
@@ -201,6 +208,8 @@ namespace AutopilotMonitor.Functions.Services
                 ["CleanSessionCount"] = aggregate.CleanSessionCount,
                 ["FlaggedExcludedCount"] = aggregate.FlaggedExcludedCount,
                 ["MissingBreakdownCount"] = aggregate.MissingBreakdownCount,
+                ["RealmJoinSessionCount"] = aggregate.RealmJoinSessionCount,
+                ["RealmJoinNotStartedCount"] = aggregate.RealmJoinNotStartedCount,
                 ["SegmentStatsJson"] = JsonSerializer.Serialize(aggregate.SegmentStats),
                 ["TopBlockingAppsJson"] = JsonSerializer.Serialize(aggregate.TopBlockingApps),
                 ["ComputedAt"] = EnsureUtc(aggregate.ComputedAt),
@@ -276,6 +285,8 @@ namespace AutopilotMonitor.Functions.Services
                 CleanSessionCount = entity.GetInt32("CleanSessionCount") ?? 0,
                 FlaggedExcludedCount = entity.GetInt32("FlaggedExcludedCount") ?? 0,
                 MissingBreakdownCount = entity.GetInt32("MissingBreakdownCount") ?? 0,
+                RealmJoinSessionCount = entity.GetInt32("RealmJoinSessionCount") ?? 0,
+                RealmJoinNotStartedCount = entity.GetInt32("RealmJoinNotStartedCount") ?? 0,
                 SegmentStats = DeserializeJsonColumn<TimeAttributionSegmentStat>(entity.GetString("SegmentStatsJson")),
                 TopBlockingApps = DeserializeJsonColumn<TimeAttributionBlockingAppStat>(entity.GetString("TopBlockingAppsJson")),
                 ComputedAt = entity.GetDateTimeOffset("ComputedAt")?.UtcDateTime ?? DateTime.MinValue,

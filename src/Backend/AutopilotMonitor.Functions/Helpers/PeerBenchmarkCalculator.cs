@@ -29,13 +29,22 @@ public static class PeerBenchmarkCalculator
     private static readonly int[] OwnPercentiles =
         { 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55, 60, 65, 70, 75, 80, 85, 90, 95 };
 
-    /// <summary>The partition of a breakdown: the seven segments plus the unattributed remainder.</summary>
+    /// <summary>The partition of a breakdown: the nine segments plus the unattributed remainder.</summary>
     private static readonly string[] SegmentKeys =
     {
         TimeAttributionSegments.DevicePrep, TimeAttributionSegments.EspApps, TimeAttributionSegments.OsUpdate,
         TimeAttributionSegments.AwaitingSignIn, TimeAttributionSegments.IdentityHello, TimeAttributionSegments.UserEsp,
+        TimeAttributionSegments.WaitingForRealmJoin, TimeAttributionSegments.RealmJoin,
         TimeAttributionSegments.DesktopHandoff, TimeAttributionSegments.Unattributed,
     };
+
+    /// <summary>
+    /// Segments only an organization with RealmJoin gets (D-512): their medians come from its enrollments with
+    /// RealmJoin, once at least the group's minimum of enrollments had it, so RealmJoin is compared only among
+    /// organizations that use it. The wait for RealmJoin is never compared.
+    /// </summary>
+    private static bool IsRealmJoinSegment(string key)
+        => key == TimeAttributionSegments.RealmJoin || key == TimeAttributionSegments.WaitingForRealmJoin;
 
     // ── Step A: one organization ──
 
@@ -127,7 +136,10 @@ public static class PeerBenchmarkCalculator
     {
         var succeeded = sessions.Where(s => s.Status == SessionStatus.Succeeded).ToList();
         var failed = sessions.Count(s => s.Status == SessionStatus.Failed);
-        var durations = Sorted(succeeded.Where(s => s.DurationSeconds is > 0).Select(s => (double)s.DurationSeconds!.Value));
+        var durations = Sorted(succeeded
+            .Select(s => ComparedDurationSeconds(s, breakdownBySession))
+            .Where(seconds => seconds > 0)
+            .Select(seconds => (double)seconds));
 
         var stats = new PeerBenchmarkGroupStats
         {
@@ -155,9 +167,13 @@ public static class PeerBenchmarkCalculator
         if (clean.Count >= MinDetailSamples)
         {
             var totals = clean.Select(b => (Breakdown: b, Totals: b.GetSegmentTotals())).ToList();
+            var withRealmJoin = totals.Where(t => t.Breakdown.RealmJoin != null).ToList();
+            var realmJoinUsed = withRealmJoin.Count >= PeerBenchmarkRules.MinEnrollmentsOf(group);
             foreach (var key in SegmentKeys)
             {
-                var values = Sorted(totals.Select(t => (double)(key == TimeAttributionSegments.Unattributed
+                var realmJoinSegment = IsRealmJoinSegment(key);
+                if (realmJoinSegment && !realmJoinUsed) continue;
+                var values = Sorted((realmJoinSegment ? withRealmJoin : totals).Select(t => (double)(key == TimeAttributionSegments.Unattributed
                     ? t.Breakdown.UnattributedSeconds
                     : t.Totals.TryGetValue(key, out var seconds) ? seconds : 0)));
                 stats.SegmentMedians[key] = MetricsMath.InterpolatedPercentile(values, 50);
@@ -191,6 +207,16 @@ public static class PeerBenchmarkCalculator
             .ToList();
 
         return stats;
+    }
+
+    /// <summary>A succeeded enrollment's duration as the comparison counts it: without its wait for RealmJoin to begin (D-512); 0 without a duration.</summary>
+    private static int ComparedDurationSeconds(SessionSummary session, IReadOnlyDictionary<string, SessionTimeBreakdown> breakdownBySession)
+    {
+        if (session.DurationSeconds is not > 0) return 0;
+        var waiting = breakdownBySession.TryGetValue(session.SessionId, out var breakdown)
+            ? breakdown.Segments.Where(s => s.SegmentKey == TimeAttributionSegments.WaitingForRealmJoin).Sum(s => s.Seconds)
+            : 0;
+        return session.DurationSeconds.Value - waiting;
     }
 
     /// <summary>Install source and the name lowercased with its whitespace collapsed, so organizations that name an app alike meet.</summary>
@@ -293,6 +319,8 @@ public static class PeerBenchmarkCalculator
             if (!own.SegmentMedians.TryGetValue(key, out var ownSeconds)) continue;
             if (ownSeconds > 0)
                 ownSegments.Add(new PeerBenchmarkOwnSegment { SegmentKey = key, MedianSeconds = ownSeconds });
+            // The wait for RealmJoin is the organization's own figure, never compared (D-512).
+            if (key == TimeAttributionSegments.WaitingForRealmJoin) continue;
 
             var metric = Metric(ownSeconds, others.Where(o => o.SegmentMedians.ContainsKey(key)).Select(o => o.SegmentMedians[key]), lowerIsBetter: true);
             // A segment neither this organization nor the typical other one spends time in says nothing.
