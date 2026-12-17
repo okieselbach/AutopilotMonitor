@@ -1,6 +1,6 @@
 "use client";
 
-import { appsHubUrl, diagnosisUrl } from "@/lib/routes";
+import { appsHubUrl, diagnosisUrl, fleetHealthUrl } from "@/lib/routes";
 import { Suspense, useEffect, useMemo, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
@@ -36,6 +36,8 @@ import SessionInfoCard from "./components/SessionInfoCard";
 import DeviceHistoryBanner from "./components/DeviceHistoryBanner";
 import PhaseTimeline from "./components/PhaseTimeline";
 import TimeAttributionLane from "./components/TimeAttributionLane";
+import PeerBenchmarkSessionHint from "./components/PeerBenchmarkSessionHint";
+import { HOW_YOU_COMPARE_ANCHOR } from "@/lib/peerBenchmark";
 import OsUpdateLiveHint from "./components/OsUpdateLiveHint";
 import EventTimeline from "./components/EventTimeline";
 import AnalysisResultsSection from "./components/AnalysisResultsSection";
@@ -183,6 +185,13 @@ function SessionDetailContent() {
     ? appsHubUrl({ tab: "vulnerabilities" })
     : hasGlobalScope
       ? appsHubUrl({ tab: "vulnerabilities", tenantId: viewedTenantId })
+      : undefined;
+  // The comparison on Fleet Health, by the same rule. A platform admin always names the tenant:
+  // their Fleet Health remembers whichever tenant (or all tenants) they looked at last.
+  const peerCompareHref = hasGlobalScope
+    ? fleetHealthUrl({ tenantId: viewedTenantId, hash: HOW_YOU_COMPARE_ANCHOR })
+    : !isCrossTenantView
+      ? fleetHealthUrl({ hash: HOW_YOU_COMPARE_ANCHOR })
       : undefined;
 
   // Browser-tab title: lead with the device identifier so multiple session tabs stay distinguishable when
@@ -699,6 +708,15 @@ function SessionDetailContent() {
                   {/* Not before the first full load: its oldest-first pages would show a state the session has left. */}
                   {osUpdateLive && eventsApi.initialWalkComplete && <OsUpdateLiveHint facts={osUpdateLive} />}
                   {timeBreakdown && <TimeAttributionLane breakdown={timeBreakdown} />}
+                  {timeBreakdown && session.status === "Succeeded" && (
+                    <PeerBenchmarkSessionHint
+                      tenantId={sessionTenantId}
+                      crossTenant={isCrossTenantView}
+                      group={detail.peerBenchmarkGroup}
+                      breakdown={timeBreakdown}
+                      compareHref={peerCompareHref}
+                    />
+                  )}
                 </>
               )}
             </div>

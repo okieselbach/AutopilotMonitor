@@ -38,6 +38,11 @@ export function sessionUrl(
   return withQuery("/sessions", { id: sessionId, tenantId: opts?.tenantId }, opts?.hash);
 }
 
+/** Fleet Health; `tenantId` seeds a cross-tenant caller's tenant selection (GA and delegated). */
+export function fleetHealthUrl(opts?: { tenantId?: string; hash?: string }): Route {
+  return withQuery("/fleet-health", { tenantId: opts?.tenantId }, opts?.hash);
+}
+
 export function networkTimelineUrl(
   sessionId: string,
   opts?: { tenantId?: string },

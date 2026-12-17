@@ -46,6 +46,8 @@ export interface UseSessionDetailReturn {
   setSessionTenantId: React.Dispatch<React.SetStateAction<string | null>>;
   /** Platform roles only: the session's tenant withdrew detection-improvement analysis (support use only). */
   supportOnly: boolean;
+  /** The session's peer benchmark group; absent for a virtual machine and before the session loaded. */
+  peerBenchmarkGroup: string | undefined;
   loading: boolean;
   setLoading: React.Dispatch<React.SetStateAction<boolean>>;
   fetchSessionDetails: () => Promise<void>;
@@ -73,6 +75,7 @@ export function useSessionDetail({
   const [session, setSession] = useState<Session | null>(null);
   const [sessionTenantId, setSessionTenantId] = useState<string | null>(null);
   const [supportOnly, setSupportOnly] = useState(false);
+  const [peerBenchmarkGroup, setPeerBenchmarkGroup] = useState<string | undefined>(undefined);
   const [loading, setLoading] = useState(true);
 
   const sessionRef = useRef<Session | null>(null);
@@ -128,6 +131,7 @@ export function useSessionDetail({
         setSession(foundSession);
         setSessionTenantId(foundSession.tenantId);
         setSupportOnly(data.tenantDetectionImprovementOptOut === true);
+        setPeerBenchmarkGroup(data.peerBenchmarkGroup || undefined);
       }
     } catch (error) {
       if (error instanceof TokenExpiredError) {
@@ -181,6 +185,7 @@ export function useSessionDetail({
     sessionTenantId,
     setSessionTenantId,
     supportOnly,
+    peerBenchmarkGroup,
     loading,
     setLoading,
     fetchSessionDetails,

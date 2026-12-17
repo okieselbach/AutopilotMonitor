@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { appsHubUrl } from "../routes";
+import { appsHubUrl, fleetHealthUrl } from "../routes";
 
 describe("appsHubUrl", () => {
   it("is the bare hub by default", () => {
@@ -16,5 +16,16 @@ describe("appsHubUrl", () => {
 
   it("leaves out an empty tenant", () => {
     expect(appsHubUrl({ tab: "inventory", tenantId: "" })).toBe("/apps?tab=inventory");
+  });
+});
+
+describe("fleetHealthUrl", () => {
+  it("carries a tenant and an anchor, and leaves out an empty tenant", () => {
+    expect(fleetHealthUrl()).toBe("/fleet-health");
+    expect(fleetHealthUrl({ hash: "how-you-compare" })).toBe("/fleet-health#how-you-compare");
+    expect(fleetHealthUrl({ tenantId: "11111111-1111-1111-1111-111111111111", hash: "how-you-compare" })).toBe(
+      "/fleet-health?tenantId=11111111-1111-1111-1111-111111111111#how-you-compare",
+    );
+    expect(fleetHealthUrl({ tenantId: "", hash: "how-you-compare" })).toBe("/fleet-health#how-you-compare");
   });
 });
