@@ -51,6 +51,7 @@ export const SHARED_MANIFEST = {
       "imeMsiArchivingEnabled",
       "maxImeMsiDownloadSizeMB",
       "selfServiceAppHomingEnabled",
+      "peerBenchmarkVisibleToTenants",
       "sessionDeletionKillSwitch",
       "vulnerabilityDataLastSyncUtc",
       "msrcLastSyncUtc",
@@ -103,6 +104,7 @@ export const SHARED_MANIFEST = {
       "imeMsiArchivingEnabled": true,
       "maxImeMsiDownloadSizeMB": 250,
       "selfServiceAppHomingEnabled": false,
+      "peerBenchmarkVisibleToTenants": false,
       "sessionDeletionKillSwitch": false,
       "vulnerabilityDataLastSyncUtc": null,
       "msrcLastSyncUtc": null,
@@ -150,6 +152,8 @@ export const SHARED_MANIFEST = {
       "mcpClientRegistrationLimit",
       "detectionImprovementOptOut",
       "detectionImprovementOptOutReason",
+      "peerBenchmarkExcluded",
+      "peerBenchmarkExcludedReason",
       "customRateLimitRequestsPerMinute",
       "customUserRateLimitRequestsPerMinute",
       "planTier",
@@ -272,6 +276,8 @@ export const SHARED_MANIFEST = {
       "mcpClientRegistrationLimit": null,
       "detectionImprovementOptOut": false,
       "detectionImprovementOptOutReason": null,
+      "peerBenchmarkExcluded": false,
+      "peerBenchmarkExcludedReason": null,
       "customRateLimitRequestsPerMinute": null,
       "customUserRateLimitRequestsPerMinute": null,
       "planTier": "free",
@@ -557,6 +563,19 @@ export const SHARED_MANIFEST = {
     "failed",
     "skipped",
     "unknown"
+  ],
+  "peerBenchmarkGroups": [
+    "user_driven",
+    "user_driven_hybrid",
+    "whiteglove",
+    "whiteglove_hybrid",
+    "self_deploying",
+    "device_preparation",
+    "cloud_pc"
+  ],
+  "peerBenchmarkNotComparedReasons": [
+    "too_few_organizations",
+    "too_few_own"
   ],
   "oobeUpdate": {
     "updatePage": "OobeNDUP",

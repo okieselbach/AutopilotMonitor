@@ -285,6 +285,19 @@ namespace AutopilotMonitor.Shared.Models
         /// </summary>
         public string? DetectionImprovementOptOutReason { get; set; }
 
+        /// <summary>
+        /// Operator control: the tenant contributes no values to the peer benchmark of other organizations,
+        /// for a contract that requires it and for operator, demo and test tenants. The tenant still sees
+        /// its own comparison. Global Admin only.
+        /// Default: false
+        /// </summary>
+        public bool PeerBenchmarkExcluded { get; set; } = false;
+
+        /// <summary>
+        /// Optional operator note for <see cref="PeerBenchmarkExcluded"/>, e.g. the contract or the ticket.
+        /// </summary>
+        public string? PeerBenchmarkExcludedReason { get; set; }
+
         // ===== SECURITY SETTINGS =====
 
         /// <summary>
@@ -1171,6 +1184,8 @@ namespace AutopilotMonitor.Shared.Models
                 McpClientRegistrationLimit = null,
                 DetectionImprovementOptOut = false,
                 DetectionImprovementOptOutReason = null,
+                PeerBenchmarkExcluded = false,
+                PeerBenchmarkExcludedReason = null,
                 CustomRateLimitRequestsPerMinute = null,
                 CustomUserRateLimitRequestsPerMinute = null,
                 ManufacturerWhitelist = "Dell*,HP*,Lenovo*,Microsoft Corporation",

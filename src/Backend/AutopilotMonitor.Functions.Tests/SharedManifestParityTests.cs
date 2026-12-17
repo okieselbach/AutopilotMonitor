@@ -100,6 +100,9 @@ public sealed class SharedManifestParityTests
             ["sessionAnchorIneligibleSources"] = Constants.EventSources.SessionAnchorIneligible,
             // How an OOBE quality update ended (OsUpdateSpan.Outcome in the time attribution).
             ["osUpdateOutcomes"] = OsUpdateOutcomes.All,
+            // Comparison groups of the peer benchmark and why a group has no comparison.
+            ["peerBenchmarkGroups"] = PeerBenchmarkGroups.All,
+            ["peerBenchmarkNotComparedReasons"] = PeerBenchmarkNotComparedReasons.All,
             // The OOBE update page and servicing vocabulary the time attribution reads — the portal's
             // live hint (lib/osUpdateLive.ts) reads the same values.
             ["oobeUpdate"] = new Dictionary<string, object?>

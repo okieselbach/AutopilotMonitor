@@ -912,6 +912,11 @@ namespace AutopilotMonitor.Shared.Models
         /// so this read serves that tenant's support case only. Absent for every other caller and tenant.
         /// </summary>
         public bool? TenantDetectionImprovementOptOut { get; set; }
+        /// <summary>
+        /// The session's peer benchmark group (<see cref="PeerBenchmarkGroups"/>), for the comparison hint on
+        /// the session page. Absent for a virtual machine.
+        /// </summary>
+        public string? PeerBenchmarkGroup { get; set; }
     }
 
     /// <summary>

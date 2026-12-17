@@ -58,6 +58,8 @@ namespace AutopilotMonitor.Shared.Models
         /// while the setup guide is hidden, or the read failed. The guide shows only on an explicit false.
         /// </summary>
         public bool? HasEnrollmentSessions { get; set; }
+        /// <summary>The caller sees the peer benchmark: the platform switch is on, or the caller is a Global Admin.</summary>
+        public bool PeerBenchmarkVisible { get; set; }
         public TenantFeatureEntitlements Entitlements { get; set; } = default!;
     }
 

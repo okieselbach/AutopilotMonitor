@@ -505,6 +505,13 @@ namespace AutopilotMonitor.Shared.Models
         /// </summary>
         public bool SelfServiceAppHomingEnabled { get; set; } = false;
 
+        /// <summary>
+        /// When true, every member of a tenant sees the peer benchmark: the "How you compare" section on
+        /// Fleet Health, <c>GET metrics/peer-benchmark</c> and its MCP tool. Global Admins see it either
+        /// way, and the daily computation runs either way. Default false.
+        /// </summary>
+        public bool PeerBenchmarkVisibleToTenants { get; set; } = false;
+
         // ===== CASCADE-DELETE GLOBAL KILL-SWITCH =====
 
         /// <summary>

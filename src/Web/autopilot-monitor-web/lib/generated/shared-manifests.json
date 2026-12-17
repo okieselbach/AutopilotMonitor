@@ -47,6 +47,7 @@
       "imeMsiArchivingEnabled",
       "maxImeMsiDownloadSizeMB",
       "selfServiceAppHomingEnabled",
+      "peerBenchmarkVisibleToTenants",
       "sessionDeletionKillSwitch",
       "vulnerabilityDataLastSyncUtc",
       "msrcLastSyncUtc",
@@ -99,6 +100,7 @@
       "imeMsiArchivingEnabled": true,
       "maxImeMsiDownloadSizeMB": 250,
       "selfServiceAppHomingEnabled": false,
+      "peerBenchmarkVisibleToTenants": false,
       "sessionDeletionKillSwitch": false,
       "vulnerabilityDataLastSyncUtc": null,
       "msrcLastSyncUtc": null,
@@ -146,6 +148,8 @@
       "mcpClientRegistrationLimit",
       "detectionImprovementOptOut",
       "detectionImprovementOptOutReason",
+      "peerBenchmarkExcluded",
+      "peerBenchmarkExcludedReason",
       "customRateLimitRequestsPerMinute",
       "customUserRateLimitRequestsPerMinute",
       "planTier",
@@ -268,6 +272,8 @@
       "mcpClientRegistrationLimit": null,
       "detectionImprovementOptOut": false,
       "detectionImprovementOptOutReason": null,
+      "peerBenchmarkExcluded": false,
+      "peerBenchmarkExcludedReason": null,
       "customRateLimitRequestsPerMinute": null,
       "customUserRateLimitRequestsPerMinute": null,
       "planTier": "free",
@@ -553,6 +559,19 @@
     "failed",
     "skipped",
     "unknown"
+  ],
+  "peerBenchmarkGroups": [
+    "user_driven",
+    "user_driven_hybrid",
+    "whiteglove",
+    "whiteglove_hybrid",
+    "self_deploying",
+    "device_preparation",
+    "cloud_pc"
+  ],
+  "peerBenchmarkNotComparedReasons": [
+    "too_few_organizations",
+    "too_few_own"
   ],
   "oobeUpdate": {
     "updatePage": "OobeNDUP",
@@ -2152,6 +2171,14 @@
             "name": "boolean"
           },
           "doc": "When true, the dual app-registration self-service homing flip is active: the Graph consent flow funnels legacy-homed tenants to the primary (new) app registration and auto-flips TenantConfiguration.HomedAppClientId once admin consent for the primary app is verified; tenant admins may also flip manually via POST config/{tenantId}/app-homing. When false (kill switch) all of the above stops immediately — consent URLs mint for the homed app again and only Global Admins can flip. Default false — the operator enables it after the dual-app config swap. Round-tripped via the 4-file web chain (memory feedback_admin_config_ui_roundtrip)."
+        },
+        {
+          "name": "peerBenchmarkVisibleToTenants",
+          "type": {
+            "kind": "primitive",
+            "name": "boolean"
+          },
+          "doc": "When true, every member of a tenant sees the peer benchmark: the \"How you compare\" section on Fleet Health, GET metrics/peer-benchmark and its MCP tool. Global Admins see it either way, and the daily computation runs either way. Default false."
         },
         {
           "name": "sessionDeletionKillSwitch",
@@ -12723,6 +12750,15 @@
           },
           "optional": true,
           "doc": "Platform-role callers only: true when the session's tenant withdrew detection-improvement analysis, so this read serves that tenant's support case only. Absent for every other caller and tenant."
+        },
+        {
+          "name": "peerBenchmarkGroup",
+          "type": {
+            "kind": "primitive",
+            "name": "string"
+          },
+          "optional": true,
+          "doc": "The session's peer benchmark group (PeerBenchmarkGroups), for the comparison hint on the session page. Absent for a virtual machine."
         }
       ]
     },
@@ -18826,6 +18862,382 @@
             "nullable": true
           },
           "optional": true
+        }
+      ]
+    },
+    "PeerBenchmarkAppComparison": {
+      "kind": "object",
+      "doc": "One app next to the organizations that install it.",
+      "fields": [
+        {
+          "name": "appName",
+          "type": {
+            "kind": "primitive",
+            "name": "string"
+          },
+          "doc": "The app's name as this organization's own enrollments report it."
+        },
+        {
+          "name": "installDuration",
+          "type": {
+            "kind": "ref",
+            "name": "PeerBenchmarkMetric"
+          },
+          "doc": "Median install time of the final attempt, seconds; OtherOrganizations counts the organizations that install the app."
+        }
+      ]
+    },
+    "PeerBenchmarkDetails": {
+      "kind": "object",
+      "doc": "Where the time differs and what stands out, next to the other organizations of the group.",
+      "fields": [
+        {
+          "name": "segments",
+          "type": {
+            "kind": "array",
+            "element": {
+              "kind": "ref",
+              "name": "PeerBenchmarkSegmentComparison"
+            }
+          },
+          "doc": "Median seconds per segment; only segments with at least 10 other organizations."
+        },
+        {
+          "name": "blockingAppsPerEnrollment",
+          "type": {
+            "kind": "ref",
+            "name": "PeerBenchmarkMetric"
+          },
+          "optional": true,
+          "doc": "Median number of ESP-blocking apps per enrollment."
+        },
+        {
+          "name": "osUpdateSharePct",
+          "type": {
+            "kind": "ref",
+            "name": "PeerBenchmarkMetric"
+          },
+          "optional": true,
+          "doc": "Share of enrollments that installed a Windows quality update during OOBE, in percent."
+        },
+        {
+          "name": "apps",
+          "type": {
+            "kind": "array",
+            "element": {
+              "kind": "ref",
+              "name": "PeerBenchmarkAppComparison"
+            }
+          },
+          "doc": "Apps that at least 10 other organizations install in this group, matched by normalized name."
+        }
+      ]
+    },
+    "PeerBenchmarkGroupResult": {
+      "kind": "object",
+      "doc": "One compared group: the organization next to the other organizations of the same group.",
+      "fields": [
+        {
+          "name": "group",
+          "type": {
+            "kind": "primitive",
+            "name": "string"
+          },
+          "doc": "Group key (PeerBenchmarkGroups)."
+        },
+        {
+          "name": "windowDays",
+          "type": {
+            "kind": "primitive",
+            "name": "number"
+          },
+          "doc": "Fixed window of the group in days: 30 for Entra-joined user-driven and pre-provisioning, 60 for every other group."
+        },
+        {
+          "name": "minEnrollments",
+          "type": {
+            "kind": "primitive",
+            "name": "number"
+          },
+          "doc": "Succeeded enrollments an organization needs in the window to take part: 20 with a 30-day window, 10 with a 60-day window."
+        },
+        {
+          "name": "ownSucceeded",
+          "type": {
+            "kind": "primitive",
+            "name": "number"
+          }
+        },
+        {
+          "name": "ownFailed",
+          "type": {
+            "kind": "primitive",
+            "name": "number"
+          }
+        },
+        {
+          "name": "otherOrganizations",
+          "type": {
+            "kind": "primitive",
+            "name": "number"
+          },
+          "doc": "Other organizations in the comparison group, at least 10."
+        },
+        {
+          "name": "duration",
+          "type": {
+            "kind": "ref",
+            "name": "PeerBenchmarkMetric"
+          },
+          "doc": "Median duration of succeeded enrollments in seconds; pre-provisioning without the pause between the technician and the user phase."
+        },
+        {
+          "name": "successRate",
+          "type": {
+            "kind": "ref",
+            "name": "PeerBenchmarkMetric"
+          },
+          "doc": "Succeeded / (Succeeded + Failed) in percent; incomplete enrollments do not count."
+        },
+        {
+          "name": "firstTimeRight",
+          "type": {
+            "kind": "ref",
+            "name": "PeerBenchmarkMetric"
+          },
+          "optional": true,
+          "doc": "Device journeys that finished on the first attempt, in percent. Absent when the organization has no finished journey in this group or fewer than 10 other organizations have one."
+        },
+        {
+          "name": "ownDurationPercentiles",
+          "type": {
+            "kind": "array",
+            "element": {
+              "kind": "primitive",
+              "name": "number"
+            }
+          },
+          "doc": "The organization's own durations of succeeded enrollments in this group: seconds at 5, 10, …, 95 % (19 values), so a page can place one enrollment among the organization's own enrollments."
+        },
+        {
+          "name": "ownSegments",
+          "type": {
+            "kind": "array",
+            "element": {
+              "kind": "ref",
+              "name": "PeerBenchmarkOwnSegment"
+            }
+          },
+          "doc": "The organization's own median per time-attribution segment; its own data, so every edition gets it."
+        },
+        {
+          "name": "details",
+          "type": {
+            "kind": "ref",
+            "name": "PeerBenchmarkDetails"
+          },
+          "optional": true,
+          "doc": "Segments, standouts and apps next to the other organizations; only with DetailsIncluded."
+        }
+      ]
+    },
+    "PeerBenchmarkMetric": {
+      "kind": "object",
+      "doc": "One figure next to the same figure of the other organizations. Lower is better for durations, counts and the share with an OOBE update; higher is better for rates.",
+      "fields": [
+        {
+          "name": "own",
+          "type": {
+            "kind": "primitive",
+            "name": "number"
+          },
+          "doc": "The organization's own value."
+        },
+        {
+          "name": "typical",
+          "type": {
+            "kind": "primitive",
+            "name": "number"
+          },
+          "doc": "Median of the other organizations' values: the typical organization."
+        },
+        {
+          "name": "p25",
+          "type": {
+            "kind": "primitive",
+            "name": "number"
+          },
+          "doc": "25th percentile of the other organizations' values (one edge of the middle half)."
+        },
+        {
+          "name": "p75",
+          "type": {
+            "kind": "primitive",
+            "name": "number"
+          },
+          "doc": "75th percentile of the other organizations' values (the other edge of the middle half)."
+        },
+        {
+          "name": "otherOrganizations",
+          "type": {
+            "kind": "primitive",
+            "name": "number"
+          },
+          "doc": "Other organizations behind this figure, at least 10; a figure with fewer is never sent."
+        },
+        {
+          "name": "betterThanPct",
+          "type": {
+            "kind": "primitive",
+            "name": "number"
+          },
+          "doc": "Share of those organizations, 0–100, whose value the own value beats; ties count half."
+        }
+      ]
+    },
+    "PeerBenchmarkNotCompared": {
+      "kind": "object",
+      "doc": "A group the organization enrolls in that has no comparison.",
+      "fields": [
+        {
+          "name": "group",
+          "type": {
+            "kind": "primitive",
+            "name": "string"
+          },
+          "doc": "Group key (PeerBenchmarkGroups)."
+        },
+        {
+          "name": "reason",
+          "type": {
+            "kind": "primitive",
+            "name": "string"
+          },
+          "doc": "Reason (PeerBenchmarkNotComparedReasons); too few organizations wins when both apply."
+        },
+        {
+          "name": "windowDays",
+          "type": {
+            "kind": "primitive",
+            "name": "number"
+          }
+        },
+        {
+          "name": "minEnrollments",
+          "type": {
+            "kind": "primitive",
+            "name": "number"
+          }
+        },
+        {
+          "name": "ownSucceeded",
+          "type": {
+            "kind": "primitive",
+            "name": "number"
+          }
+        }
+      ]
+    },
+    "PeerBenchmarkOwnSegment": {
+      "kind": "object",
+      "doc": "The organization's own median of one time-attribution segment.",
+      "fields": [
+        {
+          "name": "segmentKey",
+          "type": {
+            "kind": "primitive",
+            "name": "string"
+          },
+          "doc": "Segment key (TimeAttributionSegments)."
+        },
+        {
+          "name": "medianSeconds",
+          "type": {
+            "kind": "primitive",
+            "name": "number"
+          }
+        }
+      ]
+    },
+    "PeerBenchmarkResponse": {
+      "kind": "object",
+      "doc": "Response of GET metrics/peer-benchmark: how the organization compares with the other organizations of each group it enrolls in. Computed once a day from per-organization figures; every value about other organizations combines at least 10 of them, and the organization itself is never part of its own comparison.",
+      "fields": [
+        {
+          "name": "success",
+          "type": {
+            "kind": "primitive",
+            "name": "boolean"
+          }
+        },
+        {
+          "name": "computedAtUtc",
+          "type": {
+            "kind": "primitive",
+            "name": "string"
+          },
+          "optional": true,
+          "doc": "When the daily run computed this organization's comparison; absent before the first run."
+        },
+        {
+          "name": "detailsIncluded",
+          "type": {
+            "kind": "primitive",
+            "name": "boolean"
+          },
+          "doc": "The edition includes Details; false means the details are absent on every group."
+        },
+        {
+          "name": "groups",
+          "type": {
+            "kind": "array",
+            "element": {
+              "kind": "ref",
+              "name": "PeerBenchmarkGroupResult"
+            }
+          },
+          "doc": "Compared groups, own succeeded enrollments descending; the first one is the default selection."
+        },
+        {
+          "name": "notCompared",
+          "type": {
+            "kind": "array",
+            "element": {
+              "kind": "ref",
+              "name": "PeerBenchmarkNotCompared"
+            }
+          },
+          "doc": "Groups the organization enrolled in within their window that have no comparison, with the reason."
+        },
+        {
+          "name": "virtualMachineEnrollments",
+          "type": {
+            "kind": "primitive",
+            "name": "number"
+          },
+          "doc": "The organization's virtual-machine enrollments of the last 60 days, which no group includes."
+        }
+      ]
+    },
+    "PeerBenchmarkSegmentComparison": {
+      "kind": "object",
+      "doc": "One time-attribution segment next to the other organizations.",
+      "fields": [
+        {
+          "name": "segmentKey",
+          "type": {
+            "kind": "primitive",
+            "name": "string"
+          },
+          "doc": "Segment key (TimeAttributionSegments)."
+        },
+        {
+          "name": "duration",
+          "type": {
+            "kind": "ref",
+            "name": "PeerBenchmarkMetric"
+          },
+          "doc": "Median seconds in this segment per enrollment."
         }
       ]
     },
@@ -27824,6 +28236,24 @@
           "doc": "Optional operator note for DetectionImprovementOptOut, e.g. the support ticket and its date."
         },
         {
+          "name": "peerBenchmarkExcluded",
+          "type": {
+            "kind": "primitive",
+            "name": "boolean"
+          },
+          "doc": "Operator control: the tenant contributes no values to the peer benchmark of other organizations, for a contract that requires it and for operator, demo and test tenants. The tenant still sees its own comparison. Global Admin only. Default: false"
+        },
+        {
+          "name": "peerBenchmarkExcludedReason",
+          "type": {
+            "kind": "primitive",
+            "name": "string",
+            "nullable": true
+          },
+          "optional": true,
+          "doc": "Optional operator note for PeerBenchmarkExcluded, e.g. the contract or the ticket."
+        },
+        {
           "name": "customRateLimitRequestsPerMinute",
           "type": {
             "kind": "primitive",
@@ -28998,6 +29428,14 @@
           },
           "optional": true,
           "doc": "Whether the tenant ever registered an enrollment session. Omitted when unknown: not read while the setup guide is hidden, or the read failed. The guide shows only on an explicit false."
+        },
+        {
+          "name": "peerBenchmarkVisible",
+          "type": {
+            "kind": "primitive",
+            "name": "boolean"
+          },
+          "doc": "The caller sees the peer benchmark: the platform switch is on, or the caller is a Global Admin."
         },
         {
           "name": "entitlements",

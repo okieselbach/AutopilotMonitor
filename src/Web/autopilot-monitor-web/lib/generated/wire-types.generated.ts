@@ -184,6 +184,8 @@ export interface AdminConfiguration {
   maxImeMsiDownloadSizeMB: number;
   /** When true, the dual app-registration self-service homing flip is active: the Graph consent flow funnels legacy-homed tenants to the primary (new) app registration and auto-flips TenantConfiguration.HomedAppClientId once admin consent for the primary app is verified; tenant admins may also flip manually via POST config/{tenantId}/app-homing. When false (kill switch) all of the above stops immediately — consent URLs mint for the homed app again and only Global Admins can flip. Default false — the operator enables it after the dual-app config swap. Round-tripped via the 4-file web chain (memory feedback_admin_config_ui_roundtrip). */
   selfServiceAppHomingEnabled: boolean;
+  /** When true, every member of a tenant sees the peer benchmark: the "How you compare" section on Fleet Health, GET metrics/peer-benchmark and its MCP tool. Global Admins see it either way, and the daily computation runs either way. Default false. */
+  peerBenchmarkVisibleToTenants: boolean;
   /** Global emergency kill-switch for the cascade-deletion subsystem (Plan §1 P8 / §9). When true: cascade producers return 503 Service Unavailable;the cascade worker returns its message to the queue on entry without processing. Round-tripped via the 4-file web chain (memory feedback_admin_config_ui_roundtrip) so admin saves preserve it. Default false. */
   sessionDeletionKillSwitch: boolean;
   /** Last successful CISA KEV catalog sync timestamp (UTC ISO 8601). Updated by VulnerabilityDataSyncFunction (daily timer) and TriggerVulnerabilityDataSyncFunction (manual /api/vulnerability/sync). Pre-existing field — semantically means "last KEV sync" since KEV is the only live data refresh that ran via the manual endpoint historically. */
@@ -2649,6 +2651,8 @@ export interface GetSessionResponse {
   session: SessionSummary;
   /** Platform-role callers only: true when the session's tenant withdrew detection-improvement analysis, so this read serves that tenant's support case only. Absent for every other caller and tenant. */
   tenantDetectionImprovementOptOut?: boolean;
+  /** The session's peer benchmark group (PeerBenchmarkGroups), for the comparison hint on the session page. Absent for a virtual machine. */
+  peerBenchmarkGroup?: string;
 }
 
 /** Per-session time-attribution envelope (GetSessionTimeAttribution). A missing breakdown is a NORMAL outcome (pre-feature session, non-terminal, Incomplete — no wall clock). */
@@ -4016,6 +4020,109 @@ export interface PatchTenantPlanRequest {
   /** Usage-plan name; null clears the override. */
   mcpUsagePlan?: string | null;
   payingCustomer?: boolean | null;
+}
+
+/** One app next to the organizations that install it. */
+export interface PeerBenchmarkAppComparison {
+  /** The app's name as this organization's own enrollments report it. */
+  appName: string;
+  /** Median install time of the final attempt, seconds; OtherOrganizations counts the organizations that install the app. */
+  installDuration: PeerBenchmarkMetric;
+}
+
+/** Where the time differs and what stands out, next to the other organizations of the group. */
+export interface PeerBenchmarkDetails {
+  /** Median seconds per segment; only segments with at least 10 other organizations. */
+  segments: PeerBenchmarkSegmentComparison[];
+  /** Median number of ESP-blocking apps per enrollment. */
+  blockingAppsPerEnrollment?: PeerBenchmarkMetric;
+  /** Share of enrollments that installed a Windows quality update during OOBE, in percent. */
+  osUpdateSharePct?: PeerBenchmarkMetric;
+  /** Apps that at least 10 other organizations install in this group, matched by normalized name. */
+  apps: PeerBenchmarkAppComparison[];
+}
+
+/** One compared group: the organization next to the other organizations of the same group. */
+export interface PeerBenchmarkGroupResult {
+  /** Group key (PeerBenchmarkGroups). */
+  group: string;
+  /** Fixed window of the group in days: 30 for Entra-joined user-driven and pre-provisioning, 60 for every other group. */
+  windowDays: number;
+  /** Succeeded enrollments an organization needs in the window to take part: 20 with a 30-day window, 10 with a 60-day window. */
+  minEnrollments: number;
+  ownSucceeded: number;
+  ownFailed: number;
+  /** Other organizations in the comparison group, at least 10. */
+  otherOrganizations: number;
+  /** Median duration of succeeded enrollments in seconds; pre-provisioning without the pause between the technician and the user phase. */
+  duration: PeerBenchmarkMetric;
+  /** Succeeded / (Succeeded + Failed) in percent; incomplete enrollments do not count. */
+  successRate: PeerBenchmarkMetric;
+  /** Device journeys that finished on the first attempt, in percent. Absent when the organization has no finished journey in this group or fewer than 10 other organizations have one. */
+  firstTimeRight?: PeerBenchmarkMetric;
+  /** The organization's own durations of succeeded enrollments in this group: seconds at 5, 10, …, 95 % (19 values), so a page can place one enrollment among the organization's own enrollments. */
+  ownDurationPercentiles: number[];
+  /** The organization's own median per time-attribution segment; its own data, so every edition gets it. */
+  ownSegments: PeerBenchmarkOwnSegment[];
+  /** Segments, standouts and apps next to the other organizations; only with DetailsIncluded. */
+  details?: PeerBenchmarkDetails;
+}
+
+/** One figure next to the same figure of the other organizations. Lower is better for durations, counts and the share with an OOBE update; higher is better for rates. */
+export interface PeerBenchmarkMetric {
+  /** The organization's own value. */
+  own: number;
+  /** Median of the other organizations' values: the typical organization. */
+  typical: number;
+  /** 25th percentile of the other organizations' values (one edge of the middle half). */
+  p25: number;
+  /** 75th percentile of the other organizations' values (the other edge of the middle half). */
+  p75: number;
+  /** Other organizations behind this figure, at least 10; a figure with fewer is never sent. */
+  otherOrganizations: number;
+  /** Share of those organizations, 0–100, whose value the own value beats; ties count half. */
+  betterThanPct: number;
+}
+
+/** A group the organization enrolls in that has no comparison. */
+export interface PeerBenchmarkNotCompared {
+  /** Group key (PeerBenchmarkGroups). */
+  group: string;
+  /** Reason (PeerBenchmarkNotComparedReasons); too few organizations wins when both apply. */
+  reason: string;
+  windowDays: number;
+  minEnrollments: number;
+  ownSucceeded: number;
+}
+
+/** The organization's own median of one time-attribution segment. */
+export interface PeerBenchmarkOwnSegment {
+  /** Segment key (TimeAttributionSegments). */
+  segmentKey: string;
+  medianSeconds: number;
+}
+
+/** Response of GET metrics/peer-benchmark: how the organization compares with the other organizations of each group it enrolls in. Computed once a day from per-organization figures; every value about other organizations combines at least 10 of them, and the organization itself is never part of its own comparison. */
+export interface PeerBenchmarkResponse {
+  success: boolean;
+  /** When the daily run computed this organization's comparison; absent before the first run. */
+  computedAtUtc?: string;
+  /** The edition includes Details; false means the details are absent on every group. */
+  detailsIncluded: boolean;
+  /** Compared groups, own succeeded enrollments descending; the first one is the default selection. */
+  groups: PeerBenchmarkGroupResult[];
+  /** Groups the organization enrolled in within their window that have no comparison, with the reason. */
+  notCompared: PeerBenchmarkNotCompared[];
+  /** The organization's virtual-machine enrollments of the last 60 days, which no group includes. */
+  virtualMachineEnrollments: number;
+}
+
+/** One time-attribution segment next to the other organizations. */
+export interface PeerBenchmarkSegmentComparison {
+  /** Segment key (TimeAttributionSegments). */
+  segmentKey: string;
+  /** Median seconds in this segment per enrollment. */
+  duration: PeerBenchmarkMetric;
 }
 
 /** Distribution of a per-session statistic across a version bucket. */
@@ -6086,6 +6193,10 @@ export interface TenantConfiguration {
   detectionImprovementOptOut: boolean;
   /** Optional operator note for DetectionImprovementOptOut, e.g. the support ticket and its date. */
   detectionImprovementOptOutReason?: string | null;
+  /** Operator control: the tenant contributes no values to the peer benchmark of other organizations, for a contract that requires it and for operator, demo and test tenants. The tenant still sees its own comparison. Global Admin only. Default: false */
+  peerBenchmarkExcluded: boolean;
+  /** Optional operator note for PeerBenchmarkExcluded, e.g. the contract or the ticket. */
+  peerBenchmarkExcludedReason?: string | null;
   /** Optional per-tenant override for the device (agent/cert) API rate limit. If null, the effective limit is the global AdminConfiguration.GlobalRateLimitRequestsPerMinute. If set, this value takes precedence. Global-Admin-only (TenantConfigPatchService.GaOnlyFields). */
   customRateLimitRequestsPerMinute?: number | null;
   /** Optional per-tenant override for the user (portal/JWT) API rate limit applied to standard users (Tenant Admins, Operators, Viewers). If null, the effective limit is the global AdminConfiguration.UserRateLimitRequestsPerMinute. Global-Admin-only. Note: Global Admins are rate-limited by the global GlobalAdminRateLimitRequestsPerMinute (cross-tenant), so this override does not apply to them. */
@@ -6363,6 +6474,8 @@ export interface TenantFeatureFlagsResponse {
   setupGuideDismissed: boolean;
   /** Whether the tenant ever registered an enrollment session. Omitted when unknown: not read while the setup guide is hidden, or the read failed. The guide shows only on an explicit false. */
   hasEnrollmentSessions?: boolean;
+  /** The caller sees the peer benchmark: the platform switch is on, or the caller is a Global Admin. */
+  peerBenchmarkVisible: boolean;
   entitlements: TenantFeatureEntitlements;
 }
 
