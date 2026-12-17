@@ -10,5 +10,5 @@ const REALMJOIN_NOT_STARTED_MIN_SESSIONS = 3;
 export function realmJoinNotStartedText(notStarted: number | undefined, sessions: number | undefined): string | null {
   if (notStarted == null || sessions == null) return null;
   if (notStarted < REALMJOIN_NOT_STARTED_MIN_SESSIONS || sessions < notStarted) return null;
-  return `RealmJoin did not start in ${notStarted} of ${sessions} sessions. Each one waited up to 60 minutes.`;
+  return `RealmJoin did not start in ${notStarted} of ${sessions} sessions with RealmJoin. Each one waited up to 60 minutes.`;
 }

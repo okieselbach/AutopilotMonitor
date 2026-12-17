@@ -245,7 +245,7 @@ export function realmJoinHintText(facts: RealmJoinFacts, step: RealmJoinStep, se
         phrase: "RealmJoin did not start",
         // Without a wait the limit ran out before everything else was done: it held nothing up.
         detail: step.waitSeconds
-          ? "It was found on this device. The agent waited for it until its 60-minute limit, then closed the session."
+          ? "It was found on this device. The agent waited up to 60 minutes after finding it, then closed the session."
           : "The agent's 60-minute limit for it ran out while the enrollment was still running.",
       };
     case "timed_out":

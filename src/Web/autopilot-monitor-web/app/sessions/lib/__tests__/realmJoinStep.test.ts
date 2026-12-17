@@ -236,7 +236,7 @@ describe("realmJoinHintText", () => {
     expect(realmJoinHintText(notStarted, realmJoinStep(notStarted, "Succeeded", null), "Succeeded", at(61))).toEqual({
       tone: "attention",
       phrase: "RealmJoin did not start",
-      detail: "It was found on this device. The agent waited for it until its 60-minute limit, then closed the session.",
+      detail: "It was found on this device. The agent waited up to 60 minutes after finding it, then closed the session.",
     });
 
     const running = deriveRealmJoinFacts(waitThenRun())!;

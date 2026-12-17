@@ -3,8 +3,8 @@ import { realmJoinNotStartedText } from "../realmJoinNotStarted";
 
 describe("realmJoinNotStartedText", () => {
   it("names the sessions from 3 on", () => {
-    expect(realmJoinNotStartedText(9, 145)).toBe("RealmJoin did not start in 9 of 145 sessions. Each one waited up to 60 minutes.");
-    expect(realmJoinNotStartedText(3, 3)).toBe("RealmJoin did not start in 3 of 3 sessions. Each one waited up to 60 minutes.");
+    expect(realmJoinNotStartedText(9, 145)).toBe("RealmJoin did not start in 9 of 145 sessions with RealmJoin. Each one waited up to 60 minutes.");
+    expect(realmJoinNotStartedText(3, 3)).toBe("RealmJoin did not start in 3 of 3 sessions with RealmJoin. Each one waited up to 60 minutes.");
   });
 
   it("stays quiet below 3, without the counts, and for counts that contradict each other", () => {
