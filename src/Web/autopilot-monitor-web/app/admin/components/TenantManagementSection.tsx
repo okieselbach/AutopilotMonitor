@@ -807,6 +807,14 @@ function TenantManagementSectionInner({
                                   Analysis opt-out
                                 </span>
                               )}
+                              {tenant.peerBenchmarkExcluded && (
+                                <span
+                                  className="inline-flex items-center px-2 py-1 rounded-full text-xs font-medium bg-indigo-100 text-indigo-800"
+                                  title={tenant.peerBenchmarkExcludedReason || 'Excluded from the peer benchmark: sees no comparison and counts in no other organization\'s figures'}
+                                >
+                                  Benchmark excluded
+                                </span>
+                              )}
                               {onWaitlist(tenant, filterCtx) && (
                                 <span className="inline-flex items-center px-2 py-1 rounded-full text-xs font-medium bg-amber-100 text-amber-800">
                                   Waitlist
@@ -1503,6 +1511,39 @@ function TenantManagementSectionInner({
                           value={editingTenant.detectionImprovementOptOutReason || ''}
                           onChange={(e) => setEditingTenant({ ...editingTenant, detectionImprovementOptOutReason: e.target.value })}
                           placeholder="Optional: support ticket and date of the withdrawal"
+                          className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500"
+                        />
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {/* Peer benchmark exclusion (GA-only field — saved by the modal's generic Save) */}
+                <div className="bg-indigo-50 border border-indigo-200 rounded-lg p-4">
+                  <h3 className="font-semibold text-indigo-900 mb-1">Peer Benchmark</h3>
+                  <p className="text-xs text-gray-600 mb-3">
+                    Hides the comparison with other organizations for this tenant at once and leaves it out
+                    of every other organization&apos;s figures from the next maintenance run.
+                  </p>
+                  <div className="space-y-3">
+                    <label className="flex items-center space-x-2 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={editingTenant.peerBenchmarkExcluded}
+                        onChange={(e) => setEditingTenant({ ...editingTenant, peerBenchmarkExcluded: e.target.checked })}
+                        className="w-4 h-4 text-indigo-600 border-gray-300 rounded focus:ring-indigo-500"
+                      />
+                      <span className="text-sm font-medium text-gray-700">Excluded</span>
+                    </label>
+
+                    {editingTenant.peerBenchmarkExcluded && (
+                      <div>
+                        <label className="block text-sm font-medium text-gray-700 mb-1">Note</label>
+                        <input
+                          type="text"
+                          value={editingTenant.peerBenchmarkExcludedReason || ''}
+                          onChange={(e) => setEditingTenant({ ...editingTenant, peerBenchmarkExcludedReason: e.target.value })}
+                          placeholder="Optional: contract or ticket, and the date"
                           className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500"
                         />
                       </div>

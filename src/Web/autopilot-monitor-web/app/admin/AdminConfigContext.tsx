@@ -78,6 +78,8 @@ interface AdminConfigContextValue {
   setAutoApproveNewTenants: (value: boolean) => void;
   selfServiceAppHomingEnabled: boolean;
   setSelfServiceAppHomingEnabled: (value: boolean) => void;
+  peerBenchmarkVisibleToTenants: boolean;
+  setPeerBenchmarkVisibleToTenants: (value: boolean) => void;
   imeMsiArchivingEnabled: boolean;
   setImeMsiArchivingEnabled: (value: boolean) => void;
   maxImeMsiDownloadSizeMB: number;
@@ -172,6 +174,7 @@ export function AdminConfigProvider({ children }: { children: React.ReactNode })
   const [sessionDeletionKillSwitch, setSessionDeletionKillSwitch] = useState(false);
   const [autoApproveNewTenants, setAutoApproveNewTenants] = useState(false);
   const [selfServiceAppHomingEnabled, setSelfServiceAppHomingEnabled] = useState(false);
+  const [peerBenchmarkVisibleToTenants, setPeerBenchmarkVisibleToTenants] = useState(false);
   const [imeMsiArchivingEnabled, setImeMsiArchivingEnabled] = useState(true);
   const [maxImeMsiDownloadSizeMB, setMaxImeMsiDownloadSizeMB] = useState(250);
 
@@ -235,6 +238,7 @@ export function AdminConfigProvider({ children }: { children: React.ReactNode })
         setSessionDeletionKillSwitch(data.sessionDeletionKillSwitch ?? false);
         setAutoApproveNewTenants(data.autoApproveNewTenants ?? false);
         setSelfServiceAppHomingEnabled(data.selfServiceAppHomingEnabled ?? false);
+        setPeerBenchmarkVisibleToTenants(data.peerBenchmarkVisibleToTenants ?? false);
         setImeMsiArchivingEnabled(data.imeMsiArchivingEnabled ?? true);
         setMaxImeMsiDownloadSizeMB(data.maxImeMsiDownloadSizeMB ?? 250);
         try {
@@ -347,6 +351,7 @@ export function AdminConfigProvider({ children }: { children: React.ReactNode })
         sessionDeletionKillSwitch,
         autoApproveNewTenants,
         selfServiceAppHomingEnabled,
+        peerBenchmarkVisibleToTenants,
         imeMsiArchivingEnabled,
         maxImeMsiDownloadSizeMB,
       };
@@ -355,7 +360,7 @@ export function AdminConfigProvider({ children }: { children: React.ReactNode })
       const saved = await saveAdminConfigChanges(adminConfig, updatedConfig, getAccessToken);
       if (saved) {
         setAdminConfig(saved);
-        // selfServiceAppHomingEnabled gates every tenant's appHomingFunnelActive feature flag.
+        // selfServiceAppHomingEnabled and peerBenchmarkVisibleToTenants feed every tenant's feature flags.
         invalidateCachedAuthFetch(CONFIG_PATH_PREFIX);
       }
       setSuccessMessage(saved ? "Admin configuration saved successfully!" : "No changes to save.");
@@ -366,7 +371,7 @@ export function AdminConfigProvider({ children }: { children: React.ReactNode })
     } finally {
       setSavingConfig(false);
     }
-  }, [isGlobalAdmin, adminConfig, globalRateLimit, userRateLimit, portalUserRateLimit, globalAdminRateLimit, platformStatsBlobSasUrl, agentMigrateApiBaseUrl, agentMigrateTenantOverridesJson, collectorIdleTimeoutMinutes, desktopDetectorNoCandidateTimeoutMinutes, opsEventRetentionDays, slaNotificationCooldownHours, allowAgentDowngrade, enforceClientAppBinding, mcpClientRegistrationEnabled, modernDeploymentHarmlessEventIds, sessionDeletionKillSwitch, autoApproveNewTenants, selfServiceAppHomingEnabled, imeMsiArchivingEnabled, maxImeMsiDownloadSizeMB, getAccessToken]);
+  }, [isGlobalAdmin, adminConfig, globalRateLimit, userRateLimit, portalUserRateLimit, globalAdminRateLimit, platformStatsBlobSasUrl, agentMigrateApiBaseUrl, agentMigrateTenantOverridesJson, collectorIdleTimeoutMinutes, desktopDetectorNoCandidateTimeoutMinutes, opsEventRetentionDays, slaNotificationCooldownHours, allowAgentDowngrade, enforceClientAppBinding, mcpClientRegistrationEnabled, modernDeploymentHarmlessEventIds, sessionDeletionKillSwitch, autoApproveNewTenants, selfServiceAppHomingEnabled, peerBenchmarkVisibleToTenants, imeMsiArchivingEnabled, maxImeMsiDownloadSizeMB, getAccessToken]);
 
 
   // Save diagnostics paths
@@ -493,6 +498,7 @@ export function AdminConfigProvider({ children }: { children: React.ReactNode })
       sessionDeletionKillSwitch, setSessionDeletionKillSwitch,
       autoApproveNewTenants, setAutoApproveNewTenants,
       selfServiceAppHomingEnabled, setSelfServiceAppHomingEnabled,
+      peerBenchmarkVisibleToTenants, setPeerBenchmarkVisibleToTenants,
       imeMsiArchivingEnabled, setImeMsiArchivingEnabled,
       maxImeMsiDownloadSizeMB, setMaxImeMsiDownloadSizeMB,
       globalDiagPaths, setGlobalDiagPaths, savingDiagPaths,

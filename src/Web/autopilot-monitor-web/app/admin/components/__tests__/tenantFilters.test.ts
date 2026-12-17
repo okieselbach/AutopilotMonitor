@@ -147,6 +147,13 @@ describe("matchesTenantFilters", () => {
     expect(matchesTenantFilters(tenant(), filters({ status: ["analysis-opt-out"] }), ctx())).toBe(false);
   });
 
+  it("marks a tenant excluded from the peer benchmark", () => {
+    const t = tenant({ peerBenchmarkExcluded: true, detectionImprovementOptOut: true });
+    expect(tenantFacetValues(t, ctx()).status).toEqual(["analysis-opt-out", "benchmark-excluded"]);
+    expect(matchesTenantFilters(t, filters({ status: ["benchmark-excluded"] }), ctx())).toBe(true);
+    expect(matchesTenantFilters(tenant(), filters({ status: ["benchmark-excluded"] }), ctx())).toBe(false);
+  });
+
   it("classifies the app registration through the context", () => {
     const newApp = tenant({ homedAppClientId: PRIMARY });
     const legacyApp = tenant({ homedAppClientId: null });

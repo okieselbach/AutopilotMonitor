@@ -16,6 +16,8 @@ export const TENANT_EDITOR_FIELDS: readonly TenantConfigFieldName[] = [
   "mcpClientRegistrationLimit",
   "detectionImprovementOptOut",
   "detectionImprovementOptOutReason",
+  "peerBenchmarkExcluded",
+  "peerBenchmarkExcludedReason",
   "bootstrapTokenEnabled",
   "unrestrictedModeEnabled",
   "entraAppRolesEnabled",

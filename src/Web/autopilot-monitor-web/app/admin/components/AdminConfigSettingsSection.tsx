@@ -44,6 +44,8 @@ interface AdminConfigSettingsSectionProps {
   setAutoApproveNewTenants: (value: boolean) => void;
   selfServiceAppHomingEnabled: boolean;
   setSelfServiceAppHomingEnabled: (value: boolean) => void;
+  peerBenchmarkVisibleToTenants: boolean;
+  setPeerBenchmarkVisibleToTenants: (value: boolean) => void;
   imeMsiArchivingEnabled: boolean;
   setImeMsiArchivingEnabled: (value: boolean) => void;
   maxImeMsiDownloadSizeMB: number;
@@ -89,6 +91,8 @@ export function AdminConfigSettingsSection({
   setAutoApproveNewTenants,
   selfServiceAppHomingEnabled,
   setSelfServiceAppHomingEnabled,
+  peerBenchmarkVisibleToTenants,
+  setPeerBenchmarkVisibleToTenants,
   imeMsiArchivingEnabled,
   setImeMsiArchivingEnabled,
   maxImeMsiDownloadSizeMB,
@@ -415,6 +419,26 @@ export function AdminConfigSettingsSection({
                     event); tenant admins may also switch manually from their settings. When
                     <strong> off</strong> (kill switch), consent URLs target the homed app again and only
                     Global Admins can switch tenants. Default <strong>off</strong>.
+                  </p>
+                </span>
+              </label>
+            </div>
+
+            <div>
+              <label className="flex items-start space-x-3 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={peerBenchmarkVisibleToTenants}
+                  onChange={(e) => setPeerBenchmarkVisibleToTenants(e.target.checked)}
+                  className="mt-1 h-5 w-5 rounded border-indigo-300 dark:border-indigo-600 text-indigo-600 accent-indigo-600 focus:ring-indigo-500"
+                />
+                <span>
+                  <span className="text-indigo-900 dark:text-indigo-100 font-medium">Show peer benchmark to tenants</span>
+                  <p className="text-sm text-indigo-800 dark:text-gray-300 mt-1">
+                    When <strong>on</strong>, every tenant member sees &ldquo;How you compare&rdquo; on Fleet
+                    Health and the comparison hints in Time attribution and on the session page. When
+                    <strong> off</strong>, only Global Admins see it. A tenant excluded in Tenant Management
+                    sees it in neither case. Default <strong>off</strong>.
                   </p>
                 </span>
               </label>

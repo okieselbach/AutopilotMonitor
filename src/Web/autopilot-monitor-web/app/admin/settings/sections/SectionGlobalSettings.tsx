@@ -26,6 +26,7 @@ export function SectionGlobalSettings() {
     sessionDeletionKillSwitch, setSessionDeletionKillSwitch,
     autoApproveNewTenants, setAutoApproveNewTenants,
     selfServiceAppHomingEnabled, setSelfServiceAppHomingEnabled,
+    peerBenchmarkVisibleToTenants, setPeerBenchmarkVisibleToTenants,
     imeMsiArchivingEnabled, setImeMsiArchivingEnabled,
     maxImeMsiDownloadSizeMB, setMaxImeMsiDownloadSizeMB,
     handleSaveAdminConfig,
@@ -74,6 +75,8 @@ export function SectionGlobalSettings() {
         setAutoApproveNewTenants={setAutoApproveNewTenants}
         selfServiceAppHomingEnabled={selfServiceAppHomingEnabled}
         setSelfServiceAppHomingEnabled={setSelfServiceAppHomingEnabled}
+        peerBenchmarkVisibleToTenants={peerBenchmarkVisibleToTenants}
+        setPeerBenchmarkVisibleToTenants={setPeerBenchmarkVisibleToTenants}
         imeMsiArchivingEnabled={imeMsiArchivingEnabled}
         setImeMsiArchivingEnabled={setImeMsiArchivingEnabled}
         maxImeMsiDownloadSizeMB={maxImeMsiDownloadSizeMB}

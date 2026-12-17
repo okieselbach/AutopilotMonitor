@@ -168,6 +168,7 @@ describe("SECTION_FIELD_MAP parity", () => {
       "disabled", "disabledReason", "disabledUntil",
       "mcpDisabled", "mcpDisabledReason",
       "detectionImprovementOptOut", "detectionImprovementOptOutReason",
+      "peerBenchmarkExcluded", "peerBenchmarkExcludedReason",
       "allowInsecureAgentRequests", "bootstrapTokenEnabled",
       "unrestrictedModeEnabled", "entraAppRolesEnabled",
       "enableEspContinueAnywayObservation",

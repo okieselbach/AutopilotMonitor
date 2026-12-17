@@ -43,6 +43,8 @@ export interface TenantFilterFields {
   mcpDisabled: boolean;
   /** Withdrew detection-improvement analysis (DPA purpose 4): left out of cross-tenant views. */
   detectionImprovementOptOut?: boolean;
+  /** Left out of the peer benchmark: sees no comparison and counts in no other organization's figures. */
+  peerBenchmarkExcluded?: boolean;
   /** Device-validation flags; "ready" = any of them on (see hasAnyDeviceValidation). */
   validateAutopilotDevice: boolean;
   validateCorporateIdentifier?: boolean;
@@ -145,6 +147,7 @@ export const FACETS: readonly FacetDefinition[] = [
       { value: "suspended", label: "Suspended", badgeClass: "bg-red-100 text-red-800" },
       { value: "mcp-off", label: "MCP off", badgeClass: AMBER },
       { value: "analysis-opt-out", label: "Analysis opt-out", badgeClass: "bg-indigo-100 text-indigo-800" },
+      { value: "benchmark-excluded", label: "Benchmark excluded", badgeClass: "bg-indigo-100 text-indigo-800" },
     ],
   },
   {
@@ -245,6 +248,7 @@ export function tenantFacetValues(t: TenantFilterFields, ctx: TenantFilterContex
   if (t.disabled && !offboarding) status.push("suspended");
   if (t.mcpDisabled) status.push("mcp-off");
   if (t.detectionImprovementOptOut) status.push("analysis-opt-out");
+  if (t.peerBenchmarkExcluded) status.push("benchmark-excluded");
   return {
     plan: [effectiveEdition(t, ctx.nowMs)],
     paying: [t.payingCustomer ? "paying" : "not-paying"],

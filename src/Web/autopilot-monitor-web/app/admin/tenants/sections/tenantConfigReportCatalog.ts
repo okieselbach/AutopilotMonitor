@@ -102,6 +102,8 @@ export const TENANT_FIELDS: Record<keyof TenantConfiguration, TenantRow | Exclud
   mcpDisabledReason: { section: "Tenant Status", label: "MCP Disabled Reason", informational: true },
   detectionImprovementOptOut: { section: "Tenant Status", label: "Detection-Improvement Analysis Withdrawn" },
   detectionImprovementOptOutReason: { section: "Tenant Status", label: "Withdrawal Note", informational: true },
+  peerBenchmarkExcluded: { section: "Tenant Status", label: "Excluded from Peer Benchmark" },
+  peerBenchmarkExcludedReason: { section: "Tenant Status", label: "Peer Benchmark Exclusion Note", informational: true },
   onboardedAt: { section: "Tenant Status", label: "Onboarded At", kind: "date", informational: true },
   onboardedBy: { section: "Tenant Status", label: "Onboarded By", informational: true },
   tenantRegionScope: { section: "Tenant Status", label: "Entra Region", informational: true },
