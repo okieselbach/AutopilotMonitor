@@ -7,6 +7,7 @@ import { useDismissOnOutside } from "@/hooks/useDismissOnOutside";
 import { ProBadge } from "./peerBenchmarkVisuals";
 
 const INCLUDED: { title: string; detail: string }[] = [
+  { title: "Over the months", detail: "your figures month by month next to the typical organization, up to 12 months" },
   { title: "Where your time differs", detail: "each enrollment segment next to the typical organization" },
   { title: "What stands out", detail: "for example blocking apps or Windows updates during OOBE" },
   { title: "Apps", detail: "install times next to other organizations" },
@@ -23,21 +24,24 @@ export default function PeerBenchmarkProHint({ showUpgrade }: { showUpgrade: boo
   useDismissOnOutside(open, ref, () => setOpen(false));
 
   return (
-    <div ref={ref} className="relative mt-4 flex flex-wrap items-center gap-2 text-[13px] text-gray-500">
+    <div ref={ref} className="relative mt-4 flex items-center gap-2 text-[13px] text-gray-500">
       <ProBadge />
-      <span>Pro also shows where your minutes go.</span>
-      <button
-        type="button"
-        aria-expanded={open}
-        aria-controls={flyoutId}
-        onClick={() => setOpen(v => !v)}
-        className="inline-flex items-center gap-1 font-medium text-purple-700 hover:text-purple-900 hover:underline"
-      >
-        What&apos;s included
-        <svg className={`h-3.5 w-3.5 transition-transform ${open ? "rotate-180" : ""}`} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-          <path d="M19 9l-7 7-7-7" />
-        </svg>
-      </button>
+      {/* Text and button wrap as one paragraph beside the badge, as on the Pro lines. */}
+      <span>
+        Pro also shows where your minutes go and how they develop.{" "}
+        <button
+          type="button"
+          aria-expanded={open}
+          aria-controls={flyoutId}
+          onClick={() => setOpen(v => !v)}
+          className="ml-1 inline-flex items-center gap-1 font-medium text-purple-700 hover:text-purple-900 hover:underline"
+        >
+          What&apos;s included
+          <svg className={`h-3.5 w-3.5 transition-transform ${open ? "rotate-180" : ""}`} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="M19 9l-7 7-7-7" />
+          </svg>
+        </button>
+      </span>
       {open && (
         <div
           id={flyoutId}

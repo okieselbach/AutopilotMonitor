@@ -128,7 +128,7 @@ export function formatPeerPercent(value: number, digits: 0 | 1 = 1): string {
 }
 
 /** The middle half of the other organizations, low to high: "19–41 min" or "88–98%". */
-export function middleHalfText(metric: PeerBenchmarkMetric, unit: "minutes" | "percent", digits: 0 | 1 = 0): string {
+export function middleHalfText(metric: Pick<PeerBenchmarkMetric, "p25" | "p75">, unit: "minutes" | "percent", digits: 0 | 1 = 0): string {
   const low = Math.min(metric.p25, metric.p75);
   const high = Math.max(metric.p25, metric.p75);
   if (unit === "percent") return `${Math.round(low)}–${Math.round(high)}%`;
@@ -216,7 +216,7 @@ export function footerText(group: PeerBenchmarkGroupResult, viewOnly = false): s
 }
 
 /** "A", "A and B", "A, B and C". */
-function joinNames(names: string[]): string {
+export function joinNames(names: string[]): string {
   if (names.length <= 1) return names.join("");
   return `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
 }

@@ -23,6 +23,7 @@ import {
   tileAssessment,
   viewOnlyNote,
 } from "@/lib/peerBenchmark";
+import { hasTrend, trendLineItems } from "@/lib/peerBenchmarkTrend";
 import { formatShortDateTime } from "@/lib/formatting";
 import { SegmentedControl } from "@/components/SegmentedControl";
 import { DocsLink } from "@/components/DocsLink";
@@ -30,6 +31,7 @@ import { DOCS_PATHS } from "@/lib/docsPaths";
 import { Bar, CardSkeleton } from "@/components/skeletons/PageSkeleton";
 import PeerBenchmarkDetails from "./PeerBenchmarkDetails";
 import PeerBenchmarkProHint from "./PeerBenchmarkProHint";
+import PeerBenchmarkTrend from "./PeerBenchmarkTrend";
 import { TIME_ATTRIBUTION_ANCHOR } from "./TimeAttributionSection";
 import { AssessmentChip, DisclosureChevron, InfoIcon, PositionBar, ProBadge } from "./peerBenchmarkVisuals";
 
@@ -47,6 +49,7 @@ const OPEN_PRO_PARTS_SCOPE = "open-pro-parts";
 
 const TITLE_ID = `${HOW_YOU_COMPARE_ANCHOR}-title`;
 const BODY_ID = `${HOW_YOU_COMPARE_ANCHOR}-body`;
+const MONTHS_ID = `${HOW_YOU_COMPARE_ANCHOR}-months`;
 const DETAILS_ID = `${HOW_YOU_COMPARE_ANCHOR}-details`;
 
 interface TileSpec {
@@ -131,19 +134,20 @@ function NotComparedLine({ text }: { text: string | null }) {
   );
 }
 
-/** Pro: the one line that opens the details. Closed until the viewer opens it; then it stays as they left it. */
-function ProDetailsToggle({ open, onToggle }: { open: boolean; onToggle: () => void }) {
+/** Pro: the line that opens one part. Closed until the viewer opens it; then it stays as they left it. */
+function ProPartToggle({ controls, title, items, open, onToggle }: { controls: string; title: string; items: string; open: boolean; onToggle: () => void }) {
   return (
     <button
       type="button"
       onClick={onToggle}
       aria-expanded={open}
-      aria-controls={DETAILS_ID}
+      aria-controls={controls}
       className="mt-4 flex items-center gap-2 text-left text-[13px] text-gray-500 hover:text-gray-700"
     >
       <ProBadge />
       <span>
-        <span className="font-medium text-gray-700">Where your minutes go:</span> segments, what stands out, apps
+        <span className="font-medium text-gray-700">{title}</span>{" "}
+        {items}
       </span>
       <DisclosureChevron open={open} className="h-4 w-4" />
     </button>
@@ -203,7 +207,9 @@ export default function HowYouCompareSection({
   const [selectedGroup, setSelectedGroup] = useState<string | null>(null);
   const sections = useCollapsedGroups(COLLAPSE_STORAGE_KEY);
   const collapsed = sections.collapsed(COLLAPSE_SCOPE).has(HOW_YOU_COMPARE_ANCHOR);
-  const detailsOpen = sections.collapsed(OPEN_PRO_PARTS_SCOPE).has(DETAILS_ID);
+  const openProParts = sections.collapsed(OPEN_PRO_PARTS_SCOPE);
+  const monthsOpen = openProParts.has(MONTHS_ID);
+  const detailsOpen = openProParts.has(DETAILS_ID);
 
   // A #how-you-compare link (session page, Time attribution) asks for the comparison, so it opens
   // a section closed earlier. Only the arrival of the link opens it: the fragment stays in the URL,
@@ -243,6 +249,7 @@ export default function HowYouCompareSection({
   if (groups.length === 0) return <EmptyStateView response={response} shell={shell} />;
 
   const group = groups.find(g => g.group === selectedGroup) ?? groups[0];
+  const months = group.months ?? [];
   const bothJoinTypes = hasBothJoinTypes(response, group.group);
   const joinNote = joinTypeNote(group, bothJoinTypes);
   const note = smallGroupNote(group);
@@ -322,9 +329,38 @@ export default function HowYouCompareSection({
       </div>
       {viewOnly && <p className="mt-3 text-xs text-gray-500">{viewOnly}</p>}
 
+      {hasTrend(months) && (
+        <>
+          <ProPartToggle
+            controls={MONTHS_ID}
+            title="Over the months:"
+            items={trendLineItems(months)}
+            open={monthsOpen}
+            onToggle={() => sections.toggle(OPEN_PRO_PARTS_SCOPE, MONTHS_ID)}
+          />
+          {monthsOpen && (
+            <div id={MONTHS_ID}>
+              <PeerBenchmarkTrend
+                months={months}
+                windowDays={group.windowDays}
+                viewOnly={response.viewOnly}
+                retentionDays={response.retentionDays}
+                computedAtUtc={response.computedAtUtc}
+              />
+            </div>
+          )}
+        </>
+      )}
+
       {group.details ? (
         <>
-          <ProDetailsToggle open={detailsOpen} onToggle={() => sections.toggle(OPEN_PRO_PARTS_SCOPE, DETAILS_ID)} />
+          <ProPartToggle
+            controls={DETAILS_ID}
+            title="Where your minutes go:"
+            items="segments, what stands out, apps"
+            open={detailsOpen}
+            onToggle={() => sections.toggle(OPEN_PRO_PARTS_SCOPE, DETAILS_ID)}
+          />
           {detailsOpen && (
             <div id={DETAILS_ID}>
               <PeerBenchmarkDetails key={group.group} details={group.details} ownSegments={group.ownSegments} />
