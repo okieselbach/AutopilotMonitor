@@ -312,7 +312,10 @@ public class DetectionOptOutTests
         var sessions = new Mock<ISessionRepository>();
         sessions.Setup(r => r.ResolveSessionTenantIdAsync("s1")).ReturnsAsync(sessionTenant);
         sessions.Setup(r => r.GetSessionAsync(sessionTenant, "s1")).ReturnsAsync(Session(sessionTenant));
-        var function = new GetSessionFunction(NullLogger<GetSessionFunction>.Instance, sessions.Object, OptOutDoubles.Of(OptedOut));
+        var configRepo = new Mock<IConfigRepository>();
+        var function = new GetSessionFunction(NullLogger<GetSessionFunction>.Instance, sessions.Object, OptOutDoubles.Of(OptedOut),
+            new TenantConfigurationService(configRepo.Object, NullLogger<TenantConfigurationService>.Instance, new MemoryCache(new MemoryCacheOptions())),
+            new AdminConfigurationService(configRepo.Object, NullLogger<AdminConfigurationService>.Instance, new MemoryCache(new MemoryCacheOptions())));
 
         var response = await function.Run(Req(caller, string.Empty), "s1");
 

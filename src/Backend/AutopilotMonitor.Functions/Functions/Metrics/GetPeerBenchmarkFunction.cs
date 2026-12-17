@@ -51,12 +51,11 @@ namespace AutopilotMonitor.Functions.Functions.Metrics
                 var requestCtx = req.GetRequestContext();
                 var tenantId = requestCtx.TargetTenantId;
 
-                // The tenant's row or an error, never a synthesized default: the exclusion and the
-                // edition both come from it.
-                var config = await _tenantConfig.GetConfigurationIfExistsAsync(tenantId)
-                    ?? await _tenantConfig.GetConfigurationAsync(tenantId);
+                // The tenant's row or an error, never a synthesized default: the exclusion and the edition
+                // both come from it. A tenant without a row has no comparison, and a read creates no row.
+                var config = await _tenantConfig.GetConfigurationIfExistsAsync(tenantId);
                 var switchOn = (await _adminConfig.GetConfigurationAsync()).PeerBenchmarkVisibleToTenants;
-                if (!PeerBenchmarkVisibility.IsVisible(switchOn, requestCtx.IsGlobalAdmin, config))
+                if (config == null || !PeerBenchmarkVisibility.IsVisible(switchOn, requestCtx.IsGlobalAdmin, config))
                     return await req.NotFoundAsync("The peer benchmark is not available.", Constants.ApiErrorCodes.PeerBenchmarkNotAvailable);
 
                 var result = await _repo.GetResultAsync(tenantId, req.FunctionContext.CancellationToken);

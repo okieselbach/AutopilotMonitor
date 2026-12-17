@@ -1,6 +1,7 @@
 using System.Net;
 using System.Text.Json;
 using AutopilotMonitor.Functions.Functions.Metrics;
+using AutopilotMonitor.Functions.Functions.Sessions;
 using AutopilotMonitor.Functions.Helpers;
 using AutopilotMonitor.Functions.Security;
 using AutopilotMonitor.Functions.Services;
@@ -17,7 +18,8 @@ namespace AutopilotMonitor.Functions.Tests;
 
 /// <summary>
 /// GET metrics/peer-benchmark: who sees the comparison (the platform switch, a Global Admin, the tenant's
-/// exclusion, read from the tenant configuration on every request) and how much of it the edition includes.
+/// exclusion, read from the tenant configuration on every request) and how much of it the edition includes;
+/// GET sessions/{id} names the session's group under the same rule.
 /// </summary>
 public class PeerBenchmarkRouteTests
 {
@@ -109,6 +111,19 @@ public class PeerBenchmarkRouteTests
         Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
     }
 
+    [Fact]
+    public async Task A_tenant_without_a_configuration_row_has_no_comparison_and_the_read_creates_none()
+    {
+        var configRepo = new Mock<IConfigRepository>();
+        var store = configRepo.BackWithRow(null);
+
+        var response = await RunAsync(Caller("GlobalAdmin"), switchOn: true, configRepo, Stored());
+
+        Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+        Assert.Equal(Constants.ApiErrorCodes.PeerBenchmarkNotAvailable, EndpointHarness.ErrorCode(response));
+        Assert.Empty(store.Writes);
+    }
+
     // ── edition ──────────────────────────────────────────────────────────────
 
     [Fact]
@@ -153,6 +168,82 @@ public class PeerBenchmarkRouteTests
         Assert.Equal(0, body.GetProperty("notCompared").GetArrayLength());
     }
 
+    // ── the session's group ──────────────────────────────────────────────────
+
+    public static TheoryData<string, bool, bool, string?> SessionGroup => new()
+    {
+        // caller, switch on, tenant excluded, the group the session response names
+        { "Member", false, false, null },
+        { "Member", true, false, "user_driven" },
+        { "Member", true, true, null },
+        { "GlobalAdmin", false, false, "user_driven" },
+        { "GlobalAdmin", false, true, null },
+        { "GlobalReader", false, false, null },
+    };
+
+    [Theory]
+    [MemberData(nameof(SessionGroup))]
+    public async Task The_session_names_its_group_only_to_a_caller_who_sees_the_comparison(
+        string role, bool switchOn, bool excluded, string? group)
+    {
+        var config = TenantConfiguration.CreateDefault(Tenant);
+        config.PeerBenchmarkExcluded = excluded;
+        var configRepo = new Mock<IConfigRepository>();
+        configRepo.BackWithRow(config);
+
+        var body = await GetSessionAsync(Caller(role), switchOn, configRepo, new SessionSummary());
+
+        Assert.Equal(group, body.TryGetProperty("peerBenchmarkGroup", out var value) ? value.GetString() : null);
+    }
+
+    [Fact]
+    public async Task A_virtual_machine_session_names_no_group_and_a_cloud_pc_its_own()
+    {
+        var configRepo = new Mock<IConfigRepository>();
+        configRepo.BackWithRow(TenantConfiguration.CreateDefault(Tenant));
+        var vm = new SessionSummary { Manufacturer = "Microsoft Corporation", Model = "Virtual Machine" };
+        var cloudPc = new SessionSummary { Manufacturer = "Microsoft Corporation", Model = "Virtual Machine", IsCloudPc = true };
+
+        var vmBody = await GetSessionAsync(Caller("Member"), switchOn: true, configRepo, vm);
+        var cloudPcBody = await GetSessionAsync(Caller("Member"), switchOn: true, configRepo, cloudPc);
+
+        Assert.False(vmBody.TryGetProperty("peerBenchmarkGroup", out _));
+        Assert.Equal("cloud_pc", cloudPcBody.GetProperty("peerBenchmarkGroup").GetString());
+    }
+
+    [Fact]
+    public async Task A_failed_configuration_read_leaves_the_group_out_and_keeps_the_session()
+    {
+        var configRepo = new Mock<IConfigRepository>();
+        configRepo.BackWithRow(TenantConfiguration.CreateDefault(Tenant)).ThrowOnRead = new InvalidOperationException("storage down");
+
+        var body = await GetSessionAsync(Caller("Member"), switchOn: true, configRepo, new SessionSummary());
+
+        Assert.Equal("s1", body.GetProperty("session").GetProperty("sessionId").GetString());
+        Assert.False(body.TryGetProperty("peerBenchmarkGroup", out _));
+    }
+
+    private static async Task<JsonElement> GetSessionAsync(
+        RequestContext caller, bool switchOn, Mock<IConfigRepository> configRepo, SessionSummary session)
+    {
+        session.SessionId = "s1";
+        session.TenantId = Tenant;
+        session.StartedAt = DateTime.UtcNow.AddHours(-1);
+        session.Status = SessionStatus.Succeeded;
+        var sessions = new Mock<ISessionRepository>();
+        sessions.Setup(r => r.ResolveSessionTenantIdAsync("s1")).ReturnsAsync(Tenant);
+        sessions.Setup(r => r.GetSessionAsync(Tenant, "s1")).ReturnsAsync(session);
+        configRepo.Setup(r => r.GetAdminConfigurationAsync())
+            .ReturnsAsync(new AdminConfiguration { PeerBenchmarkVisibleToTenants = switchOn });
+        var function = new GetSessionFunction(
+            NullLogger<GetSessionFunction>.Instance, sessions.Object, OptOutDoubles.None(), TenantConfig(configRepo), AdminConfig(configRepo));
+
+        var response = await function.Run(Request(caller), "s1");
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        return Body(response);
+    }
+
     // ── helpers ──────────────────────────────────────────────────────────────
 
     private static Mock<IPeerBenchmarkRepository> Stored()
@@ -184,24 +275,35 @@ public class PeerBenchmarkRouteTests
         Own = own, Typical = own, P25 = own, P75 = own, OtherOrganizations = 12, BetterThanPct = 50,
     };
 
-    private static async Task<HttpResponseData> RunAsync(
+    private static Task<HttpResponseData> RunAsync(
         RequestContext caller, bool switchOn, TenantConfiguration config, Mock<IPeerBenchmarkRepository> repo)
     {
         var configRepo = new Mock<IConfigRepository>();
         configRepo.BackWithRow(config);
+        return RunAsync(caller, switchOn, configRepo, repo);
+    }
+
+    private static async Task<HttpResponseData> RunAsync(
+        RequestContext caller, bool switchOn, Mock<IConfigRepository> configRepo, Mock<IPeerBenchmarkRepository> repo)
+    {
         configRepo.Setup(r => r.GetAdminConfigurationAsync())
             .ReturnsAsync(new AdminConfiguration { PeerBenchmarkVisibleToTenants = switchOn });
         var function = new GetPeerBenchmarkFunction(
-            NullLogger<GetPeerBenchmarkFunction>.Instance,
-            repo.Object,
-            new TenantConfigurationService(configRepo.Object, NullLogger<TenantConfigurationService>.Instance, new MemoryCache(new MemoryCacheOptions())),
-            new AdminConfigurationService(configRepo.Object, NullLogger<AdminConfigurationService>.Instance, new MemoryCache(new MemoryCacheOptions())));
+            NullLogger<GetPeerBenchmarkFunction>.Instance, repo.Object, TenantConfig(configRepo), AdminConfig(configRepo));
 
-        var req = EndpointHarness.Request(
-            caller.TenantId, queryString: caller.TargetTenantId == caller.TenantId ? string.Empty : "?tenantId=" + caller.TargetTenantId,
-            requestContext: caller, path: "/api/metrics/peer-benchmark").Req;
-        return await function.Run(req);
+        return await function.Run(Request(caller));
     }
+
+    private static TenantConfigurationService TenantConfig(Mock<IConfigRepository> configRepo)
+        => new(configRepo.Object, NullLogger<TenantConfigurationService>.Instance, new MemoryCache(new MemoryCacheOptions()));
+
+    private static AdminConfigurationService AdminConfig(Mock<IConfigRepository> configRepo)
+        => new(configRepo.Object, NullLogger<AdminConfigurationService>.Instance, new MemoryCache(new MemoryCacheOptions()));
+
+    private static HttpRequestData Request(RequestContext caller)
+        => EndpointHarness.Request(
+            caller.TenantId, queryString: caller.TargetTenantId == caller.TenantId ? string.Empty : "?tenantId=" + caller.TargetTenantId,
+            requestContext: caller).Req;
 
     private static JsonElement Body(HttpResponseData response)
     {
