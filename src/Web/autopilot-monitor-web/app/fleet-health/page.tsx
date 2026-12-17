@@ -411,12 +411,6 @@ function FleetHealthContent() {
             ]}
           />
 
-          <HowYouCompareSection
-            state={peer}
-            showUpgrade={!scope.isGlobalOverride}
-            headerNote={groupTagFilterActive ? <NotFilteredByGroupTag /> : undefined}
-          />
-
           {/* Enrollments Timeline */}
           <div className="bg-white shadow rounded-lg p-6 mb-8">
             <h2 className="text-lg font-semibold text-gray-900 mb-4">
@@ -780,6 +774,13 @@ function FleetHealthContent() {
               )}
             </div>
           </div>
+
+          {/* How you compare — opens the analysis part, not the top of the page: it puts the figures above in context */}
+          <HowYouCompareSection
+            state={peer}
+            showUpgrade={!scope.isGlobalOverride}
+            headerNote={groupTagFilterActive ? <NotFilteredByGroupTag /> : undefined}
+          />
 
           {/* Time attribution (F1) — sweep-maintained rolling 30d rollup per enrollment class */}
           <TimeAttributionSection

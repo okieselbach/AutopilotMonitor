@@ -39,6 +39,11 @@ const SELECT_FROM_GROUPS = 5;
 /** Whether the section is closed is kept per browser; the token is the section's anchor. */
 const COLLAPSE_STORAGE_KEY = "fleet-health:collapsed-sections";
 const COLLAPSE_SCOPE = "sections";
+/**
+ * The Pro parts start closed, so this scope inverts the hook's sense: a token in it marks a part the
+ * viewer left open. Each part keeps its own state per browser.
+ */
+const OPEN_PRO_PARTS_SCOPE = "open-pro-parts";
 
 const TITLE_ID = `${HOW_YOU_COMPARE_ANCHOR}-title`;
 const BODY_ID = `${HOW_YOU_COMPARE_ANCHOR}-body`;
@@ -126,7 +131,7 @@ function NotComparedLine({ text }: { text: string | null }) {
   );
 }
 
-/** Pro: the one line that opens the details. Closed on every visit; the details are depth on demand. */
+/** Pro: the one line that opens the details. Closed until the viewer opens it; then it stays as they left it. */
 function ProDetailsToggle({ open, onToggle }: { open: boolean; onToggle: () => void }) {
   return (
     <button
@@ -196,9 +201,9 @@ export default function HowYouCompareSection({
   showUpgrade: boolean;
 }) {
   const [selectedGroup, setSelectedGroup] = useState<string | null>(null);
-  const [detailsOpen, setDetailsOpen] = useState(false);
   const sections = useCollapsedGroups(COLLAPSE_STORAGE_KEY);
   const collapsed = sections.collapsed(COLLAPSE_SCOPE).has(HOW_YOU_COMPARE_ANCHOR);
+  const detailsOpen = sections.collapsed(OPEN_PRO_PARTS_SCOPE).has(DETAILS_ID);
 
   // A #how-you-compare link (session page, Time attribution) asks for the comparison, so it opens
   // a section closed earlier. Only the arrival of the link opens it: the fragment stays in the URL,
@@ -319,7 +324,7 @@ export default function HowYouCompareSection({
 
       {group.details ? (
         <>
-          <ProDetailsToggle open={detailsOpen} onToggle={() => setDetailsOpen(v => !v)} />
+          <ProDetailsToggle open={detailsOpen} onToggle={() => sections.toggle(OPEN_PRO_PARTS_SCOPE, DETAILS_ID)} />
           {detailsOpen && (
             <div id={DETAILS_ID}>
               <PeerBenchmarkDetails key={group.group} details={group.details} ownSegments={group.ownSegments} />
