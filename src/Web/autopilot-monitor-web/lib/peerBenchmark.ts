@@ -21,9 +21,6 @@ export const PEER_BENCHMARK_MIN_ORGANIZATIONS = 10;
 /** Anchor of the section on Fleet Health; the hints elsewhere link to it. */
 export const HOW_YOU_COMPARE_ANCHOR = "how-you-compare";
 
-/** Below this many other organizations the section says the typical value can still move. */
-const SMALL_GROUP_ORGANIZATIONS = 20;
-
 /** The remainder segment: no observed signal explains it, so it is never compared. */
 const UNATTRIBUTED_SEGMENT = "unattributed";
 
@@ -143,14 +140,17 @@ export function hasBothJoinTypes(response: PeerBenchmarkResponse, group: string)
   return variants.some((k) => words(k).hybrid) && variants.some((k) => !words(k).hybrid);
 }
 
-/** "Your user-driven enrollments next to those of 45 other organizations." — the join type only when the organization has both. */
+/**
+ * "Your user-driven enrollments next to those of other organizations." — the join type only when the
+ * organization has both. No text names how many organizations take part: that count would tell how
+ * many organizations use the platform.
+ */
 export function introSentence(group: PeerBenchmarkGroupResult, bothJoinTypes: boolean): string {
   const w = words(group.group);
-  const n = group.otherOrganizations;
-  if (!bothJoinTypes) return `Your ${w.kind} enrollments next to those of ${n} other organizations.`;
+  if (!bothJoinTypes) return `Your ${w.kind} enrollments next to those of other organizations.`;
   return w.hybrid
-    ? `Your hybrid-joined ${w.kind} enrollments next to those of ${n} other organizations with hybrid join.`
-    : `Your Entra-joined ${w.kind} enrollments next to those of ${n} other organizations with Entra join.`;
+    ? `Your hybrid-joined ${w.kind} enrollments next to those of other organizations with hybrid join.`
+    : `Your Entra-joined ${w.kind} enrollments next to those of other organizations with Entra join.`;
 }
 
 /** For the hybrid variant of a class the organization also enrolls Entra-joined: the comparison stays within hybrid join. */
@@ -158,16 +158,16 @@ export function joinTypeNote(group: PeerBenchmarkGroupResult, bothJoinTypes: boo
   return bothJoinTypes && words(group.group).hybrid ? "Hybrid join is compared only with hybrid join." : null;
 }
 
-/** The hint for a small comparison group, or null from 20 organizations on. */
+/** The hint for a comparison group the backend flags as small, naming the group it compares with; null otherwise. */
 export function smallGroupNote(group: PeerBenchmarkGroupResult): string | null {
-  if (group.otherOrganizations >= SMALL_GROUP_ORGANIZATIONS) return null;
-  return `Only ${group.otherOrganizations} organizations to compare with so far. The typical value can still shift by a few minutes as more join.`;
+  if (!group.smallGroup) return null;
+  return `Few organizations with ${kindPhrase(group.group)} enrollments to compare with so far. The typical value can still shift as more join.`;
 }
 
 export function footerText(group: PeerBenchmarkGroupResult): string {
   const w = words(group.group);
   const sentences = [
-    `Compared with ${group.otherOrganizations} other organizations that had at least ${group.minEnrollments} ${kindPhrase(group.group)} enrollments in the last ${group.windowDays} days.`,
+    `Compared with other organizations that had at least ${group.minEnrollments} ${kindPhrase(group.group)} enrollments in the last ${group.windowDays} days.`,
   ];
   if (group.windowDays > 30) {
     sentences.push(`Fewer organizations use ${w.rareNoun}, so its comparison covers a longer period.`);

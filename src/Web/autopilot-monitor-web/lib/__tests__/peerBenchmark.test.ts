@@ -32,7 +32,7 @@ import {
 } from "../peerBenchmark";
 
 const metric = (own: number, typical: number, betterThanPct: number, p25 = typical * 0.7, p75 = typical * 1.3): PeerBenchmarkMetric => ({
-  own, typical, p25, p75, otherOrganizations: 45, betterThanPct,
+  own, typical, p25, p75, betterThanPct,
 });
 
 const group = (over: Partial<PeerBenchmarkGroupResult> = {}): PeerBenchmarkGroupResult => ({
@@ -41,7 +41,7 @@ const group = (over: Partial<PeerBenchmarkGroupResult> = {}): PeerBenchmarkGroup
   minEnrollments: 20,
   ownSucceeded: 312,
   ownFailed: 9,
-  otherOrganizations: 45,
+  smallGroup: false,
   duration: metric(34 * 60, 27 * 60, 36),
   successRate: metric(97.1, 94, 64),
   firstTimeRight: metric(89, 90, 47),
@@ -133,14 +133,14 @@ describe("formatting", () => {
 
 describe("section texts", () => {
   it("intro names the join type only when the organization has both", () => {
-    const hybrid = group({ group: "user_driven_hybrid", otherOrganizations: 10 });
-    expect(introSentence(group(), false)).toBe("Your user-driven enrollments next to those of 45 other organizations.");
-    expect(introSentence(hybrid, true)).toBe("Your hybrid-joined user-driven enrollments next to those of 10 other organizations with hybrid join.");
-    expect(introSentence(group(), true)).toBe("Your Entra-joined user-driven enrollments next to those of 45 other organizations with Entra join.");
+    const hybrid = group({ group: "user_driven_hybrid" });
+    expect(introSentence(group(), false)).toBe("Your user-driven enrollments next to those of other organizations.");
+    expect(introSentence(hybrid, true)).toBe("Your hybrid-joined user-driven enrollments next to those of other organizations with hybrid join.");
+    expect(introSentence(group(), true)).toBe("Your Entra-joined user-driven enrollments next to those of other organizations with Entra join.");
   });
 
   it("the hybrid variant says it is compared only with hybrid join, when the organization has both", () => {
-    const hybrid = group({ group: "user_driven_hybrid", otherOrganizations: 10 });
+    const hybrid = group({ group: "user_driven_hybrid" });
     expect(joinTypeNote(hybrid, true)).toBe("Hybrid join is compared only with hybrid join.");
     expect(joinTypeNote(hybrid, false)).toBeNull();
     expect(joinTypeNote(group(), true)).toBeNull();
@@ -153,21 +153,42 @@ describe("section texts", () => {
     expect(hasBothJoinTypes(response(), "user_driven")).toBe(false);
   });
 
-  it("small groups get the shift note below 20 organizations", () => {
-    expect(smallGroupNote(group({ otherOrganizations: 14 }))).toMatch(/^Only 14 organizations/);
-    expect(smallGroupNote(group({ otherOrganizations: 20 }))).toBeNull();
+  it("a group the backend flags as small gets the shift note, naming the group it is compared with", () => {
+    expect(smallGroupNote(group({ smallGroup: true }))).toBe(
+      "Few organizations with user-driven enrollments to compare with so far. The typical value can still shift as more join.",
+    );
+    expect(smallGroupNote(group({ group: "user_driven_hybrid", smallGroup: true }))).toBe(
+      "Few organizations with hybrid user-driven enrollments to compare with so far. The typical value can still shift as more join.",
+    );
+    expect(smallGroupNote(group({ group: "self_deploying", smallGroup: true }))).toBe(
+      "Few organizations with self-deploying enrollments to compare with so far. The typical value can still shift as more join.",
+    );
+    expect(smallGroupNote(group())).toBeNull();
+    // An answer from a backend that does not send the flag yet shows no note.
+    expect(smallGroupNote(Object.assign(group(), { smallGroup: undefined as unknown as boolean }))).toBeNull();
+  });
+
+  it("no section text names how many organizations take part", () => {
+    const texts = Object.keys(PEER_BENCHMARK_GROUP_LABELS).flatMap((key) => {
+      const g = group({ group: key, smallGroup: true, windowDays: 60, minEnrollments: 10 });
+      return [introSentence(g, false), introSentence(g, true), smallGroupNote(g) ?? "", footerText(g)];
+    });
+    for (const text of texts) {
+      // The only number next to "organizations" is the rule's floor.
+      expect(text.replace("at least 10 organizations contribute", "")).not.toMatch(/\d+\s+(other\s+)?organizations/);
+    }
   });
 
   it("footer names the rule and explains the longer window", () => {
     expect(footerText(group())).toBe(
-      "Compared with 45 other organizations that had at least 20 user-driven enrollments in the last 30 days. " +
+      "Compared with other organizations that had at least 20 user-driven enrollments in the last 30 days. " +
         "Each organization counts once, so large fleets don't set the typical value. " +
         "A figure appears only when at least 10 organizations contribute, and no organization is named. Updated daily.",
     );
-    const hybrid = footerText(group({ group: "user_driven_hybrid", windowDays: 60, minEnrollments: 10, otherOrganizations: 10 }));
-    expect(hybrid).toContain("at least 10 hybrid user-driven enrollments in the last 60 days.");
+    const hybrid = footerText(group({ group: "user_driven_hybrid", windowDays: 60, minEnrollments: 10 }));
+    expect(hybrid).toContain("Compared with other organizations that had at least 10 hybrid user-driven enrollments in the last 60 days.");
     expect(hybrid).toContain("Fewer organizations use hybrid join, so its comparison covers a longer period.");
-    const selfDeploying = footerText(group({ group: "self_deploying", windowDays: 60, minEnrollments: 10, otherOrganizations: 24 }));
+    const selfDeploying = footerText(group({ group: "self_deploying", windowDays: 60, minEnrollments: 10 }));
     expect(selfDeploying).toContain("Fewer organizations use self-deploying mode, so its comparison covers a longer period.");
   });
 

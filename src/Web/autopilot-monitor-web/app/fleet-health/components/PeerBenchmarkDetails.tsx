@@ -195,10 +195,9 @@ export default function PeerBenchmarkDetails({ details }: { details: PeerBenchma
               <table className="w-full min-w-[640px] text-sm">
                 <thead>
                   <tr className="border-b border-gray-200 text-left text-xs text-gray-500">
-                    <th scope="col" className="w-[30%] py-2 pr-4 font-medium">App</th>
-                    <th scope="col" className="w-[14%] py-2 pr-4 text-right font-medium">Organizations</th>
-                    <th scope="col" className="w-[10%] py-2 pr-4 text-right font-medium">You</th>
-                    <th scope="col" className="w-[12%] py-2 pr-4 text-right font-medium">Typical</th>
+                    <th scope="col" className="w-[40%] py-2 pr-4 font-medium">App</th>
+                    <th scope="col" className="w-[12%] py-2 pr-4 text-right font-medium">You</th>
+                    <th scope="col" className="w-[14%] py-2 pr-4 text-right font-medium">Typical</th>
                     <th scope="col" className="w-[34%] py-2 pl-6 font-medium">Faster than … of organizations</th>
                   </tr>
                 </thead>
@@ -208,7 +207,6 @@ export default function PeerBenchmarkDetails({ details }: { details: PeerBenchma
                       <th scope="row" className="max-w-[260px] truncate py-2.5 pr-4 text-left font-normal text-gray-700" title={app.appName}>
                         {app.appName}
                       </th>
-                      <td className="py-2.5 pr-4 text-right text-gray-700">{app.installDuration.otherOrganizations}</td>
                       <td className="whitespace-nowrap py-2.5 pr-4 text-right font-semibold text-gray-900">{formatPeerMinutes(app.installDuration.own, 1)}</td>
                       <td className="whitespace-nowrap py-2.5 pr-4 text-right text-gray-700">{formatPeerMinutes(app.installDuration.typical, 1)}</td>
                       <td className="py-2.5 pl-6">
