@@ -135,6 +135,9 @@ describe('role catalog snapshot — privilege-leak guard', () => {
     'get_maintenance_tasks',
     'get_metrics',
     'get_ops_events',
+    // Available to every role: one MemberRead endpoint with TenantScoping.QueryParam — the backend decides
+    // who sees the comparison (PeerBenchmarkVisibility).
+    'get_peer_benchmark',
     'get_platform_metrics',
     'get_resource',
     'get_rule_stats',

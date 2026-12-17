@@ -52,15 +52,19 @@ const ROLES: Role[] = [
   // get_geographic_sessions gained the cloudPc filter and search_sessions the projection keys geoAsn and geoAsOrg —
   // Cloud PCs are listed apart from the physical devices, and the network operator is read through MCP
   // (measured 98,402, 81,674 and 54,005 chars).
-  { label: 'global-admin', isGlobalAdmin: true, isGlobalReader: false, maxCatalogChars: 98_406 },
-  { label: 'global-reader', isGlobalAdmin: false, isGlobalReader: true, maxCatalogChars: 81_730 },
+  // Raised 2026-12-17 by +1,110 (GA), +1,094 (Reader), +1,082 (tenant-admin, tenant-user) and +1,153 (delegated):
+  // get_peer_benchmark for every role, the organization next to the other organizations of its comparison groups,
+  // and +16 (GA only) for peerBenchmark in run_maintenance's generated task enum (measured 99,512, 82,768, 55,087,
+  // 51,896 and 56,261 chars).
+  { label: 'global-admin', isGlobalAdmin: true, isGlobalReader: false, maxCatalogChars: 99_516 },
+  { label: 'global-reader', isGlobalAdmin: false, isGlobalReader: true, maxCatalogChars: 82_824 },
   // Raised 2026-11-04 by +400: search_sessions gained the groupTag filter and five Autopilot
   // projection keys (measured 53,318 chars; the other roles stayed under their ceilings).
-  { label: 'tenant-admin', isGlobalAdmin: false, isGlobalReader: false, tenantRole: 'Admin', maxCatalogChars: 54_012 },
+  { label: 'tenant-admin', isGlobalAdmin: false, isGlobalReader: false, tenantRole: 'Admin', maxCatalogChars: 55_094 },
   // Lowered 2026-10-11: Operators/Viewers and delegated callers without the home Admin role no longer
   // list the two rule dry-runs (measured 49,385 and 53,645 chars).
-  { label: 'tenant-user', isGlobalAdmin: false, isGlobalReader: false, maxCatalogChars: 51_000 },
-  { label: 'delegated', isGlobalAdmin: false, isGlobalReader: false, delegatedTenantIds: ['11111111-1111-4111-8111-111111111111'], maxCatalogChars: 55_500 },
+  { label: 'tenant-user', isGlobalAdmin: false, isGlobalReader: false, maxCatalogChars: 52_082 },
+  { label: 'delegated', isGlobalAdmin: false, isGlobalReader: false, delegatedTenantIds: ['11111111-1111-4111-8111-111111111111'], maxCatalogChars: 56_653 },
 ];
 
 /**
@@ -68,8 +72,10 @@ const ROLES: Role[] = [
  * wording is one more contract the model has to reconcile. Ratchet on the variant count in the
  * Global Admin catalog (2026-09-22 post-diet baseline; pre-diet: tenantId 28, pageSize 14, continuation 10).
  * days 10 since 2026-11-05: get_api_usage's window is bounded by the 90 days the request telemetry keeps.
+ * tenantId 14 since 2026-12-17: get_peer_benchmark reads one tenant and defaults to the caller's own; it has no
+ * cross-tenant view.
  */
-const MAX_ARG_DESCRIPTION_VARIANTS: Record<string, number> = { tenantId: 13, pageSize: 8, continuation: 3, days: 10 };
+const MAX_ARG_DESCRIPTION_VARIANTS: Record<string, number> = { tenantId: 14, pageSize: 8, continuation: 3, days: 10 };
 
 /**
  * Domains a description may name. Anything else that looks like a domain is treated as a

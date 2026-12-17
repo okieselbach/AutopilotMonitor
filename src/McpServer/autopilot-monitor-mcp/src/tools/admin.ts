@@ -1,6 +1,6 @@
 import { McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
-import { apiFetch, buildQuery, DEFAULT_FIRST_PAGE_SIZE, effectivePageSize, enforceDelegatedTenant, enforceDelegatedTenantForPage, followNextLink, getCallerUpnDomain, getDelegatedTenantIds, getHomeTenantId, pageSizeForCall, pickGlobalOrTenantPath, scanWithTimeoutFallback, jsonBody } from '../client.js';
+import { ApiError, apiFetch, buildQuery, DEFAULT_FIRST_PAGE_SIZE, effectivePageSize, enforceDelegatedTenant, enforceDelegatedTenantForPage, followNextLink, getCallerUpnDomain, getDelegatedTenantIds, getHomeTenantId, pageSizeForCall, pickGlobalOrTenantPath, scanWithTimeoutFallback, jsonBody } from '../client.js';
 import { withToolTelemetry } from '../telemetry.js';
 import { getResourceContent, withEventTypeNote, RESOURCE_NAMES } from '../resource-catalog.js';
 import { READ_ONLY, READ_ONLY_OPEN, MUTATING, MAX_RESULT_SIZE_CHARS, LEAN_RAW_EVENT_FIELDS, LEAN_RAW_EVENT_OMISSION, leanFieldSelection, toolResultText, SessionIdSchema, TenantGuidSchema, ObjectIdSchema, tenantIdDescription, pageSizeDescription, CONTINUATION_DESCRIPTION, ContinuationSchema, daysDescription } from './shared.js';
@@ -123,6 +123,7 @@ import type {
   MaintenanceTasksResponse,
   OpsEventListResponse,
   PatchTenantConfigurationFieldsRequest,
+  PeerBenchmarkResponse,
   PlatformAgentMetricsResponse,
   PlatformUsageMetrics,
   QueryBackendLogsResponse,
@@ -169,7 +170,11 @@ import {
   RULE_SUBMISSION_STATUSES,
   SESSION_STATUSES,
   TENANT_ACTIVITY_STAGES,
+  type ApiErrorCode,
 } from '../generated/wire-vocabularies.generated.js';
+
+/** The backend's answer for a caller who does not see the peer benchmark of the tenant. */
+const PEER_BENCHMARK_NOT_AVAILABLE: ApiErrorCode = 'PeerBenchmarkNotAvailable';
 
 /**
  * Non-sensitive tenant fields safe to surface to the model. Keep-list (not
@@ -2299,6 +2304,44 @@ export function registerAdminTools(server: McpServer, ga: boolean, strictGa: boo
         return toolResultText(data, MAX_RESULT_SIZE_CHARS.adminStream);
       } catch (error: unknown) {
         return toolError('get_device_history', args, error);
+      }
+    })
+  );
+
+  // Tool: get_peer_benchmark — the organization next to the other organizations of each comparison group.
+  // Registered for ALL callers: one MemberRead route with TenantScoping.QueryParam serves every role, and the
+  // backend decides who sees the comparison (404 PeerBenchmarkNotAvailable otherwise).
+  server.registerTool(
+    'get_peer_benchmark',
+    {
+      title: 'Peer Benchmark',
+      description:
+        'How does this organization compare with other organizations? Per comparison group: its median duration of ' +
+        'succeeded enrollments (seconds), success rate and first-time-right rate, each next to the typical organization ' +
+        '(median of the others), their middle half (p25-p75) and betterThanPct (share of organizations it beats; lower ' +
+        'is better for durations and counts, higher for rates). Groups never mix: enrollment class by join type, Cloud ' +
+        'PCs apart, virtual machines in no group. Entra-joined user-driven and pre-provisioning: last 30 days, at least ' +
+        '20 succeeded enrollments per organization; every other group 60 days and 10. Each figure combines at least 10 ' +
+        'other organizations. notCompared says why a group has no comparison; details only when detailsIncluded. ' +
+        'Recomputed daily.',
+      inputSchema: {
+        tenantId: z.string().optional().describe(tenantIdDescription(ga, delegated, 'Scope to one tenant; omit for your own tenant.')),
+      },
+      annotations: READ_ONLY,
+    },
+    async (args) => withToolTelemetry('get_peer_benchmark', args, async () => {
+      try {
+        const tenantId = enforceDelegatedTenant(args.tenantId);
+        const data = await apiFetch<PeerBenchmarkResponse>(`/api/metrics/peer-benchmark${buildQuery({ tenantId })}`);
+        return toolResultText(data, MAX_RESULT_SIZE_CHARS.adminStream);
+      } catch (error: unknown) {
+        if (error instanceof ApiError && error.status === 404 && error.parsed?.code === PEER_BENCHMARK_NOT_AVAILABLE) {
+          return toolResultText(
+            { available: false, message: 'The peer benchmark is not available for this organization.' },
+            MAX_RESULT_SIZE_CHARS.small,
+          );
+        }
+        return toolError('get_peer_benchmark', args, error);
       }
     })
   );
