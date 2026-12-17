@@ -9,12 +9,12 @@ import {
   trendAriaLabel,
   trendLineItems,
   trendMarks,
+  trendPointNote,
   trendPositionHeader,
   trendRow,
   trendRowSentence,
   trendRuns,
   trendScale,
-  trendSubtitle,
   trendSummary,
   visibleAxisLabels,
   type TrendMetricKey,
@@ -54,9 +54,9 @@ describe("when Over the months appears", () => {
   });
 
   it("states the window of each point, and none for a view-only organization", () => {
-    expect(trendSubtitle(30, false)).toBe("each point covers the 30 days up to its month's end");
-    expect(trendSubtitle(60, false)).toBe("each point covers the 60 days up to its month's end");
-    expect(trendSubtitle(60, true)).toBe("each point as the comparison stood at its month's end");
+    expect(trendPointNote(30, false)).toBe("Each point covers the 30 days up to its month's end.");
+    expect(trendPointNote(60, false)).toBe("Each point covers the 60 days up to its month's end.");
+    expect(trendPointNote(60, true)).toBe("Each point shows the comparison as it stood at its month's end.");
   });
 });
 

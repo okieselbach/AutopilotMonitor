@@ -57,12 +57,15 @@ export function trendLineItems(months: readonly PeerBenchmarkMonth[]): string {
 }
 
 /**
- * The subtitle: each point is the group's window up to its month's end, so a 60-day group's month
- * also holds the month before. A view-only organization's window is its own rule, not its peers',
- * so its subtitle names none (as the section subtitle).
+ * The line that opens the part (the Pro line above it already carries its name): each point is the
+ * group's window up to its month's end, so a 60-day group's month also holds the month before. A
+ * view-only organization's window is its own rule, not its peers', so its line names none (as the
+ * section subtitle).
  */
-export function trendSubtitle(windowDays: number, viewOnly: boolean): string {
-  return viewOnly ? "each point as the comparison stood at its month's end" : `each point covers the ${windowDays} days up to its month's end`;
+export function trendPointNote(windowDays: number, viewOnly: boolean): string {
+  return viewOnly
+    ? "Each point shows the comparison as it stood at its month's end."
+    : `Each point covers the ${windowDays} days up to its month's end.`;
 }
 
 // ── Values and months ───────────────────────────────────────

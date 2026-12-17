@@ -70,10 +70,11 @@ describe("Over the months", () => {
   const render = (months: PeerBenchmarkMonth[], over: { retentionDays?: number; computedAtUtc?: string; viewOnly?: boolean } = {}) =>
     renderToStaticMarkup(createElement(PeerBenchmarkTrend, { months, windowDays: 30, viewOnly: false, ...over }));
 
-  it("titles the chart, offers the metrics and the table view, and names the series in the legend and the chart", () => {
+  it("explains the points without repeating the Pro line, offers the metrics and the table view, and names the series", () => {
     const html = render(START_MONTHS);
     const text = visibleText(html);
-    expect(text).toContain("Over the months each point covers the 30 days up to its month's end");
+    expect(text).toContain("Each point covers the 30 days up to its month's end.");
+    expect(text).not.toContain("Over the months");
     expect(text).toContain("Enrollment timeSuccess rateFirst-time-right");
     expect(text).toContain("YouTypical organizationMiddle half of organizations");
     expect(text).toContain("Show as table ▾");

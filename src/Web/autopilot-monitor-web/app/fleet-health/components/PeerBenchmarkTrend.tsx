@@ -11,11 +11,11 @@ import {
   trendDisplayValue,
   trendMarks,
   trendMetric,
+  trendPointNote,
   trendPositionHeader,
   trendRow,
   trendRowSentence,
   trendScale,
-  trendSubtitle,
   trendSummary,
   trendValueText,
   visibleAxisLabels,
@@ -405,10 +405,7 @@ export default function PeerBenchmarkTrend({
   return (
     <div className={`mt-4 ${CHART_COLORS}`}>
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <h3 className="text-sm font-semibold text-gray-700">
-          Over the months{" "}
-          <span className="ml-1 text-xs font-normal text-gray-500">{trendSubtitle(windowDays, viewOnly)}</span>
-        </h3>
+        <p className="text-xs text-gray-500">{trendPointNote(windowDays, viewOnly)}</p>
         <SegmentedControl
           className="flex-wrap"
           options={metrics.map((m) => ({ value: m.key, label: m.label }))}
