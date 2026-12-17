@@ -294,7 +294,7 @@ export default function HowYouCompareSection({
       )}
 
       <p className={`${groups.length >= 2 ? "mt-3" : "mt-2"} text-sm text-gray-600`}>
-        {introSentence(group, bothJoinTypes)}{" "}
+        {introSentence(group)}{" "}
         <span className="text-gray-500">
           {joinNote && `${joinNote} `}“Typical” is the median organization: half are faster, half are slower.
         </span>

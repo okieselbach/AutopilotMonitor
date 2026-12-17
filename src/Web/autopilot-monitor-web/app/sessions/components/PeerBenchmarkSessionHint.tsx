@@ -5,7 +5,7 @@ import type { Route } from "next";
 import type { SessionTimeBreakdown } from "@/lib/generated/wire-types.generated";
 import { api } from "@/lib/api";
 import { usePeerBenchmark, usePeerBenchmarkVisible } from "@/hooks/usePeerBenchmark";
-import { formatPeerMinutes, sessionDurationClause, sessionSegmentStandout } from "@/lib/peerBenchmark";
+import { formatPeerMinutes, sessionComparedSeconds, sessionDurationClause, sessionSegmentStandout } from "@/lib/peerBenchmark";
 import { timeAttributionSegmentLabel } from "@/components/timeAttributionSegments";
 
 /**
@@ -37,20 +37,20 @@ export default function PeerBenchmarkSessionHint({
   if (state.status !== "ready" || !group) return null;
 
   const result = (state.data.groups ?? []).find(g => g.group === group);
-  const seconds = breakdown.wallClockSeconds;
-  const clause = result && seconds > 0 ? sessionDurationClause(result, seconds) : null;
-  if (!result || !clause) return null;
-
   const totals = new Map<string, number>();
   for (const span of breakdown.segments) {
     totals.set(span.segmentKey, (totals.get(span.segmentKey) ?? 0) + span.seconds);
   }
+  const { seconds, realmJoinWaitLeftOut } = sessionComparedSeconds(breakdown.wallClockSeconds, totals);
+  const clause = result && seconds > 0 ? sessionDurationClause(result, seconds) : null;
+  if (!result || !clause) return null;
   const standout = sessionSegmentStandout(totals, result.ownSegments);
 
   return (
     <div className="mt-3 rounded-md border border-gray-100 bg-gray-50 px-3.5 py-2.5 text-sm text-gray-700">
       <div>
-        <strong className="font-semibold text-gray-900">{formatPeerMinutes(seconds)}</strong> {clause}. Your median:{" "}
+        <strong className="font-semibold text-gray-900">{formatPeerMinutes(seconds)}</strong>
+        {realmJoinWaitLeftOut && " without the wait for RealmJoin"} {clause}. Your median:{" "}
         {formatPeerMinutes(result.duration.own)} · typical organization: {formatPeerMinutes(result.duration.typical)}.
       </div>
       {(standout || compareHref) && (

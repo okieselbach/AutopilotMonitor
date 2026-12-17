@@ -59,6 +59,12 @@ function words(group: string): GroupWords {
   return GROUP_WORDS[group] ?? { cls: null, hybrid: false, kind: group, rareNoun: group };
 }
 
+/** User-driven and pre-provisioning come in both join types, and each is compared only with its own. */
+function hasJoinTypeVariants(group: string): boolean {
+  const cls = words(group).cls;
+  return cls === "user_driven" || cls === "whiteglove";
+}
+
 /** "hybrid user-driven" for a hybrid group, the plain kind otherwise. */
 function kindPhrase(group: string): string {
   const w = words(group);
@@ -134,21 +140,21 @@ export function middleHalfText(metric: PeerBenchmarkMetric, unit: "minutes" | "p
 
 /** The organization enrolls both join types of this group's class (compared or not). */
 export function hasBothJoinTypes(response: PeerBenchmarkResponse, group: string): boolean {
+  if (!hasJoinTypeVariants(group)) return false;
   const cls = words(group).cls;
-  if (cls !== "user_driven" && cls !== "whiteglove") return false;
   const keys = [...(response.groups ?? []).map((g) => g.group), ...(response.notCompared ?? []).map((n) => n.group)];
   const variants = keys.filter((k) => words(k).cls === cls);
   return variants.some((k) => words(k).hybrid) && variants.some((k) => !words(k).hybrid);
 }
 
 /**
- * "Your user-driven enrollments next to those of other organizations." — the join type only when the
- * organization has both. No text names how many organizations take part: that count would tell how
- * many organizations use the platform.
+ * "Your Entra-joined user-driven enrollments next to those of other organizations with Entra join." —
+ * the join type for the kinds that are compared within it, the kind alone otherwise. No text names
+ * how many organizations take part: that count would tell how many organizations use the platform.
  */
-export function introSentence(group: PeerBenchmarkGroupResult, bothJoinTypes: boolean): string {
+export function introSentence(group: PeerBenchmarkGroupResult): string {
   const w = words(group.group);
-  if (!bothJoinTypes) return `Your ${w.kind} enrollments next to those of other organizations.`;
+  if (!hasJoinTypeVariants(group.group)) return `Your ${w.kind} enrollments next to those of other organizations.`;
   return w.hybrid
     ? `Your hybrid-joined ${w.kind} enrollments next to those of other organizations with hybrid join.`
     : `Your Entra-joined ${w.kind} enrollments next to those of other organizations with Entra join.`;
@@ -283,6 +289,11 @@ function blockingAppsGap(details: PeerBenchmarkDetails): { own: number; typical:
   return own > typical ? { own, typical, betterThanPct: m.betterThanPct } : null;
 }
 
+/** Whose typical value a segment is set against: RealmJoin is compared only among organizations that use it. */
+export function typicalOrganizationText(segmentKey: string): string {
+  return segmentKey === REALMJOIN_SEGMENT ? "a typical organization that uses RealmJoin" : "a typical organization";
+}
+
 /** Below typical, as the tile chip says it. */
 const behindTypical = (betterThanPct: number) => tileAssessment(betterThanPct) === "below";
 
@@ -398,6 +409,19 @@ export function shareOfOwnFaster(ownDurationPercentiles: number[], seconds: numb
     }
   }
   return 95;
+}
+
+/**
+ * A session's minutes as the comparison counts them: the wait for RealmJoin is never compared, so
+ * the duration and the own percentiles leave it out, and the session's own wait comes off too.
+ * `segmentSeconds` sums the session's time attribution per segment.
+ */
+export function sessionComparedSeconds(
+  wallClockSeconds: number,
+  segmentSeconds: ReadonlyMap<string, number>,
+): { seconds: number; realmJoinWaitLeftOut: boolean } {
+  const wait = segmentSeconds.get(WAITING_FOR_REALMJOIN_SEGMENT) ?? 0;
+  return { seconds: Math.max(0, wallClockSeconds - wait), realmJoinWaitLeftOut: wait > 0 };
 }
 
 /** "is slower than 88% of your user-driven enrollments in the last 30 days" (or faster). */

@@ -12,6 +12,7 @@ import {
   segmentAssessment,
   segmentRows,
   standouts,
+  typicalOrganizationText,
   type PeerStandout,
 } from "@/lib/peerBenchmark";
 import { TIME_ATTRIBUTION_SEGMENTS, timeAttributionSegmentLabel } from "@/components/timeAttributionSegments";
@@ -36,7 +37,7 @@ function StandoutText({ item }: { item: PeerStandout }) {
       return (
         <>
           <strong className="font-semibold text-gray-900">{timeAttributionSegmentLabel(item.segmentKey)} is your largest gap:</strong>{" "}
-          {formatPeerMinutes(item.own, 1)} against {formatPeerMinutes(item.typical, 1)} at a typical organization.
+          {formatPeerMinutes(item.own, 1)} against {formatPeerMinutes(item.typical, 1)} at {typicalOrganizationText(item.segmentKey)}.
           {item.blockingApps && (
             <>
               {" "}Your enrollments wait on {plural(item.blockingApps.own, "blocking app", "blocking apps")}; a typical organization

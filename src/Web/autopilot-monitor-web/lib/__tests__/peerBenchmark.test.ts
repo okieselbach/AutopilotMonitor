@@ -23,6 +23,7 @@ import {
   realmJoinNote,
   segmentAssessment,
   segmentRows,
+  sessionComparedSeconds,
   sessionDurationClause,
   sessionSegmentStandout,
   shareOfOwnFaster,
@@ -30,6 +31,7 @@ import {
   standouts,
   tileAssessment,
   timeAttributionPeerHint,
+  typicalOrganizationText,
 } from "../peerBenchmark";
 
 const metric = (own: number, typical: number, betterThanPct: number, p25 = typical * 0.7, p75 = typical * 1.3): PeerBenchmarkMetric => ({
@@ -134,11 +136,20 @@ describe("formatting", () => {
 });
 
 describe("section texts", () => {
-  it("intro names the join type only when the organization has both", () => {
-    const hybrid = group({ group: "user_driven_hybrid" });
-    expect(introSentence(group(), false)).toBe("Your user-driven enrollments next to those of other organizations.");
-    expect(introSentence(hybrid, true)).toBe("Your hybrid-joined user-driven enrollments next to those of other organizations with hybrid join.");
-    expect(introSentence(group(), true)).toBe("Your Entra-joined user-driven enrollments next to those of other organizations with Entra join.");
+  it("intro names the join type of the kinds compared within it, also when the organization uses only one", () => {
+    expect(introSentence(group())).toBe("Your Entra-joined user-driven enrollments next to those of other organizations with Entra join.");
+    expect(introSentence(group({ group: "user_driven_hybrid" }))).toBe(
+      "Your hybrid-joined user-driven enrollments next to those of other organizations with hybrid join.",
+    );
+    expect(introSentence(group({ group: "whiteglove" }))).toBe(
+      "Your Entra-joined pre-provisioning enrollments next to those of other organizations with Entra join.",
+    );
+    expect(introSentence(group({ group: "whiteglove_hybrid" }))).toBe(
+      "Your hybrid-joined pre-provisioning enrollments next to those of other organizations with hybrid join.",
+    );
+    expect(introSentence(group({ group: "self_deploying" }))).toBe("Your self-deploying enrollments next to those of other organizations.");
+    expect(introSentence(group({ group: "device_preparation" }))).toBe("Your Device Preparation enrollments next to those of other organizations.");
+    expect(introSentence(group({ group: "cloud_pc" }))).toBe("Your Cloud PC enrollments next to those of other organizations.");
   });
 
   it("the hybrid variant says it is compared only with hybrid join, when the organization has both", () => {
@@ -173,7 +184,7 @@ describe("section texts", () => {
   it("no section text names how many organizations take part", () => {
     const texts = Object.keys(PEER_BENCHMARK_GROUP_LABELS).flatMap((key) => {
       const g = group({ group: key, smallGroup: true, windowDays: 60, minEnrollments: 10 });
-      return [introSentence(g, false), introSentence(g, true), smallGroupNote(g) ?? "", footerText(g)];
+      return [introSentence(g), smallGroupNote(g) ?? "", footerText(g)];
     });
     for (const text of texts) {
       // The only number next to "organizations" is the rule's floor.
@@ -315,6 +326,18 @@ describe("RealmJoin in the comparison", () => {
       "RealmJoin is compared only among organizations that use it. " +
         "Waiting for RealmJoin is not compared and does not count toward your median enrollment time.",
     );
+  });
+
+  it("a RealmJoin gap is set against a typical organization that uses RealmJoin", () => {
+    expect(standouts(withRealmJoin)[0]).toMatchObject({ kind: "gap", segmentKey: "realmjoin" });
+    expect(typicalOrganizationText("realmjoin")).toBe("a typical organization that uses RealmJoin");
+    expect(typicalOrganizationText("esp_apps")).toBe("a typical organization");
+  });
+
+  it("a session's minutes leave its own wait for RealmJoin out, as the comparison does", () => {
+    const session = new Map([["user_esp", 300], ["waiting_for_realmjoin", 600], ["realmjoin", 1200]]);
+    expect(sessionComparedSeconds(4080, session)).toEqual({ seconds: 3480, realmJoinWaitLeftOut: true });
+    expect(sessionComparedSeconds(4080, new Map([["user_esp", 300]]))).toEqual({ seconds: 4080, realmJoinWaitLeftOut: false });
   });
 
   it("names only the wait without a RealmJoin row, and nothing without RealmJoin", () => {
