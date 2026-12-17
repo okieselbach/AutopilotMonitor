@@ -14,7 +14,7 @@ import {
   type PeerStandout,
 } from "@/lib/peerBenchmark";
 import { TIME_ATTRIBUTION_SEGMENTS, timeAttributionSegmentLabel } from "@/components/timeAttributionSegments";
-import { AssessmentChip, PositionBar, ProBadge } from "./peerBenchmarkVisuals";
+import { AssessmentChip, PositionBar } from "./peerBenchmarkVisuals";
 import { TIME_ATTRIBUTION_ANCHOR } from "./TimeAttributionSection";
 
 /** Apps shown before "Show all": the ones most organizations install faster come first. */
@@ -101,10 +101,9 @@ export default function PeerBenchmarkDetails({ details }: { details: PeerBenchma
     <>
       {segments.length > 0 && (
         <>
-          <h3 className="mt-7 text-sm font-semibold text-gray-700">
+          <h3 className="mt-5 text-sm font-semibold text-gray-700">
             Where your time differs
-            <ProBadge className="ml-2" />
-            <span className="ml-1.5 text-xs font-normal text-gray-500">
+            <span className="ml-2 text-xs font-normal text-gray-500">
               median per enrollment segment · each segment is compared on its own, so the rows don&apos;t add up to the total
             </span>
           </h3>
@@ -128,8 +127,8 @@ export default function PeerBenchmarkDetails({ details }: { details: PeerBenchma
                         {timeAttributionSegmentLabel(s.segmentKey)}
                       </span>
                     </th>
-                    <td className="py-2.5 pr-4 text-right font-semibold text-gray-900">{formatPeerMinutes(s.duration.own, 1)}</td>
-                    <td className="py-2.5 pr-4 text-right text-gray-700">{formatPeerMinutes(s.duration.typical, 1)}</td>
+                    <td className="whitespace-nowrap py-2.5 pr-4 text-right font-semibold text-gray-900">{formatPeerMinutes(s.duration.own, 1)}</td>
+                    <td className="whitespace-nowrap py-2.5 pr-4 text-right text-gray-700">{formatPeerMinutes(s.duration.typical, 1)}</td>
                     <td className="py-2.5 pl-6 pr-4">
                       <div className="flex items-center gap-3">
                         <div className="flex-1">
@@ -154,13 +153,12 @@ export default function PeerBenchmarkDetails({ details }: { details: PeerBenchma
         </>
       )}
 
-      <div className="mt-6 rounded-lg border border-gray-200 bg-gray-50 px-5 py-4">
+      <div className="mt-5 rounded-lg border border-gray-200 bg-gray-50 px-5 py-4">
         <div className="flex items-center gap-2 text-sm font-semibold text-gray-900">
           <svg className="h-[18px] w-[18px] text-yellow-600" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
             <path d="M9.663 17h4.673M12 3v1m6.364 1.636l-.707.707M21 12h-1M4 12H3m3.343-5.657l-.707-.707m2.828 9.9a5 5 0 117.072 0l-.548.547A3.374 3.374 0 0014 18.469V19a2 2 0 11-4 0v-.531c0-.895-.356-1.754-.988-2.386l-.548-.547z" />
           </svg>
           What stands out
-          <ProBadge />
         </div>
         {items.length === 0 ? (
           <p className="mt-2 text-sm text-gray-600">Nothing stands out against a typical organization.</p>
@@ -182,7 +180,6 @@ export default function PeerBenchmarkDetails({ details }: { details: PeerBenchma
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
           <h3 className="text-sm font-semibold text-gray-700">
             Apps compared with other organizations
-            <ProBadge className="ml-2" />
           </h3>
           <span className="text-xs text-gray-500">
             only apps that at least {PEER_BENCHMARK_MIN_ORGANIZATIONS} organizations install · final install attempt
@@ -212,8 +209,8 @@ export default function PeerBenchmarkDetails({ details }: { details: PeerBenchma
                         {app.appName}
                       </th>
                       <td className="py-2.5 pr-4 text-right text-gray-700">{app.installDuration.otherOrganizations}</td>
-                      <td className="py-2.5 pr-4 text-right font-semibold text-gray-900">{formatPeerMinutes(app.installDuration.own, 1)}</td>
-                      <td className="py-2.5 pr-4 text-right text-gray-700">{formatPeerMinutes(app.installDuration.typical, 1)}</td>
+                      <td className="whitespace-nowrap py-2.5 pr-4 text-right font-semibold text-gray-900">{formatPeerMinutes(app.installDuration.own, 1)}</td>
+                      <td className="whitespace-nowrap py-2.5 pr-4 text-right text-gray-700">{formatPeerMinutes(app.installDuration.typical, 1)}</td>
                       <td className="py-2.5 pl-6">
                         <div className="flex items-center gap-3">
                           <div className="flex-1">

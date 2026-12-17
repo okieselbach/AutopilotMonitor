@@ -1,8 +1,10 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useEffectEvent, useState } from "react";
 import type { PeerBenchmarkMetric, PeerBenchmarkResponse } from "@/lib/generated/wire-types.generated";
 import type { PeerBenchmarkState } from "@/hooks/usePeerBenchmark";
+import { useCollapsedGroups } from "@/hooks/useCollapsedGroups";
+import { useLocationHash } from "@/hooks/useLocationHash";
 import { peerBenchmarkGroupLabel } from "@/lib/enrollmentClass";
 import {
   emptyState,
@@ -26,10 +28,18 @@ import { Bar, CardSkeleton } from "@/components/skeletons/PageSkeleton";
 import PeerBenchmarkDetails from "./PeerBenchmarkDetails";
 import PeerBenchmarkProHint from "./PeerBenchmarkProHint";
 import { TIME_ATTRIBUTION_ANCHOR } from "./TimeAttributionSection";
-import { AssessmentChip, InfoIcon, PositionBar } from "./peerBenchmarkVisuals";
+import { AssessmentChip, DisclosureChevron, InfoIcon, PositionBar, ProBadge } from "./peerBenchmarkVisuals";
 
 /** From this many groups the kind selector is a dropdown: a segmented row would wrap. */
 const SELECT_FROM_GROUPS = 5;
+
+/** Whether the section is closed is kept per browser; the token is the section's anchor. */
+const COLLAPSE_STORAGE_KEY = "fleet-health:collapsed-sections";
+const COLLAPSE_SCOPE = "sections";
+
+const TITLE_ID = `${HOW_YOU_COMPARE_ANCHOR}-title`;
+const BODY_ID = `${HOW_YOU_COMPARE_ANCHOR}-body`;
+const DETAILS_ID = `${HOW_YOU_COMPARE_ANCHOR}-details`;
 
 interface TileSpec {
   label: string;
@@ -70,21 +80,35 @@ function MetricTile({ label, metric, direction, format, middle }: TileSpec) {
   );
 }
 
-function SectionCard({ children }: { children: React.ReactNode }) {
-  return (
-    <section id={HOW_YOU_COMPARE_ANCHOR} aria-labelledby={`${HOW_YOU_COMPARE_ANCHOR}-title`} className="mb-8 scroll-mt-20 rounded-lg bg-white p-6 shadow">
-      {children}
-    </section>
-  );
+/** Header content and open state, shared by the comparison and its empty states. */
+interface SectionShell {
+  headerNote?: React.ReactNode;
+  collapsed: boolean;
+  onToggle: () => void;
 }
 
-function Title({ subtitle, headerNote }: { subtitle: string; headerNote?: React.ReactNode }) {
+/** The section card: its whole header opens and closes it; closed, only the header stays. */
+function SectionCard({ subtitle, headerNote, collapsed, onToggle, children }: SectionShell & { subtitle: string; children: React.ReactNode }) {
   return (
-    <h2 id={`${HOW_YOU_COMPARE_ANCHOR}-title`} className="text-lg font-semibold text-gray-900">
-      How you compare
-      <span className="ml-2 text-xs font-normal text-gray-500">{subtitle}</span>
-      {headerNote}
-    </h2>
+    <section id={HOW_YOU_COMPARE_ANCHOR} aria-labelledby={TITLE_ID} className="mb-8 scroll-mt-20 rounded-lg bg-white p-6 shadow">
+      <h2 id={TITLE_ID} className="text-lg font-semibold text-gray-900">
+        <button
+          type="button"
+          onClick={onToggle}
+          aria-expanded={!collapsed}
+          aria-controls={BODY_ID}
+          className="flex w-full items-center justify-between gap-3 text-left"
+        >
+          <span className="min-w-0">
+            How you compare
+            <span className="ml-2 text-xs font-normal text-gray-500">{subtitle}</span>
+            {headerNote}
+          </span>
+          <DisclosureChevron open={!collapsed} className="h-5 w-5" />
+        </button>
+      </h2>
+      {!collapsed && <div id={BODY_ID}>{children}</div>}
+    </section>
   );
 }
 
@@ -99,14 +123,32 @@ function NotComparedLine({ text }: { text: string | null }) {
   );
 }
 
-function EmptyStateView({ response, headerNote }: { response: PeerBenchmarkResponse; headerNote?: React.ReactNode }) {
+/** Pro: the one line that opens the details. Closed on every visit; the details are depth on demand. */
+function ProDetailsToggle({ open, onToggle }: { open: boolean; onToggle: () => void }) {
+  return (
+    <button
+      type="button"
+      onClick={onToggle}
+      aria-expanded={open}
+      aria-controls={DETAILS_ID}
+      className="mt-4 flex items-center gap-2 text-left text-[13px] text-gray-500 hover:text-gray-700"
+    >
+      <ProBadge />
+      <span>
+        <span className="font-medium text-gray-700">Where your minutes go:</span> segments, what stands out, apps
+      </span>
+      <DisclosureChevron open={open} className="h-4 w-4" />
+    </button>
+  );
+}
+
+function EmptyStateView({ response, shell }: { response: PeerBenchmarkResponse; shell: SectionShell }) {
   const empty = emptyState(response);
   if (!empty) return null;
   const rest = notComparedLine(response, empty.kind === "virtual_machines_only" ? undefined : empty.entry);
   if (empty.kind === "too_few_organizations") {
     return (
-      <SectionCard>
-        <Title subtitle={`with other organizations · last ${empty.entry.windowDays} days`} headerNote={headerNote} />
+      <SectionCard subtitle={`with other organizations · last ${empty.entry.windowDays} days`} {...shell}>
         <div className="mt-5 flex flex-col items-start rounded-lg border border-dashed border-gray-300 p-6">
           <svg className="h-10 w-10 text-gray-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.5} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
             <path d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z" />
@@ -126,8 +168,7 @@ function EmptyStateView({ response, headerNote }: { response: PeerBenchmarkRespo
     );
   }
   return (
-    <SectionCard>
-      <Title subtitle="with other organizations" headerNote={headerNote} />
+    <SectionCard subtitle="with other organizations" {...shell}>
       <p className="mt-1.5 text-sm text-gray-600">{empty.text}</p>
       <NotComparedLine text={rest} />
     </SectionCard>
@@ -152,25 +193,46 @@ export default function HowYouCompareSection({
   showUpgrade: boolean;
 }) {
   const [selectedGroup, setSelectedGroup] = useState<string | null>(null);
+  const [detailsOpen, setDetailsOpen] = useState(false);
+  const sections = useCollapsedGroups(COLLAPSE_STORAGE_KEY);
+  const collapsed = sections.collapsed(COLLAPSE_SCOPE).has(HOW_YOU_COMPARE_ANCHOR);
+
+  // A #how-you-compare link (session page, Time attribution) asks for the comparison, so it opens
+  // a section closed earlier. Only the arrival of the link opens it: the fragment stays in the URL,
+  // and closing the section again must hold.
+  const linked = useLocationHash() === `#${HOW_YOU_COMPARE_ANCHOR}`;
+  const openSection = useEffectEvent(() => sections.expand(COLLAPSE_SCOPE, HOW_YOU_COMPARE_ANCHOR));
+  useEffect(() => {
+    if (linked) openSection();
+  }, [linked]);
 
   if (state.status === "loading") {
     return (
       <div className="mb-8 rounded-lg bg-white p-6 shadow" aria-busy="true" aria-label="Loading comparison">
         <Bar className="h-5 w-56" />
-        <Bar className="mt-3 h-3 w-80 max-w-full" />
-        <div className="mt-5 grid grid-cols-[repeat(auto-fit,minmax(240px,1fr))] gap-5">
-          <CardSkeleton />
-          <CardSkeleton />
-          <CardSkeleton />
-        </div>
+        {!collapsed && (
+          <>
+            <Bar className="mt-3 h-3 w-80 max-w-full" />
+            <div className="mt-5 grid grid-cols-[repeat(auto-fit,minmax(240px,1fr))] gap-5">
+              <CardSkeleton />
+              <CardSkeleton />
+              <CardSkeleton />
+            </div>
+          </>
+        )}
       </div>
     );
   }
   if (state.status !== "ready") return null;
 
+  const shell: SectionShell = {
+    headerNote,
+    collapsed,
+    onToggle: () => sections.toggle(COLLAPSE_SCOPE, HOW_YOU_COMPARE_ANCHOR),
+  };
   const response = state.data;
   const groups = response.groups ?? [];
-  if (groups.length === 0) return <EmptyStateView response={response} headerNote={headerNote} />;
+  if (groups.length === 0) return <EmptyStateView response={response} shell={shell} />;
 
   const group = groups.find(g => g.group === selectedGroup) ?? groups[0];
   const note = smallGroupNote(group);
@@ -201,33 +263,34 @@ export default function HowYouCompareSection({
   }
 
   return (
-    <SectionCard>
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <Title subtitle={`with other organizations · last ${group.windowDays} days`} headerNote={headerNote} />
-        {groups.length >= SELECT_FROM_GROUPS ? (
-          <select
-            value={group.group}
-            onChange={e => setSelectedGroup(e.target.value)}
-            aria-label="Kind of enrollment"
-            className="max-w-full rounded-md border border-gray-300 bg-white px-2 py-1.5 text-sm text-gray-900"
-          >
-            {groups.map(g => (
-              <option key={g.group} value={g.group}>
-                {peerBenchmarkGroupLabel(g.group)}
-              </option>
-            ))}
-          </select>
-        ) : groups.length >= 2 ? (
-          <SegmentedControl
-            className="flex-wrap"
-            options={groups.map(g => ({ value: g.group, label: peerBenchmarkGroupLabel(g.group) }))}
-            value={group.group}
-            onChange={setSelectedGroup}
-          />
-        ) : null}
-      </div>
+    <SectionCard subtitle={`with other organizations · last ${group.windowDays} days`} {...shell}>
+      {groups.length >= 2 && (
+        <div className="mt-4 flex">
+          {groups.length >= SELECT_FROM_GROUPS ? (
+            <select
+              value={group.group}
+              onChange={e => setSelectedGroup(e.target.value)}
+              aria-label="Kind of enrollment"
+              className="max-w-full rounded-md border border-gray-300 bg-white px-2 py-1.5 text-sm text-gray-900"
+            >
+              {groups.map(g => (
+                <option key={g.group} value={g.group}>
+                  {peerBenchmarkGroupLabel(g.group)}
+                </option>
+              ))}
+            </select>
+          ) : (
+            <SegmentedControl
+              className="flex-wrap"
+              options={groups.map(g => ({ value: g.group, label: peerBenchmarkGroupLabel(g.group) }))}
+              value={group.group}
+              onChange={setSelectedGroup}
+            />
+          )}
+        </div>
+      )}
 
-      <p className="mt-2 text-sm text-gray-600">
+      <p className={`${groups.length >= 2 ? "mt-3" : "mt-2"} text-sm text-gray-600`}>
         {introSentence(group, hasBothJoinTypes(response, group.group))}{" "}
         <span className="text-gray-500">“Typical” is the median organization: half are faster, half are slower.</span>
       </p>
@@ -246,7 +309,14 @@ export default function HowYouCompareSection({
       </div>
 
       {group.details ? (
-        <PeerBenchmarkDetails key={group.group} details={group.details} />
+        <>
+          <ProDetailsToggle open={detailsOpen} onToggle={() => setDetailsOpen(v => !v)} />
+          {detailsOpen && (
+            <div id={DETAILS_ID}>
+              <PeerBenchmarkDetails key={group.group} details={group.details} />
+            </div>
+          )}
+        </>
       ) : (
         !response.detailsIncluded && <PeerBenchmarkProHint showUpgrade={showUpgrade} />
       )}

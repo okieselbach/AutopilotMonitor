@@ -67,13 +67,26 @@ export function AssessmentChip({ assessment }: { assessment: PeerAssessment }) {
 }
 
 /** The edition marker on the parts only Pro gets (same colours as the plan badge in Settings). */
-export function ProBadge({ className = "" }: { className?: string }) {
+export function ProBadge() {
   return (
-    <span
-      className={`inline-block rounded-full border border-purple-300 bg-purple-100 px-[7px] align-[1px] text-[11px] font-semibold leading-4 text-purple-700 ${className}`}
-    >
+    <span className="inline-block rounded-full border border-purple-300 bg-purple-100 px-[7px] align-[1px] text-[11px] font-semibold leading-4 text-purple-700">
       Pro
     </span>
+  );
+}
+
+/** The arrow of a part that opens and closes: it points right while closed and down while open. */
+export function DisclosureChevron({ open, className }: { open: boolean; className: string }) {
+  return (
+    <svg
+      className={`flex-none text-gray-400 transition-transform duration-200 ${open ? "rotate-90" : ""} ${className}`}
+      fill="none"
+      stroke="currentColor"
+      viewBox="0 0 24 24"
+      aria-hidden="true"
+    >
+      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
+    </svg>
   );
 }
 
