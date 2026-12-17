@@ -6,6 +6,7 @@ import {
   appRows,
   formatPeerMinutes,
   middleHalfText,
+  organizationsText,
   PEER_BENCHMARK_MIN_ORGANIZATIONS,
   positionPercentText,
   realmJoinNote,
@@ -76,7 +77,7 @@ function StandoutText({ item }: { item: PeerStandout }) {
       return (
         <>
           <strong className="font-semibold text-gray-900">
-            {timeAttributionSegmentLabel(item.segmentKey)} is shorter than at most organizations:
+            {timeAttributionSegmentLabel(item.segmentKey)} is shorter than at most {organizationsText(item.segmentKey)}:
           </strong>{" "}
           {formatPeerMinutes(item.own, 1)} against {formatPeerMinutes(item.typical, 1)}.
         </>

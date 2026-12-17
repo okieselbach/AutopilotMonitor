@@ -18,6 +18,7 @@ import {
   middleHalfText,
   notComparedLine,
   positionSentence,
+  sectionSubtitle,
   smallGroupNote,
   tileAssessment,
   viewOnlyNote,
@@ -150,7 +151,7 @@ function EmptyStateView({ response, shell }: { response: PeerBenchmarkResponse; 
   const rest = notComparedLine(response, empty.kind === "virtual_machines_only" ? undefined : empty.entry);
   if (empty.kind === "too_few_organizations") {
     return (
-      <SectionCard subtitle={`with other organizations · last ${empty.entry.windowDays} days`} {...shell}>
+      <SectionCard subtitle={sectionSubtitle(empty.entry.windowDays, response.viewOnly)} {...shell}>
         <div className="mt-5 flex flex-col items-start rounded-lg border border-dashed border-gray-300 p-6">
           <svg className="h-10 w-10 text-gray-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.5} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
             <path d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z" />
@@ -268,7 +269,7 @@ export default function HowYouCompareSection({
   }
 
   return (
-    <SectionCard subtitle={`with other organizations · last ${group.windowDays} days`} {...shell}>
+    <SectionCard subtitle={sectionSubtitle(group.windowDays, response.viewOnly)} {...shell}>
       {groups.length >= 2 && (
         <div className="mt-4 flex">
           {groups.length >= SELECT_FROM_GROUPS ? (

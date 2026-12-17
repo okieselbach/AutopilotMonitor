@@ -18,9 +18,11 @@ import {
   joinTypeNote,
   middleHalfText,
   notComparedLine,
+  organizationsText,
   positionPercentText,
   positionSentence,
   realmJoinNote,
+  sectionSubtitle,
   segmentAssessment,
   segmentRows,
   sessionComparedSeconds,
@@ -185,7 +187,7 @@ describe("section texts", () => {
   it("no section text names how many organizations take part", () => {
     const texts = Object.keys(PEER_BENCHMARK_GROUP_LABELS).flatMap((key) => {
       const g = group({ group: key, smallGroup: true, windowDays: 60, minEnrollments: 10 });
-      return [introSentence(g), smallGroupNote(g) ?? "", footerText(g)];
+      return [introSentence(g), smallGroupNote(g) ?? "", footerText(g), footerText(g, true)];
     });
     for (const text of texts) {
       // The only number next to "organizations" is the rule's floor.
@@ -215,9 +217,35 @@ describe("section texts", () => {
     // An answer from a backend that does not send the flag yet shows no note.
     expect(viewOnlyNote(Object.assign(response(), { viewOnly: undefined as unknown as boolean }), own)).toBeNull();
     expect(footerText(own, true)).toBe(
-      "Compared with other organizations that had at least 10 user-driven enrollments in the last 60 days. " +
+      "Compared with other organizations that had enough user-driven enrollments. " +
         "Each organization counts once, so large fleets don't set the typical value. " +
         "A figure appears only when at least 10 organizations contribute, and no organization is named. Updated daily.",
+    );
+  });
+
+  it("a view-only organization's own window and minimum describe none of its peers", () => {
+    // The response carries the organization's own rules; its peers keep theirs.
+    const own = group({ group: "user_driven_hybrid", windowDays: 60, minEnrollments: 10 });
+    expect(sectionSubtitle(own.windowDays, true)).toBe("with other organizations");
+    expect(sectionSubtitle(own.windowDays, false)).toBe("with other organizations · last 60 days");
+    expect(footerText(own, true)).toContain("Compared with other organizations that had enough hybrid user-driven enrollments.");
+
+    const viewOnly = (entries: PeerBenchmarkNotCompared[]) => response({ groups: [], notCompared: entries, viewOnly: true });
+    expect(emptyState(viewOnly([notCompared("device_preparation", "too_few_organizations", 12)]))?.text).toBe(
+      "Fewer than 10 organizations had enough Device Preparation enrollments. The comparison appears here by itself once there are enough.",
+    );
+    const hybrid = emptyState(viewOnly([notCompared("user_driven_hybrid", "too_few_organizations", 30)]))?.text ?? "";
+    expect(hybrid).toContain("Fewer than 10 such organizations had enough hybrid user-driven enrollments.");
+    for (const text of [footerText(own, true), hybrid]) {
+      expect(text).not.toContain("60 days");
+      expect(text).not.toContain("at least 10 hybrid");
+    }
+
+    // Its own requirement keeps its numbers: they are its own rules.
+    const ownMinimum = notCompared("self_deploying", "too_few_own", 2);
+    expect(emptyState(viewOnly([ownMinimum]))?.text).toBe("Your comparison appears after 10 self-deploying enrollments in 60 days. So far you have 2.");
+    expect(notComparedLine(response({ notCompared: [ownMinimum], viewOnly: true }))).toBe(
+      "Not compared yet: Self-deploying appears after 10 enrollments in 60 days; so far you have 2.",
     );
   });
 
@@ -348,6 +376,11 @@ describe("RealmJoin in the comparison", () => {
     expect(standouts(withRealmJoin)[0]).toMatchObject({ kind: "gap", segmentKey: "realmjoin" });
     expect(typicalOrganizationText("realmjoin")).toBe("a typical organization that uses RealmJoin");
     expect(typicalOrganizationText("esp_apps")).toBe("a typical organization");
+  });
+
+  it("a RealmJoin position counts among the organizations that use it", () => {
+    expect(organizationsText("realmjoin")).toBe("organizations that use it");
+    expect(organizationsText("esp_apps")).toBe("organizations");
   });
 
   it("a session's minutes leave its own wait for RealmJoin out, as the comparison does", () => {

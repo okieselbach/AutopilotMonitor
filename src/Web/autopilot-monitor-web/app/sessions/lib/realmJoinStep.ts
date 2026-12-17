@@ -240,12 +240,13 @@ function minutesText(ms: number): string {
 export function realmJoinHintText(facts: RealmJoinFacts, step: RealmJoinStep, sessionStatus: string | undefined, nowMs: number): RealmJoinHintText | null {
   switch (step.state) {
     case "not_started":
-      // A wait that ran out before everything else was done held nothing up.
-      if (!step.waitSeconds) return null;
       return {
         tone: "attention",
         phrase: "RealmJoin did not start",
-        detail: "It was found on this device. The agent waited for it until its 60-minute limit, then closed the session.",
+        // Without a wait the limit ran out before everything else was done: it held nothing up.
+        detail: step.waitSeconds
+          ? "It was found on this device. The agent waited for it until its 60-minute limit, then closed the session."
+          : "The agent's 60-minute limit for it ran out while the enrollment was still running.",
       };
     case "timed_out":
       return { tone: "attention", phrase: "RealmJoin did not finish", detail: "The agent stopped waiting for it." };

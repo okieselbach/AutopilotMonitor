@@ -244,13 +244,18 @@ describe("realmJoinHintText", () => {
     expect(realmJoinHintText(running, realmJoinStep(running, "Succeeded", null), "Succeeded", at(80))).toBeNull();
   });
 
-  it("not for a wait that ran out before everything else was done: it held nothing up", () => {
+  it("a limit that ran out before everything else was done says so: it held nothing up", () => {
+    const ranOut = {
+      tone: "attention",
+      phrase: "RealmJoin did not start",
+      detail: "The agent's 60-minute limit for it ran out while the enrollment was still running.",
+    };
     const facts = deriveRealmJoinFacts([detected(at(0)), ev("realmjoin_timeout", at(60), { lastSeenPhase: "0", reason: "hard_timeout" })])!;
     const step = realmJoinStep(facts, "Succeeded", null);
     expect(step.state).toBe("not_started");
-    expect(realmJoinHintText(facts, step, "Succeeded", at(90))).toBeNull();
+    expect(realmJoinHintText(facts, step, "Succeeded", at(90))).toEqual(ranOut);
     const reported = realmJoinStep(facts, "Succeeded", breakdown([], { outcome: "not_started" }));
-    expect(realmJoinHintText(facts, reported, "Succeeded", at(90))).toBeNull();
+    expect(realmJoinHintText(facts, reported, "Succeeded", at(90))).toEqual(ranOut);
   });
 
   it("once RealmJoin did not finish or did not complete its first deployment; nothing when no end was reported", () => {

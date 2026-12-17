@@ -180,12 +180,30 @@ export function viewOnlyNote(response: PeerBenchmarkResponse, group: PeerBenchma
   return `Your figures include virtual machines and cover the last ${group.windowDays} days. They count in no other organization's comparison.`;
 }
 
+/**
+ * The section's subtitle with the comparison window. A view-only organization's window is its own
+ * rule, not its peers', so its subtitle names none.
+ */
+export function sectionSubtitle(windowDays: number, viewOnly: boolean): string {
+  return viewOnly ? "with other organizations" : `with other organizations · last ${windowDays} days`;
+}
+
+/**
+ * What the other organizations needed to be compared: "had at least 20 user-driven enrollments in
+ * the last 30 days". A view-only organization's response carries only its own window and minimum
+ * while its peers keep theirs, so for it the sentence names neither.
+ */
+function peersHadText(entry: { group: string; windowDays: number; minEnrollments: number }, viewOnly: boolean): string {
+  const kind = kindPhrase(entry.group);
+  return viewOnly
+    ? `had enough ${kind} enrollments`
+    : `had at least ${entry.minEnrollments} ${kind} enrollments in the last ${entry.windowDays} days`;
+}
+
 /** The rules under the numbers. A view-only organization's longer window is its own rule, not a rare kind. */
 export function footerText(group: PeerBenchmarkGroupResult, viewOnly = false): string {
   const w = words(group.group);
-  const sentences = [
-    `Compared with other organizations that had at least ${group.minEnrollments} ${kindPhrase(group.group)} enrollments in the last ${group.windowDays} days.`,
-  ];
+  const sentences = [`Compared with other organizations that ${peersHadText(group, viewOnly)}.`];
   if (group.windowDays > 30 && !viewOnly) {
     sentences.push(`Fewer organizations use ${w.rareNoun}, so its comparison covers a longer period.`);
   }
@@ -258,18 +276,19 @@ export function emptyState(response: PeerBenchmarkResponse): PeerEmptyState | nu
   if (orgs) {
     const w = words(orgs.group);
     const floor = `Fewer than ${PEER_BENCHMARK_MIN_ORGANIZATIONS}`;
+    const had = peersHadText(orgs, response.viewOnly);
     return w.hybrid
       ? {
           kind: "too_few_organizations",
           entry: orgs,
           title: "Not enough organizations with hybrid join to compare yet",
-          text: `Your ${w.kind} enrollments use hybrid join. Hybrid join adds steps that Entra join doesn't have, so we compare them only with other organizations that use hybrid join. ${floor} such organizations had at least ${orgs.minEnrollments} ${kindPhrase(orgs.group)} enrollments in the last ${orgs.windowDays} days.`,
+          text: `Your ${w.kind} enrollments use hybrid join. Hybrid join adds steps that Entra join doesn't have, so we compare them only with other organizations that use hybrid join. ${floor} such organizations ${had}.`,
         }
       : {
           kind: "too_few_organizations",
           entry: orgs,
           title: "Not enough organizations to compare yet",
-          text: `${floor} organizations had at least ${orgs.minEnrollments} ${kindPhrase(orgs.group)} enrollments in the last ${orgs.windowDays} days. The comparison appears here by itself once there are enough.`,
+          text: `${floor} organizations ${had}. The comparison appears here by itself once there are enough.`,
         };
   }
   if ((response.virtualMachineEnrollments ?? 0) > 0) {
@@ -302,6 +321,11 @@ function blockingAppsGap(details: PeerBenchmarkDetails): { own: number; typical:
 /** Whose typical value a segment is set against: RealmJoin is compared only among organizations that use it. */
 export function typicalOrganizationText(segmentKey: string): string {
   return segmentKey === REALMJOIN_SEGMENT ? "a typical organization that uses RealmJoin" : "a typical organization";
+}
+
+/** Among whom a segment's position counts, after the segment's name: "shorter than at most organizations that use it". */
+export function organizationsText(segmentKey: string): string {
+  return segmentKey === REALMJOIN_SEGMENT ? "organizations that use it" : "organizations";
 }
 
 /** Below typical, as the tile chip says it. */

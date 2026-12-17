@@ -8,7 +8,13 @@ import type {
   TimeAttributionSegmentStat,
 } from "@/lib/generated/wire-types.generated";
 import { enrollmentClassLabel } from "@/lib/enrollmentClass";
-import { formatPeerMinutes, HOW_YOU_COMPARE_ANCHOR, timeAttributionPeerHint, typicalOrganizationText } from "@/lib/peerBenchmark";
+import {
+  formatPeerMinutes,
+  HOW_YOU_COMPARE_ANCHOR,
+  organizationsText,
+  timeAttributionPeerHint,
+  typicalOrganizationText,
+} from "@/lib/peerBenchmark";
 import { TIME_ATTRIBUTION_SEGMENTS, timeAttributionSegmentLabel } from "@/components/timeAttributionSegments";
 import { PeersIcon } from "./peerBenchmarkVisuals";
 import { realmJoinNotStartedText } from "../lib/realmJoinNotStarted";
@@ -41,7 +47,7 @@ function PeerHint({ enrollmentClass, peer }: { enrollmentClass: string; peer: Pe
             <strong className="font-semibold text-gray-900">{timeAttributionSegmentLabel(hint.segmentKey)}</strong> takes{" "}
             {formatPeerMinutes(hint.own, 1)} here and {formatPeerMinutes(hint.typical, 1)} at {typicalOrganizationText(hint.segmentKey)} — longer
             than at{" "}
-            {hint.longerThanPct}% of organizations.
+            {hint.longerThanPct}% of {organizationsText(hint.segmentKey)}.
           </>
         ) : hint.kind === "typical" ? (
           "Every segment is within the typical range of other organizations."
