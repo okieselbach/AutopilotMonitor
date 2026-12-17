@@ -1,7 +1,12 @@
 "use client";
 
 import React from "react";
-import type { PeerBenchmarkResponse } from "@/lib/generated/wire-types.generated";
+import type {
+  PeerBenchmarkResponse,
+  TimeAttributionDailyAggregate,
+  TimeAttributionMetricsResponse,
+  TimeAttributionSegmentStat,
+} from "@/lib/generated/wire-types.generated";
 import { enrollmentClassLabel } from "@/lib/enrollmentClass";
 import { formatPeerMinutes, HOW_YOU_COMPARE_ANCHOR, timeAttributionPeerHint } from "@/lib/peerBenchmark";
 import { TIME_ATTRIBUTION_SEGMENTS, timeAttributionSegmentLabel } from "@/components/timeAttributionSegments";
@@ -16,46 +21,6 @@ import { realmJoinNotStartedText } from "../lib/realmJoinNotStarted";
  * rule 4); flagged/missing exclusions are disclosed, and the what-if wording is always
  * "up to" — it is an upper bound, never a promise.
  */
-
-export interface TimeAttributionSegmentStatDto {
-  segmentKey: string;
-  medianSeconds: number;
-  p75Seconds: number;
-  p90Seconds: number;
-}
-
-export interface TimeAttributionBlockingAppStatDto {
-  appId: string;
-  appName: string;
-  sessionCount: number;
-  medianSeconds: number;
-  p75Seconds: number;
-  medianSavingSeconds: number;
-  p75SavingSeconds: number;
-}
-
-export interface TimeAttributionAggregateDto {
-  tenantId: string;
-  date: string;
-  enrollmentClass: string;
-  attributionVersion: number;
-  cleanSessionCount: number;
-  flaggedExcludedCount: number;
-  missingBreakdownCount: number;
-  segmentStats: TimeAttributionSegmentStatDto[];
-  topBlockingApps: TimeAttributionBlockingAppStatDto[];
-  /** Sessions of the window in which the agent found RealmJoin. */
-  realmJoinSessionCount?: number;
-  /** Of those, the sessions in which RealmJoin never started. */
-  realmJoinNotStartedCount?: number;
-}
-
-export interface TimeAttributionResponseDto {
-  success: boolean;
-  windowDays: number;
-  classes: TimeAttributionAggregateDto[];
-  daily: TimeAttributionAggregateDto[];
-}
 
 /** UI gate for rendering class statistics (spec: ≥20 clean sessions per class). */
 const MIN_SESSIONS_FOR_PANEL = 20;
@@ -91,7 +56,7 @@ function PeerHint({ enrollmentClass, peer }: { enrollmentClass: string; peer: Pe
 }
 
 /** One class's sessions in which RealmJoin never started, from 3 on. */
-function RealmJoinNotStartedLine({ cls }: { cls: TimeAttributionAggregateDto }) {
+function RealmJoinNotStartedLine({ cls }: { cls: TimeAttributionDailyAggregate }) {
   const text = realmJoinNotStartedText(cls.realmJoinNotStartedCount, cls.realmJoinSessionCount);
   if (!text) return null;
   return (
@@ -114,7 +79,7 @@ export default function TimeAttributionSection({
   headerNote,
   peer = null,
 }: {
-  data: TimeAttributionResponseDto | null;
+  data: TimeAttributionMetricsResponse | null;
   /** Rendered after the title, e.g. the "not filtered by group tag" marker. */
   headerNote?: React.ReactNode;
   /** The peer benchmark, when the caller sees it: one comparison line per class (Pro details). */
@@ -171,7 +136,7 @@ export default function TimeAttributionSection({
                 stat: cls.segmentStats.find(s => s.segmentKey === meta.key),
               }))
               .filter(p => p.stat && p.stat.medianSeconds > 0) as
-                ({ key: string; label: string; color: string; stat: TimeAttributionSegmentStatDto })[];
+                ({ key: string; label: string; color: string; stat: TimeAttributionSegmentStat })[];
             const stackTotal = parts.reduce((sum, p) => sum + p.stat.medianSeconds, 0);
 
             return (

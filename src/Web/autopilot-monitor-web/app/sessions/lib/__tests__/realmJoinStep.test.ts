@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { SessionTimeBreakdown, TimeAttributionSpan } from "@/lib/generated/wire-types.generated";
+import type { RealmJoinAttribution, SessionTimeBreakdown, TimeAttributionSpan } from "@/lib/generated/wire-types.generated";
 import { deriveRealmJoinFacts, realmJoinHintText, realmJoinStep, type RealmJoinEvent } from "../realmJoinStep";
 
 const T0 = Date.parse("2026-11-02T09:00:00Z");
@@ -30,9 +30,12 @@ function waitThenRun(): RealmJoinEvent[] {
   return events;
 }
 
-function breakdown(spans: Pick<TimeAttributionSpan, "segmentKey" | "seconds">[]): SessionTimeBreakdown {
+const iso = (ms: number) => new Date(ms).toISOString();
+
+function breakdown(spans: Pick<TimeAttributionSpan, "segmentKey" | "seconds">[], realmJoin?: Partial<RealmJoinAttribution>): SessionTimeBreakdown {
   return {
     segments: spans.map((s) => ({ ...s, startUtc: "", endUtc: "" })),
+    ...(realmJoin && { realmJoin: { outcome: "completed", waitSeconds: 0, runSeconds: 0, completedPackages: 0, ...realmJoin } }),
   } as unknown as SessionTimeBreakdown;
 }
 
@@ -64,22 +67,40 @@ describe("deriveRealmJoinFacts", () => {
     expect(deriveRealmJoinFacts([detected(at(0), "0"), phase(at(1), "1")])?.startMs).toBeNull();
   });
 
-  it("names the outcome from the first end event", () => {
+  it("names the outcome from the first end event, in the backend's words", () => {
     const resolved = deriveRealmJoinFacts([detected(at(0)), phase(at(1), "101"), ev("realmjoin_resolved", at(9), { deploymentPhase: "110" })]);
     expect(resolved).toMatchObject({ outcome: "completed", endMs: at(9) });
 
     const aborted = deriveRealmJoinFacts([detected(at(0)), phase(at(1), "101"), ev("realmjoin_first_deployment_incomplete", at(5), { previousPhase: "101", deploymentPhase: "200" })]);
-    expect(aborted).toMatchObject({ outcome: "aborted", endMs: at(5) });
+    expect(aborted).toMatchObject({ outcome: "first_deployment_incomplete", endMs: at(5) });
 
     const neverStarted = deriveRealmJoinFacts([detected(at(0)), ev("realmjoin_timeout", at(60), { lastSeenPhase: "0", reason: "hard_timeout" })]);
     expect(neverStarted).toMatchObject({ outcome: "not_started", endMs: at(60) });
 
     const stalled = deriveRealmJoinFacts([detected(at(0)), phase(at(1), "101"), ev("realmjoin_timeout", at(80), { lastSeenPhase: "101", reason: "inactivity" })]);
-    expect(stalled?.outcome).toBe("timed_out_after_start");
+    expect(stalled?.outcome).toBe("timed_out");
 
-    // The phase change before an agent restart is not in the list; the timeout still names it.
-    const restarted = deriveRealmJoinFacts([detected(at(0)), ev("realmjoin_timeout", at(60), { lastSeenPhase: "210", reason: "hard_timeout" })]);
-    expect(restarted?.outcome).toBe("timed_out_after_start");
+    // After an agent restart the detection carries the phase RealmJoin is in.
+    const restarted = deriveRealmJoinFacts([detected(at(0)), detected(at(30), "101"), ev("realmjoin_timeout", at(60), { lastSeenPhase: "101", reason: "hard_timeout" })]);
+    expect(restarted?.outcome).toBe("timed_out");
+
+    // RealmJoin that began only after the agent stopped waiting did not start in time.
+    const late = deriveRealmJoinFacts([detected(at(0)), ev("realmjoin_timeout", at(60), { lastSeenPhase: "0", reason: "hard_timeout" }), phase(at(70), "101")]);
+    expect(late?.outcome).toBe("not_started");
+  });
+
+  it("takes the end at or after the rest: an earlier one ended a wait that was armed again", () => {
+    const rearmed = deriveRealmJoinFacts([
+      detected(at(0)),
+      ev("realmjoin_timeout", at(60), { lastSeenPhase: "0", reason: "hard_timeout" }),
+      waiting(at(70), "realmjoin_resolution"),
+      phase(at(75), "101"),
+      ev("realmjoin_resolved", at(90), { deploymentPhase: "110" }),
+    ]);
+    expect(rearmed).toMatchObject({ restMs: at(70), outcome: "completed", endMs: at(90) });
+
+    const noLaterEnd = deriveRealmJoinFacts([detected(at(0)), ev("realmjoin_timeout", at(60), { lastSeenPhase: "0" }), waiting(at(70), "realmjoin_resolution")]);
+    expect(noLaterEnd).toMatchObject({ outcome: null, endMs: null });
   });
 
   it("keeps the same package id of machine and user apart and falls back to the id without a name", () => {
@@ -94,36 +115,53 @@ describe("deriveRealmJoinFacts", () => {
 });
 
 describe("realmJoinStep", () => {
-  it("live: waiting before RealmJoin begins, running once it has", () => {
+  it("live: waiting before RealmJoin begins, running once it has, the count first", () => {
     const beforeStart = deriveRealmJoinFacts(waitThenRun().slice(0, 3))!;
-    expect(realmJoinStep(beforeStart, "InProgress", null)).toMatchObject({ state: "waiting", beginMs: at(39, 49), activity: null });
+    expect(realmJoinStep(beforeStart, "InProgress", null)).toMatchObject({ state: "waiting", beginMs: at(39, 49), activity: "Waiting to start" });
 
     const running = deriveRealmJoinFacts(waitThenRun())!;
-    expect(realmJoinStep(running, "InProgress", null)).toMatchObject({ state: "running", activity: "Installing Notepad++ · 11 done" });
+    expect(realmJoinStep(running, "InProgress", null)).toMatchObject({ state: "running", activity: "11 done · Notepad++" });
+
+    const firstPackage = deriveRealmJoinFacts([detected(at(0)), waiting(at(1), "realmjoin_resolution"), phase(at(2), "101"), started(at(3), "pkg-1", "7-Zip")])!;
+    expect(realmJoinStep(firstPackage, "InProgress", null).activity).toBe("Installing 7-Zip");
   });
 
-  it("is not reached while Windows setup still runs, and not in a failed or parked session", () => {
+  it("is not reached while the rest of setup still runs, in a parked session, or in a session that failed before it", () => {
     const early = deriveRealmJoinFacts([detected(at(0)), phase(at(1), "101")])!;
     expect(realmJoinStep(early, "InProgress", null).state).toBe("pending");
+    expect(realmJoinStep(early, "Failed", null).state).toBe("pending");
     const facts = deriveRealmJoinFacts(waitThenRun())!;
-    expect(realmJoinStep(facts, "Failed", null).state).toBe("pending");
     expect(realmJoinStep(facts, "Pending", null).state).toBe("pending");
-    expect(realmJoinStep(facts, "Succeeded", null).state).toBe("done");
+    // The session failed during the step, or ended without RealmJoin's end.
+    expect(realmJoinStep(facts, "Failed", null).state).toBe("unknown");
+    expect(realmJoinStep(facts, "Succeeded", null)).toMatchObject({ state: "unknown", runSeconds: null, waitSeconds: null });
+    // RealmJoin ran beside Intune and timed out before the rest of setup failed.
+    const beside = deriveRealmJoinFacts([detected(at(0)), ev("realmjoin_timeout", at(60), { lastSeenPhase: "0" })])!;
+    expect(realmJoinStep(beside, "Failed", null).state).toBe("pending");
   });
 
-  it("takes the minutes from the time attribution when it has the step's segments", () => {
+  it("takes how it ended and its minutes from the time attribution", () => {
     const events = [...waitThenRun(), ev("realmjoin_resolved", at(90, 10), { deploymentPhase: "110" })];
     const facts = deriveRealmJoinFacts(events)!;
-    const step = realmJoinStep(facts, "Succeeded", breakdown([
-      { segmentKey: "user_esp", seconds: 372 },
-      { segmentKey: "waiting_for_realmjoin", seconds: 683 },
-      { segmentKey: "realmjoin", seconds: 2000 },
-      { segmentKey: "realmjoin", seconds: 338 },
-    ]));
-    expect(step).toMatchObject({ state: "done", runSeconds: 2338, waitSeconds: 683, activity: null });
+    const spans = [{ segmentKey: "user_esp", seconds: 372 }, { segmentKey: "waiting_for_realmjoin", seconds: 683 }, { segmentKey: "realmjoin", seconds: 2338 }];
+    const step = realmJoinStep(facts, "Succeeded", breakdown(spans, { outcome: "completed", waitSeconds: 683, runSeconds: 2338, everythingElseDoneUtc: iso(at(39, 49)) }));
+    expect(step).toMatchObject({ state: "completed", beginMs: at(39, 49), runSeconds: 2338, waitSeconds: 683, activity: null });
+
+    // The backend's reading wins over the events.
+    expect(realmJoinStep(facts, "Succeeded", breakdown(spans, { outcome: "first_deployment_incomplete", everythingElseDoneUtc: iso(at(39, 49)) })).state)
+      .toBe("first_deployment_incomplete");
+    expect(realmJoinStep(facts, "Succeeded", breakdown(spans, { outcome: "something_new", everythingElseDoneUtc: iso(at(39, 49)) })).state).toBe("unknown");
   });
 
-  it("reads the minutes from the events without those segments", () => {
+  it("without the rest in the time attribution: no minutes, and not reached without an end", () => {
+    const facts = deriveRealmJoinFacts([detected(at(0)), phase(at(1), "101"), ev("realmjoin_resolved", at(9), { deploymentPhase: "110" })])!;
+    expect(realmJoinStep(facts, "Succeeded", breakdown([], { outcome: "completed" }))).toMatchObject({
+      state: "completed", beginMs: null, runSeconds: null, waitSeconds: null,
+    });
+    expect(realmJoinStep(facts, "Succeeded", breakdown([], { outcome: "unknown" })).state).toBe("pending");
+  });
+
+  it("reads the minutes from the events without RealmJoin in the time attribution", () => {
     const events = [...waitThenRun(), ev("realmjoin_resolved", at(90, 10), { deploymentPhase: "110" })];
     const facts = deriveRealmJoinFacts(events)!;
     expect(realmJoinStep(facts, "Succeeded", breakdown([{ segmentKey: "user_esp", seconds: 600 }]))).toMatchObject({
@@ -152,19 +190,19 @@ describe("realmJoinStep", () => {
     expect(realmJoinStep(facts, "Succeeded", null)).toMatchObject({ state: "not_started", runSeconds: 0, waitSeconds: 54 * 60 + 36 });
   });
 
-  it("stopped after it began, and done when it left its first deployment", () => {
+  it("timed out after it began, and incomplete when it left its first deployment", () => {
     const stalled = deriveRealmJoinFacts([
       detected(at(0)), waiting(at(10), "realmjoin_resolution"), phase(at(12), "101"),
       ev("realmjoin_timeout", at(80), { lastSeenPhase: "101", reason: "inactivity" }),
     ])!;
-    expect(realmJoinStep(stalled, "Succeeded", null)).toMatchObject({ state: "stopped", runSeconds: 68 * 60, waitSeconds: 120 });
+    expect(realmJoinStep(stalled, "Succeeded", null)).toMatchObject({ state: "timed_out", runSeconds: 68 * 60, waitSeconds: 120 });
     const aborted = deriveRealmJoinFacts([detected(at(0)), phase(at(1), "101"), ev("realmjoin_first_deployment_incomplete", at(5), { deploymentPhase: "200" })])!;
-    expect(realmJoinStep(aborted, "InProgress", null).state).toBe("done");
+    expect(realmJoinStep(aborted, "InProgress", null).state).toBe("first_deployment_incomplete");
   });
 
   it("shows no numbers without the rest", () => {
     const facts = deriveRealmJoinFacts([detected(at(0)), phase(at(1), "101"), ev("realmjoin_resolved", at(9), { deploymentPhase: "110" })])!;
-    expect(realmJoinStep(facts, "Succeeded", null)).toMatchObject({ state: "done", beginMs: null, runSeconds: null, waitSeconds: null });
+    expect(realmJoinStep(facts, "Succeeded", null)).toMatchObject({ state: "completed", beginMs: null, runSeconds: null, waitSeconds: null });
   });
 });
 
@@ -204,5 +242,31 @@ describe("realmJoinHintText", () => {
     const running = deriveRealmJoinFacts(waitThenRun())!;
     expect(realmJoinHintText(running, realmJoinStep(running, "Incomplete", null), "Incomplete", at(80))).toBeNull();
     expect(realmJoinHintText(running, realmJoinStep(running, "Succeeded", null), "Succeeded", at(80))).toBeNull();
+  });
+
+  it("not for a wait that ran out before everything else was done: it held nothing up", () => {
+    const facts = deriveRealmJoinFacts([detected(at(0)), ev("realmjoin_timeout", at(60), { lastSeenPhase: "0", reason: "hard_timeout" })])!;
+    const step = realmJoinStep(facts, "Succeeded", null);
+    expect(step.state).toBe("not_started");
+    expect(realmJoinHintText(facts, step, "Succeeded", at(90))).toBeNull();
+    const reported = realmJoinStep(facts, "Succeeded", breakdown([], { outcome: "not_started" }));
+    expect(realmJoinHintText(facts, reported, "Succeeded", at(90))).toBeNull();
+  });
+
+  it("once RealmJoin did not finish or did not complete its first deployment; nothing when no end was reported", () => {
+    const facts = deriveRealmJoinFacts(waitThenRun())!;
+    const ended = (outcome: string) => realmJoinStep(facts, "Succeeded", breakdown([], { outcome, everythingElseDoneUtc: iso(at(39, 49)) }));
+    expect(realmJoinHintText(facts, ended("timed_out"), "Succeeded", at(200))).toEqual({
+      tone: "attention",
+      phrase: "RealmJoin did not finish",
+      detail: "The agent stopped waiting for it.",
+    });
+    expect(realmJoinHintText(facts, ended("first_deployment_incomplete"), "Succeeded", at(200))).toEqual({
+      tone: "attention",
+      phrase: "RealmJoin did not complete its first deployment",
+      detail: "It moved on to its regular deployment.",
+    });
+    expect(realmJoinHintText(facts, ended("unknown"), "Succeeded", at(200))).toBeNull();
+    expect(realmJoinHintText(facts, ended("completed"), "Succeeded", at(200))).toBeNull();
   });
 });

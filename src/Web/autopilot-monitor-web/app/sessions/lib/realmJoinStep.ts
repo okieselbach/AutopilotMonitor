@@ -1,22 +1,23 @@
-import type { EnrollmentEvent, SessionTimeBreakdown } from "@/lib/generated/wire-types.generated";
+import type { EnrollmentEvent, RealmJoinAttribution, SessionTimeBreakdown } from "@/lib/generated/wire-types.generated";
 import { SHARED_MANIFEST } from "@/lib/generated/shared-manifests.generated";
 import { parseUtcMs } from "@/lib/osUpdateLive";
 import { isTerminalStatus } from "@/lib/sessionStatus";
-import { REALMJOIN_SEGMENT, WAITING_FOR_REALMJOIN_SEGMENT } from "@/components/timeAttributionSegments";
 
 /**
  * RealmJoin as its own step of Enrollment Progress, in sessions where the agent found RealmJoin.
- * The step is the time after Windows setup is done in which only RealmJoin keeps the session open,
- * read the way the backend time attribution (v6) reads it:
+ * The step is the time after everything else is done in which only RealmJoin keeps the session
+ * open. A finished session takes how the step ended and its minutes from the time attribution
+ * (`breakdown.realmJoin`), so the step and the lane below it show the same numbers. A running
+ * session, and one whose time attribution predates RealmJoin's segments, reads the events the way
+ * the backend reads them:
  *
  * - rest: the first `completion_waiting` whose missing prerequisites are RealmJoin alone;
  * - start: the first RealmJoin deployment phase from 100 on (`realmjoin_phase_changed`, or
  *   `realmjoin_detected` after an agent restart);
- * - end: `realmjoin_resolved`, `realmjoin_first_deployment_incomplete` or `realmjoin_timeout`.
+ * - end: the first `realmjoin_resolved`, `realmjoin_first_deployment_incomplete` or
+ *   `realmjoin_timeout` at or after the rest; an earlier one ended a wait that was armed again.
  *
- * What RealmJoin does before the rest runs beside Intune and stays in the phases. A finished
- * session takes its minutes from the time-attribution segments when they exist, so the step and
- * the lane below it show the same numbers.
+ * What RealmJoin does before the rest runs beside Intune and stays in the phases.
  */
 
 type EventTypeName = (typeof SHARED_MANIFEST.eventTypes)[number];
@@ -40,17 +41,20 @@ const REALMJOIN_PREREQUISITE = "realmjoin_resolution" satisfies (typeof SHARED_M
 /** RealmJoin's first deployment phase: from here on RealmJoin itself runs (100/101 first deployment, 110 done, 200/210 regular). */
 const FIRST_DEPLOYMENT_PHASE = 100;
 
-/** How RealmJoin's step ended; null while it has not. */
-export type RealmJoinOutcome = "completed" | "aborted" | "timed_out_after_start" | "not_started";
+/** How RealmJoin's step ended (backend `RealmJoinOutcomes`); "unknown": the session ended first. */
+export type RealmJoinOutcome = (typeof SHARED_MANIFEST.realmJoinOutcomes)[number];
+
+const OUTCOMES: ReadonlySet<string> = new Set(SHARED_MANIFEST.realmJoinOutcomes);
 
 export interface RealmJoinFacts {
-  /** Windows setup was done and only RealmJoin held the session. */
+  /** Everything else was done and only RealmJoin held the session. */
   restMs: number | null;
   /** RealmJoin's own deployment began. */
   startMs: number | null;
   /** RealmJoin finished, left its first deployment, or the agent stopped waiting. */
   endMs: number | null;
-  outcome: RealmJoinOutcome | null;
+  /** How the step ended by its end event; null without one. */
+  outcome: Exclude<RealmJoinOutcome, "unknown"> | null;
   /** Packages RealmJoin finished in this session. */
   packagesDone: number;
   /** The package RealmJoin works on: the latest one started and not finished. */
@@ -78,6 +82,11 @@ function packageKey(event: RealmJoinEvent): string | null {
   return id ? `${dataText(event, "scope") ?? ""}|${id}` : null;
 }
 
+function earliest(current: number | null, ms: number | null): number | null {
+  if (ms === null) return current;
+  return current === null || ms < current ? ms : current;
+}
+
 /** RealmJoin's facts from the session's events, or null when the agent did not find RealmJoin. */
 export function deriveRealmJoinFacts(events: readonly RealmJoinEvent[]): RealmJoinFacts | null {
   const relevant = events.filter((e) => READ_EVENTS.has(e.eventType)).sort((a, b) => a.sequence - b.sequence);
@@ -85,7 +94,7 @@ export function deriveRealmJoinFacts(events: readonly RealmJoinEvent[]): RealmJo
 
   let restMs: number | null = null;
   let startMs: number | null = null;
-  let end: { ms: number | null; event: RealmJoinEvent } | null = null;
+  const ends: { ms: number; event: RealmJoinEvent }[] = [];
   const started = new Map<string, RealmJoinEvent>();
   const done = new Set<string>();
 
@@ -94,12 +103,12 @@ export function deriveRealmJoinFacts(events: readonly RealmJoinEvent[]): RealmJo
     switch (e.eventType) {
       case EVENT.completionWaiting: {
         const missing = (dataText(e, "missingPrerequisites") ?? "").split(",").map((p) => p.trim()).filter(Boolean);
-        if (restMs === null && missing.length === 1 && missing[0] === REALMJOIN_PREREQUISITE) restMs = ms;
+        if (missing.length === 1 && missing[0] === REALMJOIN_PREREQUISITE) restMs = earliest(restMs, ms);
         break;
       }
       case EVENT.detected:
       case EVENT.phaseChanged:
-        if (startMs === null && (dataNumber(e, "deploymentPhase") ?? -1) >= FIRST_DEPLOYMENT_PHASE) startMs = ms;
+        if ((dataNumber(e, "deploymentPhase") ?? -1) >= FIRST_DEPLOYMENT_PHASE) startMs = earliest(startMs, ms);
         break;
       case EVENT.packageStarted: {
         const key = packageKey(e);
@@ -114,19 +123,21 @@ export function deriveRealmJoinFacts(events: readonly RealmJoinEvent[]): RealmJo
       case EVENT.resolved:
       case EVENT.firstDeploymentIncomplete:
       case EVENT.timeout:
-        if (end === null) end = { ms, event: e };
+        if (ms !== null) ends.push({ ms, event: e });
         break;
     }
   }
 
-  let outcome: RealmJoinOutcome | null = null;
-  if (end?.event.eventType === EVENT.resolved) outcome = "completed";
-  else if (end?.event.eventType === EVENT.firstDeploymentIncomplete) outcome = "aborted";
-  else if (end) {
-    // An agent restart can hide the phase change; the timeout names the last phase it saw.
-    const ran = startMs !== null || (dataNumber(end.event, "lastSeenPhase") ?? -1) >= FIRST_DEPLOYMENT_PHASE;
-    outcome = ran ? "timed_out_after_start" : "not_started";
+  let end: { ms: number; event: RealmJoinEvent } | null = null;
+  for (const candidate of ends) {
+    if (restMs !== null && candidate.ms < restMs) continue;
+    if (end === null || candidate.ms < end.ms) end = candidate;
   }
+
+  let outcome: RealmJoinFacts["outcome"] = null;
+  if (end?.event.eventType === EVENT.resolved) outcome = "completed";
+  else if (end?.event.eventType === EVENT.firstDeploymentIncomplete) outcome = "first_deployment_incomplete";
+  else if (end) outcome = startMs !== null && startMs < end.ms ? "timed_out" : "not_started";
 
   let current: RealmJoinEvent | null = null;
   for (const [key, e] of started) {
@@ -143,46 +154,36 @@ export function deriveRealmJoinFacts(events: readonly RealmJoinEvent[]): RealmJo
   };
 }
 
-/** What the step shows: not reached, waiting for RealmJoin, RealmJoin installing, done, did not start, or stopped after it began. */
-export type RealmJoinStepState = "pending" | "waiting" | "running" | "done" | "not_started" | "stopped";
+/** What the step shows: not reached, waiting for RealmJoin, RealmJoin installing, or how it ended. */
+export type RealmJoinStepState = "pending" | "waiting" | "running" | RealmJoinOutcome;
 
 export interface RealmJoinStep {
   state: RealmJoinStepState;
-  /** When the step began: no phase before it runs past this moment. */
+  /** When everything else was done: no phase before the step runs past this moment. */
   beginMs: number | null;
   /** RealmJoin's own time in the step, seconds. */
   runSeconds: number | null;
   /** The wait before RealmJoin began, or until the agent stopped waiting when it never did, seconds. */
   waitSeconds: number | null;
-  /** While RealmJoin installs: "Installing Notepad++ · 11 done". */
+  /** Under the circle while the step runs: "Waiting to start", "11 done · Notepad++". */
   activity: string | null;
 }
 
-function stepState(facts: RealmJoinFacts, sessionStatus: string | undefined): RealmJoinStepState {
-  switch (facts.outcome) {
-    case "completed":
-    case "aborted":
-      return "done";
-    case "not_started":
-      return "not_started";
-    case "timed_out_after_start":
-      return "stopped";
+function stepState(facts: RealmJoinFacts, sessionStatus: string | undefined, reported: RealmJoinAttribution | null, beginMs: number | null): RealmJoinStepState {
+  // A sealed pre-provisioning session waits for its user part; a failed one ended before the step.
+  if (sessionStatus === "Pending" || (sessionStatus === "Failed" && beginMs === null)) return "pending";
+  if (reported) {
+    const outcome = OUTCOMES.has(reported.outcome) ? (reported.outcome as RealmJoinOutcome) : "unknown";
+    return outcome === "unknown" && beginMs === null ? "pending" : outcome;
   }
-  if (sessionStatus === "Succeeded") return "done";
-  if (sessionStatus === "Failed" || sessionStatus === "Pending" || facts.restMs === null) return "pending";
+  if (facts.outcome) return facts.outcome;
+  if (beginMs === null) return "pending";
+  if (isTerminalStatus(sessionStatus)) return "unknown";
   return facts.startMs !== null ? "running" : "waiting";
 }
 
-function segmentSeconds(breakdown: SessionTimeBreakdown, key: string): number {
-  return (breakdown.segments ?? []).filter((s) => s.segmentKey === key).reduce((sum, s) => sum + s.seconds, 0);
-}
-
-/** The step's minutes: from the time attribution when it has the step's segments, otherwise from the events. */
-function stepSeconds(facts: RealmJoinFacts, breakdown: SessionTimeBreakdown | null): { run: number | null; wait: number | null } {
-  if (breakdown && (breakdown.segments ?? []).some((s) => s.segmentKey === REALMJOIN_SEGMENT || s.segmentKey === WAITING_FOR_REALMJOIN_SEGMENT)) {
-    return { run: segmentSeconds(breakdown, REALMJOIN_SEGMENT), wait: segmentSeconds(breakdown, WAITING_FOR_REALMJOIN_SEGMENT) };
-  }
-  const { restMs, startMs, endMs } = facts;
+/** The step's minutes from the events: none before the rest or without an end. */
+function eventSeconds({ restMs, startMs, endMs }: RealmJoinFacts): { run: number | null; wait: number | null } {
   if (restMs === null || endMs === null) return { run: null, wait: null };
   // RealmJoin that began before the rest ran beside Intune: no wait, and its time counts from the rest.
   const waitEndMs = startMs === null ? endMs : Math.min(startMs, endMs);
@@ -193,27 +194,32 @@ function stepSeconds(facts: RealmJoinFacts, breakdown: SessionTimeBreakdown | nu
 
 function activityText(facts: RealmJoinFacts): string | null {
   const doneText = facts.packagesDone > 0 ? `${facts.packagesDone} done` : null;
-  if (facts.currentPackage) return doneText ? `Installing ${facts.currentPackage} · ${doneText}` : `Installing ${facts.currentPackage}`;
+  if (facts.currentPackage) return doneText ? `${doneText} · ${facts.currentPackage}` : `Installing ${facts.currentPackage}`;
   return doneText;
 }
 
 /** The RealmJoin step of a session; `breakdown` is the session's time attribution, null while it runs. */
 export function realmJoinStep(facts: RealmJoinFacts, sessionStatus: string | undefined, breakdown: SessionTimeBreakdown | null): RealmJoinStep {
-  const state = stepState(facts, sessionStatus);
-  const seconds = stepSeconds(facts, breakdown);
+  const reported = breakdown?.realmJoin ?? null;
+  const beginMs = reported ? parseUtcMs(reported.everythingElseDoneUtc) : facts.restMs;
+  const state = stepState(facts, sessionStatus, reported, beginMs);
+  // Without the rest nothing waited for RealmJoin: its time lies in the phases.
+  const seconds = !reported ? eventSeconds(facts)
+    : beginMs === null ? { run: null, wait: null }
+    : { run: reported.runSeconds, wait: reported.waitSeconds };
   return {
     state,
-    beginMs: facts.restMs,
+    beginMs,
     runSeconds: seconds.run,
     waitSeconds: seconds.wait,
-    activity: state === "running" ? activityText(facts) : null,
+    activity: state === "running" ? activityText(facts) : state === "waiting" ? "Waiting to start" : null,
   };
 }
 
 // ── The line under Enrollment Progress ──────────────────────────────────────
 
 export interface RealmJoinHintText {
-  /** "live" while the session waits for RealmJoin or RealmJoin installs; "attention" once it did not start. */
+  /** "live" while the session waits for RealmJoin or RealmJoin installs; "attention" once it did not start or finish. */
   tone: "live" | "attention";
   /** What is happening — announced when it changes, so it carries no clock. */
   phrase: string;
@@ -229,15 +235,22 @@ function minutesText(ms: number): string {
 /**
  * The line below the steps at `nowMs` (the device clock: the later of the browser clock and the
  * device's last report), or null: while the session waits for RealmJoin or RealmJoin installs, and
- * once RealmJoin did not start.
+ * once RealmJoin did not start, did not finish or did not complete its first deployment.
  */
 export function realmJoinHintText(facts: RealmJoinFacts, step: RealmJoinStep, sessionStatus: string | undefined, nowMs: number): RealmJoinHintText | null {
-  if (step.state === "not_started") {
-    return {
-      tone: "attention",
-      phrase: "RealmJoin did not start",
-      detail: "It was found on this device. The agent waited for it until its 60-minute limit, then closed the session.",
-    };
+  switch (step.state) {
+    case "not_started":
+      // A wait that ran out before everything else was done held nothing up.
+      if (!step.waitSeconds) return null;
+      return {
+        tone: "attention",
+        phrase: "RealmJoin did not start",
+        detail: "It was found on this device. The agent waited for it until its 60-minute limit, then closed the session.",
+      };
+    case "timed_out":
+      return { tone: "attention", phrase: "RealmJoin did not finish", detail: "The agent stopped waiting for it." };
+    case "first_deployment_incomplete":
+      return { tone: "attention", phrase: "RealmJoin did not complete its first deployment", detail: "It moved on to its regular deployment." };
   }
   if (isTerminalStatus(sessionStatus)) return null;
   if (step.state === "waiting" && facts.restMs !== null) {

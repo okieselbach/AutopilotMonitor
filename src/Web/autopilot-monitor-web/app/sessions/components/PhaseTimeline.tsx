@@ -3,7 +3,7 @@
 import React, { useMemo } from "react";
 import { EnrollmentEvent } from "@/types";
 import { REALMJOIN_STEP_ID, resolvePhaseLayout, withRealmJoinStep } from "../lib/phaseConstants";
-import type { RealmJoinStep } from "../lib/realmJoinStep";
+import type { RealmJoinStep, RealmJoinStepState } from "../lib/realmJoinStep";
 import { summarizeEventsByPhase } from "./phaseEventSummary";
 
 interface PhaseTimelineProps {
@@ -18,6 +18,13 @@ interface PhaseTimelineProps {
   /** RealmJoin's step, in sessions where the agent found RealmJoin; it sits right before Finalizing. */
   realmJoin?: RealmJoinStep | null;
 }
+
+/** The line that names how RealmJoin's step ended, where it did not simply finish. */
+const REALMJOIN_END_LABEL: Partial<Record<RealmJoinStepState, { text: string; className: string }>> = {
+  first_deployment_incomplete: { text: 'Incomplete', className: 'text-amber-700' },
+  timed_out: { text: 'Did not finish', className: 'text-amber-700' },
+  unknown: { text: 'No end reported', className: 'text-gray-500' },
+};
 
 export default function PhaseTimeline({ currentPhase, completedPhases, events = [], sessionStatus, enrollmentType, isPreProvisioned, isSkipUserStatusPage, onPhaseClick, realmJoin = null }: PhaseTimelineProps) {
   const layout = resolvePhaseLayout({ enrollmentType, isSkipUserStatusPage, isPreProvisioned });
@@ -228,17 +235,16 @@ export default function PhaseTimeline({ currentPhase, completedPhases, events = 
       case 'waiting':
       case 'running':
         return 'current';
-      case 'done':
+      case 'completed':
         return 'completed';
+      case 'first_deployment_incomplete':
+      case 'timed_out':
       case 'not_started':
-      case 'stopped':
         return 'attention';
-      default: {
-        // Not reached, or no evidence how it went: it is behind the session once the step after it is.
-        const next = phases[realmJoinIndex + 1];
-        const nextStatus = next ? getPhaseStatus(next.id) : 'pending';
-        return nextStatus === 'pending' || nextStatus === 'skipped' ? 'pending' : 'completed';
-      }
+      case 'unknown':
+        return 'unknown';
+      default:
+        return 'pending';
     }
   };
 
@@ -288,6 +294,8 @@ export default function PhaseTimeline({ currentPhase, completedPhases, events = 
       case 'current': return 'bg-blue-500 text-white border-blue-500 ring-4 ring-blue-200';
       case 'failed': return 'bg-red-500 text-white border-red-500 ring-4 ring-red-200';
       case 'attention': return 'bg-amber-500 text-white border-amber-500';
+      // Reached, but the session ended before the step reported its end.
+      case 'unknown': return 'bg-gray-400 text-white border-gray-400';
       case 'skipped': return 'bg-gray-100 text-gray-400 border-gray-300 border-dashed';
       case 'pending': return 'bg-gray-200 text-gray-500 border-gray-300';
       default: return 'bg-gray-200 text-gray-500 border-gray-300';
@@ -312,7 +320,7 @@ export default function PhaseTimeline({ currentPhase, completedPhases, events = 
     return phaseIndex(phase.id) > realmJoinIndex ? phase.id + 2 : phase.id + 1;
   };
 
-  // Under RealmJoin's circle: what it installs, how long it took and waited, or that it did not start.
+  // Under RealmJoin's circle: what it does while it runs, then how it ended, how long it ran and how long it was waited for.
   const renderRealmJoinDetail = (status: string) => {
     if (!realmJoin) return null;
     if (status === 'current') {
@@ -333,12 +341,14 @@ export default function PhaseTimeline({ currentPhase, completedPhases, events = 
         </>
       );
     }
-    if (status !== 'completed' && status !== 'attention') return null;
+    const label = REALMJOIN_END_LABEL[realmJoin.state];
+    if (status !== 'completed' && !label) return null;
     const run = realmJoin.runSeconds !== null ? formatDuration(realmJoin.runSeconds * 1000) : null;
     return (
       <>
-        {run && <div className="mt-0.5 text-[10px] text-gray-500 font-medium">{run}</div>}
-        {wait && <div className={`${run ? '' : 'mt-0.5 '}text-[10px] text-gray-500 italic`}>after {wait} wait</div>}
+        {label && <div className={`mt-0.5 text-[10px] font-semibold ${label.className}`}>{label.text}</div>}
+        {run && <div className={`${label ? '' : 'mt-0.5 '}text-[10px] text-gray-500 font-medium`}>{run}</div>}
+        {wait && <div className={`${label || run ? '' : 'mt-0.5 '}text-[10px] text-gray-500 italic`}>after {wait} wait</div>}
       </>
     );
   };
@@ -438,7 +448,9 @@ export default function PhaseTimeline({ currentPhase, completedPhases, events = 
   // Mobile: below ~80px per phase the 48px circles and their labels physically overlap,
   // so give the timeline a minimum width and let it scroll horizontally instead of
   // squeezing. On desktop the container is wider than the minimum → no scrollbar.
-  const minTimelineWidth = phases.length * 80 + (isWhiteGloveV1 && splitIndex > 0 ? 32 : 0);
+  // RealmJoin's ninth step narrows the minimum so that 1024px with the sidebar open still fits.
+  const minStepWidth = realmJoinIndex < 0 ? 80 : 70;
+  const minTimelineWidth = phases.length * minStepWidth + (isWhiteGloveV1 && splitIndex > 0 ? 32 : 0);
 
   return (
     <div className="w-full py-4 overflow-x-auto">

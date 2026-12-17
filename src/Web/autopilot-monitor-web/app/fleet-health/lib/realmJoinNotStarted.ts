@@ -3,8 +3,9 @@ const REALMJOIN_NOT_STARTED_MIN_SESSIONS = 3;
 
 /**
  * The quiet line under one Time attribution class when RealmJoin keeps not starting there, or
- * null. `notStarted` and `sessions` count the class's sessions of the window in which the agent
- * found RealmJoin: those where it never started, and all of them.
+ * null. `sessions` counts the class's sessions of the window in which the agent found RealmJoin,
+ * `notStarted` those of them that waited for RealmJoin until the agent stopped waiting before it
+ * began. Both are undefined from a backend that does not send them yet.
  */
 export function realmJoinNotStartedText(notStarted: number | undefined, sessions: number | undefined): string | null {
   if (notStarted == null || sessions == null) return null;

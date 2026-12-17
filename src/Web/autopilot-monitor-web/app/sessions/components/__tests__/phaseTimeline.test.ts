@@ -134,7 +134,7 @@ describe("PhaseTimeline with RealmJoin", () => {
     });
     expect(texts(props)).toBe(
       "|✓|Start|✓|Device Preparation|✓|Device Setup|23m 25s|✓|Apps (Device)|(17m 20s)|✓|Account Setup|16m 24s|✓|Apps (User)|(6m 12s)" +
-        "|7|RealmJoin|Installing Notepad++ · 11 done|8|Finalizing|9|Complete|",
+        "|7|RealmJoin|11 done · Notepad++|8|Finalizing|9|Complete|",
     );
     const step = stepMarkup(props, "RealmJoin");
     expect(step).toContain("ring-blue-200");
@@ -143,22 +143,48 @@ describe("PhaseTimeline with RealmJoin", () => {
     expect(stepMarkup(props, "Apps (User)")).toContain("cursor-pointer");
   });
 
-  it("done: its minutes and the wait from the time attribution; Account Setup ends when Windows setup was done", () => {
-    const events = build([
-      ...windowsSetup, ...realmJoinEvents,
-      [-1, 90 + 10 / 60, "realmjoin_resolved", { deploymentPhase: "110" }], [6, 90 + 10 / 60], [7, 90 + 15 / 60, "enrollment_complete"],
-    ]);
-    const breakdown = {
+  // Everything else was done at 39:49; the session ends at 90:15.
+  const finished: Spec[] = [...windowsSetup, ...realmJoinEvents, [6, 90 + 10 / 60], [7, 90 + 15 / 60, "enrollment_complete"]];
+  const restUtc = new Date(T0 + (39 * 60 + 49) * 1000).toISOString();
+
+  /** A finished session's time attribution as the backend reports RealmJoin in it. */
+  function reported(outcome: string, waitSeconds: number, runSeconds: number): SessionTimeBreakdown {
+    return {
       segments: [
-        { segmentKey: "waiting_for_realmjoin", seconds: 683, startUtc: "", endUtc: "" },
-        { segmentKey: "realmjoin", seconds: 2338, startUtc: "", endUtc: "" },
+        { segmentKey: "waiting_for_realmjoin", seconds: waitSeconds, startUtc: "", endUtc: "" },
+        { segmentKey: "realmjoin", seconds: runSeconds, startUtc: "", endUtc: "" },
       ],
+      realmJoin: { outcome, waitSeconds, runSeconds, everythingElseDoneUtc: restUtc, completedPackages: 11 },
     } as unknown as SessionTimeBreakdown;
-    const props = withStep({ currentPhase: 7, completedPhases: [7], sessionStatus: "Succeeded", enrollmentType: "v1", events }, breakdown);
-    expect(texts(props)).toBe(
-      "|✓|Start|✓|Device Preparation|✓|Device Setup|23m 25s|✓|Apps (Device)|(17m 20s)|✓|Account Setup|16m 24s|✓|Apps (User)|(6m 12s)" +
-        "|✓|RealmJoin|38m 58s|after 11m 23s wait|✓|Finalizing|5s|✓|Complete|",
-    );
+  }
+
+  const finishedProps = (breakdown: SessionTimeBreakdown) =>
+    withStep({ currentPhase: 7, completedPhases: [7], sessionStatus: "Succeeded", enrollmentType: "v1", events: build(finished) }, breakdown);
+
+  const beforeRealmJoin =
+    "|✓|Start|✓|Device Preparation|✓|Device Setup|23m 25s|✓|Apps (Device)|(17m 20s)|✓|Account Setup|16m 24s|✓|Apps (User)|(6m 12s)";
+
+  it("done: its minutes and the wait from the time attribution; Account Setup ends when Windows setup was done", () => {
+    const props = finishedProps(reported("completed", 683, 2338));
+    expect(texts(props)).toBe(beforeRealmJoin + "|✓|RealmJoin|38m 58s|after 11m 23s wait|✓|Finalizing|5s|✓|Complete|");
+  });
+
+  it("incomplete and did not finish: amber, how it ended above its minutes", () => {
+    const incomplete = finishedProps(reported("first_deployment_incomplete", 683, 1500));
+    expect(texts(incomplete)).toBe(beforeRealmJoin + "|!|RealmJoin|Incomplete|25m 0s|after 11m 23s wait|✓|Finalizing|5s|✓|Complete|");
+    expect(stepMarkup(incomplete, "RealmJoin")).toContain("bg-amber-500 text-white border-amber-500");
+
+    const unfinished = finishedProps(reported("timed_out", 683, 2338));
+    expect(texts(unfinished)).toBe(beforeRealmJoin + "|!|RealmJoin|Did not finish|38m 58s|after 11m 23s wait|✓|Finalizing|5s|✓|Complete|");
+    expect(stepMarkup(unfinished, "RealmJoin")).toContain("text-amber-700");
+  });
+
+  it("no end reported: neutral grey with its number", () => {
+    const props = finishedProps(reported("unknown", 683, 2338));
+    expect(texts(props)).toBe(beforeRealmJoin + "|7|RealmJoin|No end reported|38m 58s|after 11m 23s wait|✓|Finalizing|5s|✓|Complete|");
+    const step = stepMarkup(props, "RealmJoin");
+    expect(step).toContain("bg-gray-400 text-white border-gray-400");
+    expect(step).not.toContain("amber");
   });
 
   it("did not start: amber, with the wait, and the line into Finalizing amber", () => {
@@ -188,7 +214,8 @@ describe("PhaseTimeline with RealmJoin", () => {
         [3, 14, "performance_snapshot"],
       ]),
     });
-    expect(texts(props)).toBe("|✓|Start|✓|Device Preparation|✓|Apps|12m 0s|7|RealmJoin|8|Finalizing|9|Complete|");
+    expect(texts(props)).toBe("|✓|Start|✓|Device Preparation|✓|Apps|12m 0s|7|RealmJoin|Waiting to start|8|Finalizing|9|Complete|");
+    expect(stepMarkup(props, "RealmJoin")).toContain("ring-blue-200");
   });
 
   it("after the skipped user steps of the skip layout, with its minutes from the events", () => {
@@ -217,5 +244,18 @@ describe("PhaseTimeline with RealmJoin", () => {
     expect(texts(props)).toBe(
       "|✓|Start|✓|Device Preparation|✓|Device Setup|23m 25s|✓|Apps (Device)|(17m 20s)|✓|Account Setup|15m 14s|6|Apps (User)|Installing Contoso VPN|7|RealmJoin|8|Finalizing|9|Complete|",
     );
+  });
+
+  it("narrows the steps to fit nine of them; eight keep their width", () => {
+    const minWidth = (props: Props) => /min-width:(\d+)px/.exec(renderToStaticMarkup(createElement(PhaseTimeline, props)))?.[1];
+    const running: Omit<Props, "realmJoin"> = { currentPhase: 5, completedPhases: [], sessionStatus: "InProgress", enrollmentType: "v1", events: build([...windowsSetup, ...realmJoinEvents]) };
+    expect(minWidth(running)).toBe("640");
+    expect(minWidth(withStep(running))).toBe("630");
+    const sealed: Omit<Props, "realmJoin"> = {
+      currentPhase: 7, completedPhases: [], sessionStatus: "InProgress", enrollmentType: "v1", isPreProvisioned: true,
+      events: build([[2, 0], [3, 1], [3, 20], [-1, 2, "realmjoin_detected", { deploymentPhase: "0" }]]),
+    };
+    expect(minWidth(sealed)).toBe("672");
+    expect(minWidth(withStep(sealed))).toBe("662");
   });
 });

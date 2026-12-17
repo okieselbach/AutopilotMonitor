@@ -6,7 +6,7 @@ import { useSearchParams } from "next/navigation";
 import type { Route } from "next";
 import { dashboardUrl } from "@/lib/routes";
 import { buildSessionSearchQuery } from "../dashboard/lib/sessionSearchQuery";
-import type { FleetGroupTagHealth, FleetModelHealth } from "@/lib/generated/wire-types.generated";
+import type { FleetGroupTagHealth, FleetModelHealth, TimeAttributionMetricsResponse } from "@/lib/generated/wire-types.generated";
 import { ProtectedRoute } from "../../components/ProtectedRoute";
 import { useSignalR } from "../../contexts/SignalRContext";
 import { useTenant } from "../../contexts/TenantContext";
@@ -15,7 +15,7 @@ import { useNotifications } from "../../contexts/NotificationContext";
 import { scopedApi } from "@/lib/scopedApi";
 import { fetchJson } from "@/lib/apiClient";
 import { FleetStatRow, FleetStatRowSkeleton } from "./components/FleetStatCard";
-import TimeAttributionSection, { TimeAttributionResponseDto } from "./components/TimeAttributionSection";
+import TimeAttributionSection from "./components/TimeAttributionSection";
 import HowYouCompareSection from "./components/HowYouCompareSection";
 import { usePeerBenchmark, usePeerBenchmarkVisible } from "@/hooks/usePeerBenchmark";
 import { HOW_YOU_COMPARE_ANCHOR } from "@/lib/peerBenchmark";
@@ -73,7 +73,7 @@ export default function FleetHealthPage() {
 
 function FleetHealthContent() {
   const [appMetrics, setAppMetrics] = useState<AppMetricsResponse | null>(null);
-  const [timeAttribution, setTimeAttribution] = useState<TimeAttributionResponseDto | null>(null);
+  const [timeAttribution, setTimeAttribution] = useState<TimeAttributionMetricsResponse | null>(null);
   const [deviceJourneys, setDeviceJourneys] = useState<DeviceJourneyResponseDto | null>(null);
   const [groupTagsExpanded, setGroupTagsExpanded] = useState(false);
 
@@ -142,7 +142,7 @@ function FleetHealthContent() {
     let cancelled = false;
     (async () => {
       try {
-        const json = await fetchJson<TimeAttributionResponseDto>(scopedApi.timeAttribution(scope), getAccessToken);
+        const json = await fetchJson<TimeAttributionMetricsResponse>(scopedApi.timeAttribution(scope), getAccessToken);
         if (!cancelled) setTimeAttribution(json);
       } catch {
         // fail-soft: section stays hidden

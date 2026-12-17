@@ -5,7 +5,7 @@ import { realmJoinHintText, type RealmJoinFacts, type RealmJoinHintText, type Re
 
 const TICK_MS = 30_000;
 
-// The colours of the time attribution's RealmJoin slices while it runs; amber once it did not start.
+// The colours of the time attribution's RealmJoin slices while it runs; amber once it did not start or finish.
 const TONE: Record<RealmJoinHintText["tone"], { box: string; dot: string; live: boolean }> = {
   live: { box: "bg-orange-50 border-orange-200 text-orange-800", dot: "bg-orange-500", live: true },
   attention: { box: "bg-amber-50 border-amber-200 text-amber-800", dot: "bg-amber-500", live: false },
@@ -13,7 +13,8 @@ const TONE: Record<RealmJoinHintText["tone"], { box: string; dot: string; live: 
 
 /**
  * RealmJoin's step in the Enrollment Progress card, in words: while the session waits for
- * RealmJoin to start or RealmJoin installs packages, and once RealmJoin did not start.
+ * RealmJoin to start or RealmJoin installs packages, and once RealmJoin did not start, did not
+ * finish or did not complete its first deployment.
  */
 export default function RealmJoinHint({
   facts,
