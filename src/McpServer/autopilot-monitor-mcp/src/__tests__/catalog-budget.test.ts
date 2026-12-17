@@ -56,11 +56,13 @@ const ROLES: Role[] = [
   // get_peer_benchmark for every role, the organization next to the other organizations of its comparison groups,
   // and +16 (GA only) for peerBenchmark in run_maintenance's generated task enum (measured 99,512, 82,768, 55,087,
   // 51,896 and 56,261 chars).
-  { label: 'global-admin', isGlobalAdmin: true, isGlobalReader: false, maxCatalogChars: 99_516 },
-  { label: 'global-reader', isGlobalAdmin: false, isGlobalReader: true, maxCatalogChars: 82_824 },
+  // Raised 2026-12-17 by +92 (GA, Reader and tenant-admin): get_peer_benchmark says the number of compared
+  // organizations is never reported and explains smallGroup (measured 99,604, 82,860 and 55,179 chars).
+  { label: 'global-admin', isGlobalAdmin: true, isGlobalReader: false, maxCatalogChars: 99_608 },
+  { label: 'global-reader', isGlobalAdmin: false, isGlobalReader: true, maxCatalogChars: 82_916 },
   // Raised 2026-11-04 by +400: search_sessions gained the groupTag filter and five Autopilot
   // projection keys (measured 53,318 chars; the other roles stayed under their ceilings).
-  { label: 'tenant-admin', isGlobalAdmin: false, isGlobalReader: false, tenantRole: 'Admin', maxCatalogChars: 55_094 },
+  { label: 'tenant-admin', isGlobalAdmin: false, isGlobalReader: false, tenantRole: 'Admin', maxCatalogChars: 55_186 },
   // Lowered 2026-10-11: Operators/Viewers and delegated callers without the home Admin role no longer
   // list the two rule dry-runs (measured 49,385 and 53,645 chars).
   { label: 'tenant-user', isGlobalAdmin: false, isGlobalReader: false, maxCatalogChars: 52_082 },

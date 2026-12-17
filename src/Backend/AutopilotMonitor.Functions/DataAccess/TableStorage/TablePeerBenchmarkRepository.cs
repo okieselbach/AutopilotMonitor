@@ -18,6 +18,7 @@ namespace AutopilotMonitor.Functions.DataAccess.TableStorage
         internal const string TenantRowKey = "tenant";
         private const string JsonColumn = "Json";
         private const string KindColumn = "Kind";
+        private const string OtherOrganizationsColumn = "OtherOrganizations";
         private const string NotComparedKind = "not_compared";
 
         /// <summary>The session columns the computation reads; all of them are mirrored on SessionsIndex.</summary>
@@ -124,6 +125,12 @@ namespace AutopilotMonitor.Functions.DataAccess.TableStorage
             var rows = new List<TableEntity> { TenantRow(result.TenantId, result.ComputedAtUtc, result.VirtualMachineEnrollments) };
             rows.AddRange(result.Groups.Select(g => JsonRow(result.TenantId, g.Group, g, kind: null)));
             rows.AddRange(result.NotCompared.Select(n => JsonRow(result.TenantId, n.Group, n, NotComparedKind)));
+            // The count stays beside the JSON, for the operator: the response is built from the JSON alone.
+            foreach (var row in rows)
+            {
+                if (result.OtherOrganizations.TryGetValue(row.RowKey, out var others))
+                    row[OtherOrganizationsColumn] = others;
+            }
             return ReplacePartitionAsync(_results, result.TenantId, rows, cancellationToken);
         }
 
@@ -140,13 +147,14 @@ namespace AutopilotMonitor.Functions.DataAccess.TableStorage
                     result.ComputedAtUtc = entity.GetDateTimeOffset("ComputedAt")?.UtcDateTime ?? DateTime.MinValue;
                     result.VirtualMachineEnrollments = entity.GetInt32("VirtualMachineEnrollments") ?? 0;
                 }
-                else if (entity.GetString(KindColumn) == NotComparedKind)
-                {
-                    result.NotCompared.Add(ReadJson<PeerBenchmarkNotCompared>(entity));
-                }
                 else
                 {
-                    result.Groups.Add(ReadJson<PeerBenchmarkGroupResult>(entity));
+                    if (entity.GetString(KindColumn) == NotComparedKind)
+                        result.NotCompared.Add(ReadJson<PeerBenchmarkNotCompared>(entity));
+                    else
+                        result.Groups.Add(ReadJson<PeerBenchmarkGroupResult>(entity));
+                    if (entity.GetInt32(OtherOrganizationsColumn) is int others)
+                        result.OtherOrganizations[entity.RowKey] = others;
                 }
             }
             if (!found) return null;

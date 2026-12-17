@@ -12,6 +12,12 @@ namespace AutopilotMonitor.Shared.Services
         /// <summary>Every figure about other organizations combines at least this many of them.</summary>
         public const int MinOtherOrganizations = 10;
 
+        /// <summary>
+        /// A group with fewer other organizations is small (<see cref="PeerBenchmarkGroupResult.SmallGroup"/>):
+        /// its typical value can still shift as organizations join. The count itself never leaves the backend.
+        /// </summary>
+        public const int SmallGroupOrganizations = 20;
+
         /// <summary>Window of Entra-joined user-driven and pre-provisioning, the two large groups.</summary>
         public const int ShortWindowDays = 30;
 

@@ -247,6 +247,7 @@ public static class PeerBenchmarkCalculator
                     ? candidates.Where(c => !string.Equals(c.TenantId, tenant.TenantId, StringComparison.OrdinalIgnoreCase)).Select(c => c.Stats).ToList()
                     : new List<PeerBenchmarkGroupStats>();
 
+                result.OtherOrganizations[own.Group] = others.Count;
                 var minEnrollments = PeerBenchmarkRules.MinEnrollmentsOf(own.Group);
                 string? reason = others.Count < PeerBenchmarkRules.MinOtherOrganizations
                     ? PeerBenchmarkNotComparedReasons.TooFewOrganizations
@@ -320,7 +321,7 @@ public static class PeerBenchmarkCalculator
             MinEnrollments = PeerBenchmarkRules.MinEnrollmentsOf(own.Group),
             OwnSucceeded = own.Succeeded,
             OwnFailed = own.Failed,
-            OtherOrganizations = others.Count,
+            SmallGroup = others.Count < PeerBenchmarkRules.SmallGroupOrganizations,
             Duration = Metric(own.MedianDurationSeconds!.Value, others.Select(o => o.MedianDurationSeconds!.Value), lowerIsBetter: true)!,
             SuccessRate = Metric(own.SuccessRatePct!.Value, others.Select(o => o.SuccessRatePct!.Value), lowerIsBetter: false)!,
             FirstTimeRight = own.FirstTimeRightPct is double ftr
@@ -351,7 +352,6 @@ public static class PeerBenchmarkCalculator
             Typical = MetricsMath.InterpolatedPercentile(sorted, 50),
             P25 = MetricsMath.InterpolatedPercentile(sorted, 25),
             P75 = MetricsMath.InterpolatedPercentile(sorted, 75),
-            OtherOrganizations = sorted.Count,
             BetterThanPct = Round(100.0 * (beaten + 0.5 * ties) / sorted.Count),
         };
     }

@@ -127,7 +127,11 @@ public class PeerBenchmarkMaintenanceTests
         await Sut().RunAsync(new MaintenanceTaskReporter(), "test", CancellationToken.None);
 
         Assert.Equal(11, _repo.Results.Count);
-        Assert.All(_repo.Results.Values, r => Assert.Equal(10, Assert.Single(r.Groups).OtherOrganizations));
+        Assert.All(_repo.Results.Values, r =>
+        {
+            Assert.Single(r.Groups);
+            Assert.Equal(10, r.OtherOrganizations[PeerBenchmarkGroups.UserDriven]);
+        });
         _opsEventRepo.Verify(r => r.SaveOpsEventAsync(It.Is<OpsEventEntry>(e => e.EventType == OpsEventTypes.PeerBenchmarkCompleted)), Times.Once);
     }
 

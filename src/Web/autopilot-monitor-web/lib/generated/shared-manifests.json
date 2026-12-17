@@ -18886,7 +18886,7 @@
             "kind": "ref",
             "name": "PeerBenchmarkMetric"
           },
-          "doc": "Median install time of the final attempt, seconds; OtherOrganizations counts the organizations that install the app."
+          "doc": "Median install time of the final attempt, seconds, next to the organizations that install the app."
         }
       ]
     },
@@ -18979,12 +18979,12 @@
           }
         },
         {
-          "name": "otherOrganizations",
+          "name": "smallGroup",
           "type": {
             "kind": "primitive",
-            "name": "number"
+            "name": "boolean"
           },
-          "doc": "Other organizations in the comparison group, at least 10."
+          "doc": "Few organizations take part in this group so far, so the typical value can still shift as more join. How many is never sent: the count would tell how many organizations use the platform."
         },
         {
           "name": "duration",
@@ -19081,20 +19081,12 @@
           "doc": "75th percentile of the other organizations' values (the other edge of the middle half)."
         },
         {
-          "name": "otherOrganizations",
-          "type": {
-            "kind": "primitive",
-            "name": "number"
-          },
-          "doc": "Other organizations behind this figure, at least 10; a figure with fewer is never sent."
-        },
-        {
           "name": "betterThanPct",
           "type": {
             "kind": "primitive",
             "name": "number"
           },
-          "doc": "Share of those organizations, 0–100, whose value the own value beats; ties count half."
+          "doc": "Share of the other organizations, 0–100, whose value the own value beats; ties count half."
         }
       ]
     },

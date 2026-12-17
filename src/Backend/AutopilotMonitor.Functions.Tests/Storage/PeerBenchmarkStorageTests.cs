@@ -203,7 +203,7 @@ public class PeerBenchmarkStorageTests
         Assert.Equal(900, group.SegmentMedians[TimeAttributionSegments.EspApps]);
         Assert.Equal("Company Portal", Assert.Single(group.Apps).AppName);
 
-        var metric = new PeerBenchmarkMetric { Own = 1830.5, Typical = 1700, P25 = 1500, P75 = 2100, OtherOrganizations = 12, BetterThanPct = 41.7 };
+        var metric = new PeerBenchmarkMetric { Own = 1830.5, Typical = 1700, P25 = 1500, P75 = 2100, BetterThanPct = 41.7 };
         await repo.SaveResultAsync(new PeerBenchmarkTenantResult
         {
             TenantId = Tenant, ComputedAtUtc = computedAt, VirtualMachineEnrollments = 3,
@@ -212,7 +212,7 @@ public class PeerBenchmarkStorageTests
                 new PeerBenchmarkGroupResult
                 {
                     Group = PeerBenchmarkGroups.UserDriven, WindowDays = 30, MinEnrollments = 20, OwnSucceeded = 25, OwnFailed = 2,
-                    OtherOrganizations = 12, Duration = metric, SuccessRate = metric,
+                    SmallGroup = true, Duration = metric, SuccessRate = metric,
                     Details = new PeerBenchmarkDetails { Apps = { new PeerBenchmarkAppComparison { AppName = "Company Portal", InstallDuration = metric } } },
                 },
             },
@@ -224,6 +224,7 @@ public class PeerBenchmarkStorageTests
                     WindowDays = 60, MinEnrollments = 10, OwnSucceeded = 4,
                 },
             },
+            OtherOrganizations = { [PeerBenchmarkGroups.UserDriven] = 12, [PeerBenchmarkGroups.CloudPc] = 7 },
         }, CancellationToken.None);
 
         var result = await repo.GetResultAsync(Tenant, CancellationToken.None);
@@ -231,6 +232,10 @@ public class PeerBenchmarkStorageTests
         Assert.Equal(computedAt, result!.ComputedAtUtc);
         var compared = Assert.Single(result.Groups);
         Assert.Equal(41.7, compared.Duration.BetterThanPct);
+        Assert.True(compared.SmallGroup);
+        // The operator's count comes back from its own column, beside the JSON the response is built from.
+        Assert.Equal(12, result.OtherOrganizations[PeerBenchmarkGroups.UserDriven]);
+        Assert.Equal(7, result.OtherOrganizations[PeerBenchmarkGroups.CloudPc]);
         Assert.Equal("Company Portal", Assert.Single(compared.Details!.Apps).AppName);
         Assert.Equal(PeerBenchmarkNotComparedReasons.TooFewOrganizations, Assert.Single(result.NotCompared).Reason);
         Assert.Null(await repo.GetResultAsync(OtherTenant, CancellationToken.None));

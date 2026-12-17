@@ -1389,12 +1389,12 @@ public class MetricsWireParityTests
 
     private static PeerBenchmarkMetric BenchmarkMetric(double own) => new()
     {
-        Own = own, Typical = 1980.5, P25 = 1500, P75 = 2400, OtherOrganizations = 14, BetterThanPct = 64.3,
+        Own = own, Typical = 1980.5, P25 = 1500, P75 = 2400, BetterThanPct = 64.3,
     };
 
     private static object BenchmarkMetricShape(double own) => new
     {
-        own, typical = 1980.5, p25 = 1500.0, p75 = 2400.0, otherOrganizations = 14, betterThanPct = 64.3,
+        own, typical = 1980.5, p25 = 1500.0, p75 = 2400.0, betterThanPct = 64.3,
     };
 
     private static PeerBenchmarkTenantResult StoredBenchmark() => new()
@@ -1407,7 +1407,7 @@ public class MetricsWireParityTests
             new PeerBenchmarkGroupResult
             {
                 Group = PeerBenchmarkGroups.UserDriven, WindowDays = 30, MinEnrollments = 20, OwnSucceeded = 41, OwnFailed = 2,
-                OtherOrganizations = 14, Duration = BenchmarkMetric(1820), SuccessRate = BenchmarkMetric(95.3), FirstTimeRight = null,
+                SmallGroup = true, Duration = BenchmarkMetric(1820), SuccessRate = BenchmarkMetric(95.3), FirstTimeRight = null,
                 OwnDurationPercentiles = { 900, 1100.5 },
                 OwnSegments = { new PeerBenchmarkOwnSegment { SegmentKey = TimeAttributionSegments.EspApps, MedianSeconds = 840 } },
                 Details = new PeerBenchmarkDetails
@@ -1431,7 +1431,7 @@ public class MetricsWireParityTests
 
     private static object GroupShape(object? details) => new
     {
-        group = "user_driven", windowDays = 30, minEnrollments = 20, ownSucceeded = 41, ownFailed = 2, otherOrganizations = 14,
+        group = "user_driven", windowDays = 30, minEnrollments = 20, ownSucceeded = 41, ownFailed = 2, smallGroup = true,
         duration = BenchmarkMetricShape(1820), successRate = BenchmarkMetricShape(95.3),
         firstTimeRight = (object?)null,           // no finished journey → key vanishes
         ownDurationPercentiles = new[] { 900.0, 1100.5 },

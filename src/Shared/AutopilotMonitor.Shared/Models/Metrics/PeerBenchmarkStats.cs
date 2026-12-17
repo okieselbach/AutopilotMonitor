@@ -78,5 +78,12 @@ namespace AutopilotMonitor.Shared.Models
         public int VirtualMachineEnrollments { get; set; }
         public List<PeerBenchmarkGroupResult> Groups { get; set; } = new List<PeerBenchmarkGroupResult>();
         public List<PeerBenchmarkNotCompared> NotCompared { get; set; } = new List<PeerBenchmarkNotCompared>();
+
+        /// <summary>
+        /// Other organizations that reach each group's minimum, keyed by group (compared and not compared).
+        /// Operator data: stored beside each group row and never part of the response, because the count
+        /// would tell a customer how many organizations use the platform.
+        /// </summary>
+        public Dictionary<string, int> OtherOrganizations { get; set; } = new Dictionary<string, int>(StringComparer.Ordinal);
     }
 }

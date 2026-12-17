@@ -193,11 +193,46 @@ public class PeerBenchmarkCalculatorTests
         Assert.Equal(11, results.Count);
         Assert.All(results, r =>
         {
-            var group = Assert.Single(r.Groups);
-            Assert.Equal(10, group.OtherOrganizations);
-            Assert.Equal(10, group.Duration.OtherOrganizations);
+            Assert.Single(r.Groups);
+            Assert.Equal(10, r.OtherOrganizations[PeerBenchmarkGroups.UserDriven]);
             Assert.Empty(r.NotCompared);
         });
+    }
+
+    [Fact]
+    public void Step_B_marks_a_group_of_fewer_than_twenty_other_organizations_as_small()
+    {
+        var nineteenOthers = PeerBenchmarkCalculator.ComputeResults(Orgs(20), NoneExcluded, Now);
+        var twentyOthers = PeerBenchmarkCalculator.ComputeResults(Orgs(21), NoneExcluded, Now);
+
+        Assert.All(nineteenOthers, r => Assert.True(Assert.Single(r.Groups).SmallGroup));
+        Assert.All(twentyOthers, r => Assert.False(Assert.Single(r.Groups).SmallGroup));
+    }
+
+    [Fact]
+    public void Step_B_keeps_the_count_of_a_group_it_does_not_compare_for_the_operator()
+    {
+        var results = PeerBenchmarkCalculator.ComputeResults(Orgs(8), NoneExcluded, Now);
+
+        Assert.All(results, r =>
+        {
+            Assert.Single(r.NotCompared);
+            Assert.Equal(7, r.OtherOrganizations[PeerBenchmarkGroups.UserDriven]);
+        });
+    }
+
+    [Fact]
+    public void No_peer_benchmark_wire_type_carries_a_count_of_organizations()
+    {
+        var wireTypes = new[]
+        {
+            typeof(PeerBenchmarkResponse), typeof(PeerBenchmarkGroupResult), typeof(PeerBenchmarkMetric), typeof(PeerBenchmarkDetails),
+            typeof(PeerBenchmarkSegmentComparison), typeof(PeerBenchmarkAppComparison), typeof(PeerBenchmarkNotCompared),
+            typeof(PeerBenchmarkOwnSegment),
+        };
+
+        Assert.Empty(wireTypes.SelectMany(t => t.GetProperties()).Where(p => p.Name.Contains("Organization", StringComparison.OrdinalIgnoreCase))
+            .Select(p => $"{p.DeclaringType!.Name}.{p.Name}"));
     }
 
     [Fact]
@@ -275,9 +310,7 @@ public class PeerBenchmarkCalculatorTests
 
         var details = Assert.Single(PeerBenchmarkCalculator.ComputeResults(stats, NoneExcluded, Now).Single(r => r.TenantId == "own").Groups).Details!;
 
-        var app = Assert.Single(details.Apps);
-        Assert.Equal("Common", app.AppName);
-        Assert.Equal(10, app.InstallDuration.OtherOrganizations);
+        Assert.Equal("Common", Assert.Single(details.Apps).AppName);
     }
 
     [Fact]

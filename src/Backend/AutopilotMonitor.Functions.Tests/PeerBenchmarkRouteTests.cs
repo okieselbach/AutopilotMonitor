@@ -257,7 +257,7 @@ public class PeerBenchmarkRouteTests
             {
                 new PeerBenchmarkGroupResult
                 {
-                    Group = PeerBenchmarkGroups.UserDriven, WindowDays = 30, MinEnrollments = 20, OwnSucceeded = 41, OtherOrganizations = 12,
+                    Group = PeerBenchmarkGroups.UserDriven, WindowDays = 30, MinEnrollments = 20, OwnSucceeded = 41, SmallGroup = true,
                     Duration = Metric(1820), SuccessRate = Metric(95),
                     OwnSegments = { new PeerBenchmarkOwnSegment { SegmentKey = TimeAttributionSegments.EspApps, MedianSeconds = 840 } },
                     Details = new PeerBenchmarkDetails
@@ -272,7 +272,7 @@ public class PeerBenchmarkRouteTests
 
     private static PeerBenchmarkMetric Metric(double own) => new()
     {
-        Own = own, Typical = own, P25 = own, P75 = own, OtherOrganizations = 12, BetterThanPct = 50,
+        Own = own, Typical = own, P25 = own, P75 = own, BetterThanPct = 50,
     };
 
     private static Task<HttpResponseData> RunAsync(

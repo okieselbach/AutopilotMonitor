@@ -82,8 +82,11 @@ namespace AutopilotMonitor.Shared.Models
         public int OwnSucceeded { get; set; }
         public int OwnFailed { get; set; }
 
-        /// <summary>Other organizations in the comparison group, at least 10.</summary>
-        public int OtherOrganizations { get; set; }
+        /// <summary>
+        /// Few organizations take part in this group so far, so the typical value can still shift as more join.
+        /// How many is never sent: the count would tell how many organizations use the platform.
+        /// </summary>
+        public bool SmallGroup { get; set; }
 
         /// <summary>Median duration of succeeded enrollments in seconds; pre-provisioning without the pause between the technician and the user phase.</summary>
         public PeerBenchmarkMetric Duration { get; set; } = default!;
@@ -128,10 +131,7 @@ namespace AutopilotMonitor.Shared.Models
         /// <summary>75th percentile of the other organizations' values (the other edge of the middle half).</summary>
         public double P75 { get; set; }
 
-        /// <summary>Other organizations behind this figure, at least 10; a figure with fewer is never sent.</summary>
-        public int OtherOrganizations { get; set; }
-
-        /// <summary>Share of those organizations, 0–100, whose value the own value beats; ties count half.</summary>
+        /// <summary>Share of the other organizations, 0–100, whose value the own value beats; ties count half.</summary>
         public double BetterThanPct { get; set; }
     }
 
@@ -176,7 +176,7 @@ namespace AutopilotMonitor.Shared.Models
         /// <summary>The app's name as this organization's own enrollments report it.</summary>
         public string AppName { get; set; } = string.Empty;
 
-        /// <summary>Median install time of the final attempt, seconds; <see cref="PeerBenchmarkMetric.OtherOrganizations"/> counts the organizations that install the app.</summary>
+        /// <summary>Median install time of the final attempt, seconds, next to the organizations that install the app.</summary>
         public PeerBenchmarkMetric InstallDuration { get; set; } = default!;
     }
 

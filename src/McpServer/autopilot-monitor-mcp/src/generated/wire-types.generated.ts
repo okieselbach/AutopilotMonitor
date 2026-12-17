@@ -4026,7 +4026,7 @@ export interface PatchTenantPlanRequest {
 export interface PeerBenchmarkAppComparison {
   /** The app's name as this organization's own enrollments report it. */
   appName: string;
-  /** Median install time of the final attempt, seconds; OtherOrganizations counts the organizations that install the app. */
+  /** Median install time of the final attempt, seconds, next to the organizations that install the app. */
   installDuration: PeerBenchmarkMetric;
 }
 
@@ -4052,8 +4052,8 @@ export interface PeerBenchmarkGroupResult {
   minEnrollments: number;
   ownSucceeded: number;
   ownFailed: number;
-  /** Other organizations in the comparison group, at least 10. */
-  otherOrganizations: number;
+  /** Few organizations take part in this group so far, so the typical value can still shift as more join. How many is never sent: the count would tell how many organizations use the platform. */
+  smallGroup: boolean;
   /** Median duration of succeeded enrollments in seconds; pre-provisioning without the pause between the technician and the user phase. */
   duration: PeerBenchmarkMetric;
   /** Succeeded / (Succeeded + Failed) in percent; incomplete enrollments do not count. */
@@ -4078,9 +4078,7 @@ export interface PeerBenchmarkMetric {
   p25: number;
   /** 75th percentile of the other organizations' values (the other edge of the middle half). */
   p75: number;
-  /** Other organizations behind this figure, at least 10; a figure with fewer is never sent. */
-  otherOrganizations: number;
-  /** Share of those organizations, 0–100, whose value the own value beats; ties count half. */
+  /** Share of the other organizations, 0–100, whose value the own value beats; ties count half. */
   betterThanPct: number;
 }
 

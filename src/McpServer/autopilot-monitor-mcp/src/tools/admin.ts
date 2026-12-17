@@ -2322,8 +2322,8 @@ export function registerAdminTools(server: McpServer, ga: boolean, strictGa: boo
         'is better for durations and counts, higher for rates). Groups never mix: enrollment class by join type, Cloud ' +
         'PCs apart, virtual machines in no group. Entra-joined user-driven and pre-provisioning: last 30 days, at least ' +
         '20 succeeded enrollments per organization; every other group 60 days and 10. Each figure combines at least 10 ' +
-        'other organizations. notCompared says why a group has no comparison; details only when detailsIncluded. ' +
-        'Recomputed daily.',
+        'other organizations; their number is never reported (smallGroup: few so far, the typical value can still ' +
+        'shift). notCompared says why a group has no comparison; details only when detailsIncluded. Recomputed daily.',
       inputSchema: {
         tenantId: z.string().optional().describe(tenantIdDescription(ga, delegated, 'Scope to one tenant; omit for your own tenant.')),
       },
