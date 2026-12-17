@@ -869,6 +869,7 @@
     "CasExhaustedRetryLater",
     "RunAlreadyActive",
     "EnqueueFailed",
+    "PeerBenchmarkNotAvailable",
     "InvalidInvitation",
     "InvitationNotFound",
     "InvitationExpired",

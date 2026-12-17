@@ -1385,6 +1385,102 @@ public class MetricsWireParityTests
             new GetTenantDeviceEndpointsResponse { Endpoints = new List<TenantDeviceEndpointItem>() });
     }
 
+    // ---- GetPeerBenchmark --------------------------------------------------------------------
+
+    private static PeerBenchmarkMetric BenchmarkMetric(double own) => new()
+    {
+        Own = own, Typical = 1980.5, P25 = 1500, P75 = 2400, OtherOrganizations = 14, BetterThanPct = 64.3,
+    };
+
+    private static object BenchmarkMetricShape(double own) => new
+    {
+        own, typical = 1980.5, p25 = 1500.0, p75 = 2400.0, otherOrganizations = 14, betterThanPct = 64.3,
+    };
+
+    private static PeerBenchmarkTenantResult StoredBenchmark() => new()
+    {
+        TenantId = "6a6a35a2-30b2-4f2f-9a1b-6d9f1a2b3c4d",
+        ComputedAtUtc = new DateTime(2026, 12, 17, 2, 4, 0, DateTimeKind.Utc),
+        VirtualMachineEnrollments = 3,
+        Groups =
+        {
+            new PeerBenchmarkGroupResult
+            {
+                Group = PeerBenchmarkGroups.UserDriven, WindowDays = 30, MinEnrollments = 20, OwnSucceeded = 41, OwnFailed = 2,
+                OtherOrganizations = 14, Duration = BenchmarkMetric(1820), SuccessRate = BenchmarkMetric(95.3), FirstTimeRight = null,
+                OwnDurationPercentiles = { 900, 1100.5 },
+                OwnSegments = { new PeerBenchmarkOwnSegment { SegmentKey = TimeAttributionSegments.EspApps, MedianSeconds = 840 } },
+                Details = new PeerBenchmarkDetails
+                {
+                    Segments = { new PeerBenchmarkSegmentComparison { SegmentKey = TimeAttributionSegments.EspApps, Duration = BenchmarkMetric(840) } },
+                    BlockingAppsPerEnrollment = BenchmarkMetric(6),
+                    OsUpdateSharePct = null,
+                    Apps = { new PeerBenchmarkAppComparison { AppName = "Company Portal", InstallDuration = BenchmarkMetric(95) } },
+                },
+            },
+        },
+        NotCompared =
+        {
+            new PeerBenchmarkNotCompared
+            {
+                Group = PeerBenchmarkGroups.CloudPc, Reason = PeerBenchmarkNotComparedReasons.TooFewOrganizations,
+                WindowDays = 60, MinEnrollments = 10, OwnSucceeded = 4,
+            },
+        },
+    };
+
+    private static object GroupShape(object? details) => new
+    {
+        group = "user_driven", windowDays = 30, minEnrollments = 20, ownSucceeded = 41, ownFailed = 2, otherOrganizations = 14,
+        duration = BenchmarkMetricShape(1820), successRate = BenchmarkMetricShape(95.3),
+        firstTimeRight = (object?)null,           // no finished journey → key vanishes
+        ownDurationPercentiles = new[] { 900.0, 1100.5 },
+        ownSegments = new[] { new { segmentKey = "esp_apps", medianSeconds = 840.0 } },
+        details,
+    };
+
+    private static object BenchmarkShape(bool detailsIncluded, object? details) => new
+    {
+        success = true,
+        computedAtUtc = (DateTime?)new DateTime(2026, 12, 17, 2, 4, 0, DateTimeKind.Utc),
+        detailsIncluded,
+        groups = new[] { GroupShape(details) },
+        notCompared = new[] { new { group = "cloud_pc", reason = "too_few_organizations", windowDays = 60, minEnrollments = 10, ownSucceeded = 4 } },
+        virtualMachineEnrollments = 3,
+    };
+
+    [Fact]
+    public void PeerBenchmarkResponse_with_details_matches_the_shape()
+        => AssertParity(
+            BenchmarkShape(true, new
+            {
+                segments = new[] { new { segmentKey = "esp_apps", duration = BenchmarkMetricShape(840) } },
+                blockingAppsPerEnrollment = BenchmarkMetricShape(6),
+                osUpdateSharePct = (object?)null,  // too few organizations → key vanishes
+                apps = new[] { new { appName = "Company Portal", installDuration = BenchmarkMetricShape(95) } },
+            }),
+            Functions.Metrics.GetPeerBenchmarkFunction.BuildResponse(StoredBenchmark(), detailsIncluded: true));
+
+    [Fact]
+    public void PeerBenchmarkResponse_without_details_drops_the_key()
+        => AssertParity(
+            BenchmarkShape(false, null),
+            Functions.Metrics.GetPeerBenchmarkFunction.BuildResponse(StoredBenchmark(), detailsIncluded: false));
+
+    [Fact]
+    public void PeerBenchmarkResponse_before_the_first_computation_is_empty()
+        => AssertParity(
+            new
+            {
+                success = true,
+                computedAtUtc = (DateTime?)null,
+                detailsIncluded = true,
+                groups = Array.Empty<object>(),
+                notCompared = Array.Empty<object>(),
+                virtualMachineEnrollments = 0,
+            },
+            Functions.Metrics.GetPeerBenchmarkFunction.BuildResponse(null, detailsIncluded: true));
+
     private static void AssertParity(object anonymousLiteral, IApiResponse typed)
         => ApiResponseWireParityTests.AssertWireIdentical(anonymousLiteral, typed);
 }

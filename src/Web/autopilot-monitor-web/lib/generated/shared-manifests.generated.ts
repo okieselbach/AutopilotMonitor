@@ -873,6 +873,7 @@ export const SHARED_MANIFEST = {
     "CasExhaustedRetryLater",
     "RunAlreadyActive",
     "EnqueueFailed",
+    "PeerBenchmarkNotAvailable",
     "InvalidInvitation",
     "InvitationNotFound",
     "InvitationExpired",

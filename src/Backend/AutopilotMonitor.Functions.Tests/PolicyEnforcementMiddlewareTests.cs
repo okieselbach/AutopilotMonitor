@@ -1434,6 +1434,36 @@ public partial class PolicyEnforcementMiddlewareTests
         Assert.Equal(TenantB, run.Context.TargetTenantId);
     }
 
+    // The peer benchmark is one tenant-scoped route for every caller: a delegated reader reaches a managed
+    // tenant's comparison as a reader (never as a Global Admin), and the function applies the visibility rule.
+    [Fact]
+    public async Task Invoke_PeerBenchmark_ManagedTenant_DelegatedReader_IsAdmitted()
+    {
+        var h = BuildHarness();
+        h.AsDelegated(TenantB);
+
+        var run = await InvokeAsync(h, "/api/metrics/peer-benchmark", $"?tenantId={TenantB}",
+            AuthedPrincipal(TenantA, "msp@partner.example"));
+
+        Assert.True(run.NextCalled);
+        Assert.True(run.Context!.IsDelegatedReader);
+        Assert.False(run.Context.IsGlobalAdmin);
+        Assert.Equal(TenantB, run.Context.TargetTenantId);
+    }
+
+    [Fact]
+    public async Task Invoke_PeerBenchmark_UnmanagedTenant_DelegatedReader_IsForbidden()
+    {
+        var h = BuildHarness();
+        h.AsDelegated(TenantB);
+
+        var run = await InvokeAsync(h, "/api/metrics/peer-benchmark", "?tenantId=33333333-3333-3333-3333-333333333333",
+            AuthedPrincipal(TenantA, "msp@partner.example"));
+
+        Assert.False(run.NextCalled);
+        Assert.Equal(403, run.StatusCode);
+    }
+
     [Theory]
     [InlineData("?tenantId=22222222-2222-2222-2222-222222222222")]
     [InlineData("?tenantId=22222222-2222-2222-2222-222222222222&tenantId=33333333-3333-3333-3333-333333333333")]

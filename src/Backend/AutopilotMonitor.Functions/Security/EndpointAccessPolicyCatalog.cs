@@ -373,6 +373,10 @@ public static class EndpointAccessPolicyCatalog
         // (GA/delegated drill-in) over the SAME route MCP uses — no global duplicate needed.
         new("GET",    "metrics/device-history",    EndpointPolicy.MemberRead, TenantScoping.QueryParam),
         new("GET",    "metrics/device-journeys",   EndpointPolicy.MemberRead),
+        // Peer benchmark: QueryParam scoping so a Global Admin or a delegated (MSP) reader reads a tenant's
+        // comparison over the route the portal and the MCP use; the function itself decides who sees it
+        // (PeerBenchmarkVisibility, the same rule as the PeerBenchmarkVisible feature flag).
+        new("GET",    "metrics/peer-benchmark",    EndpointPolicy.MemberRead, TenantScoping.QueryParam),
         // Free-text names (app names, serial numbers) are query values, never {placeholders}: the host decodes
         // %2F to a path separator before routing, and a placeholder matches no '/' (FreeTextNameQueryParamTests).
         new("GET",    "apps/list",                 EndpointPolicy.MemberRead),

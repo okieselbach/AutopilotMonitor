@@ -339,6 +339,7 @@ export const API_ERROR_CODES = [
   "CasExhaustedRetryLater",
   "RunAlreadyActive",
   "EnqueueFailed",
+  "PeerBenchmarkNotAvailable",
   "InvalidInvitation",
   "InvitationNotFound",
   "InvitationExpired",

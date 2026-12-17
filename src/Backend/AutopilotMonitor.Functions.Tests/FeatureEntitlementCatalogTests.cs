@@ -153,6 +153,7 @@ public class FeatureEntitlementCatalogTests
         Assert.Equal(pro.DeviceRateLimitPerMinute, conferred.DeviceRateLimitPerMinute);
         Assert.Equal(pro.BootstrapIncluded, conferred.BootstrapIncluded);
         Assert.Equal(pro.UnrestrictedModeAvailable, conferred.UnrestrictedModeAvailable);
+        Assert.True(conferred.PeerBenchmarkDetailsIncluded);
         Assert.Equal(pro.McpUsagePlanName, conferred.McpUsagePlanName);
         Assert.Equal(pro.McpDailyRequestLimit, conferred.McpDailyRequestLimit);
         Assert.Equal(pro.McpMonthlyRequestLimit, conferred.McpMonthlyRequestLimit);
@@ -207,6 +208,7 @@ public class FeatureEntitlementCatalogTests
         Assert.False(e.DelegatedAdminAllowed);
         Assert.False(e.BootstrapIncluded);
         Assert.False(e.UnrestrictedModeAvailable);
+        Assert.False(e.PeerBenchmarkDetailsIncluded);
         Assert.Equal("community", e.McpUsagePlanName);
         Assert.Equal(100, e.McpDailyRequestLimit);
         Assert.Equal(3000, e.McpMonthlyRequestLimit);
@@ -228,6 +230,7 @@ public class FeatureEntitlementCatalogTests
         Assert.True(e.DelegatedAdminAllowed);
         Assert.True(e.BootstrapIncluded);
         Assert.True(e.UnrestrictedModeAvailable);
+        Assert.True(e.PeerBenchmarkDetailsIncluded);
         Assert.Equal("pro", e.McpUsagePlanName);
         Assert.Equal(1000, e.McpDailyRequestLimit);
         Assert.Equal(20000, e.McpMonthlyRequestLimit);

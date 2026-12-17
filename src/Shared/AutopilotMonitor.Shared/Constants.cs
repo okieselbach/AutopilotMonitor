@@ -594,6 +594,10 @@ namespace AutopilotMonitor.Shared
             public const string RunAlreadyActive = "RunAlreadyActive";
             /// <summary>500: the queue refused the message; nothing was scheduled.</summary>
             public const string EnqueueFailed = "EnqueueFailed";
+
+            // ── peer benchmark (GetPeerBenchmarkFunction) ──
+            /// <summary>404: the caller does not see the peer benchmark of this tenant.</summary>
+            public const string PeerBenchmarkNotAvailable = "PeerBenchmarkNotAvailable";
         }
 
         /// <summary>

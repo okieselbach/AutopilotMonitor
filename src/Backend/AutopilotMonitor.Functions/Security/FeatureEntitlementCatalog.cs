@@ -121,6 +121,13 @@ namespace AutopilotMonitor.Functions.Security
         /// </summary>
         public bool UnrestrictedModeAvailable { get; init; }
 
+        /// <summary>
+        /// Whether the peer benchmark includes its details (segments, standouts, apps next to the other
+        /// organizations). Every edition gets the comparison itself; <c>GET metrics/peer-benchmark</c>
+        /// leaves the details out of the response where this is false.
+        /// </summary>
+        public bool PeerBenchmarkDetailsIncluded { get; init; }
+
         /// <summary>Default MCP usage plan name for users of this tenant (per-user override wins).</summary>
         public string McpUsagePlanName { get; init; } = string.Empty;
 
@@ -200,6 +207,7 @@ namespace AutopilotMonitor.Functions.Security
             MaxDelegatedTenants = 0,
             BootstrapIncluded = false,
             UnrestrictedModeAvailable = false,
+            PeerBenchmarkDetailsIncluded = false,
             McpUsagePlanName = CommunityTierName,
             McpDailyRequestLimit = 100,
             McpMonthlyRequestLimit = 3000,
@@ -221,6 +229,7 @@ namespace AutopilotMonitor.Functions.Security
             MaxDelegatedTenants = 2,
             BootstrapIncluded = true,
             UnrestrictedModeAvailable = true,
+            PeerBenchmarkDetailsIncluded = true,
             McpUsagePlanName = ProTierName,
             McpDailyRequestLimit = 1000,
             McpMonthlyRequestLimit = 20000,
@@ -249,6 +258,7 @@ namespace AutopilotMonitor.Functions.Security
             MaxDelegatedTenants = 0,
             BootstrapIncluded = Pro.BootstrapIncluded,
             UnrestrictedModeAvailable = Pro.UnrestrictedModeAvailable,
+            PeerBenchmarkDetailsIncluded = Pro.PeerBenchmarkDetailsIncluded,
             McpUsagePlanName = Pro.McpUsagePlanName,
             McpDailyRequestLimit = Pro.McpDailyRequestLimit,
             McpMonthlyRequestLimit = Pro.McpMonthlyRequestLimit,
