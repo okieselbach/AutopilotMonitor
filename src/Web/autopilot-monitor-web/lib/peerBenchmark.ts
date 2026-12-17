@@ -171,12 +171,22 @@ export function smallGroupNote(group: PeerBenchmarkGroupResult): string | null {
   return `Few organizations with ${kindPhrase(group.group)} enrollments to compare with so far. The typical value can still shift as more join.`;
 }
 
-export function footerText(group: PeerBenchmarkGroupResult): string {
+/**
+ * For a view-only organization, said at its numbers: its own figures follow other rules than its
+ * peers' and count in no other comparison. Null otherwise.
+ */
+export function viewOnlyNote(response: PeerBenchmarkResponse, group: PeerBenchmarkGroupResult): string | null {
+  if (!response.viewOnly) return null;
+  return `Your figures include virtual machines and cover the last ${group.windowDays} days. They count in no other organization's comparison.`;
+}
+
+/** The rules under the numbers. A view-only organization's longer window is its own rule, not a rare kind. */
+export function footerText(group: PeerBenchmarkGroupResult, viewOnly = false): string {
   const w = words(group.group);
   const sentences = [
     `Compared with other organizations that had at least ${group.minEnrollments} ${kindPhrase(group.group)} enrollments in the last ${group.windowDays} days.`,
   ];
-  if (group.windowDays > 30) {
+  if (group.windowDays > 30 && !viewOnly) {
     sentences.push(`Fewer organizations use ${w.rareNoun}, so its comparison covers a longer period.`);
   }
   sentences.push(

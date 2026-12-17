@@ -154,6 +154,14 @@ describe("matchesTenantFilters", () => {
     expect(matchesTenantFilters(tenant(), filters({ status: ["benchmark-excluded"] }), ctx())).toBe(false);
   });
 
+  it("marks a tenant that only views the peer benchmark; the exclusion wins when both are set", () => {
+    const viewOnly = tenant({ peerBenchmarkViewOnly: true });
+    expect(tenantFacetValues(viewOnly, ctx()).status).toEqual(["benchmark-view-only"]);
+    expect(matchesTenantFilters(viewOnly, filters({ status: ["benchmark-view-only"] }), ctx())).toBe(true);
+    expect(matchesTenantFilters(viewOnly, filters({ status: ["benchmark-excluded"] }), ctx())).toBe(false);
+    expect(tenantFacetValues(tenant({ peerBenchmarkViewOnly: true, peerBenchmarkExcluded: true }), ctx()).status).toEqual(["benchmark-excluded"]);
+  });
+
   it("classifies the app registration through the context", () => {
     const newApp = tenant({ homedAppClientId: PRIMARY });
     const legacyApp = tenant({ homedAppClientId: null });

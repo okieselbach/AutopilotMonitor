@@ -17,6 +17,7 @@ export const TENANT_EDITOR_FIELDS: readonly TenantConfigFieldName[] = [
   "detectionImprovementOptOut",
   "detectionImprovementOptOutReason",
   "peerBenchmarkExcluded",
+  "peerBenchmarkViewOnly",
   "peerBenchmarkExcludedReason",
   "bootstrapTokenEnabled",
   "unrestrictedModeEnabled",

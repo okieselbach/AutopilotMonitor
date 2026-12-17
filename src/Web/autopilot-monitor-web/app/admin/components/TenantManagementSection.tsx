@@ -29,6 +29,7 @@ import { appHomingErrorMessage } from "@/lib/appHoming";
 import { trackEvent } from "@/lib/appInsights";
 import { patchTenantConfigFields } from "@/lib/tenantConfigSave";
 import { tenantEditorPatch } from "./tenantEditorFields";
+import { PEER_BENCHMARK_CHOICES, peerBenchmarkParticipation } from "./peerBenchmarkParticipation";
 import { AdminNotifications } from "../AdminNotifications";
 import { TenantAdminSection } from "./TenantAdminSection";
 import { IdentityBindingsSection } from "./IdentityBindingsSection";
@@ -807,12 +808,20 @@ function TenantManagementSectionInner({
                                   Analysis opt-out
                                 </span>
                               )}
-                              {tenant.peerBenchmarkExcluded && (
+                              {peerBenchmarkParticipation(tenant) === 'excluded' && (
                                 <span
                                   className="inline-flex items-center px-2 py-1 rounded-full text-xs font-medium bg-indigo-100 text-indigo-800"
                                   title={tenant.peerBenchmarkExcludedReason || 'Excluded from the peer benchmark: sees no comparison and counts in no other organization\'s figures'}
                                 >
                                   Benchmark excluded
+                                </span>
+                              )}
+                              {peerBenchmarkParticipation(tenant) === 'view_only' && (
+                                <span
+                                  className="inline-flex items-center px-2 py-1 rounded-full text-xs font-medium bg-indigo-100 text-indigo-800"
+                                  title={tenant.peerBenchmarkExcludedReason || 'View only in the peer benchmark: sees its comparison and counts in no other organization\'s figures'}
+                                >
+                                  Benchmark view only
                                 </span>
                               )}
                               {onWaitlist(tenant, filterCtx) && (
@@ -1518,32 +1527,41 @@ function TenantManagementSectionInner({
                   </div>
                 </div>
 
-                {/* Peer benchmark exclusion (GA-only field — saved by the modal's generic Save) */}
+                {/* Peer benchmark participation (GA-only fields — saved by the modal's generic Save) */}
                 <div className="bg-indigo-50 border border-indigo-200 rounded-lg p-4">
                   <h3 className="font-semibold text-indigo-900 mb-1">Peer Benchmark</h3>
                   <p className="text-xs text-gray-600 mb-3">
-                    Hides the comparison with other organizations for this tenant at once and leaves it out
-                    of every other organization&apos;s figures from the next maintenance run.
+                    Excluded hides the comparison at once. Every other change reaches the figures with the
+                    next maintenance run.
                   </p>
                   <div className="space-y-3">
-                    <label className="flex items-center space-x-2 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={editingTenant.peerBenchmarkExcluded}
-                        onChange={(e) => setEditingTenant({ ...editingTenant, peerBenchmarkExcluded: e.target.checked })}
-                        className="w-4 h-4 text-indigo-600 border-gray-300 rounded focus:ring-indigo-500"
-                      />
-                      <span className="text-sm font-medium text-gray-700">Excluded</span>
-                    </label>
+                    <fieldset className="space-y-2">
+                      <legend className="sr-only">Peer benchmark participation</legend>
+                      {PEER_BENCHMARK_CHOICES.map((choice) => (
+                        <label key={choice.value} className="flex items-start gap-2 cursor-pointer">
+                          <input
+                            type="radio"
+                            name="peerBenchmarkParticipation"
+                            checked={peerBenchmarkParticipation(editingTenant) === choice.value}
+                            onChange={() => setEditingTenant({ ...editingTenant, ...choice.flags })}
+                            className="mt-0.5 w-4 h-4 text-indigo-600 border-gray-300 focus:ring-indigo-500"
+                          />
+                          <span className="min-w-0">
+                            <span className="block text-sm font-medium text-gray-700">{choice.label}</span>
+                            <span className="block text-xs text-gray-500">{choice.description}</span>
+                          </span>
+                        </label>
+                      ))}
+                    </fieldset>
 
-                    {editingTenant.peerBenchmarkExcluded && (
+                    {peerBenchmarkParticipation(editingTenant) !== 'takes_part' && (
                       <div>
                         <label className="block text-sm font-medium text-gray-700 mb-1">Note</label>
                         <input
                           type="text"
                           value={editingTenant.peerBenchmarkExcludedReason || ''}
                           onChange={(e) => setEditingTenant({ ...editingTenant, peerBenchmarkExcludedReason: e.target.value })}
-                          placeholder="Optional: contract or ticket, and the date"
+                          placeholder="Optional: contract, ticket or demo, and the date"
                           className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500"
                         />
                       </div>

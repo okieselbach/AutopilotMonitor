@@ -32,6 +32,7 @@ import {
   tileAssessment,
   timeAttributionPeerHint,
   typicalOrganizationText,
+  viewOnlyNote,
 } from "../peerBenchmark";
 
 const metric = (own: number, typical: number, betterThanPct: number, p25 = typical * 0.7, p75 = typical * 1.3): PeerBenchmarkMetric => ({
@@ -203,6 +204,21 @@ describe("section texts", () => {
     expect(hybrid).toContain("Fewer organizations use hybrid join, so its comparison covers a longer period.");
     const selfDeploying = footerText(group({ group: "self_deploying", windowDays: 60, minEnrollments: 10 }));
     expect(selfDeploying).toContain("Fewer organizations use self-deploying mode, so its comparison covers a longer period.");
+  });
+
+  it("a view-only organization reads what its figures cover at the numbers, and no rare kind in the footer", () => {
+    const own = group({ windowDays: 60, minEnrollments: 10 });
+    expect(viewOnlyNote(response({ viewOnly: true }), own)).toBe(
+      "Your figures include virtual machines and cover the last 60 days. They count in no other organization's comparison.",
+    );
+    expect(viewOnlyNote(response(), own)).toBeNull();
+    // An answer from a backend that does not send the flag yet shows no note.
+    expect(viewOnlyNote(Object.assign(response(), { viewOnly: undefined as unknown as boolean }), own)).toBeNull();
+    expect(footerText(own, true)).toBe(
+      "Compared with other organizations that had at least 10 user-driven enrollments in the last 60 days. " +
+        "Each organization counts once, so large fleets don't set the typical value. " +
+        "A figure appears only when at least 10 organizations contribute, and no organization is named. Updated daily.",
+    );
   });
 
   it("not-compared line lists kinds, own minimums and virtual machines", () => {

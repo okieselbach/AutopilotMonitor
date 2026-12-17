@@ -20,6 +20,7 @@ import {
   positionSentence,
   smallGroupNote,
   tileAssessment,
+  viewOnlyNote,
 } from "@/lib/peerBenchmark";
 import { formatShortDateTime } from "@/lib/formatting";
 import { SegmentedControl } from "@/components/SegmentedControl";
@@ -239,6 +240,7 @@ export default function HowYouCompareSection({
   const bothJoinTypes = hasBothJoinTypes(response, group.group);
   const joinNote = joinTypeNote(group, bothJoinTypes);
   const note = smallGroupNote(group);
+  const viewOnly = viewOnlyNote(response, group);
   const tiles: TileSpec[] = [
     {
       label: "Median enrollment time",
@@ -312,6 +314,7 @@ export default function HowYouCompareSection({
           <MetricTile key={tile.label} {...tile} />
         ))}
       </div>
+      {viewOnly && <p className="mt-3 text-xs text-gray-500">{viewOnly}</p>}
 
       {group.details ? (
         <>
@@ -333,7 +336,7 @@ export default function HowYouCompareSection({
           className="max-w-[820px]"
           title={response.computedAtUtc ? `Last computed ${formatShortDateTime(response.computedAtUtc)}` : undefined}
         >
-          {footerText(group)}
+          {footerText(group, response.viewOnly)}
         </p>
         <DocsLink path={DOCS_PATHS.fleetHealthHowYouCompare} label="How comparisons work" />
       </div>

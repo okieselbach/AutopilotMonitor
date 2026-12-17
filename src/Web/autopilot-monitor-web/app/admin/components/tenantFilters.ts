@@ -16,6 +16,7 @@
 import { hasAnyDeviceValidation } from "@/lib/deviceValidation";
 import { SHARED_MANIFEST } from "@/lib/generated/shared-manifests.generated";
 import { KNOWN_REGIONS, regionFacetValue } from "./tenantRegions";
+import { peerBenchmarkParticipation } from "./peerBenchmarkParticipation";
 
 /** The plan facet values — the backend's edition names (C# TenantEditionNames), so the two cannot drift. */
 export type PlanEdition = (typeof SHARED_MANIFEST.tenantEditions)[number];
@@ -45,6 +46,8 @@ export interface TenantFilterFields {
   detectionImprovementOptOut?: boolean;
   /** Left out of the peer benchmark: sees no comparison and counts in no other organization's figures. */
   peerBenchmarkExcluded?: boolean;
+  /** Sees its own peer benchmark but counts in no other organization's figures; the exclusion wins. */
+  peerBenchmarkViewOnly?: boolean;
   /** Device-validation flags; "ready" = any of them on (see hasAnyDeviceValidation). */
   validateAutopilotDevice: boolean;
   validateCorporateIdentifier?: boolean;
@@ -148,6 +151,7 @@ export const FACETS: readonly FacetDefinition[] = [
       { value: "mcp-off", label: "MCP off", badgeClass: AMBER },
       { value: "analysis-opt-out", label: "Analysis opt-out", badgeClass: "bg-indigo-100 text-indigo-800" },
       { value: "benchmark-excluded", label: "Benchmark excluded", badgeClass: "bg-indigo-100 text-indigo-800" },
+      { value: "benchmark-view-only", label: "Benchmark view only", badgeClass: "bg-indigo-100 text-indigo-800" },
     ],
   },
   {
@@ -248,7 +252,9 @@ export function tenantFacetValues(t: TenantFilterFields, ctx: TenantFilterContex
   if (t.disabled && !offboarding) status.push("suspended");
   if (t.mcpDisabled) status.push("mcp-off");
   if (t.detectionImprovementOptOut) status.push("analysis-opt-out");
-  if (t.peerBenchmarkExcluded) status.push("benchmark-excluded");
+  const participation = peerBenchmarkParticipation(t);
+  if (participation === "excluded") status.push("benchmark-excluded");
+  if (participation === "view_only") status.push("benchmark-view-only");
   return {
     plan: [effectiveEdition(t, ctx.nowMs)],
     paying: [t.payingCustomer ? "paying" : "not-paying"],
