@@ -33,7 +33,7 @@ export interface OpsAlertSavePayload {
   excessiveEventAutoActionDurationHours: number;
 }
 
-interface AdminConfigContextValue {
+export interface AdminConfigContextValue {
   // Admin config
   adminConfig: AdminConfiguration | null;
   setAdminConfig: React.Dispatch<React.SetStateAction<AdminConfiguration | null>>;

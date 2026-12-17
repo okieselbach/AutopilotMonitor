@@ -1,57 +1,40 @@
 "use client";
 
-import type { AdminConfiguration } from "@/types/adminConfig";
+import type { AdminConfigContextValue } from "../AdminConfigContext";
 import { SectionCardHeader } from "@/components/SectionCardHeader";
 import { AGENT_API_URL_PROD, DEVICE_API_URL_PROD } from "@/lib/config";
 
 const DEVICE_HOST = new URL(DEVICE_API_URL_PROD).host;
 
-interface AdminConfigSettingsSectionProps {
-  loadingConfig: boolean;
-  savingConfig: boolean;
-  adminConfig: AdminConfiguration | null;
-  globalRateLimit: number;
-  setGlobalRateLimit: (value: number) => void;
-  userRateLimit: number;
-  setUserRateLimit: (value: number) => void;
-  portalUserRateLimit: number;
-  setPortalUserRateLimit: (value: number) => void;
-  globalAdminRateLimit: number;
-  setGlobalAdminRateLimit: (value: number) => void;
-  platformStatsBlobSasUrl: string;
-  setPlatformStatsBlobSasUrl: (value: string) => void;
-  agentMigrateApiBaseUrl: string;
-  setAgentMigrateApiBaseUrl: (value: string) => void;
-  agentMigrateTenantOverridesJson: string;
-  setAgentMigrateTenantOverridesJson: (value: string) => void;
-  collectorIdleTimeoutMinutes: number;
-  setCollectorIdleTimeoutMinutes: (value: number) => void;
-  desktopDetectorNoCandidateTimeoutMinutes: number;
-  setDesktopDetectorNoCandidateTimeoutMinutes: (value: number) => void;
-  slaNotificationCooldownHours: number;
-  setSlaNotificationCooldownHours: (value: number) => void;
-  allowAgentDowngrade: boolean;
-  setAllowAgentDowngrade: (value: boolean) => void;
-  enforceClientAppBinding: boolean;
-  setEnforceClientAppBinding: (value: boolean) => void;
-  mcpClientRegistrationEnabled: boolean;
-  setMcpClientRegistrationEnabled: (value: boolean) => void;
-  modernDeploymentHarmlessEventIds: string;
-  setModernDeploymentHarmlessEventIds: (value: string) => void;
-  sessionDeletionKillSwitch: boolean;
-  setSessionDeletionKillSwitch: (value: boolean) => void;
-  autoApproveNewTenants: boolean;
-  setAutoApproveNewTenants: (value: boolean) => void;
-  selfServiceAppHomingEnabled: boolean;
-  setSelfServiceAppHomingEnabled: (value: boolean) => void;
-  peerBenchmarkVisibleToTenants: boolean;
-  setPeerBenchmarkVisibleToTenants: (value: boolean) => void;
-  imeMsiArchivingEnabled: boolean;
-  setImeMsiArchivingEnabled: (value: boolean) => void;
-  maxImeMsiDownloadSizeMB: number;
-  setMaxImeMsiDownloadSizeMB: (value: number) => void;
+/** The global settings this section edits, typed from the context that owns them. */
+type AdminConfigSettingsSectionProps = Pick<
+  AdminConfigContextValue,
+  | "loadingConfig"
+  | "savingConfig"
+  | "adminConfig"
+  | "globalRateLimit" | "setGlobalRateLimit"
+  | "userRateLimit" | "setUserRateLimit"
+  | "portalUserRateLimit" | "setPortalUserRateLimit"
+  | "globalAdminRateLimit" | "setGlobalAdminRateLimit"
+  | "platformStatsBlobSasUrl" | "setPlatformStatsBlobSasUrl"
+  | "agentMigrateApiBaseUrl" | "setAgentMigrateApiBaseUrl"
+  | "agentMigrateTenantOverridesJson" | "setAgentMigrateTenantOverridesJson"
+  | "collectorIdleTimeoutMinutes" | "setCollectorIdleTimeoutMinutes"
+  | "desktopDetectorNoCandidateTimeoutMinutes" | "setDesktopDetectorNoCandidateTimeoutMinutes"
+  | "slaNotificationCooldownHours" | "setSlaNotificationCooldownHours"
+  | "allowAgentDowngrade" | "setAllowAgentDowngrade"
+  | "enforceClientAppBinding" | "setEnforceClientAppBinding"
+  | "mcpClientRegistrationEnabled" | "setMcpClientRegistrationEnabled"
+  | "modernDeploymentHarmlessEventIds" | "setModernDeploymentHarmlessEventIds"
+  | "sessionDeletionKillSwitch" | "setSessionDeletionKillSwitch"
+  | "autoApproveNewTenants" | "setAutoApproveNewTenants"
+  | "selfServiceAppHomingEnabled" | "setSelfServiceAppHomingEnabled"
+  | "peerBenchmarkVisibleToTenants" | "setPeerBenchmarkVisibleToTenants"
+  | "imeMsiArchivingEnabled" | "setImeMsiArchivingEnabled"
+  | "maxImeMsiDownloadSizeMB" | "setMaxImeMsiDownloadSizeMB"
+> & {
   onSave: () => Promise<void>;
-}
+};
 
 export function AdminConfigSettingsSection({
   loadingConfig,
