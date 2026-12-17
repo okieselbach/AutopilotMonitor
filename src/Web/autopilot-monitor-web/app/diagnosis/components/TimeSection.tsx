@@ -11,6 +11,9 @@ const BAR: Record<BarTone, string> = {
   done: "border border-green-200 bg-green-100 text-green-800",
   failed: "border border-red-200 bg-red-100 text-red-800",
   signin: "border border-sky-200 bg-sky-100 text-sky-900",
+  // The colours of RealmJoin's slices in the session's time attribution.
+  realmJoinWait: "bg-orange-200 text-orange-900",
+  realmJoin: "bg-orange-400 text-orange-950",
   asleep: "bg-gray-200 text-gray-600",
   restart: "border border-amber-200 bg-amber-100 text-amber-900",
   update: "border border-blue-200 bg-blue-100 text-blue-800",

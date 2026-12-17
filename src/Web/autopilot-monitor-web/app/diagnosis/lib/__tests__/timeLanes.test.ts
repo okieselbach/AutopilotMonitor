@@ -79,6 +79,26 @@ describe("timeLanes", () => {
     expect(capped.lanes.filter((l) => l.key.startsWith("app:")).map((l) => l.label)).toEqual(["Contoso Notes"]);
   });
 
+  it("draws RealmJoin's wait and deployment on their own lane after sign-in, so the end of the window is not empty", () => {
+    const withRealmJoin = {
+      ...breakdown,
+      segments: [
+        ...breakdown.segments.filter((s) => s.segmentKey !== "user_esp"),
+        { segmentKey: "user_esp", ...span(40, 70) },
+        { segmentKey: "waiting_for_realmjoin", ...span(70, 80) },
+        { segmentKey: "realmjoin", ...span(80, 100) },
+      ],
+    } as SessionTimeBreakdown;
+    const realmJoin = timeLanes(withRealmJoin, {})!;
+    expect(realmJoin.lanes.map((l) => l.key)).toEqual(["esp", "sign-in", "realmjoin", "app:a", "app:b", "device"]);
+    expect(realmJoin.lanes[2].label).toBe("RealmJoin");
+    expect(realmJoin.lanes[2].bars.map((b) => [b.tone, b.label, b.title, Math.round(b.left), Math.round(b.width)])).toEqual([
+      ["realmJoinWait", "10m 0s", "Waiting for RealmJoin · 10m 0s", 70, 10],
+      ["realmJoin", "20m 0s", "RealmJoin · 20m 0s", 80, 20],
+    ]);
+    expect(lanes.lanes.some((l) => l.key === "realmjoin")).toBe(false);
+  });
+
   it("is null without a breakdown or a window", () => {
     expect(timeLanes(null, {})).toBeNull();
     expect(timeLanes({ ...breakdown, segments: [] } as SessionTimeBreakdown, {})).toBeNull();

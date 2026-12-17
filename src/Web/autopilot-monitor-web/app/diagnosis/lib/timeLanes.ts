@@ -1,8 +1,9 @@
 import type { DiagnosisCulprit, SessionTimeBreakdown } from "@/lib/generated/wire-types.generated";
 import { formatDuration } from "@/lib/formatting";
+import { REALMJOIN_SEGMENT, timeAttributionSegmentLabel, WAITING_FOR_REALMJOIN_SEGMENT } from "@/components/timeAttributionSegments";
 import { shortTime } from "./diagnosisFormat";
 
-export type BarTone = "done" | "failed" | "signin" | "asleep" | "restart" | "update" | "app" | "appFailed";
+export type BarTone = "done" | "failed" | "signin" | "realmJoinWait" | "realmJoin" | "asleep" | "restart" | "update" | "app" | "appFailed";
 
 export interface LaneBar {
   /** Position and width in percent of the observed window. */
@@ -47,10 +48,16 @@ const SIGN_IN: Record<string, string> = {
   awaiting_sign_in: "Waiting for sign-in",
 };
 
+/** Once only RealmJoin kept the enrollment open: the wait for it and its deployment, cut out of the phase they overlap. */
+const REALMJOIN_TONES: Record<string, BarTone> = {
+  [WAITING_FOR_REALMJOIN_SEGMENT]: "realmJoinWait",
+  [REALMJOIN_SEGMENT]: "realmJoin",
+};
+
 /**
  * "Where the time went" from the pre-computed breakdown: one lane for the ESP phases, one for sign-in,
- * one per ESP-blocking app (culprits first), and one for the device (sleep, restarts, updates). Null
- * without a breakdown or without a measurable window.
+ * one for RealmJoin after everything else was done, one per ESP-blocking app (culprits first), and
+ * one for the device (sleep, restarts, updates). Null without a breakdown or without a measurable window.
  */
 export function timeLanes(
   breakdown: SessionTimeBreakdown | null | undefined,
@@ -92,6 +99,11 @@ export function timeLanes(
 
   const signInBars = breakdown.segments.filter((s) => SIGN_IN[s.segmentKey]).map((s) => bar(s, "signin", SIGN_IN[s.segmentKey], formatDuration(s.seconds)));
   if (signInBars.length > 0) lanes.push({ key: "sign-in", label: "Sign-in and Hello", emphasis: false, bars: signInBars });
+
+  const realmJoinBars = breakdown.segments
+    .filter((s) => REALMJOIN_TONES[s.segmentKey])
+    .map((s) => bar(s, REALMJOIN_TONES[s.segmentKey], timeAttributionSegmentLabel(s.segmentKey), formatDuration(s.seconds)));
+  if (realmJoinBars.length > 0) lanes.push({ key: "realmjoin", label: "RealmJoin", emphasis: false, bars: realmJoinBars });
 
   const isCulprit = (appId: string, appName: string) =>
     (opts.culprits ?? []).some((c) => c.kind === "app" && ((c.key && c.key.toLowerCase() === appId.toLowerCase()) || c.name === appName));
