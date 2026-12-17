@@ -183,6 +183,8 @@ export const TENANT_SAFE_FIELDS: ReadonlySet<string> = new Set([
   'disabled', 'disabledReason',
   // Withdrew detection-improvement analysis: platform scope leaves the tenant out (DPA purpose 4).
   'detectionImprovementOptOut',
+  // Taken out of the peer benchmark: sees no comparison and counts in no other organization's figures.
+  'peerBenchmarkExcluded',
   'onboardedAt', 'onboardedBy', 'dpaVersion', 'lastUpdated', 'dataRetentionDays',
   'dpaAcceptancePending', 'dpaAcceptedBy', 'dpaAcceptedAt',
   'tenantRegionScope', 'tenantRegionSubScope', 'entraTenantNotFoundSince',

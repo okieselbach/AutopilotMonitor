@@ -31,6 +31,7 @@ public class TenantConfigProjectionTests
         "mcpUsagePlanOverride", "payingCustomer", "managedByProTenantId",
         "disabled", "disabledReason", "mcpDisabled", "mcpDisabledReason",
         "detectionImprovementOptOut", "detectionImprovementOptOutReason",
+        "peerBenchmarkExcluded", "peerBenchmarkExcludedReason",
         "onboardedAt", "onboardedBy", "dpaVersion", "dpaAcceptancePending", "dpaAcceptedBy", "dpaAcceptedAt",
         "lastUpdated", "dataRetentionDays",
         "homedAppClientId", "lastAuthClientId", "lastAuthClientIdSince",

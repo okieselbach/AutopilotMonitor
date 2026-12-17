@@ -658,6 +658,8 @@ describe('list_tenants — extractTenantList keep-list projection', () => {
     dpaAcceptedAt: '2026-01-15T00:00:00Z',
     detectionImprovementOptOut: true,
     detectionImprovementOptOutReason: 'Ticket 4711, 2026-11-30',
+    peerBenchmarkExcluded: true,
+    peerBenchmarkExcludedReason: 'Contract clause 7',
     lastUpdated: '2026-05-01T00:00:00Z',
     dataRetentionDays: 90,
     tenantRegionScope: 'NA',
@@ -684,13 +686,14 @@ describe('list_tenants — extractTenantList keep-list projection', () => {
       'onboardedAt', 'onboardedBy', 'dpaVersion', 'lastUpdated', 'dataRetentionDays',
       'dpaAcceptancePending', 'dpaAcceptedBy', 'dpaAcceptedAt',
       'tenantRegionScope', 'tenantRegionSubScope', 'entraTenantNotFoundSince',
-      'detectionImprovementOptOut',
+      'detectionImprovementOptOut', 'peerBenchmarkExcluded',
     ]) {
       expect(t).toHaveProperty(present);
     }
-    // The opt-out flag travels (a fleet sweep must see which tenants platform scope omits); the
-    // operator's note does not.
+    // The opt-out and exclusion flags travel (a fleet sweep must see which tenants platform scope
+    // omits and which the peer benchmark leaves out); the operator's notes do not.
     expect(t).not.toHaveProperty('detectionImprovementOptOutReason');
+    expect(t).not.toHaveProperty('peerBenchmarkExcludedReason');
     expect(t.tenantId).toBe('contoso-tenant-id');
     expect(t.planTier).toBe('pro');
   });
