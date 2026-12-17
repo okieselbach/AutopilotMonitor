@@ -61,6 +61,7 @@ const response = (over: Partial<PeerBenchmarkResponse> = {}): PeerBenchmarkRespo
   groups: [group()],
   notCompared: [],
   virtualMachineEnrollments: 0,
+  viewOnly: false,
   ...over,
 });
 
