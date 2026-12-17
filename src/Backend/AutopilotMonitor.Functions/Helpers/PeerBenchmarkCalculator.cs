@@ -7,10 +7,11 @@ namespace AutopilotMonitor.Functions.Helpers;
 /// <summary>
 /// I/O-free core of the peer benchmark. Step A (<see cref="ComputeTenantStats"/>) turns one
 /// organization's sessions into its own figures per group; step B (<see cref="ComputeResults"/>)
-/// compares each organization with the figures of the others. Step B never sees a session: what
-/// leaves an organization is its per-group figure set, and every figure about others combines at
-/// least <see cref="PeerBenchmarkRules.MinOtherOrganizations"/> of them, the organization itself
-/// never among them.
+/// compares each organization with the figures of the others, and <see cref="ComputeMonthPoints"/>
+/// does the same for a finished month from figures computed as of its end. Step B never sees a
+/// session: what leaves an organization is its per-group figure set, and every figure about others
+/// combines at least <see cref="PeerBenchmarkRules.MinOtherOrganizations"/> of them, the organization
+/// itself never among them.
 /// </summary>
 public static class PeerBenchmarkCalculator
 {
@@ -49,9 +50,10 @@ public static class PeerBenchmarkCalculator
     // ── Step A: one organization ──
 
     /// <summary>
-    /// One organization's figures per group. <paramref name="sessions"/> are its sessions of the longest
-    /// window; each group counts those of its own window. Detail figures (segments, blocking apps, the
-    /// OOBE update share, apps) come from succeeded enrollments only. Under view-only rules
+    /// One organization's figures per group as of <paramref name="nowUtc"/>. <paramref name="sessions"/> are its
+    /// sessions of the longest window; each group counts those of its own window, and nothing that started at or after
+    /// <paramref name="nowUtc"/> counts, so a past moment (a month's end) gets the figures it had then. Detail figures
+    /// (segments, blocking apps, the OOBE update share, apps) come from succeeded enrollments only. Under view-only rules
     /// (<paramref name="viewOnly"/>) virtual machines count in their class and every group uses the long window;
     /// the figures carry the marker that keeps them out of every other organization's comparison.
     /// </summary>
@@ -71,7 +73,7 @@ public static class PeerBenchmarkCalculator
 
         foreach (var session in sessions)
         {
-            if (session.StartedAt < longStart) continue;
+            if (session.StartedAt < longStart || session.StartedAt >= nowUtc) continue;
             var group = PeerBenchmarkRules.GroupOf(session, viewOnly);
             if (group == null)
             {
@@ -110,7 +112,8 @@ public static class PeerBenchmarkCalculator
 
     /// <summary>
     /// Completed device journeys per group: a journey belongs to the group of the session that completed
-    /// it and counts when that session started inside the group's window.
+    /// it and counts when that session started inside the group's window. Attempts that started at or after
+    /// <paramref name="nowUtc"/> are not part of the chain yet: as of a month's end a later success completes nothing.
     /// </summary>
     private static Dictionary<string, (int Completed, int FirstTime)> CompletedJourneysByGroup(
         IReadOnlyList<DeviceHistory> histories, IReadOnlyDictionary<string, string> groupOfSession, DateTime nowUtc, bool viewOnly)
@@ -118,7 +121,7 @@ public static class PeerBenchmarkCalculator
         var counts = new Dictionary<string, (int Completed, int FirstTime)>(StringComparer.Ordinal);
         foreach (var history in histories)
         {
-            foreach (var journey in DeviceJourneyCalculator.GroupJourneys(history.Chain))
+            foreach (var journey in DeviceJourneyCalculator.GroupJourneys(history.Chain.Where(r => r.StartedAt < nowUtc).ToList()))
             {
                 var completing = journey.CompletingRef;
                 if (completing == null || !groupOfSession.TryGetValue(completing.SessionId, out var group)) continue;
@@ -251,20 +254,7 @@ public static class PeerBenchmarkCalculator
         IReadOnlySet<string> viewOnlyTenantIds, DateTime nowUtc)
     {
         var participants = allStats.Where(s => !excludedTenantIds.Contains(s.TenantId)).ToList();
-
-        // Per group, every organization that reaches the group's minimum and has a duration; never a view-only one.
-        var eligible = new Dictionary<string, List<(string TenantId, PeerBenchmarkGroupStats Stats)>>(StringComparer.Ordinal);
-        foreach (var tenant in participants)
-        {
-            if (tenant.ViewOnly || viewOnlyTenantIds.Contains(tenant.TenantId)) continue;
-            foreach (var group in tenant.Groups)
-            {
-                if (group.Succeeded < PeerBenchmarkRules.MinEnrollmentsOf(group.Group) || group.MedianDurationSeconds == null) continue;
-                if (!eligible.TryGetValue(group.Group, out var list))
-                    eligible[group.Group] = list = new List<(string, PeerBenchmarkGroupStats)>();
-                list.Add((tenant.TenantId, group));
-            }
-        }
+        var eligible = Eligible(participants, viewOnlyTenantIds);
 
         var results = new List<PeerBenchmarkTenantResult>();
         foreach (var tenant in participants)
@@ -279,9 +269,7 @@ public static class PeerBenchmarkCalculator
 
             foreach (var own in tenant.Groups)
             {
-                var others = eligible.TryGetValue(own.Group, out var candidates)
-                    ? candidates.Where(c => !string.Equals(c.TenantId, tenant.TenantId, StringComparison.OrdinalIgnoreCase)).Select(c => c.Stats).ToList()
-                    : new List<PeerBenchmarkGroupStats>();
+                var others = OthersOf(eligible, own.Group, tenant.TenantId);
 
                 result.OtherOrganizations[own.Group] = others.Count;
                 var minEnrollments = PeerBenchmarkRules.MinEnrollmentsOf(own.Group, tenant.ViewOnly);
@@ -318,6 +306,90 @@ public static class PeerBenchmarkCalculator
 
         return results;
     }
+
+    /// <summary>
+    /// Every organization's comparison as it stood at <paramref name="monthEndUtc"/>, from figures computed as of that
+    /// moment (<see cref="ComputeTenantStats"/> with the month's end as now), under the rules of
+    /// <see cref="ComputeResults"/>: the same groups, minimums, exclusions, view-only rules and leave-one-out. An
+    /// organization gets a point in each group it enrolled in whenever at least
+    /// <see cref="PeerBenchmarkRules.MinOtherOrganizations"/> others reach the group's minimum, and the point's own side
+    /// when it reaches the minimum itself. A window that starts before <paramref name="coverageStartUtc"/> may have lost
+    /// sessions to retention: such a group gets no point, and such an own side stays empty.
+    /// </summary>
+    public static List<PeerBenchmarkMonthPoint> ComputeMonthPoints(
+        IReadOnlyList<PeerBenchmarkTenantStats> allStats, IReadOnlySet<string> excludedTenantIds,
+        IReadOnlySet<string> viewOnlyTenantIds, DateTime monthEndUtc, DateTime coverageStartUtc, DateTime computedAtUtc)
+    {
+        var participants = allStats.Where(s => !excludedTenantIds.Contains(s.TenantId)).ToList();
+        var eligible = Eligible(participants, viewOnlyTenantIds);
+
+        var points = new List<PeerBenchmarkMonthPoint>();
+        foreach (var tenant in participants)
+        {
+            foreach (var own in tenant.Groups)
+            {
+                if (!WindowCovered(own.Group, viewOnly: false, monthEndUtc, coverageStartUtc)) continue;
+                var others = OthersOf(eligible, own.Group, tenant.TenantId);
+                if (others.Count < PeerBenchmarkRules.MinOtherOrganizations) continue;
+
+                var compared = own.Succeeded >= PeerBenchmarkRules.MinEnrollmentsOf(own.Group, tenant.ViewOnly)
+                    && own.MedianDurationSeconds != null
+                    && WindowCovered(own.Group, tenant.ViewOnly, monthEndUtc, coverageStartUtc);
+                points.Add(new PeerBenchmarkMonthPoint
+                {
+                    TenantId = tenant.TenantId,
+                    Group = own.Group,
+                    MonthEndUtc = monthEndUtc,
+                    ComputedAtUtc = computedAtUtc,
+                    OtherOrganizations = others.Count,
+                    ViewOnly = compared && tenant.ViewOnly,
+                    OwnSucceeded = compared ? own.Succeeded : null,
+                    OwnFailed = compared ? own.Failed : null,
+                    Duration = TrendMetric(compared ? own.MedianDurationSeconds : null,
+                        others.Select(o => o.MedianDurationSeconds!.Value), lowerIsBetter: true)!,
+                    SuccessRate = TrendMetric(compared ? own.SuccessRatePct : null,
+                        others.Select(o => o.SuccessRatePct!.Value), lowerIsBetter: false)!,
+                    FirstTimeRight = TrendMetric(compared ? own.FirstTimeRightPct : null,
+                        others.Where(o => o.FirstTimeRightPct != null).Select(o => o.FirstTimeRightPct!.Value), lowerIsBetter: false),
+                });
+            }
+        }
+
+        return points;
+    }
+
+    /// <summary>The groups a month can hold: those whose window, for the organizations compared with, lies wholly after <paramref name="coverageStartUtc"/>.</summary>
+    internal static List<string> CoveredGroups(DateTime monthEndUtc, DateTime coverageStartUtc)
+        => PeerBenchmarkGroups.All.Where(g => WindowCovered(g, viewOnly: false, monthEndUtc, coverageStartUtc)).ToList();
+
+    private static bool WindowCovered(string group, bool viewOnly, DateTime monthEndUtc, DateTime coverageStartUtc)
+        => WindowStart(group, monthEndUtc, viewOnly) >= coverageStartUtc;
+
+    /// <summary>Per group, every organization that reaches the group's minimum and has a duration; never a view-only one.</summary>
+    private static Dictionary<string, List<(string TenantId, PeerBenchmarkGroupStats Stats)>> Eligible(
+        IEnumerable<PeerBenchmarkTenantStats> participants, IReadOnlySet<string> viewOnlyTenantIds)
+    {
+        var eligible = new Dictionary<string, List<(string TenantId, PeerBenchmarkGroupStats Stats)>>(StringComparer.Ordinal);
+        foreach (var tenant in participants)
+        {
+            if (tenant.ViewOnly || viewOnlyTenantIds.Contains(tenant.TenantId)) continue;
+            foreach (var group in tenant.Groups)
+            {
+                if (group.Succeeded < PeerBenchmarkRules.MinEnrollmentsOf(group.Group) || group.MedianDurationSeconds == null) continue;
+                if (!eligible.TryGetValue(group.Group, out var list))
+                    eligible[group.Group] = list = new List<(string, PeerBenchmarkGroupStats)>();
+                list.Add((tenant.TenantId, group));
+            }
+        }
+        return eligible;
+    }
+
+    /// <summary>The eligible organizations of the group without <paramref name="tenantId"/> itself.</summary>
+    private static List<PeerBenchmarkGroupStats> OthersOf(
+        IReadOnlyDictionary<string, List<(string TenantId, PeerBenchmarkGroupStats Stats)>> eligible, string group, string tenantId)
+        => eligible.TryGetValue(group, out var candidates)
+            ? candidates.Where(c => !string.Equals(c.TenantId, tenantId, StringComparison.OrdinalIgnoreCase)).Select(c => c.Stats).ToList()
+            : new List<PeerBenchmarkGroupStats>();
 
     private static PeerBenchmarkGroupResult Compare(PeerBenchmarkGroupStats own, List<PeerBenchmarkGroupStats> others, bool viewOnly)
     {
@@ -376,22 +448,41 @@ public static class PeerBenchmarkCalculator
     /// <see cref="PeerBenchmarkRules.MinOtherOrganizations"/> of them.
     /// </summary>
     internal static PeerBenchmarkMetric? Metric(double own, IEnumerable<double> otherValues, bool lowerIsBetter)
+        => TrendMetric(own, otherValues, lowerIsBetter) is { } metric
+            ? new PeerBenchmarkMetric
+            {
+                Own = metric.Own!.Value,
+                Typical = metric.Typical,
+                P25 = metric.P25,
+                P75 = metric.P75,
+                BetterThanPct = metric.BetterThanPct!.Value,
+            }
+            : null;
+
+    /// <summary>
+    /// <see cref="Metric"/> for a month: the other organizations' side always, the own value and position only with
+    /// <paramref name="own"/>; null with fewer than <see cref="PeerBenchmarkRules.MinOtherOrganizations"/> others.
+    /// </summary>
+    internal static PeerBenchmarkTrendMetric? TrendMetric(double? own, IEnumerable<double> otherValues, bool lowerIsBetter)
     {
         var sorted = Sorted(otherValues.Select(Round));
         if (sorted.Count < PeerBenchmarkRules.MinOtherOrganizations) return null;
 
-        var ownRounded = Round(own);
-        var beaten = sorted.Count(v => lowerIsBetter ? ownRounded < v : ownRounded > v);
-        var ties = sorted.Count(v => v == ownRounded);
-
-        return new PeerBenchmarkMetric
+        var metric = new PeerBenchmarkTrendMetric
         {
-            Own = ownRounded,
             Typical = MetricsMath.InterpolatedPercentile(sorted, 50),
             P25 = MetricsMath.InterpolatedPercentile(sorted, 25),
             P75 = MetricsMath.InterpolatedPercentile(sorted, 75),
-            BetterThanPct = RoundPosition(100.0 * (beaten + 0.5 * ties) / sorted.Count, PeerBenchmarkRules.PositionStepPct),
         };
+        if (own is double value)
+        {
+            var ownRounded = Round(value);
+            var beaten = sorted.Count(v => lowerIsBetter ? ownRounded < v : ownRounded > v);
+            var ties = sorted.Count(v => v == ownRounded);
+            metric.Own = ownRounded;
+            metric.BetterThanPct = RoundPosition(100.0 * (beaten + 0.5 * ties) / sorted.Count, PeerBenchmarkRules.PositionStepPct);
+        }
+        return metric;
     }
 
     /// <summary>

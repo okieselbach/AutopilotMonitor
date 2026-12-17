@@ -1697,6 +1697,13 @@ namespace AutopilotMonitor.Shared
             // without sessions in the window or with PeerBenchmarkExcluded; offboarding wipes both.
             public const string PeerBenchmarkTenantStats = "PeerBenchmarkTenantStats";
             public const string PeerBenchmarkResults     = "PeerBenchmarkResults";
+            // Peer benchmark over the months: each organization's comparison as it stood at the end of each finished
+            // month, written once by the task peerBenchmark. PK=TenantId with RK "{yyyy-MM}|own|{group}" (own value
+            // and position; follows the tenant's retention) and RK "{yyyy-MM}|others|{group}" (the other
+            // organizations' typical value and middle half; 12 months). PK "global" holds one marker per finished
+            // month (RK "{yyyy-MM}"). Every row ends with the outer bound at 365 days; offboarding and the exclusion
+            // delete the tenant's partition.
+            public const string PeerBenchmarkHistory     = "PeerBenchmarkHistory";
 
             // Configuration tables
             public const string TenantConfiguration = "TenantConfiguration";
@@ -1992,6 +1999,7 @@ namespace AutopilotMonitor.Shared
                 VerdictCalibrationAggregates,
                 PeerBenchmarkTenantStats,
                 PeerBenchmarkResults,
+                PeerBenchmarkHistory,
                 TenantConfiguration,
                 AdminConfiguration,
                 GlobalAdmins,

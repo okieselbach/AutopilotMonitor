@@ -1276,6 +1276,23 @@ namespace AutopilotMonitor.Functions.Services
                 report.Fail("DeviceJourneyAggregates cleanup", ex);
             }
 
+            // Finished peer benchmark months: a tenant's own rows follow its retention (pruned per tenant
+            // by the retention fanout); this pass bounds every row by the month's end, the other
+            // organizations' rows and the month markers included.
+            try
+            {
+                var deleted = await _peerBenchmarkRepo.DeleteMonthsEndedBeforeAsync(
+                    now.AddDays(-DataLifetimes.PeerBenchmarkHistoryDays), CancellationToken.None);
+                report.Count("deleted", deleted);
+                if (deleted > 0)
+                    _logger.LogInformation("Peer benchmark month cleanup: deleted {Count} rows of months that ended more than {Days} days ago", deleted, DataLifetimes.PeerBenchmarkHistoryDays);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Failed to cleanup old peer benchmark months");
+                report.Fail("PeerBenchmarkHistory cleanup", ex);
+            }
+
             // Verdict-calibration daily aggregates (regenerable; the radar needs 35d, the matrix
             // serves up to the lifetime).
             try

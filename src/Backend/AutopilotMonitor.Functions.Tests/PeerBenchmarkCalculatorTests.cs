@@ -547,4 +547,175 @@ public class PeerBenchmarkCalculatorTests
         Assert.Equal(60, own.Groups[0].WindowDays);
         Assert.Equal(10, own.Groups[0].MinEnrollments);
     }
+
+    // ── Finished months ──
+
+    private static readonly DateTime CoverageStart = Now.AddDays(-88);
+
+    private static List<PeerBenchmarkMonthPoint> MonthPoints(IReadOnlyList<PeerBenchmarkTenantStats> stats, DateTime? monthEnd = null,
+        DateTime? coverageStart = null, IReadOnlySet<string>? viewOnly = null)
+        => PeerBenchmarkCalculator.ComputeMonthPoints(
+            stats, NoneExcluded, viewOnly ?? NoneViewOnly, monthEnd ?? Now, coverageStart ?? CoverageStart, Now);
+
+    [Fact]
+    public void Step_A_as_of_a_month_end_sees_no_enrollment_and_no_attempt_that_started_later()
+    {
+        var monthEnd = new DateTime(2026, 12, 1, 0, 0, 0, DateTimeKind.Utc);
+        var atTheEnd = Session("t", "at-the-end");
+        atTheEnd.StartedAt = monthEnd;
+        var sessions = new List<SessionSummary>
+        {
+            Session("t", "one-shot", daysAgo: 20),       // 27 November
+            Session("t", "retry-ok", daysAgo: 10),       // 7 December: its attempt failed on 25 November
+            Session("t", "kept-ok", daysAgo: 19),        // 28 November, then 20 failed attempts in December
+            atTheEnd,
+        };
+        DeviceSessionRef Ref(string id, string status, DateTime startedAt) => new() { SessionId = id, Status = status, StartedAt = startedAt, CompletedAt = startedAt.AddHours(1) };
+        var later = new DeviceHistory { TenantId = "t", Chain = { Ref("kept-ok", "Succeeded", Now.AddDays(-19)) } };
+        later.Chain.AddRange(Enumerable.Range(0, 20).Select(i => Ref($"later-{i}", "Failed", Now.AddDays(-9).AddHours(i))));
+        var histories = new List<DeviceHistory>
+        {
+            new() { TenantId = "t", Chain = { Ref("one-shot", "Succeeded", Now.AddDays(-20)) } },
+            new() { TenantId = "t", Chain = { Ref("retry-fail", "Failed", Now.AddDays(-22)), Ref("retry-ok", "Succeeded", Now.AddDays(-10)) } },
+            later,
+        };
+
+        var asOfMonthEnd = Assert.Single(PeerBenchmarkCalculator.ComputeTenantStats("t", sessions, [], [], histories, monthEnd).Groups);
+        var today = Assert.Single(StatsOf("t", sessions, histories: histories).Groups);
+
+        Assert.Equal(2, asOfMonthEnd.Succeeded);
+        // The chain as it stood: the later attempts neither complete the retry nor push the November success out of
+        // the 20 attempts a chain keeps.
+        Assert.Equal(2, asOfMonthEnd.CompletedJourneys);
+        Assert.Equal(100, asOfMonthEnd.FirstTimeRightPct);
+        Assert.Equal(4, today.Succeeded);
+        Assert.Equal(2, today.CompletedJourneys);
+        Assert.Equal(50, today.FirstTimeRightPct);
+    }
+
+    [Fact]
+    public void A_month_point_at_the_moment_of_the_tiles_has_the_figures_of_the_tiles()
+    {
+        var stats = Enumerable.Range(0, 14)
+            .Select(i => StatsOf($"t{i:00}", Enumerable.Range(0, 20 + i)
+                .Select(j => Session($"t{i:00}", $"t{i:00}-s{j}", durationSeconds: 1200 + 97 * i + 13 * j))
+                .Concat(Enumerable.Range(0, i % 4).Select(j => Session($"t{i:00}", $"t{i:00}-f{j}", SessionStatus.Failed)))
+                .ToList()))
+            .ToList();
+
+        var points = MonthPoints(stats);
+        var results = PeerBenchmarkCalculator.ComputeResults(stats, NoneExcluded, NoneViewOnly, Now);
+
+        Assert.Equal(14, points.Count);
+        foreach (var point in points)
+        {
+            var tile = Assert.Single(results.Single(r => r.TenantId == point.TenantId).Groups);
+            Assert.Equal(tile.OwnSucceeded, point.OwnSucceeded);
+            Assert.Equal(tile.OwnFailed, point.OwnFailed);
+            foreach (var (month, tileMetric) in new[] { (point.Duration, tile.Duration), (point.SuccessRate, tile.SuccessRate) })
+            {
+                Assert.Equal(tileMetric.Own, month.Own);
+                Assert.Equal(tileMetric.Typical, month.Typical);
+                Assert.Equal(tileMetric.P25, month.P25);
+                Assert.Equal(tileMetric.P75, month.P75);
+                Assert.Equal(tileMetric.BetterThanPct, month.BetterThanPct);
+            }
+        }
+        // Positions come in the steps of the tiles.
+        Assert.All(points, p => Assert.Equal(0, p.Duration.BetterThanPct!.Value % PeerBenchmarkRules.PositionStepPct));
+        Assert.Contains(points, p => p.Duration.BetterThanPct is > 0 and < 100);
+    }
+
+    [Fact]
+    public void A_month_point_compares_with_the_other_organizations_and_never_with_itself()
+    {
+        var points = MonthPoints(Orgs(11, i => 1200 + 60 * i));
+
+        // With itself, every organization would see the median of all eleven, 1500.
+        Assert.Equal(1530, points.Single(p => p.TenantId == "t00").Duration.Typical);
+        Assert.Equal(1470, points.Single(p => p.TenantId == "t10").Duration.Typical);
+        Assert.All(points, p => Assert.Equal(10, p.OtherOrganizations));
+    }
+
+    [Fact]
+    public void A_month_keeps_the_others_where_the_organization_has_too_few_and_nothing_without_ten_others()
+    {
+        var points = MonthPoints(Orgs(10).Append(Org("small", succeeded: 19)).ToList());
+
+        // Each of the ten sees nine others that reach the minimum, the small one ten.
+        var small = Assert.Single(points);
+        Assert.Equal("small", small.TenantId);
+        Assert.Null(small.OwnSucceeded);
+        Assert.Null(small.OwnFailed);
+        Assert.Null(small.Duration.Own);
+        Assert.Null(small.Duration.BetterThanPct);
+        Assert.Null(small.SuccessRate.Own);
+        Assert.Equal(1800, small.Duration.Typical);
+        Assert.Equal(100, small.SuccessRate.Typical);
+        Assert.False(small.ViewOnly);
+    }
+
+    [Fact]
+    public void A_month_holds_first_time_right_once_ten_others_have_it_with_the_own_value_only_where_there_is_one()
+    {
+        DeviceHistory OneShot(string tenantId) => new() { TenantId = tenantId, Chain = { new DeviceSessionRef
+        {
+            SessionId = $"{tenantId}-s0", Status = "Succeeded", StartedAt = Now.AddDays(-1), CompletedAt = Now.AddDays(-1).AddHours(1),
+        } } };
+        PeerBenchmarkTenantStats WithJourney(string tenantId)
+            => StatsOf(tenantId, Enumerable.Range(0, 20).Select(i => Session(tenantId, $"{tenantId}-s{i}")).ToList(), histories: [OneShot(tenantId)]);
+
+        var points = MonthPoints(Enumerable.Range(0, 10).Select(i => WithJourney($"t{i:00}")).Append(Org("none")).ToList());
+
+        var none = points.Single(p => p.TenantId == "none");
+        Assert.Equal(100, none.FirstTimeRight!.Typical);
+        Assert.Null(none.FirstTimeRight.Own);
+        Assert.Equal(20, none.OwnSucceeded);
+        // Nine others with a journey: too few for the figure.
+        Assert.Null(points.Single(p => p.TenantId == "t00").FirstTimeRight);
+    }
+
+    [Fact]
+    public void A_month_holds_only_the_groups_whose_window_lies_within_the_retained_data()
+    {
+        static PeerBenchmarkTenantStats Both(string tenantId)
+            => StatsOf(tenantId, Enumerable.Range(0, 20).Select(i => Session(tenantId, $"{tenantId}-u{i}"))
+                .Concat(Enumerable.Range(0, 10).Select(i => Session(tenantId, $"{tenantId}-h{i}", hybrid: true))).ToList());
+        var stats = Enumerable.Range(0, 11).Select(i => Both($"t{i:00}")).ToList();
+
+        // The 60-day window starts one day before the retained data, the 30-day one well after it.
+        var points = MonthPoints(stats, coverageStart: Now.AddDays(-59));
+
+        Assert.All(points, p => Assert.Equal(PeerBenchmarkGroups.UserDriven, p.Group));
+        Assert.Equal(new[] { PeerBenchmarkGroups.UserDriven, PeerBenchmarkGroups.PreProvisioning },
+            PeerBenchmarkCalculator.CoveredGroups(Now, Now.AddDays(-59)));
+        Assert.Equal(2 * 11, MonthPoints(stats, coverageStart: Now.AddDays(-60)).Count);
+    }
+
+    [Fact]
+    public void A_month_point_of_a_view_only_organization_needs_its_long_window_within_the_retained_data()
+    {
+        var stats = Orgs(10).Append(ViewOnlyStatsOf("demo", DemoSessions("demo", 10))).ToList();
+        var viewOnly = new HashSet<string> { "demo" };
+
+        var covered = Assert.Single(MonthPoints(stats, viewOnly: viewOnly));
+        var cut = Assert.Single(MonthPoints(stats, coverageStart: Now.AddDays(-59), viewOnly: viewOnly));
+
+        Assert.Equal("demo", covered.TenantId);
+        Assert.Equal(10, covered.OwnSucceeded);
+        Assert.True(covered.ViewOnly);
+        // Its 60-day window reaches before the retained data, the 30-day window of the others does not.
+        Assert.Null(cut.OwnSucceeded);
+        Assert.False(cut.ViewOnly);
+        Assert.Equal(1800, cut.Duration.Typical);
+    }
+
+    [Fact]
+    public void An_excluded_organization_gets_no_month_and_counts_in_none()
+    {
+        var points = PeerBenchmarkCalculator.ComputeMonthPoints(
+            Orgs(11, i => i == 0 ? 600 : 1800), new HashSet<string> { "t00" }, NoneViewOnly, Now, CoverageStart, Now);
+
+        Assert.Empty(points);   // ten organizations remain, each with nine others
+    }
 }

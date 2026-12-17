@@ -4066,7 +4066,7 @@ export interface PeerBenchmarkGroupResult {
   ownSegments: PeerBenchmarkOwnSegment[];
   /** Segments, standouts and apps next to the other organizations; only with DetailsIncluded. */
   details?: PeerBenchmarkDetails;
-  /** The comparison month by month, oldest first: at most 12 finished months, each as it stood at its end, then the current month as it stands now (SoFar). Only with DetailsIncluded; never part of the stored comparison. */
+  /** The comparison month by month, oldest first, at most 12 points: up to 11 finished months, each as it stood at its end, then the current month as it stands now (SoFar). Only with DetailsIncluded; never part of the stored comparison. */
   months?: PeerBenchmarkMonth[];
 }
 

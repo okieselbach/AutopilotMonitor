@@ -100,4 +100,63 @@ namespace AutopilotMonitor.Shared.Models
         /// </summary>
         public Dictionary<string, int> OtherOrganizations { get; set; } = new Dictionary<string, int>(StringComparer.Ordinal);
     }
+
+    /// <summary>
+    /// One organization's comparison in one group as it stood at the end of one finished month, stored in
+    /// <c>PeerBenchmarkHistory</c> as two rows: the other organizations' side (typical value and middle half of each
+    /// figure, kept 12 months) and, when the organization was compared that month, its own side (own value and position,
+    /// deleted with the tenant's data). Leave-one-out like the live comparison: the organization is never one of the others.
+    /// </summary>
+    public class PeerBenchmarkMonthPoint
+    {
+        public string TenantId { get; set; } = string.Empty;
+        public string Group { get; set; } = string.Empty;
+
+        /// <summary>The month's end, the moment the comparison stood at: the first instant of the next month (UTC).</summary>
+        public DateTime MonthEndUtc { get; set; }
+
+        public DateTime ComputedAtUtc { get; set; }
+
+        /// <summary>Other organizations behind the figures. Operator data, never part of a response.</summary>
+        public int OtherOrganizations { get; set; }
+
+        /// <summary>
+        /// The own side was computed under view-only rules (<see cref="PeerBenchmarkTenantStats.ViewOnly"/>); false without
+        /// an own side.
+        /// </summary>
+        public bool ViewOnly { get; set; }
+
+        /// <summary>Succeeded enrollments of the organization in the window; null without an own side.</summary>
+        public int? OwnSucceeded { get; set; }
+
+        /// <summary>Failed enrollments of the organization in the window; null without an own side.</summary>
+        public int? OwnFailed { get; set; }
+
+        /// <summary>Own value and position are null without an own side; the other organizations' values are always set.</summary>
+        public PeerBenchmarkTrendMetric Duration { get; set; } = default!;
+
+        public PeerBenchmarkTrendMetric SuccessRate { get; set; } = default!;
+
+        /// <summary>Null when fewer than 10 other organizations have a completed device journey in the group.</summary>
+        public PeerBenchmarkTrendMetric? FirstTimeRight { get; set; }
+    }
+
+    /// <summary>
+    /// The mark that a month is finished in <c>PeerBenchmarkHistory</c> (partition <c>global</c>): every organization of the
+    /// month was computed and written. The counts are operator data.
+    /// </summary>
+    public class PeerBenchmarkMonthMarker
+    {
+        public DateTime MonthEndUtc { get; set; }
+        public DateTime ComputedAtUtc { get; set; }
+
+        /// <summary>Organizations with an enrollment in the month's longest window, each computed and written.</summary>
+        public int Organizations { get; set; }
+
+        /// <summary>Groups whose window lay wholly within the retained data, the only ones the month holds.</summary>
+        public List<string> Groups { get; set; } = new List<string>();
+
+        public int OthersRows { get; set; }
+        public int OwnRows { get; set; }
+    }
 }

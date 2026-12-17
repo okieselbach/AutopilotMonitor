@@ -472,15 +472,19 @@ public class SessionRetentionFanoutServiceTests
         harness.MetricsRepo.Setup(m => m.DeleteTenantDeviceJourneyAggregatesOlderThanAsync("t1", now.AddDays(-90))).ReturnsAsync(2);
         harness.MetricsRepo.Setup(m => m.DeleteTenantTimeAttributionAggregatesOlderThanAsync("t1", now.AddDays(-90))).ReturnsAsync(3);
         harness.MetricsRepo.Setup(m => m.DeleteTenantRuleStatsOlderThanAsync("t1", now.AddDays(-90))).ReturnsAsync(4);
+        harness.PeerBenchmarkRepo.Setup(m => m.DeleteOwnMonthsEndedBeforeAsync("t1", now.AddDays(-90), It.IsAny<CancellationToken>())).ReturnsAsync(6);
         harness.MaintenanceRepo.Setup(m => m.DeleteTenantAuditLogsOlderThanAsync("t1", now.AddDays(-180))).ReturnsAsync(5);
 
         var result = await harness.RunAsync();
 
-        Assert.Equal(14, result.TenantRowsPruned);
+        Assert.Equal(20, result.TenantRowsPruned);
         harness.MetricsRepo.Verify(m => m.DeleteTenantDeviceJourneyAggregatesOlderThanAsync("t1", now.AddDays(-90)), Times.Once);
         harness.MetricsRepo.Verify(m => m.DeleteTenantTimeAttributionAggregatesOlderThanAsync("t1", now.AddDays(-90)), Times.Once);
         harness.MetricsRepo.Verify(m => m.DeleteTenantRuleStatsOlderThanAsync("t1", now.AddDays(-90)), Times.Once);
         harness.MaintenanceRepo.Verify(m => m.DeleteTenantAuditLogsOlderThanAsync("t1", now.AddDays(-180)), Times.Once);
+        // Only the own side of the months follows the retention; the other organizations' side is never pruned per tenant.
+        harness.PeerBenchmarkRepo.Verify(m => m.DeleteOwnMonthsEndedBeforeAsync("t1", now.AddDays(-90), It.IsAny<CancellationToken>()), Times.Once);
+        harness.PeerBenchmarkRepo.VerifyNoOtherCalls();
     }
 
     [Fact]
@@ -494,6 +498,7 @@ public class SessionRetentionFanoutServiceTests
 
         harness.MetricsRepo.Verify(m => m.DeleteTenantDeviceJourneyAggregatesOlderThanAsync("t1", now.AddDays(-365)), Times.Once);
         harness.MetricsRepo.Verify(m => m.DeleteTenantRuleStatsOlderThanAsync("t1", now.AddDays(-365)), Times.Once);
+        harness.PeerBenchmarkRepo.Verify(m => m.DeleteOwnMonthsEndedBeforeAsync("t1", now.AddDays(-365), It.IsAny<CancellationToken>()), Times.Once);
         harness.MaintenanceRepo.Verify(m => m.DeleteTenantAuditLogsOlderThanAsync("t1", now.AddDays(-365)), Times.Once);
     }
 
@@ -520,6 +525,7 @@ public class SessionRetentionFanoutServiceTests
 
         Assert.Equal(0, result.TenantRowsPruned);
         harness.MetricsRepo.VerifyNoOtherCalls();
+        harness.PeerBenchmarkRepo.VerifyNoOtherCalls();
         harness.MaintenanceRepo.Verify(m => m.DeleteTenantAuditLogsOlderThanAsync(It.IsAny<string>(), It.IsAny<DateTime>()), Times.Never);
     }
 
@@ -543,6 +549,7 @@ public class SessionRetentionFanoutServiceTests
     {
         public Mock<IMaintenanceRepository> MaintenanceRepo { get; }
         public Mock<IMetricsRepository> MetricsRepo { get; } = new();
+        public Mock<IPeerBenchmarkRepository> PeerBenchmarkRepo { get; } = new();
         public Mock<TenantConfigurationService> TenantConfig { get; }
         public Mock<ISessionDeletionEnqueuer> Enqueuer { get; }
         public Mock<AdminConfigurationService> AdminConfig { get; }
@@ -582,7 +589,7 @@ public class SessionRetentionFanoutServiceTests
             // Use internal ctor to inject a no-op throttle so the rate-limit test runs in real-time
             // (50ms × 100 = 5s otherwise) and an optional scripted clock for the budget tests.
             Sut = new SessionRetentionFanoutService(
-                MaintenanceRepo.Object, MetricsRepo.Object, TenantConfig.Object, Enqueuer.Object,
+                MaintenanceRepo.Object, MetricsRepo.Object, PeerBenchmarkRepo.Object, TenantConfig.Object, Enqueuer.Object,
                 AdminConfig.Object,
                 NullLogger<SessionRetentionFanoutService>.Instance,
                 throttle: throttle ?? ((_, _) => Task.CompletedTask),

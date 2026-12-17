@@ -18,8 +18,8 @@ namespace AutopilotMonitor.Functions.Tests;
 
 /// <summary>
 /// GET metrics/peer-benchmark: who sees the comparison (the platform switch, a Global Admin, the tenant's
-/// exclusion, read from the tenant configuration on every request) and how much of it the edition includes;
-/// GET sessions/{id} names the session's group under the same rule.
+/// exclusion, read from the tenant configuration on every request) and how much of it the edition includes,
+/// the finished months among it; GET sessions/{id} names the session's group under the same rule.
 /// </summary>
 public class PeerBenchmarkRouteTests
 {
@@ -153,6 +153,119 @@ public class PeerBenchmarkRouteTests
         Assert.Equal("esp_apps", details.GetProperty("segments")[0].GetProperty("segmentKey").GetString());
     }
 
+    // ── months ───────────────────────────────────────────────────────────────
+
+    private static TenantConfiguration ProConfig(int retentionDays = 90)
+    {
+        var config = TenantConfiguration.CreateDefault(Tenant);
+        config.PlanTier = FeatureEntitlementCatalog.ProTierName;
+        config.DataRetentionDays = retentionDays;
+        return config;
+    }
+
+    /// <summary>A finished month of user-driven as the history stores it; without <paramref name="own"/> its own row is gone.</summary>
+    private static PeerBenchmarkMonthPoint Finished(int year, int month, bool own = true, string group = PeerBenchmarkGroups.UserDriven) => new()
+    {
+        TenantId = Tenant, Group = group, MonthEndUtc = new DateTime(year, month, 1, 0, 0, 0, DateTimeKind.Utc).AddMonths(1),
+        OtherOrganizations = 14, OwnSucceeded = own ? 30 : null, OwnFailed = own ? 1 : null,
+        Duration = new PeerBenchmarkTrendMetric { Own = own ? 1700 : null, Typical = 1900, P25 = 1500, P75 = 2300, BetterThanPct = own ? 60 : null },
+        SuccessRate = new PeerBenchmarkTrendMetric { Own = own ? 96.8 : null, Typical = 95, P25 = 90, P75 = 98, BetterThanPct = own ? 55 : null },
+    };
+
+    private static Mock<IPeerBenchmarkRepository> StoredWithMonths(DateTime? computedAtUtc, params PeerBenchmarkMonthPoint[] months)
+    {
+        var repo = Stored(computedAtUtc: computedAtUtc);
+        repo.Setup(r => r.GetMonthsAsync(Tenant, It.IsAny<CancellationToken>())).ReturnsAsync(months.ToList());
+        return repo;
+    }
+
+    private static List<string> MonthKeys(JsonElement months) => months.EnumerateArray().Select(m => m.GetProperty("month").GetString()!).ToList();
+
+    [Fact]
+    public async Task Pro_gets_the_finished_months_and_the_current_month_so_far()
+    {
+        var repo = StoredWithMonths(null,
+            Finished(2026, 10), Finished(2026, 11, own: false), Finished(2026, 11, group: PeerBenchmarkGroups.PreProvisioning));
+
+        var body = Body(await RunAsync(Caller("Member"), switchOn: true, ProConfig(), repo));
+
+        Assert.Equal(90, body.GetProperty("retentionDays").GetInt32());
+        var months = body.GetProperty("groups")[0].GetProperty("months");
+        Assert.Equal(new[] { "2026-10", "2026-11", "2026-12" }, MonthKeys(months));
+        Assert.False(months[0].GetProperty("soFar").GetBoolean());
+        Assert.Equal(30, months[0].GetProperty("ownSucceeded").GetInt32());
+        Assert.Equal(1700, months[0].GetProperty("duration").GetProperty("own").GetDouble());
+        Assert.Equal(60, months[0].GetProperty("duration").GetProperty("betterThanPct").GetDouble());
+        // November's own row went with the retention: the other organizations stay, the own value is absent.
+        Assert.False(months[1].TryGetProperty("ownSucceeded", out _));
+        Assert.False(months[1].GetProperty("duration").TryGetProperty("own", out _));
+        Assert.False(months[1].GetProperty("duration").TryGetProperty("betterThanPct", out _));
+        Assert.Equal(1900, months[1].GetProperty("duration").GetProperty("typical").GetDouble());
+        // December is the comparison of the tiles.
+        Assert.True(months[2].GetProperty("soFar").GetBoolean());
+        Assert.Equal(41, months[2].GetProperty("ownSucceeded").GetInt32());
+        Assert.Equal(1820, months[2].GetProperty("duration").GetProperty("own").GetDouble());
+        Assert.Equal(95, months[2].GetProperty("successRate").GetProperty("own").GetDouble());
+    }
+
+    [Fact]
+    public async Task Community_gets_neither_months_nor_the_retention_and_reads_no_month()
+    {
+        var repo = StoredWithMonths(null, Finished(2026, 11));
+
+        var body = Body(await RunAsync(Caller("Member"), switchOn: true, TenantConfiguration.CreateDefault(Tenant), repo));
+
+        Assert.False(body.TryGetProperty("retentionDays", out _));
+        Assert.False(body.GetProperty("groups")[0].TryGetProperty("months", out _));
+        repo.Verify(r => r.GetMonthsAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task A_finished_month_replaces_a_comparison_computed_before_its_end()
+    {
+        // The last computation could not write the comparison after November ended.
+        var repo = StoredWithMonths(new DateTime(2026, 11, 30, 2, 4, 0, DateTimeKind.Utc), Finished(2026, 10), Finished(2026, 11));
+
+        var body = Body(await RunAsync(Caller("Member"), switchOn: true, ProConfig(), repo));
+
+        var months = body.GetProperty("groups")[0].GetProperty("months");
+        Assert.Equal(new[] { "2026-10", "2026-11" }, MonthKeys(months));
+        Assert.All(months.EnumerateArray(), m => Assert.False(m.GetProperty("soFar").GetBoolean()));
+        Assert.Equal(1700, months[1].GetProperty("duration").GetProperty("own").GetDouble());
+    }
+
+    [Theory]
+    [InlineData(12)]
+    [InlineData(14)]
+    public async Task Pro_gets_at_most_twelve_points_the_newest_eleven_finished_months_and_the_current_one(int finishedMonths)
+    {
+        // Finished months up to November: as many as the history can keep, and more.
+        var finished = Enumerable.Range(1, finishedMonths)
+            .Select(i => new DateTime(2026, 12, 1).AddMonths(-i))
+            .Select(m => Finished(m.Year, m.Month))
+            .ToArray();
+
+        var body = Body(await RunAsync(Caller("Member"), switchOn: true, ProConfig(), StoredWithMonths(null, finished)));
+
+        var months = body.GetProperty("groups")[0].GetProperty("months");
+        var keys = MonthKeys(months);
+        Assert.Equal(12, keys.Count);
+        Assert.Equal("2026-01", keys[0]);
+        Assert.Equal("2026-11", keys[^2]);
+        Assert.Equal("2026-12", keys[^1]);
+        Assert.Equal(11, months.EnumerateArray().Count(m => !m.GetProperty("soFar").GetBoolean()));
+        Assert.True(months[11].GetProperty("soFar").GetBoolean());
+    }
+
+    [Fact]
+    public async Task A_tenant_that_never_deletes_has_a_retention_of_zero()
+    {
+        var body = Body(await RunAsync(Caller("Member"), switchOn: true, ProConfig(retentionDays: 0), StoredWithMonths(null)));
+
+        Assert.Equal(0, body.GetProperty("retentionDays").GetInt32());
+        Assert.Equal(new[] { "2026-12" }, MonthKeys(body.GetProperty("groups")[0].GetProperty("months")));
+    }
+
     [Fact]
     public async Task Before_the_first_computation_the_comparison_is_empty()
     {
@@ -277,13 +390,13 @@ public class PeerBenchmarkRouteTests
 
     // ── helpers ──────────────────────────────────────────────────────────────
 
-    private static Mock<IPeerBenchmarkRepository> Stored(bool viewOnly = false)
+    private static Mock<IPeerBenchmarkRepository> Stored(bool viewOnly = false, DateTime? computedAtUtc = null)
     {
         var repo = new Mock<IPeerBenchmarkRepository>();
         repo.Setup(r => r.GetResultAsync(Tenant, It.IsAny<CancellationToken>())).ReturnsAsync(() => new PeerBenchmarkTenantResult
         {
             TenantId = Tenant,
-            ComputedAtUtc = new DateTime(2026, 12, 17, 2, 4, 0, DateTimeKind.Utc),
+            ComputedAtUtc = computedAtUtc ?? new DateTime(2026, 12, 17, 2, 4, 0, DateTimeKind.Utc),
             ViewOnly = viewOnly,
             Groups =
             {

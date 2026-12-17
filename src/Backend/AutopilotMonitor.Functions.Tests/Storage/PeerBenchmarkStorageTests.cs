@@ -14,8 +14,9 @@ namespace AutopilotMonitor.Functions.Tests.Storage;
 
 /// <summary>
 /// The reads and writes of <see cref="TablePeerBenchmarkRepository"/> against real Table Storage semantics: the
-/// select lists and window filters of its three reads, the exclusion query, and the partition replace of both
-/// tables. The rows come from the production writers; a table double would accept any select list or filter.
+/// select lists and window filters of its three reads, the exclusion query, the partition replace of both
+/// tables, and the finished months with their row-key ranges. The rows come from the production writers; a table
+/// double would accept any select list or filter.
 /// </summary>
 [Trait("Category", Azurite.Category)]
 public class PeerBenchmarkStorageTests
@@ -35,7 +36,7 @@ public class PeerBenchmarkStorageTests
         Constants.TableNames.SessionsIndex, Constants.TableNames.DeviceSnapshot, Constants.TableNames.PlatformStats,
         Constants.TableNames.TenantConfiguration, Constants.TableNames.SessionTimeBreakdowns,
         Constants.TableNames.AppInstallSummaries, Constants.TableNames.PeerBenchmarkTenantStats,
-        Constants.TableNames.PeerBenchmarkResults,
+        Constants.TableNames.PeerBenchmarkResults, Constants.TableNames.PeerBenchmarkHistory,
     };
 
     private static (TableStorageService Storage, TablePeerBenchmarkRepository Repo) Create(AzuriteTables tables)
@@ -287,5 +288,159 @@ public class PeerBenchmarkStorageTests
         Assert.Empty(await repo.GetAllTenantStatsAsync(CancellationToken.None));
         Assert.Null(await repo.GetResultAsync(Tenant, CancellationToken.None));
         Assert.Empty(await repo.GetStoredTenantIdsAsync(CancellationToken.None));
+    }
+
+    // ── Finished months ──
+
+    private static readonly DateTime OctoberEnd = new(2026, 11, 1, 0, 0, 0, DateTimeKind.Utc);
+    private static readonly DateTime NovemberEnd = new(2026, 12, 1, 0, 0, 0, DateTimeKind.Utc);
+
+    private static PeerBenchmarkMonthPoint Point(string tenantId, string group, DateTime monthEnd, bool own = true, bool firstTimeRight = true) => new()
+    {
+        TenantId = tenantId, Group = group, MonthEndUtc = monthEnd, ComputedAtUtc = new DateTime(2026, 12, 17, 2, 0, 0, DateTimeKind.Utc),
+        OtherOrganizations = 14, ViewOnly = false, OwnSucceeded = own ? 38 : null, OwnFailed = own ? 2 : null,
+        Duration = new PeerBenchmarkTrendMetric { Own = own ? 1830.5 : null, Typical = 1990, P25 = 1500.5, P75 = 2400, BetterThanPct = own ? 60 : null },
+        SuccessRate = new PeerBenchmarkTrendMetric { Own = own ? 95 : null, Typical = 96.5, P25 = 92, P75 = 98.7, BetterThanPct = own ? 35 : null },
+        FirstTimeRight = firstTimeRight
+            ? new PeerBenchmarkTrendMetric { Own = own ? 90 : null, Typical = 88, P25 = 81.5, P75 = 94, BetterThanPct = own ? 65 : null }
+            : null,
+    };
+
+    private static async Task<List<string>> RowKeysAsync(AzuriteTables tables, string partition)
+    {
+        var keys = new List<string>();
+        await foreach (var row in tables[Constants.TableNames.PeerBenchmarkHistory].QueryAsync<TableEntity>(
+            filter: TableClient.CreateQueryFilter($"PartitionKey eq {partition}")))
+        {
+            keys.Add(row.RowKey);
+        }
+        return keys;
+    }
+
+    [Theory, AzuriteStore]
+    public async Task A_month_replaces_its_rows_and_reads_back_with_the_own_side_joined(string store)
+    {
+        _ = store;
+        await using var tables = await AzuriteTables.CreateAsync(Tables);
+        var (_, repo) = Create(tables);
+
+        await repo.SaveMonthAsync(Tenant, OctoberEnd, new[]
+        {
+            Point(Tenant, PeerBenchmarkGroups.UserDriven, OctoberEnd),
+            Point(Tenant, PeerBenchmarkGroups.PreProvisioning, OctoberEnd, own: false, firstTimeRight: false),
+        }, CancellationToken.None);
+        await repo.SaveMonthAsync(Tenant, NovemberEnd, new[] { Point(Tenant, PeerBenchmarkGroups.UserDriven, NovemberEnd) }, CancellationToken.None);
+        await repo.SaveMonthAsync(OtherTenant, OctoberEnd, new[] { Point(OtherTenant, PeerBenchmarkGroups.UserDriven, OctoberEnd) }, CancellationToken.None);
+
+        Assert.Equal(new[]
+        {
+            "2026-10|others|user_driven", "2026-10|others|whiteglove", "2026-10|own|user_driven",
+            "2026-11|others|user_driven", "2026-11|own|user_driven",
+        }, await RowKeysAsync(tables, Tenant));
+        var months = await repo.GetMonthsAsync(Tenant, CancellationToken.None);
+        Assert.Equal(new[] { (OctoberEnd, "user_driven"), (OctoberEnd, "whiteglove"), (NovemberEnd, "user_driven") },
+            months.Select(m => (m.MonthEndUtc, m.Group)));
+        var october = months[0];
+        Assert.Equal(38, october.OwnSucceeded);
+        Assert.Equal(2, october.OwnFailed);
+        Assert.Equal(14, october.OtherOrganizations);
+        Assert.Equal(1830.5, october.Duration.Own);
+        Assert.Equal(1990, october.Duration.Typical);
+        Assert.Equal(1500.5, october.Duration.P25);
+        Assert.Equal(2400, october.Duration.P75);
+        Assert.Equal(60, october.Duration.BetterThanPct);
+        Assert.Equal(35, october.SuccessRate.BetterThanPct);
+        Assert.Equal(90, october.FirstTimeRight!.Own);
+        Assert.Equal(81.5, october.FirstTimeRight.P25);
+        var othersOnly = months[1];
+        Assert.Null(othersOnly.OwnSucceeded);
+        Assert.Null(othersOnly.Duration.Own);
+        Assert.Null(othersOnly.Duration.BetterThanPct);
+        Assert.Equal(96.5, othersOnly.SuccessRate.Typical);
+        Assert.Null(othersOnly.FirstTimeRight);
+
+        // A retried month replaces its rows; the other month and the other tenant stay as they are.
+        await repo.SaveMonthAsync(Tenant, OctoberEnd, new[] { Point(Tenant, PeerBenchmarkGroups.UserDriven, OctoberEnd, own: false) }, CancellationToken.None);
+        Assert.Equal(new[] { "2026-10|others|user_driven", "2026-11|others|user_driven", "2026-11|own|user_driven" }, await RowKeysAsync(tables, Tenant));
+        await repo.SaveMonthAsync(Tenant, OctoberEnd, Array.Empty<PeerBenchmarkMonthPoint>(), CancellationToken.None);
+        Assert.Equal(new[] { "2026-11|others|user_driven", "2026-11|own|user_driven" }, await RowKeysAsync(tables, Tenant));
+        Assert.Equal(2, (await RowKeysAsync(tables, OtherTenant)).Count);
+
+        // A point of another organization never lands in this partition.
+        await Assert.ThrowsAsync<ArgumentException>(() => repo.SaveMonthAsync(
+            Tenant, OctoberEnd, new[] { Point(OtherTenant, PeerBenchmarkGroups.UserDriven, OctoberEnd) }, CancellationToken.None));
+    }
+
+    [Theory, AzuriteStore]
+    public async Task Markers_name_the_finished_months_and_tenant_rows_never_count_as_one(string store)
+    {
+        _ = store;
+        await using var tables = await AzuriteTables.CreateAsync(Tables);
+        var (_, repo) = Create(tables);
+        await repo.SaveMonthAsync(Tenant, OctoberEnd, new[] { Point(Tenant, PeerBenchmarkGroups.UserDriven, OctoberEnd) }, CancellationToken.None);
+
+        Assert.Empty(await repo.GetFinishedMonthsAsync(CancellationToken.None));
+
+        await repo.SaveMonthMarkerAsync(new PeerBenchmarkMonthMarker
+        {
+            MonthEndUtc = OctoberEnd, ComputedAtUtc = DateTime.UtcNow, Organizations = 40,
+            Groups = { PeerBenchmarkGroups.UserDriven, PeerBenchmarkGroups.PreProvisioning }, OthersRows = 39, OwnRows = 31,
+        }, CancellationToken.None);
+        await repo.SaveMonthMarkerAsync(new PeerBenchmarkMonthMarker { MonthEndUtc = NovemberEnd, ComputedAtUtc = DateTime.UtcNow }, CancellationToken.None);
+
+        Assert.Equal(new[] { "2026-10", "2026-11" }, (await repo.GetFinishedMonthsAsync(CancellationToken.None)).Order());
+        var marker = await tables[Constants.TableNames.PeerBenchmarkHistory].GetEntityAsync<TableEntity>("global", "2026-10");
+        Assert.Equal("user_driven,whiteglove", marker.Value.GetString("Groups"));
+        Assert.Equal(40, marker.Value.GetInt32("Organizations"));
+        Assert.Equal(OctoberEnd, marker.Value.GetDateTimeOffset("MonthEnd")?.UtcDateTime);
+    }
+
+    [Theory, AzuriteStore]
+    public async Task The_retention_prune_takes_the_own_rows_of_months_that_ended_before_the_cutoff(string store)
+    {
+        _ = store;
+        await using var tables = await AzuriteTables.CreateAsync(Tables);
+        var (_, repo) = Create(tables);
+        await repo.SaveMonthAsync(Tenant, OctoberEnd, new[] { Point(Tenant, PeerBenchmarkGroups.UserDriven, OctoberEnd) }, CancellationToken.None);
+        await repo.SaveMonthAsync(Tenant, NovemberEnd, new[] { Point(Tenant, PeerBenchmarkGroups.UserDriven, NovemberEnd) }, CancellationToken.None);
+        await repo.SaveMonthAsync(OtherTenant, OctoberEnd, new[] { Point(OtherTenant, PeerBenchmarkGroups.UserDriven, OctoberEnd) }, CancellationToken.None);
+
+        // A month that ends exactly at the cutoff stays.
+        Assert.Equal(0, await repo.DeleteOwnMonthsEndedBeforeAsync(Tenant, OctoberEnd, CancellationToken.None));
+        Assert.Equal(1, await repo.DeleteOwnMonthsEndedBeforeAsync(Tenant, NovemberEnd, CancellationToken.None));
+
+        Assert.Equal(new[] { "2026-10|others|user_driven", "2026-11|others|user_driven", "2026-11|own|user_driven" }, await RowKeysAsync(tables, Tenant));
+        var october = (await repo.GetMonthsAsync(Tenant, CancellationToken.None))[0];
+        Assert.Null(october.OwnSucceeded);
+        Assert.Null(october.Duration.Own);
+        Assert.Equal(1990, october.Duration.Typical);
+        Assert.Equal(2, (await RowKeysAsync(tables, OtherTenant)).Count);
+    }
+
+    [Theory, AzuriteStore]
+    public async Task The_outer_bound_takes_every_row_of_months_that_ended_before_it_and_the_exclusion_the_partition(string store)
+    {
+        _ = store;
+        await using var tables = await AzuriteTables.CreateAsync(Tables);
+        var (_, repo) = Create(tables);
+        foreach (var tenantId in new[] { Tenant, OtherTenant })
+        {
+            await repo.SaveMonthAsync(tenantId, OctoberEnd, new[] { Point(tenantId, PeerBenchmarkGroups.UserDriven, OctoberEnd) }, CancellationToken.None);
+            await repo.SaveMonthAsync(tenantId, NovemberEnd, new[] { Point(tenantId, PeerBenchmarkGroups.UserDriven, NovemberEnd) }, CancellationToken.None);
+        }
+        await repo.SaveMonthMarkerAsync(new PeerBenchmarkMonthMarker { MonthEndUtc = OctoberEnd, ComputedAtUtc = DateTime.UtcNow }, CancellationToken.None);
+        await repo.SaveMonthMarkerAsync(new PeerBenchmarkMonthMarker { MonthEndUtc = NovemberEnd, ComputedAtUtc = DateTime.UtcNow }, CancellationToken.None);
+
+        Assert.Equal(5, await repo.DeleteMonthsEndedBeforeAsync(OctoberEnd.AddDays(14), CancellationToken.None));
+
+        Assert.Equal(new[] { "2026-11|others|user_driven", "2026-11|own|user_driven" }, await RowKeysAsync(tables, Tenant));
+        Assert.Equal(new[] { "2026-11|others|user_driven", "2026-11|own|user_driven" }, await RowKeysAsync(tables, OtherTenant));
+        Assert.Equal(new[] { "2026-11" }, await repo.GetFinishedMonthsAsync(CancellationToken.None));
+
+        Assert.Equal(2, await repo.DeleteMonthsAsync(Tenant, CancellationToken.None));
+
+        Assert.Empty(await RowKeysAsync(tables, Tenant));
+        Assert.Equal(2, (await RowKeysAsync(tables, OtherTenant)).Count);
+        Assert.Equal(new[] { "2026-11" }, await repo.GetFinishedMonthsAsync(CancellationToken.None));
     }
 }

@@ -29,6 +29,14 @@ namespace AutopilotMonitor.Functions.Helpers
         /// <summary>Time-attribution rows: the route reads only the newest 30-day window.</summary>
         public const int TimeAttributionDays = 180;
 
+        /// <summary>
+        /// Finished months of the peer benchmark (<c>PeerBenchmarkHistory</c>), counted from the month's end: up to 12 months,
+        /// of which the route shows the newest 11 next to the current month, so the day count never has to meet calendar
+        /// months exactly. The other organizations' rows and the month markers keep exactly this; a tenant's own rows
+        /// follow its retention below it.
+        /// </summary>
+        public const int PeerBenchmarkHistoryDays = TenantRowCeilingDays;
+
         /// <summary>Verdict-calibration rows (Global Admin only).</summary>
         public const int VerdictCalibrationDays = 180;
 

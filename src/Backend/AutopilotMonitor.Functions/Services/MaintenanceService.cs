@@ -27,6 +27,7 @@ namespace AutopilotMonitor.Functions.Services
         private readonly IMaintenanceRepository _maintenanceRepo;
         private readonly ISessionRepository _sessionRepo;
         private readonly IMetricsRepository _metricsRepo;
+        private readonly IPeerBenchmarkRepository _peerBenchmarkRepo;
         private readonly TenantConfigurationService _tenantConfigService;
         private readonly AdminConfigurationService _adminConfigurationService;
         private readonly BlockedDeviceService _blockedDeviceService;
@@ -64,6 +65,7 @@ namespace AutopilotMonitor.Functions.Services
             IMaintenanceRepository maintenanceRepo,
             ISessionRepository sessionRepo,
             IMetricsRepository metricsRepo,
+            IPeerBenchmarkRepository peerBenchmarkRepo,
             TenantConfigurationService tenantConfigService,
             AdminConfigurationService adminConfigurationService,
             BlockedDeviceService blockedDeviceService,
@@ -95,6 +97,7 @@ namespace AutopilotMonitor.Functions.Services
             _maintenanceRepo = maintenanceRepo;
             _sessionRepo = sessionRepo;
             _metricsRepo = metricsRepo;
+            _peerBenchmarkRepo = peerBenchmarkRepo;
             _tenantConfigService = tenantConfigService;
             _adminConfigurationService = adminConfigurationService;
             _blockedDeviceService = blockedDeviceService;

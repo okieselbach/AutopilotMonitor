@@ -132,8 +132,8 @@ namespace AutopilotMonitor.Shared.Models
         public PeerBenchmarkDetails? Details { get; set; }
 
         /// <summary>
-        /// The comparison month by month, oldest first: at most 12 finished months, each as it stood at its end, then the
-        /// current month as it stands now (<see cref="PeerBenchmarkMonth.SoFar"/>). Only with
+        /// The comparison month by month, oldest first, at most 12 points: up to 11 finished months, each as it stood at its
+        /// end, then the current month as it stands now (<see cref="PeerBenchmarkMonth.SoFar"/>). Only with
         /// <see cref="PeerBenchmarkResponse.DetailsIncluded"/>; never part of the stored comparison.
         /// </summary>
         public List<PeerBenchmarkMonth>? Months { get; set; }

@@ -25,9 +25,10 @@ namespace AutopilotMonitor.Functions.Services.Deletion
     /// </para>
     /// <para>
     /// <b>Rows outside the session cascade</b> follow the same retention: the tenant's
-    /// first-time-right and time-attribution aggregates and rule statistics, and its audit trail
-    /// with its own floor (<see cref="DataLifetimes"/>), are pruned per tenant before the session
-    /// scan. The cross-tenant cleanups in the maintenance service only bound them from outside.
+    /// first-time-right and time-attribution aggregates, rule statistics and own peer benchmark
+    /// months, and its audit trail with its own floor (<see cref="DataLifetimes"/>), are pruned per
+    /// tenant before the session scan. The cross-tenant cleanups in the maintenance service only
+    /// bound them from outside.
     /// </para>
     /// </summary>
     public class SessionRetentionFanoutService
@@ -37,6 +38,7 @@ namespace AutopilotMonitor.Functions.Services.Deletion
 
         private readonly IMaintenanceRepository _maintenanceRepo;
         private readonly IMetricsRepository _metricsRepo;
+        private readonly IPeerBenchmarkRepository _peerBenchmarkRepo;
         private readonly TenantConfigurationService _tenantConfig;
         private readonly ISessionDeletionEnqueuer _enqueuer;
         private readonly AdminConfigurationService _adminConfig;
@@ -47,11 +49,12 @@ namespace AutopilotMonitor.Functions.Services.Deletion
         public SessionRetentionFanoutService(
             IMaintenanceRepository maintenanceRepo,
             IMetricsRepository metricsRepo,
+            IPeerBenchmarkRepository peerBenchmarkRepo,
             TenantConfigurationService tenantConfig,
             ISessionDeletionEnqueuer enqueuer,
             AdminConfigurationService adminConfig,
             ILogger<SessionRetentionFanoutService> logger)
-            : this(maintenanceRepo, metricsRepo, tenantConfig, enqueuer, adminConfig, logger, throttle: Task.Delay, utcNow: () => DateTime.UtcNow)
+            : this(maintenanceRepo, metricsRepo, peerBenchmarkRepo, tenantConfig, enqueuer, adminConfig, logger, throttle: Task.Delay, utcNow: () => DateTime.UtcNow)
         {
         }
 
@@ -63,6 +66,7 @@ namespace AutopilotMonitor.Functions.Services.Deletion
         internal SessionRetentionFanoutService(
             IMaintenanceRepository maintenanceRepo,
             IMetricsRepository metricsRepo,
+            IPeerBenchmarkRepository peerBenchmarkRepo,
             TenantConfigurationService tenantConfig,
             ISessionDeletionEnqueuer enqueuer,
             AdminConfigurationService adminConfig,
@@ -72,6 +76,7 @@ namespace AutopilotMonitor.Functions.Services.Deletion
         {
             _maintenanceRepo = maintenanceRepo;
             _metricsRepo = metricsRepo;
+            _peerBenchmarkRepo = peerBenchmarkRepo;
             _tenantConfig = tenantConfig;
             _enqueuer = enqueuer;
             _adminConfig = adminConfig;
@@ -95,7 +100,7 @@ namespace AutopilotMonitor.Functions.Services.Deletion
             public int RateLimitedTenants { get; set; }    // tenants that hit MaxEnqueuesPerTenantPerRun
             public bool AbortedByKillSwitch { get; set; }  // kill-switch flipped mid-run
             public bool AbortedByBudget { get; set; }      // run-budget deadline crossed mid-run
-            public int TenantRowsPruned { get; set; }      // aggregate/rule-stats/audit rows beyond tenant retention
+            public int TenantRowsPruned { get; set; }      // aggregate/rule-stats/peer-benchmark-month/audit rows beyond tenant retention
         }
 
         /// <summary>
@@ -206,7 +211,7 @@ namespace AutopilotMonitor.Functions.Services.Deletion
             var cutoffUtc = nowUtc.AddDays(-retentionDays);
 
             // Before the session scan: its early return would skip a tenant with no session left to delete.
-            result.TenantRowsPruned += await PruneTenantRowsAsync(tenantId, retentionDays, nowUtc).ConfigureAwait(false);
+            result.TenantRowsPruned += await PruneTenantRowsAsync(tenantId, retentionDays, nowUtc, cancellationToken).ConfigureAwait(false);
 
             // Server-bounded read: fetch one more than the per-run dispatch cap. The loop below
             // only ever advances MaxEnqueuesPerTenantPerRun sessions, so loading the whole backlog
@@ -342,12 +347,14 @@ namespace AutopilotMonitor.Functions.Services.Deletion
 
         /// <summary>
         /// Deletes the tenant's rows that follow its retention outside the session cascade:
-        /// first-time-right and time-attribution aggregates and rule statistics at the retention
-        /// cutoff, the audit trail at its own window (<see cref="DataLifetimes.TenantAuditDays"/>).
+        /// first-time-right and time-attribution aggregates, rule statistics and the own side of its
+        /// finished peer benchmark months at the retention cutoff (a month by its end; the other
+        /// organizations' side of a month holds nothing of this tenant and keeps its own lifetime),
+        /// the audit trail at its own window (<see cref="DataLifetimes.TenantAuditDays"/>).
         /// The storage calls are fail-soft; a failure never blocks the session fanout, the next run
         /// retries.
         /// </summary>
-        private async Task<int> PruneTenantRowsAsync(string tenantId, int retentionDays, DateTime nowUtc)
+        private async Task<int> PruneTenantRowsAsync(string tenantId, int retentionDays, DateTime nowUtc, CancellationToken cancellationToken)
         {
             var cutoffUtc = nowUtc.AddDays(-retentionDays);
             var auditDays = DataLifetimes.TenantAuditDays(retentionDays);
@@ -357,16 +364,17 @@ namespace AutopilotMonitor.Functions.Services.Deletion
                     await _metricsRepo.DeleteTenantDeviceJourneyAggregatesOlderThanAsync(tenantId, cutoffUtc).ConfigureAwait(false)
                     + await _metricsRepo.DeleteTenantTimeAttributionAggregatesOlderThanAsync(tenantId, cutoffUtc).ConfigureAwait(false)
                     + await _metricsRepo.DeleteTenantRuleStatsOlderThanAsync(tenantId, cutoffUtc).ConfigureAwait(false)
+                    + await _peerBenchmarkRepo.DeleteOwnMonthsEndedBeforeAsync(tenantId, cutoffUtc, cancellationToken).ConfigureAwait(false)
                     + await _maintenanceRepo.DeleteTenantAuditLogsOlderThanAsync(tenantId, nowUtc.AddDays(-auditDays)).ConfigureAwait(false);
                 if (deleted > 0)
                     _logger.LogInformation(
-                        "Tenant {TenantId}: pruned {Count} aggregate/rule-stats/audit rows beyond retention ({Days} days, audit {AuditDays} days)",
+                        "Tenant {TenantId}: pruned {Count} aggregate/rule-stats/peer-benchmark-month/audit rows beyond retention ({Days} days, audit {AuditDays} days)",
                         tenantId, deleted, retentionDays, auditDays);
                 return deleted;
             }
-            catch (Exception ex)
+            catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
             {
-                _logger.LogWarning(ex, "Tenant {TenantId}: pruning aggregate/rule-stats/audit rows failed — the session fanout continues", tenantId);
+                _logger.LogWarning(ex, "Tenant {TenantId}: pruning aggregate/rule-stats/peer-benchmark-month/audit rows failed — the session fanout continues", tenantId);
                 return 0;
             }
         }

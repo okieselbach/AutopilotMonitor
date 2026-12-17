@@ -1429,7 +1429,7 @@ public class MetricsWireParityTests
         },
     };
 
-    private static object GroupShape(object? details) => new
+    private static object GroupShape(object? details, object? months = null) => new
     {
         group = "user_driven", windowDays = 30, minEnrollments = 20, ownSucceeded = 41, ownFailed = 2, smallGroup = true,
         duration = BenchmarkMetricShape(1820), successRate = BenchmarkMetricShape(95.3),
@@ -1437,17 +1437,64 @@ public class MetricsWireParityTests
         ownDurationPercentiles = new[] { 900.0, 1100.5 },
         ownSegments = new[] { new { segmentKey = "esp_apps", medianSeconds = 840.0 } },
         details,
+        months,
     };
 
-    private static object BenchmarkShape(bool detailsIncluded, object? details) => new
+    private static object BenchmarkShape(bool detailsIncluded, object? details, object? months = null, int? retentionDays = null) => new
     {
         success = true,
         computedAtUtc = (DateTime?)new DateTime(2026, 12, 17, 2, 4, 0, DateTimeKind.Utc),
         detailsIncluded,
-        groups = new[] { GroupShape(details) },
+        groups = new[] { GroupShape(details, months) },
         notCompared = new[] { new { group = "cloud_pc", reason = "too_few_organizations", windowDays = 60, minEnrollments = 10, ownSucceeded = 4 } },
         virtualMachineEnrollments = 3,
         viewOnly = false,
+        retentionDays,
+    };
+
+    /// <summary>Finished months as the history stores them: October with the own side, November without (pruned).</summary>
+    private static List<PeerBenchmarkMonthPoint> StoredMonths() => new()
+    {
+        new()
+        {
+            TenantId = "6a6a35a2-30b2-4f2f-9a1b-6d9f1a2b3c4d", Group = PeerBenchmarkGroups.UserDriven,
+            MonthEndUtc = new DateTime(2026, 11, 1, 0, 0, 0, DateTimeKind.Utc), OwnSucceeded = 38, OwnFailed = 1,
+            Duration = new PeerBenchmarkTrendMetric { Own = 1900, Typical = 2000, P25 = 1600, P75 = 2500, BetterThanPct = 60 },
+            SuccessRate = new PeerBenchmarkTrendMetric { Own = 97.4, Typical = 96, P25 = 92.5, P75 = 98, BetterThanPct = 55 },
+            FirstTimeRight = new PeerBenchmarkTrendMetric { Typical = 88, P25 = 80, P75 = 93 },
+        },
+        new()
+        {
+            TenantId = "6a6a35a2-30b2-4f2f-9a1b-6d9f1a2b3c4d", Group = PeerBenchmarkGroups.UserDriven,
+            MonthEndUtc = new DateTime(2026, 12, 1, 0, 0, 0, DateTimeKind.Utc),
+            Duration = new PeerBenchmarkTrendMetric { Typical = 1990, P25 = 1550, P75 = 2450 },
+            SuccessRate = new PeerBenchmarkTrendMetric { Typical = 96.5, P25 = 93, P75 = 98.2 },
+        },
+    };
+
+    private static readonly object[] MonthsShape =
+    {
+        new
+        {
+            month = "2026-10", soFar = false, ownSucceeded = (int?)38,
+            duration = new { own = (double?)1900.0, typical = 2000.0, p25 = 1600.0, p75 = 2500.0, betterThanPct = (double?)60.0 },
+            successRate = new { own = (double?)97.4, typical = 96.0, p25 = 92.5, p75 = 98.0, betterThanPct = (double?)55.0 },
+            firstTimeRight = (object?)new { typical = 88.0, p25 = 80.0, p75 = 93.0 },   // no own side → own and position vanish
+        },
+        new
+        {
+            month = "2026-11", soFar = false, ownSucceeded = (int?)null,                // own row pruned by retention
+            duration = new { own = (double?)null, typical = 1990.0, p25 = 1550.0, p75 = 2450.0, betterThanPct = (double?)null },
+            successRate = new { own = (double?)null, typical = 96.5, p25 = 93.0, p75 = 98.2, betterThanPct = (double?)null },
+            firstTimeRight = (object?)null,
+        },
+        new
+        {
+            month = "2026-12", soFar = true, ownSucceeded = (int?)41,                    // the tiles' own figures
+            duration = new { own = (double?)1820.0, typical = 1980.5, p25 = 1500.0, p75 = 2400.0, betterThanPct = (double?)64.3 },
+            successRate = new { own = (double?)95.3, typical = 1980.5, p25 = 1500.0, p75 = 2400.0, betterThanPct = (double?)64.3 },
+            firstTimeRight = (object?)null,
+        },
     };
 
     [Fact]
@@ -1459,14 +1506,20 @@ public class MetricsWireParityTests
                 blockingAppsPerEnrollment = BenchmarkMetricShape(6),
                 osUpdateSharePct = (object?)null,  // too few organizations → key vanishes
                 apps = new[] { new { appName = "Company Portal", installDuration = BenchmarkMetricShape(95) } },
-            }),
-            Functions.Metrics.GetPeerBenchmarkFunction.BuildResponse(StoredBenchmark(), detailsIncluded: true));
+            }, MonthsShape, retentionDays: 90),
+            Functions.Metrics.GetPeerBenchmarkFunction.BuildResponse(StoredBenchmark(), detailsIncluded: true, StoredMonths(), retentionDays: 90));
 
     [Fact]
     public void PeerBenchmarkResponse_without_details_drops_the_key()
         => AssertParity(
             BenchmarkShape(false, null),
             Functions.Metrics.GetPeerBenchmarkFunction.BuildResponse(StoredBenchmark(), detailsIncluded: false));
+
+    [Fact]
+    public void PeerBenchmarkResponse_without_details_has_no_months_and_no_retention()
+        => AssertParity(
+            BenchmarkShape(false, null),
+            Functions.Metrics.GetPeerBenchmarkFunction.BuildResponse(StoredBenchmark(), detailsIncluded: false, StoredMonths(), retentionDays: 90));
 
     [Fact]
     public void PeerBenchmarkResponse_before_the_first_computation_is_empty()

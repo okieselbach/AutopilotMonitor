@@ -405,12 +405,14 @@ namespace AutopilotMonitor.Functions.Services
 
         /// <summary>
         /// A computation of the peer benchmark finished: the organizations it covered, how many of their
-        /// groups it compared, and the tenants it left out or removed.
+        /// groups it compared, the tenants it left out or removed, and the finished months it wrote.
         /// </summary>
         public virtual Task RecordPeerBenchmarkCompletedAsync(PeerBenchmarkRunSummary summary, string triggeredBy)
             => WriteAsync(OpsEventCategory.Maintenance, OpsEventTypes.PeerBenchmarkCompleted, OpsEventSeverity.Info,
                 $"Peer benchmark computed: {summary.Organizations} organizations, {summary.Compared} groups compared, "
                     + $"{summary.NotCompared} not compared, {summary.Excluded} excluded, {summary.ViewOnly} view only, {summary.Removed} removed"
+                    + (summary.MonthsFinalized > 0 ? $", {summary.MonthsFinalized} months finalized" : string.Empty)
+                    + (summary.MonthsOpen > 0 ? $", {summary.MonthsOpen} months open" : string.Empty)
                     + (summary.Failed > 0 ? $", {summary.Failed} failed" : string.Empty),
                 null, triggeredBy,
                 new
@@ -423,6 +425,10 @@ namespace AutopilotMonitor.Functions.Services
                     viewOnly = summary.ViewOnly,
                     removed = summary.Removed,
                     failed = summary.Failed,
+                    monthsFinalized = summary.MonthsFinalized,
+                    monthsOpen = summary.MonthsOpen,
+                    monthRows = summary.MonthRows,
+                    historyRemoved = summary.HistoryRemoved,
                     durationMs = summary.DurationMs,
                 });
 

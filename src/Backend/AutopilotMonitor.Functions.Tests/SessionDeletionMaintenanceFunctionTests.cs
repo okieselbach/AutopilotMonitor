@@ -415,6 +415,7 @@ public class SessionDeletionMaintenanceFunctionTests
             Fanout = new Mock<SessionRetentionFanoutService>(
                 maintRepo.Object,
                 Mock.Of<IMetricsRepository>(),
+                Mock.Of<IPeerBenchmarkRepository>(),
                 new Mock<TenantConfigurationService>(Mock.Of<IConfigRepository>(), NullLogger<TenantConfigurationService>.Instance, memCache).Object,
                 Mock.Of<ISessionDeletionEnqueuer>(),
                 AdminConfig.Object,

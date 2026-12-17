@@ -89,6 +89,9 @@ namespace AutopilotMonitor.Functions.Services.Offboarding
             // computation drops a tenant without sessions, the wipe removes them with the tenant at once.
             Constants.TableNames.PeerBenchmarkTenantStats,
             Constants.TableNames.PeerBenchmarkResults,
+            // Its finished months (PK=TenantId), own and others rows alike; the month markers live in
+            // partition "global", which never matches a tenant GUID.
+            Constants.TableNames.PeerBenchmarkHistory,
             // Pre-write config snapshots (PK=tenantId). Wiped in the bulk phase; the
             // TenantConfiguration row itself is deleted LAST via SafeWipe (a delete, not a
             // save), so the wipe cannot re-create a snapshot afterwards. The admin-config
