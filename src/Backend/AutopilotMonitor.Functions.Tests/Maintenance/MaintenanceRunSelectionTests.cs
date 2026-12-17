@@ -103,6 +103,6 @@ public class MaintenanceRunSelectionTests
         var selection = Resolve(new List<string> { N.UsageData }, date: "2026-12-01");
 
         Assert.Equal("None of the selected tasks takes a date.", selection.Error);
-        Assert.Equal($"Tasks that take a date: {N.AggregateMetrics}, {N.RuleRegressionRadar}, {N.VerdictCalibrationRadar}.", selection.Hint);
+        Assert.Equal($"Tasks that take a date: {N.AggregateMetrics}, {N.RuleRegressionRadar}, {N.TimeAttribution}, {N.VerdictCalibrationRadar}.", selection.Hint);
     }
 }

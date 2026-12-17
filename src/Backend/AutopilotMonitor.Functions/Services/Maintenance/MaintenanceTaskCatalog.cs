@@ -49,7 +49,8 @@ namespace AutopilotMonitor.Functions.Services.Maintenance
             new MaintenanceTaskDefinition(N.AppVersionRadar, G.Radars,
                 "Finds app versions whose install duration regressed and notifies the affected tenants.", EveryFourHours),
             new MaintenanceTaskDefinition(N.TimeAttribution, G.Analyses,
-                "Recomputes the time-attribution breakdowns and daily aggregates of the last 30 days.", EveryFourHours, UsesSweepWindow: true),
+                "Recomputes the time-attribution breakdowns and daily aggregates of the last 30 days; with a date, redoes that day.",
+                EveryFourHours, UsesSweepWindow: true, AcceptsDate: true),
             new MaintenanceTaskDefinition(N.DeviceJourneys, G.Analyses,
                 "Heals device-history chains and recomputes the first-time-right aggregates of the last 30 days.", EveryFourHours, UsesSweepWindow: true),
             new MaintenanceTaskDefinition(N.VerdictCalibration, G.Analyses,
@@ -121,7 +122,9 @@ namespace AutopilotMonitor.Functions.Services.Maintenance
                     : s.Maintenance.AggregateMetricsWithCatchUpAsync(ctx.Report),
                 [N.RuleRegressionRadar] = ctx => s.Maintenance.RunRuleRegressionRadarAsync(ctx.AnchorDay, ctx.Report),
                 [N.AppVersionRadar] = ctx => s.Maintenance.RunAppVersionRegressionRadarAsync(ctx.Report),
-                [N.TimeAttribution] = ctx => s.Maintenance.SweepTimeAttributionAsync(ctx.SweepWindow, ctx.Report),
+                [N.TimeAttribution] = ctx => ctx.TargetDate is { } date
+                    ? s.Maintenance.RecomputeTimeAttributionDayAsync(date, ctx.SweepWindow, ctx.Report)
+                    : s.Maintenance.SweepTimeAttributionAsync(ctx.SweepWindow, ctx.Report),
                 [N.DeviceJourneys] = ctx => s.Maintenance.SweepDeviceJourneysAsync(ctx.SweepWindow, ctx.Report),
                 [N.VerdictCalibration] = ctx => s.Maintenance.SweepVerdictCalibrationAsync(ctx.SweepWindow, ctx.Report),
                 [N.VerdictCalibrationRadar] = ctx => s.Maintenance.RunVerdictCalibrationRadarAsync(ctx.AnchorDay, ctx.SweepWindow, ctx.Report),

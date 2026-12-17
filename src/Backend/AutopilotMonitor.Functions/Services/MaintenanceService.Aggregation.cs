@@ -303,11 +303,30 @@ namespace AutopilotMonitor.Functions.Services
         /// Sessions with a deletion cascade in flight are skipped so the sweep cannot write a
         /// breakdown row after the session's deletion manifest was snapshotted.
         /// </summary>
-        internal async Task SweepTimeAttributionAsync(IReadOnlyList<SessionSummary> sweepWindow, MaintenanceTaskReporter report)
+        internal Task SweepTimeAttributionAsync(IReadOnlyList<SessionSummary> sweepWindow, MaintenanceTaskReporter report)
+            => RunTimeAttributionPassAsync(_metricsRepo, _logger, sweepWindow, day: null, () => DateTime.UtcNow, report);
+
+        /// <summary>
+        /// The sweep for one day (the task run with a date): the breakdowns of the sessions that started on
+        /// <paramref name="date"/>, healed by the sweep's rule, and that day's aggregate rows. The rolling rows stay as
+        /// they are; the next sweep refreshes them.
+        /// </summary>
+        internal Task RecomputeTimeAttributionDayAsync(DateTime date, IReadOnlyList<SessionSummary> sweepWindow, MaintenanceTaskReporter report)
+            => RunTimeAttributionPassAsync(_metricsRepo, _logger, sweepWindow, date.Date, () => DateTime.UtcNow, report);
+
+        /// <summary>
+        /// The pass behind <see cref="SweepTimeAttributionAsync"/> (<paramref name="day"/> null: the last 30 days and the
+        /// rolling rows) and <see cref="RecomputeTimeAttributionDayAsync"/> (one day's sessions and rows).
+        /// </summary>
+        internal static async Task RunTimeAttributionPassAsync(
+            IMetricsRepository metricsRepo, ILogger logger, IReadOnlyList<SessionSummary> sweepWindow, DateTime? day,
+            Func<DateTime> utcNow, MaintenanceTaskReporter report)
         {
             var sw = Stopwatch.StartNew();
-            var today = DateTime.UtcNow.Date;
-            var sessions = SliceSweepWindow(sweepWindow, today.AddDays(-TimeAttributionSweepDays));
+            var today = utcNow().Date;
+            var sessions = day is { } dayStart
+                ? sweepWindow.Where(s => s.StartedAt >= dayStart && s.StartedAt < dayStart.AddDays(1)).ToList()
+                : SliceSweepWindow(sweepWindow, today.AddDays(-TimeAttributionSweepDays));
 
             var pairs = new List<(SessionSummary Session, SessionTimeBreakdown Breakdown)>();
             var missing = new List<SessionSummary>();
@@ -322,7 +341,7 @@ namespace AutopilotMonitor.Functions.Services
                 if (!string.IsNullOrEmpty(session.DeletionState) && session.DeletionState != "None")
                     continue;
 
-                var breakdown = await _metricsRepo.GetSessionTimeBreakdownAsync(session.TenantId, session.SessionId);
+                var breakdown = await metricsRepo.GetSessionTimeBreakdownAsync(session.TenantId, session.SessionId);
                 // Recompute when the row is missing, algorithm-stale, OR computed from an
                 // incomplete event stream: the inline terminal compute is one-shot, but
                 // batches can arrive AFTER the terminal transition (upload lag, replays,
@@ -332,7 +351,7 @@ namespace AutopilotMonitor.Functions.Services
                 if (breakdown == null || breakdown.AttributionVersion != TimeAttributionCalculator.CurrentVersion || eventCountMoved)
                 {
                     var hadNoRow = breakdown == null;
-                    breakdown = await _metricsRepo.ComputeAndStoreSessionTimeBreakdownAsync(session.TenantId, session.SessionId);
+                    breakdown = await metricsRepo.ComputeAndStoreSessionTimeBreakdownAsync(session.TenantId, session.SessionId);
                     if (breakdown != null) computed++;
                     // Late batches can also carry esp_config_detected re-emits and app
                     // events — re-join the blocking evidence from the fuller stream.
@@ -340,12 +359,12 @@ namespace AutopilotMonitor.Functions.Services
                     // terminal before the resolution seam existed (hadNoRow backfill).
                     if (eventCountMoved || hadNoRow)
                     {
-                        await _metricsRepo.ResolveEspBlockingForSessionAsync(session.TenantId, session.SessionId);
+                        await metricsRepo.ResolveEspBlockingForSessionAsync(session.TenantId, session.SessionId);
                         // Same late-batch reasoning: an app row opened after the agent's
                         // shutdown batch was never closed — the sweep is its self-heal.
-                        await _metricsRepo.CloseOpenAppInstallsForSessionAsync(session.TenantId, session.SessionId);
+                        await metricsRepo.CloseOpenAppInstallsForSessionAsync(session.TenantId, session.SessionId);
                         // And a registry failure code (D-393) that arrived with a late batch.
-                        await _metricsRepo.ResolveRegistryFailureCodesForSessionAsync(session.TenantId, session.SessionId);
+                        await metricsRepo.ResolveRegistryFailureCodesForSessionAsync(session.TenantId, session.SessionId);
                     }
                 }
 
@@ -355,23 +374,26 @@ namespace AutopilotMonitor.Functions.Services
                     pairs.Add((session, breakdown));
             }
 
-            var now = DateTime.UtcNow;
+            var now = utcNow();
             var aggregates = BuildTimeAttributionAggregates(pairs, missing, now);
-            // Rolling window rows (RK "rolling30|{class}"): range statistics computed over the
-            // window's actual sessions. The daily rows can NOT be merged into a range claim
-            // (a median of per-day medians is not the range median), so the fleet panel reads
-            // these; the daily rows serve the per-day trend. Refreshed whole every sweep.
-            // "Last 30 days" means exactly 30 calendar days including today — the sweep's own
-            // query window is one day wider (backfill/late-heal coverage), so filter here.
-            var rollingWindowStart = today.AddDays(-(TimeAttributionSweepDays - 1));
-            aggregates.AddRange(BuildTimeAttributionAggregates(
-                pairs.Where(p => p.Session.StartedAt >= rollingWindowStart).ToList(),
-                missing.Where(s => s.StartedAt >= rollingWindowStart).ToList(),
-                now, RollingAggregateDateKey));
+            if (day == null)
+            {
+                // Rolling window rows (RK "rolling30|{class}"): range statistics computed over the
+                // window's actual sessions. The daily rows can NOT be merged into a range claim
+                // (a median of per-day medians is not the range median), so the fleet panel reads
+                // these; the daily rows serve the per-day trend. Refreshed whole every sweep.
+                // "Last 30 days" means exactly 30 calendar days including today — the sweep's own
+                // query window is one day wider (backfill/late-heal coverage), so filter here.
+                var rollingWindowStart = today.AddDays(-(TimeAttributionSweepDays - 1));
+                aggregates.AddRange(BuildTimeAttributionAggregates(
+                    pairs.Where(p => p.Session.StartedAt >= rollingWindowStart).ToList(),
+                    missing.Where(s => s.StartedAt >= rollingWindowStart).ToList(),
+                    now, RollingAggregateDateKey));
+            }
             var saved = 0;
             foreach (var aggregate in aggregates)
             {
-                if (await _metricsRepo.SaveTimeAttributionAggregateAsync(aggregate))
+                if (await metricsRepo.SaveTimeAttributionAggregateAsync(aggregate))
                     saved++;
                 else
                     report.Fail($"aggregate row {aggregate.TenantId} {aggregate.Date} {aggregate.EnrollmentClass}");
@@ -380,30 +402,34 @@ namespace AutopilotMonitor.Functions.Services
             // Stale-bucket reconcile (Codex review): a bucket that existed on a previous run
             // but was NOT regenerated now (its sessions were deleted, or its class left the
             // window) must not keep serving old numbers — a rolling row would otherwise stay
-            // stale forever. Scope: every partition this run wrote rows for; a partition that
-            // went FULLY quiet is not enumerable here — its rolling rows are neutralized
-            // read-side by the ComputedAt age filter in TimeAttributionResponse, and its
-            // daily rows age out of every queried window by construction.
+            // stale forever. Scope: every partition this run wrote rows for, over the dates it
+            // covered; a partition that went FULLY quiet is not enumerable here — its rolling rows
+            // are neutralized read-side by the ComputedAt age filter in TimeAttributionResponse,
+            // and its daily rows age out of every queried window by construction.
             var generatedKeys = new HashSet<(string TenantId, string Date, string Class)>(
                 aggregates.Select(a => (a.TenantId, a.Date, a.EnrollmentClass)));
             var removedStale = 0;
             foreach (var partition in aggregates.Select(a => a.TenantId).Distinct().ToList())
             {
-                var existingRows = await _metricsRepo.GetRollingTimeAttributionAggregatesAsync(partition);
-                existingRows.AddRange(await _metricsRepo.GetTimeAttributionAggregatesAsync(
-                    partition, today.AddDays(-TimeAttributionSweepDays), today));
+                var existingRows = day is { } reconciledDay
+                    ? await metricsRepo.GetTimeAttributionAggregatesAsync(partition, reconciledDay, reconciledDay)
+                    : await metricsRepo.GetRollingTimeAttributionAggregatesAsync(partition);
+                if (day == null)
+                    existingRows.AddRange(await metricsRepo.GetTimeAttributionAggregatesAsync(
+                        partition, today.AddDays(-TimeAttributionSweepDays), today));
                 foreach (var row in existingRows)
                 {
                     if (generatedKeys.Contains((partition, row.Date, row.EnrollmentClass))) continue;
-                    await _metricsRepo.DeleteTimeAttributionAggregateAsync(partition, row.Date, row.EnrollmentClass);
+                    await metricsRepo.DeleteTimeAttributionAggregateAsync(partition, row.Date, row.EnrollmentClass);
                     removedStale++;
                 }
             }
 
             sw.Stop();
-            _logger.LogInformation(
-                "Time-attribution sweep: {Sessions} terminal sessions in {Days}d window, {Computed} breakdowns computed, {Missing} missing, {Aggregates} aggregate rows written, {Removed} stale buckets removed in {Ms}ms",
-                pairs.Count + missing.Count, TimeAttributionSweepDays, computed, missing.Count, saved, removedStale, sw.ElapsedMilliseconds);
+            logger.LogInformation(
+                "Time-attribution sweep ({Scope}): {Sessions} terminal sessions, {Computed} breakdowns computed, {Missing} missing, {Aggregates} aggregate rows written, {Removed} stale buckets removed in {Ms}ms",
+                day is { } scopeDay ? scopeDay.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) : $"{TimeAttributionSweepDays}d window",
+                pairs.Count + missing.Count, computed, missing.Count, saved, removedStale, sw.ElapsedMilliseconds);
             report.Count("breakdowns computed", computed);
             report.Count("rows written", saved);
             report.Count("stale rows removed", removedStale);

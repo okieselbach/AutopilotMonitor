@@ -48,7 +48,7 @@ public class MaintenanceTaskCatalogTests
     [Fact]
     public void Only_the_day_based_tasks_take_a_date()
         => Assert.Equal(
-            new[] { N.AggregateMetrics, N.RuleRegressionRadar, N.VerdictCalibrationRadar },
+            new[] { N.AggregateMetrics, N.RuleRegressionRadar, N.TimeAttribution, N.VerdictCalibrationRadar },
             MaintenanceTaskCatalog.Definitions.Where(d => d.AcceptsDate).Select(d => d.Name));
 
     [Fact]
