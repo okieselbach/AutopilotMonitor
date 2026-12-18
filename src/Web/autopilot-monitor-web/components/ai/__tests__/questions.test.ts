@@ -1,13 +1,13 @@
 import { describe, it, expect } from "vitest";
 import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
-import { QUESTIONS, SKINS, TOPICS, type Block } from "../questions";
+import { QUESTIONS, SKINS, TOPICS, type Block, type ToolCall } from "../questions";
 import { TRACK_ID_PATTERN } from "@/lib/clickTracking";
 
 /**
  * The /ai gallery says "the tools and the shape of each answer are real". These checks keep that
- * true when the MCP server changes: every tool named exists, every tenant user has it, and every
- * argument shown is one the tool declares.
+ * true when the MCP server changes: every operation named exists, every tenant user has it, and
+ * every argument shown is one the operation declares.
  */
 
 const MCP_TOOLS_DIR = path.resolve(__dirname, "../../../../../McpServer/autopilot-monitor-mcp/src/tools");
@@ -17,16 +17,20 @@ interface Registration {
   block: string;
 }
 
-/** Every tool the MCP server registers, with the `if (…)` it is registered under and its source block. */
+/**
+ * Every operation the MCP server registers (`tool.operation`, or the bare tool name for a tool with
+ * one operation), with the `if (…)` it is registered under and its source block.
+ */
 function mcpRegistrations(): Map<string, Registration> {
   const registrations = new Map<string, Registration>();
-  const pattern = /(?:if\s*\(([^)]*)\)\s*)?server\.registerTool\(\s*['"]([a-z_]+)['"]/g;
+  const pattern = /(?:if\s*\(([^)]*)\)\s*)?reg\.(?:add\(\s*['"]([a-z_]+)['"]\s*,\s*['"]([a-z_]+)['"]|addSole\(\s*['"]([a-z_]+)['"])/g;
   for (const file of readdirSync(MCP_TOOLS_DIR).filter(f => f.endsWith(".ts"))) {
     const source = readFileSync(path.join(MCP_TOOLS_DIR, file), "utf-8");
     const matches = [...source.matchAll(pattern)];
     matches.forEach((match, i) => {
       const end = i + 1 < matches.length ? matches[i + 1].index : source.length;
-      registrations.set(match[2], { gate: match[1]?.trim() || null, block: source.slice(match.index, end) });
+      const key = match[4] ?? `${match[2]}.${match[3]}`;
+      registrations.set(key, { gate: match[1]?.trim() || null, block: source.slice(match.index, end) });
     });
   }
   return registrations;
@@ -34,6 +38,17 @@ function mcpRegistrations(): Map<string, Registration> {
 
 /** Registered for every tenant member: no role gate, or only the exclusion of delegated admins. */
 const openToTenantUsers = (gate: string | null) => gate === null || gate === "!delegated";
+
+/** The `key: "value"` pairs a shown call passes; one of them selects the operation. */
+const quotedArgs = (args: string | undefined) =>
+  [...(args ?? "").matchAll(/(?:^|[{,])\s*([A-Za-z_]\w*)\s*:\s*"([a-z_]+)"/g)].map(m => ({ key: m[1], value: m[2] }));
+
+/** The registration a shown call runs, and the argument that selected it (none for a one-operation tool). */
+function resolve(registrations: Map<string, Registration>, call: ToolCall): { key: string; selector?: string } | undefined {
+  if (registrations.has(call.name)) return { key: call.name };
+  const selector = quotedArgs(call.args).find(a => registrations.has(`${call.name}.${a.value}`));
+  return selector ? { key: `${call.name}.${selector.value}`, selector: selector.key } : undefined;
+}
 
 function tablesOf(blocks: Block[]): Extract<Block, { kind: "table" }>[] {
   return blocks.flatMap(block =>
@@ -83,26 +98,29 @@ describe("MCP tools named on the AI page", () => {
 
   it("reads the server's registrations, gated and open", () => {
     expect(registrations.size).toBeGreaterThanOrEqual(50);
-    expect(openToTenantUsers(registrations.get("get_session_summary")!.gate)).toBe(true);
+    expect(openToTenantUsers(registrations.get("get_session.summary")!.gate)).toBe(true);
     expect(openToTenantUsers(registrations.get("query_table")!.gate)).toBe(false);
+    expect(openToTenantUsers(registrations.get("query_logs.ops")!.gate)).toBe(false);
   });
 
-  it("names only tools every tenant user has", () => {
+  it("names an operation every tenant user has, and always names it explicitly", () => {
     for (const q of QUESTIONS) {
       for (const call of q.tools.filter(t => !t.local)) {
-        const registration = registrations.get(call.name);
-        expect(registration, `${q.id}: ${call.name} is not registered by the MCP server`).toBeDefined();
-        expect(openToTenantUsers(registration!.gate), `${q.id}: ${call.name} is registered under if (${registration!.gate})`).toBe(true);
+        const target = resolve(registrations, call);
+        expect(target, `${q.id}: ${call.name}(${call.args ?? ""}) names no registered operation`).toBeDefined();
+        const gate = registrations.get(target!.key)!.gate;
+        expect(openToTenantUsers(gate), `${q.id}: ${target!.key} is registered under if (${gate})`).toBe(true);
       }
     }
   });
 
-  it("shows only arguments the tool declares", () => {
+  it("shows only arguments the operation declares", () => {
     for (const q of QUESTIONS) {
       for (const call of q.tools.filter(t => !t.local && t.args)) {
-        const block = registrations.get(call.name)!.block;
-        const keys = [...call.args!.matchAll(/(?:^|[{,])\s*([A-Za-z_]\w*)\s*:/g)].map(m => m[1]);
-        for (const key of keys) expect(new RegExp(`\\b${key}\\s*:`).test(block), `${q.id}: ${call.name} has no argument ${key}`).toBe(true);
+        const target = resolve(registrations, call)!;
+        const block = registrations.get(target.key)!.block;
+        const keys = [...call.args!.matchAll(/(?:^|[{,])\s*([A-Za-z_]\w*)\s*:/g)].map(m => m[1]).filter(k => k !== target.selector);
+        for (const key of keys) expect(new RegExp(`\\b${key}\\s*:`).test(block), `${q.id}: ${target.key} has no argument ${key}`).toBe(true);
       }
     }
   });

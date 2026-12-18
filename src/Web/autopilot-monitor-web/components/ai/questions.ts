@@ -72,8 +72,8 @@ export const QUESTIONS: Question[] = [
     topic: "troubleshoot",
     text: "CONTOSO-3812 failed enrollment this morning. What happened?",
     tools: [
-      { name: "search_sessions", args: '{ deviceName: "CONTOSO-3812" }' },
-      { name: "get_session_summary", args: '{ sessionId: "e6a1…f43b" }' },
+      { name: "find_sessions", args: '{ by: "filters", deviceName: "CONTOSO-3812" }' },
+      { name: "get_session", args: '{ view: "summary", sessionId: "e6a1…f43b" }' },
     ],
     answer: [
       { kind: "p", spans: ["Two attempts today. The first failed, the retry succeeded."] },
@@ -104,8 +104,8 @@ export const QUESTIONS: Question[] = [
     topic: "troubleshoot",
     text: "What does 0x87D1041C mean, and where do we see it?",
     tools: [
-      { name: "lookup_error_code", args: '{ code: "0x87D1041C" }' },
-      { name: "search_events", args: '{ query: "app not detected after install" }' },
+      { name: "search_knowledge", args: '{ source: "error_code", query: "0x87D1041C" }' },
+      { name: "query_events", args: '{ mode: "search", query: "app not detected after install" }' },
     ],
     answer: [
       { kind: "p", spans: [code("0x87D1041C"), " means the app was not detected after the installer reported success."] },
@@ -123,7 +123,7 @@ export const QUESTIONS: Question[] = [
     topic: "troubleshoot",
     text: "Get the diagnostics package of that session and check the IME log.",
     tools: [
-      { name: "get_session_diagnostics", args: '{ sessionId: "e6a1…f43b" }' },
+      { name: "get_session", args: '{ view: "diagnostics", sessionId: "e6a1…f43b" }' },
       { name: "Bash", args: 'unzip -q diag.zip && grep -n "Contoso CRM" AppWorkload.log', local: true },
     ],
     answer: [
@@ -159,7 +159,7 @@ export const QUESTIONS: Question[] = [
     id: "f1",
     topic: "fleet",
     text: "Where does our enrollment time go, and what would save the most?",
-    tools: [{ name: "get_time_attribution" }],
+    tools: [{ name: "get_metrics", args: '{ metric: "time" }' }],
     answer: [
       { kind: "p", spans: ["Median user-driven enrollment over the last 30 days: ", { text: "38 min", bold: true }, "."] },
       {
@@ -189,8 +189,8 @@ export const QUESTIONS: Question[] = [
     topic: "fleet",
     text: "How many devices enrolled right the first time last month?",
     tools: [
-      { name: "get_device_history", args: "{ days: 30 }" },
-      { name: "search_sessions", args: '{ fields: "serialNumber,model,status" }' },
+      { name: "get_metrics", args: '{ metric: "devices", days: 30 }' },
+      { name: "find_sessions", args: '{ by: "filters", fields: "serialNumber,model,status" }' },
     ],
     answer: [
       { kind: "p", spans: [label("First-time-right: 412 of 448 devices (92%).", "ok"), " 36 devices needed two or more attempts."] },
@@ -202,7 +202,7 @@ export const QUESTIONS: Question[] = [
     id: "f3",
     topic: "fleet",
     text: "Are enrollments at the Munich office slower than elsewhere?",
-    tools: [{ name: "get_geographic_metrics", args: '{ groupBy: "city" }' }],
+    tools: [{ name: "get_metrics", args: '{ metric: "geography", groupBy: "city" }' }],
     answer: [
       {
         kind: "table",
@@ -226,7 +226,7 @@ export const QUESTIONS: Question[] = [
     id: "p1",
     topic: "apps",
     text: "Which app breaks our enrollments most often?",
-    tools: [{ name: "get_app_install_metrics", args: "{ days: 30 }" }],
+    tools: [{ name: "get_metrics", args: '{ metric: "apps", days: 30 }' }],
     answer: [
       { kind: "p", spans: ["Top failing apps in the last 30 days:"] },
       {
@@ -246,7 +246,7 @@ export const QUESTIONS: Question[] = [
     id: "p2",
     topic: "apps",
     text: "Which apps keep device setup waiting the longest?",
-    tools: [{ name: "get_time_attribution" }],
+    tools: [{ name: "get_metrics", args: '{ metric: "time" }' }],
     answer: [
       { kind: "p", spans: ["Apps that block device setup, by median active install time:"] },
       {
@@ -266,7 +266,7 @@ export const QUESTIONS: Question[] = [
     id: "p3",
     topic: "apps",
     text: "How much install traffic came from peers or Connected Cache?",
-    tools: [{ name: "get_app_install_metrics", args: "{ days: 30 }" }],
+    tools: [{ name: "get_metrics", args: '{ metric: "apps", days: 30 }' }],
     answer: [
       { kind: "p", spans: ["1.8 TB were downloaded for app installs in the last 30 days."] },
       {
@@ -285,7 +285,7 @@ export const QUESTIONS: Question[] = [
     id: "s1",
     topic: "security",
     text: "How exposed are the devices we enrolled this month?",
-    tools: [{ name: "get_vulnerability_summary", args: "{ days: 30 }" }],
+    tools: [{ name: "get_metrics", args: '{ metric: "vulnerabilities", days: 30 }' }],
     answer: [
       { kind: "p", spans: ["17 distinct CVEs across 236 devices."] },
       { kind: "p", spans: [label("Act now:", "high"), " 2 CVEs are on CISA's Known Exploited list."] },
@@ -307,7 +307,7 @@ export const QUESTIONS: Question[] = [
     id: "s2",
     topic: "security",
     text: "Which devices still get the vulnerable PDF Reader?",
-    tools: [{ name: "search_sessions_by_cve", args: '{ cveId: "CVE-2026-…" }' }],
+    tools: [{ name: "find_sessions", args: '{ by: "cve", cveId: "CVE-2026-…" }' }],
     answer: [
       { kind: "p", spans: ["188 sessions in the last 30 days. ", label("All of them report version 11.2, none has 11.3 yet.", "warn")] },
       {
@@ -327,7 +327,7 @@ export const QUESTIONS: Question[] = [
     id: "s3",
     topic: "security",
     text: "Did any device enroll with an old TPM version?",
-    tools: [{ name: "search_sessions", args: '{ deviceProperties: { "tpm_status.specVersion": "1.2" } }' }],
+    tools: [{ name: "find_sessions", args: '{ by: "filters", deviceProperties: { "tpm_status.specVersion": "1.2" } }' }],
     answer: [{ kind: "p", spans: [label("No.", "ok"), " All 448 devices from the last 30 days report TPM 2.0."] }],
   },
   {
@@ -335,9 +335,9 @@ export const QUESTIONS: Question[] = [
     topic: "reporting",
     text: "Write this week's enrollment report for the change advisory board.",
     tools: [
-      { name: "get_metrics", args: "{ days: 7 }" },
-      { name: "get_device_history", args: "{ days: 7 }" },
-      { name: "get_app_install_metrics", args: "{ days: 7 }" },
+      { name: "get_metrics", args: '{ metric: "outcomes", days: 7 }' },
+      { name: "get_metrics", args: '{ metric: "devices", days: 7 }' },
+      { name: "get_metrics", args: '{ metric: "apps", days: 7 }' },
     ],
     answer: [
       { kind: "p", spans: [{ text: "Enrollment report, week 40", bold: true }] },
@@ -358,8 +358,8 @@ export const QUESTIONS: Question[] = [
     topic: "reporting",
     text: "Draft a ticket for the packaging team about the VPN failures.",
     tools: [
-      { name: "search_events", args: '{ query: "Contoso VPN not detected" }' },
-      { name: "get_session_summary", args: "… × 3" },
+      { name: "query_events", args: '{ mode: "search", query: "Contoso VPN not detected" }' },
+      { name: "get_session", args: '{ view: "summary", … } × 3' },
     ],
     answer: [
       { kind: "p", spans: ["Here is a draft:"] },
@@ -380,8 +380,8 @@ export const QUESTIONS: Question[] = [
     topic: "reporting",
     text: "Summarize last month for my manager in five sentences.",
     tools: [
-      { name: "get_metrics", args: "{ days: 30 }" },
-      { name: "get_time_attribution" },
+      { name: "get_metrics", args: '{ metric: "outcomes", days: 30 }' },
+      { name: "get_metrics", args: '{ metric: "time" }' },
     ],
     answer: [
       {

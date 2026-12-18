@@ -273,7 +273,7 @@ const OPS_EVENT_TYPES: Record<string, string[]> = {
     "FarewellEmailSkipped",
     "FarewellEmailFailed",
     // A tenant admin turned on-demand diagnostics upload (the Collect Logs capability) on or
-    // off — portal Settings, the Collect Logs quick-config dialog, MCP update_tenant_config,
+    // off — portal Settings, the Collect Logs quick-config dialog, MCP manage_tenant_config(action="update"),
     // or a config revert. Fires on the flip only. Backend
     // RecordDiagnosticsUploadConfigChangedAsync. Dual-register per memory
     // feedback_ops_event_types_dual_register.

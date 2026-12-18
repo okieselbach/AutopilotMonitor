@@ -33,7 +33,7 @@ import { extractContinuation } from "@/lib/paginationLink";
  * backend excludes the platform-internal globaladmin lane for tenant callers.
  *
  * Cross-tenant: a GA/Reader gets the tenant switcher incl. the "All tenants" aggregate
- * (the same evaluation stream MCP's list_session_annotations serves); a delegated
+ * (the same evaluation stream MCP's get_platform(view="annotations") serves); a delegated
  * ("MSP") admin gets the switcher bounded to its managed tenants.
  */
 

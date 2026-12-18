@@ -32,7 +32,7 @@ interface Outcome {
 
 /**
  * "Test against a session" in the analyze-rule editor: the backend's side-effect-free dry-run
- * (POST rules/analyze/dryrun, the route test_analyze_rule uses) for the draft as it stands. Shown where
+ * (POST rules/analyze/dryrun, the route test_rule(mode="session") uses) for the draft as it stands. Shown where
  * rules can be edited, so to Tenant Admins and Global Admins — both may call the route.
  */
 export function RuleDryRunPanel({ getDraft, idPrefix }: RuleDryRunPanelProps) {

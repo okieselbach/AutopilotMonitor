@@ -15,15 +15,15 @@ type Step =
  * a failed first attempt whose ESP HRESULT decodes to an unmapped
  * installer exit code — the kind of root cause that costs a human an
  * afternoon. Tool names mirror the actual MCP server. The second half turns
- * the finding into a rule: validate_rule and both test_analyze_rule verdicts
+ * the finding into a rule: test_rule's validation and both dry-run verdicts
  * are the real results of a dry-run against the same two sessions
  * (2026-10-11), anonymized like the rest.
  */
 const SCRIPT: Step[] = [
   { kind: "user", text: "CONTOSO-3812 failed enrollment this morning — what happened?" },
-  { kind: "tool", text: 'search_sessions({ deviceName: "CONTOSO-3812" })' },
-  { kind: "tool", text: 'get_session_summary({ sessionId: "e6a1…f43b" })' },
-  { kind: "tool", text: 'get_session_summary({ sessionId: "98db…16af" })' },
+  { kind: "tool", text: 'find_sessions({ by: "filters", deviceName: "CONTOSO-3812" })' },
+  { kind: "tool", text: 'get_session({ view: "summary", sessionId: "e6a1…f43b" })' },
+  { kind: "tool", text: 'get_session({ view: "summary", sessionId: "98db…16af" })' },
   { kind: "gap" },
   { kind: "out", text: "Two attempts on Jul 29 — first failed, the retry succeeded:" },
   { kind: "out", text: "  #1  11:05–11:17  ✗ esp_terminal_failure (0x8007EA61) · 7/8 apps", accent: "high" },
@@ -42,9 +42,9 @@ const SCRIPT: Step[] = [
   { kind: "out", text: "Want me to write a rule so this gets flagged automatically next time?" },
   { kind: "gap" },
   { kind: "user", text: "Yes — and test it on both attempts." },
-  { kind: "tool", text: "validate_rule({ rule })" },
-  { kind: "tool", text: 'test_analyze_rule({ sessionId: "e6a1…f43b", rule })' },
-  { kind: "tool", text: 'test_analyze_rule({ sessionId: "98db…16af", rule })' },
+  { kind: "tool", text: 'test_rule({ mode: "validate", rule })' },
+  { kind: "tool", text: 'test_rule({ mode: "session", sessionId: "e6a1…f43b", rule })' },
+  { kind: "tool", text: 'test_rule({ mode: "session", sessionId: "98db…16af", rule })' },
   { kind: "gap" },
   { kind: "out", text: 'ANALYZE-CUSTOM-110 "Unmapped installer exit code stopped the ESP"' },
   { kind: "out", text: "  valid · 0 errors · 0 warnings", accent: "dim" },

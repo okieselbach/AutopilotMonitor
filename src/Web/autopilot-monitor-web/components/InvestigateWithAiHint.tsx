@@ -12,7 +12,7 @@ interface InvestigateWithAiHintProps {
   tenantId?: string;
   /** auth/me hasMcpAccess: the platform policy and the tenant's MCP switch allow this person in. */
   mcpAccess: boolean;
-  /** Tenant Admin or platform role — their MCP catalog lists test_analyze_rule. */
+  /** Tenant Admin or platform role — their MCP catalog lists test_rule(mode="session"). */
   canDryRun: boolean;
   /** Report Session is an Admin / Operator action; Viewers are not pointed at a button they lack. */
   canReport: boolean;

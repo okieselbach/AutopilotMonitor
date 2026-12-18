@@ -93,7 +93,7 @@ export function StructuredFacts() {
           <ArrowRightIcon className="h-5 w-5 shrink-0 rotate-180 text-[var(--lp-accent-ink)]" />
           <span aria-hidden="true" className="hidden flex-1 border-t-2 border-dashed border-[var(--lp-accent-line)] lg:block" />
           <p className="m-0 min-w-0">
-            <span className="font-mono font-semibold text-[var(--lp-ink)]">get_session_diagnostics</span>
+            <span className="font-mono font-semibold text-[var(--lp-ink)]">{'get_session(view="diagnostics")'}</span>
             {" — back to the original line, for clients that work with files"}
           </p>
           <span aria-hidden="true" className="hidden flex-1 border-t-2 border-dashed border-[var(--lp-accent-line)] lg:block" />

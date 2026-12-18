@@ -8,7 +8,7 @@ describe("buildInvestigationPrompt", () => {
   it("names the session and walks summary → events → diagnostics → report → rule", () => {
     const prompt = buildInvestigationPrompt({ sessionId: SESSION, canDryRun: true });
     expect(prompt).toContain(`session ${SESSION} with the Autopilot Monitor MCP tools`);
-    const order = ["get_session_summary", "search_events", "get_session_diagnostics", "4. Report", "validate_rule"]
+    const order = ['get_session(view="summary")', 'query_events(mode="search")', 'get_session(view="diagnostics")', "4. Report", 'test_rule(mode="validate")']
       .map(marker => prompt.indexOf(marker));
     expect(order.every(i => i >= 0)).toBe(true);
     expect([...order].sort((a, b) => a - b)).toEqual(order);
@@ -22,8 +22,8 @@ describe("buildInvestigationPrompt", () => {
   });
 
   it.each([
-    { canDryRun: true, expected: "dry-run it with test_analyze_rule", absent: "so a Tenant Admin" },
-    { canDryRun: false, expected: "so a Tenant Admin can dry-run it", absent: "dry-run it with test_analyze_rule" },
+    { canDryRun: true, expected: 'dry-run it with test_rule(mode="session")', absent: "so a Tenant Admin" },
+    { canDryRun: false, expected: "so a Tenant Admin can dry-run it", absent: 'dry-run it with test_rule(mode="session")' },
   ])("canDryRun=$canDryRun names only the tools the caller has", ({ canDryRun, expected, absent }) => {
     const prompt = buildInvestigationPrompt({ sessionId: SESSION, canDryRun });
     expect(prompt).toContain(expected);

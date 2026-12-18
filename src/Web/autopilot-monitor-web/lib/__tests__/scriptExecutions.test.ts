@@ -531,7 +531,7 @@ describe("reduceScriptEvents", () => {
   it("HEALTH-SCRIPT detection with stderr present is NOT Failed (compliance verdict is authoritative)", () => {
     // Detection PowerShell routinely leaks benign probe errors to stderr (path-not-found,
     // service-not-startable) while still returning a valid compliant verdict. Stamping those
-    // Failed inflated errorCount and ranked them #1 in search_events on green sessions, so
+    // Failed inflated errorCount and ranked them #1 in query_events(mode="search") on green sessions, so
     // stderr is exempt for detection/post-detection phases — the verdict (complianceResult)
     // is authoritative. Real script crashes still surface via the remediation phase / platform
     // scripts / explicit result="Failed".

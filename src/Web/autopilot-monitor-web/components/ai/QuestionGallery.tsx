@@ -73,7 +73,7 @@ export function QuestionGallery() {
                   <span
                     className={`font-mono text-[11.5px] ${pressed ? "text-[var(--lp-accent-ink)]" : "text-[var(--lp-ink-faint)]"}`}
                   >
-                    {q.tools.map(t => (t.local ? "local search" : t.name)).join(" · ")}
+                    {[...new Set(q.tools.map(t => (t.local ? "local search" : t.name)))].join(" · ")}
                   </span>
                 </button>
               );

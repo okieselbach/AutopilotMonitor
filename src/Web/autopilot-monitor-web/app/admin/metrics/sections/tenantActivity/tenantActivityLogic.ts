@@ -1,7 +1,7 @@
 /**
  * Pure folds behind the GA Tenant Activity page (/admin/metrics/tenant-activity). The route
  * (GET global/metrics/tenant-activity) computes every figure once for the page and the MCP tool
- * get_tenant_activity — stages, trends, success rates, totals; this module only filters, sorts, groups and
+ * get_metrics(metric="tenant_activity") — stages, trends, success rates, totals; this module only filters, sorts, groups and
  * formats them.
  */
 import { SHARED_MANIFEST } from "@/lib/generated/shared-manifests.generated";

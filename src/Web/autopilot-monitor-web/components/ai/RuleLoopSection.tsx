@@ -23,12 +23,12 @@ const TONE: Record<TraceTone, string> = {
 /**
  * The trace of a real dry-run (2026-10-11) against the two attempts the landing demo talks about —
  * the same sessions, the same rule, anonymized like the demo. Field names and verdicts are the
- * test_analyze_rule wire values; the counts are matchingEventCount per condition.
+ * test_rule(mode="session") wire values; the counts are matchingEventCount per condition.
  */
 const TRACE: TraceLine[] = [
-  { text: "validate_rule({ rule })", tone: "faint" },
+  { text: 'test_rule({ mode: "validate", rule })', tone: "faint" },
   { text: "✓ valid · 0 errors · 0 warnings", tone: "ok" },
-  { text: 'test_analyze_rule({ sessionId: "e6a1…f43b", rule })   # attempt 1, failed', tone: "faint", gap: true },
+  { text: 'test_rule({ mode: "session", sessionId: "e6a1…f43b", rule })   # attempt 1, failed', tone: "faint", gap: true },
   { text: "verdict  fired · confidence 70 + 15 = 85 (threshold 70)", tone: "ok" },
   { text: "✓ unmapped_exit_code    app_install_failed          1 event", tone: "ink" },
   { text: "    Contoso CRM App: [Win32App] Admin did NOT set mapping for lpExitCode: 60001", tone: "faint" },
@@ -41,7 +41,7 @@ const TRACE: TraceLine[] = [
     gap: true,
     wrap: true,
   },
-  { text: 'test_analyze_rule({ sessionId: "98db…16af", rule })   # retry, succeeded', tone: "faint", gap: true },
+  { text: 'test_rule({ mode: "session", sessionId: "98db…16af", rule })   # retry, succeeded', tone: "faint", gap: true },
   { text: "verdict  required_condition_not_met · stays silent", tone: "faint" },
   { text: "✗ unmapped_exit_code    app_install_failed          0 events", tone: "faint" },
   { text: "✗ esp_terminal_failure  enrollment_failed           0 events", tone: "faint" },
@@ -50,7 +50,7 @@ const TRACE: TraceLine[] = [
 
 /**
  * "From finding to rule": the last mile of an AI investigation. Backed by the rule-authoring tools —
- * validate_rule for every role, test_analyze_rule for Tenant Admins (TenantAdminOrGlobalReader route);
+ * test_rule: mode "validate" for every role, mode "session" for Tenant Admins (TenantAdminOrGlobalReader route);
  * neither persists anything, so the "Read-only tools" guardrail below stays true.
  */
 export function RuleLoopSection() {
@@ -76,8 +76,8 @@ export function RuleLoopSection() {
               works with files.
             </Step>
             <Step n={2} title="Draft and dry-run">
-              <span className="font-mono text-[12.5px]">validate_rule</span> checks the draft.{" "}
-              <span className="font-mono text-[12.5px]">test_analyze_rule</span> replays it against real sessions and saves
+              <span className="font-mono text-[12.5px]">{'test_rule(mode="validate")'}</span> checks the draft.{" "}
+              <span className="font-mono text-[12.5px]">{'test_rule(mode="session")'}</span> replays it against real sessions and saves
               nothing. Dry-runs need the Tenant Admin role.
             </Step>
             <Step n={3} title="Switch it on, or share it">
