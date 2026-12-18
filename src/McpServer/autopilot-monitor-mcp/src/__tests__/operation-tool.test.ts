@@ -8,7 +8,7 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
 import { z } from 'zod';
 import type { McpServer } from '@modelcontextprotocol/server';
 import { OperationRegistry, defineOp, registerOperationTool, type ToolSpec } from '../tools/operation-tool.js';
-import { InvalidArgumentsError, MUTATING, READ_ONLY, toolResultText } from '../tools/shared.js';
+import { InvalidArgumentsError, MUTATING, READ_ONLY, READ_ONLY_OPEN, toolResultText } from '../tools/shared.js';
 
 interface Captured {
   description: string;
@@ -88,11 +88,11 @@ describe('wire definition', () => {
     expect(required?.sort()).toEqual(['id', 'view']);
   });
 
-  it('unions the annotations: one writing operation makes the tool non-read-only', () => {
+  it('unions the annotations: one open-world operation makes the tool open-world', () => {
     const reg = demoRegistry();
-    reg.add('demo', 'write', defineOp({ annotations: MUTATING, input: {}, run: async () => toolResultText({}, 100) }));
-    const spec: ToolSpec = { ...SPEC, operations: { ...SPEC.operations, write: { line: 'writes.' } } };
-    expect(capture(spec, reg)!.annotations).toEqual({ readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false });
+    reg.add('demo', 'kql', defineOp({ annotations: READ_ONLY_OPEN, input: {}, run: async () => toolResultText({}, 100) }));
+    const spec: ToolSpec = { ...SPEC, operations: { ...SPEC.operations, kql: { line: 'free-form query.' } } };
+    expect(capture(spec, reg)!.annotations).toEqual({ readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true });
     expect(capture(SPEC, demoRegistry())!.annotations).toEqual({ readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false });
   });
 
@@ -125,6 +125,18 @@ describe('registration refuses an inconsistent catalog', () => {
 
     const { discriminator: _omit, ...noDisc } = SPEC;
     expect(() => capture(noDisc, demoRegistry())).toThrow('demo has no discriminator but operations list, one');
+  });
+
+  it('a write operation in a read tool (hosts approve per tool name)', () => {
+    const reg = demoRegistry();
+    reg.add('demo', 'write', defineOp({ annotations: MUTATING, input: {}, run: async () => toolResultText({}, 100) }));
+    const spec: ToolSpec = { ...SPEC, operations: { ...SPEC.operations, write: { line: 'writes.' } } };
+    expect(() => capture(spec, reg)).toThrow('demo mixes read and write operations; a write operation belongs in a manage_* tool');
+
+    const writesOnly = new OperationRegistry();
+    writesOnly.add('demo', 'list', defineOp({ annotations: MUTATING, input: {}, run: async () => toolResultText({}, 100) }));
+    writesOnly.add('demo', 'one', defineOp({ annotations: MUTATING, input: {}, run: async () => toolResultText({}, 100) }));
+    expect(capture(SPEC, writesOnly)!.annotations).toEqual({ readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false });
   });
 
   it('an operation registered twice', () => {

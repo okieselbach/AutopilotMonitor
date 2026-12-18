@@ -4,7 +4,7 @@
  * The catalog is always-on model context (every turn re-sends it), so the server lists a
  * few generic tools instead of one tool per backend route. Each tool picks its operation with
  * one discriminator argument (`metric`, `view`, `mode`, …); the operation's own arguments sit
- * next to it in one flat schema. Three contracts keep that honest:
+ * next to it in one flat schema. Four contracts keep that honest:
  *
  *  - Role shaping: only the operations the caller may run are registered (the domain modules
  *    keep their role guards), so the discriminator enum and the flat schema of a tenant user
@@ -17,6 +17,8 @@
  *    the call.
  *  - Telemetry per operation: the tool_call line and the X-MCP-Tool-Name header carry
  *    `tool.operation`, and errors name `tool(discriminator="operation")`.
+ *  - Read and write never share a tool: hosts approve per tool name and read the annotations
+ *    per tool, so registration refuses a tool whose operations differ in readOnlyHint.
  */
 import { z } from 'zod';
 import type { McpServer, ToolAnnotations } from '@modelcontextprotocol/server';
@@ -256,6 +258,11 @@ export function registerOperationTool(server: McpServer, spec: ToolSpec, registr
     .filter((op) => available.has(op))
     .map((op) => [op, available.get(op)!] as [string, Operation]);
   if (visible.length === 0) return undefined;
+  if (new Set(visible.map(([, o]) => o.annotations.readOnlyHint === true)).size > 1) {
+    // Hosts approve per tool name: a write in a read tool would take the reads' auto-approval
+    // away, and approving the tool for its reads would approve the write as well.
+    throw new Error(`${spec.name} mixes read and write operations; a write operation belongs in a manage_* tool`);
+  }
   if (!spec.discriminator && (visible.length !== 1 || visible[0][0] !== SOLE_OPERATION)) {
     throw new Error(`${spec.name} has no discriminator but operations ${visible.map(([k]) => k).join(', ')}`);
   }
