@@ -191,7 +191,7 @@ public class ConfigRedactionTests
         => Assert.False(GetTenantConfigurationFunction.CanViewSecrets(
             new RequestContext { UserRole = role, TenantId = TenantA, TargetTenantId = TenantA }));
 
-    // ── ?view=redacted opt-in (MCP get_tenant_config): forces redaction even for GA ──
+    // ── ?view=redacted opt-in (MCP get_tenants(view="config")): forces redaction even for GA ──
 
     [Fact]
     public void ShouldRedact_GlobalAdmin_ViewRedacted_True()

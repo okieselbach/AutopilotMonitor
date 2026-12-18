@@ -5,7 +5,7 @@ namespace AutopilotMonitor.Shared.DataAccess
 {
     /// <summary>
     /// The telemetry stores the operator KQL proxy (<c>POST /api/global/raw/logs</c>, MCP
-    /// <c>query_backend_logs</c>) can be pointed at. Wire values are lowercase and travel as the
+    /// <c>query_logs(source="telemetry")</c>) can be pointed at. Wire values are lowercase and travel as the
     /// request's <c>source</c> field; the MCP derives its <c>z.enum</c> from this list through the
     /// shared manifest (section <c>logSources</c>), so the vocabulary is never retyped.
     /// </summary>

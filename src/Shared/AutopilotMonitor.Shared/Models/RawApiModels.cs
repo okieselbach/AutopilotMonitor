@@ -20,7 +20,7 @@ namespace AutopilotMonitor.Shared.Models
         public string? UpstreamCode { get; set; }
         /// <summary>The store's HTTP status.</summary>
         public int StatusCode { get; set; }
-        /// <summary>Which telemetry store answered (query_backend_logs <c>source</c>).</summary>
+        /// <summary>Which telemetry store answered (the request's <c>source</c>).</summary>
         public string Source { get; set; } = default!;
         public string? Hint { get; set; }
         /// <summary>The store's response body, capped; absent when empty.</summary>

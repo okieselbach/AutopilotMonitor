@@ -11,7 +11,7 @@ namespace AutopilotMonitor.Functions.Tests;
 /// (<c>PartitionKey ge '{cve}' and PartitionKey lt '{cve}~'</c>) — but no row's
 /// PK begins with the cveId (they all begin with the tenant GUID), so the GA
 /// cross-tenant search silently returned 0 results while
-/// <c>get_vulnerability_summary</c> (a full CveId-property scan) reported the
+/// <c>get_metrics(metric="vulnerabilities")</c> (a full CveId-property scan) reported the
 /// real, non-zero exposure. These tests pin the corrected filter shape.
 /// </summary>
 public class SearchSessionsByCveFilterTests

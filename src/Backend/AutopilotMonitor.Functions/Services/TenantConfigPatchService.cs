@@ -252,7 +252,7 @@ namespace AutopilotMonitor.Functions.Services
                     return PatchOutcome.Fail(PatchFailure.InvalidField,
                         string.IsNullOrEmpty(path)
                             ? "Field patch failed to apply: a value has the wrong JSON type for its field."
-                            : $"Field patch failed to apply: value for \"{path}\" has the wrong JSON type (check get_tenant_config_schema).");
+                            : $"Field patch failed to apply: value for \"{path}\" has the wrong JSON type (check get_tenants(view=\"config_schema\")).");
                 }
 
                 // Same normalization as the PUT: never store surrounding whitespace, and an

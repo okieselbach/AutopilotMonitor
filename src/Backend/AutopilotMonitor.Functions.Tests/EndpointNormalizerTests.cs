@@ -16,6 +16,8 @@ public class EndpointNormalizerTests
     {
         // Existing UserUsageLog rows are keyed by "<tool>:<endpoint>"; a real tool name must keep its key.
         Assert.Equal("get_session_events", EndpointNormalizer.ToolNameKey("get_session_events"));
+        // Operation tools send "<tool>.<operation>"; the dot is key-safe and must survive too.
+        Assert.Equal("get_metrics.apps", EndpointNormalizer.ToolNameKey("get_metrics.apps"));
     }
 
     [Fact]

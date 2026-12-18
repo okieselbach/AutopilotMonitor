@@ -388,7 +388,7 @@ public class RuleEngineEvaluateOnTests
     public void Blocked_set_matches_the_guardrails_json_mirror()
     {
         // Enforcement is code-only (AnalyzeRuleTriggers.BlockedOnEventTypes); the JSON mirror
-        // feeds the MCP validate_rule pre-flight. This parity test keeps the two from drifting —
+        // feeds the MCP test_rule(mode="validate") pre-flight. This parity test keeps the two from drifting —
         // an addition on either side fails here until the other side follows.
         var guardrailsPath = Path.Combine(FindRepoRoot(), "rules", "guardrails.json");
         var json = Newtonsoft.Json.Linq.JObject.Parse(File.ReadAllText(guardrailsPath));

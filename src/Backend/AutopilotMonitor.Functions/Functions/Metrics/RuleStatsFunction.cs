@@ -55,7 +55,7 @@ namespace AutopilotMonitor.Functions.Functions.Metrics
                 {
                     Rules = aggregated,
                     // F3 PR6: active regression episodes (tracker rows) — the rules-page badge
-                    // and MCP get_rule_stats read them from here. Empty list = nothing regressed.
+                    // and MCP get_metrics(metric="rules") read them from here. Empty list = nothing regressed.
                     Regressions = await _notificationTracker.GetRuleRegressionsAsync(tenantId),
                     // The tenant route historically carries no uniqueRules key — keep it absent.
                     Summary = BuildSummary(aggregated, startDate, endDate, uniqueRules: null),

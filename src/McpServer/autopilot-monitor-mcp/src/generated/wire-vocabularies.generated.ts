@@ -284,7 +284,7 @@ export const SESSION_BLOCK_CAUSES = [
 ] as const;
 export type SessionBlockCause = (typeof SESSION_BLOCK_CAUSES)[number];
 
-/** Telemetry stores behind the operator KQL proxy — query_backend_logs `source` (C# LogQuerySources). */
+/** Telemetry stores behind the operator KQL proxy — query_logs(source="telemetry") argument `store` (C# LogQuerySources). */
 export const LOG_SOURCES = [
   "backend",
   "web",

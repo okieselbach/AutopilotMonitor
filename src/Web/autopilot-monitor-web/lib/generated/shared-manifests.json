@@ -7244,7 +7244,7 @@
     },
     "CveExposureSummary": {
       "kind": "object",
-      "doc": "Fleet vulnerability exposure summary, aggregated from CveIndex rows. Serialized directly as the response body of GET metrics/vulnerability and GET global/metrics/vulnerability; consumed by the MCP get_vulnerability_summary tool - key names are part of that contract.",
+      "doc": "Fleet vulnerability exposure summary, aggregated from CveIndex rows. Serialized directly as the response body of GET metrics/vulnerability and GET global/metrics/vulnerability; consumed by the MCP get_metrics(metric=\"vulnerabilities\") tool - key names are part of that contract.",
       "fields": [
         {
           "name": "windowDays",
@@ -20286,7 +20286,7 @@
             "kind": "primitive",
             "name": "string"
           },
-          "doc": "Which telemetry store answered (query_backend_logs source)."
+          "doc": "Which telemetry store answered (the request's source)."
         },
         {
           "name": "hint",
@@ -27267,7 +27267,7 @@
     },
     "SoftwareInventoryResponse": {
       "kind": "object",
-      "doc": "Shared response of GET vulnerability/software-inventory (Global Admin, ?tenantId=) and GET metrics/software-inventory (caller's own tenant): the raw SoftwareInventory rows plus matched/unmatched counts. Consumed by the MCP get_software_inventory tool — key names are part of that contract.",
+      "doc": "Shared response of GET vulnerability/software-inventory (Global Admin, ?tenantId=) and GET metrics/software-inventory (caller's own tenant): the raw SoftwareInventory rows plus matched/unmatched counts. Consumed by the MCP get_metrics(metric=\"software\") tool — key names are part of that contract.",
       "fields": [
         {
           "name": "success",

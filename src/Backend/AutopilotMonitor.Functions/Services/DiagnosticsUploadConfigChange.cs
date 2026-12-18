@@ -8,7 +8,7 @@ namespace AutopilotMonitor.Functions.Services
     /// behind the session-detail Collect Logs button (feature flag
     /// <c>diagnosticsUploadConfigured</c>) and the ops-event tripwire that reports when a
     /// tenant admin turns that capability on or off (portal Settings, the Collect Logs
-    /// quick-config dialog, MCP <c>update_tenant_config</c>, or a config revert).
+    /// quick-config dialog, MCP <c>manage_tenant_config(action="update")</c>, or a config revert).
     /// </summary>
     public sealed class DiagnosticsUploadConfigChange
     {

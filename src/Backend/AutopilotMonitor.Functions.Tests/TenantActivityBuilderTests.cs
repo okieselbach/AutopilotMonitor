@@ -5,7 +5,7 @@ using Xunit;
 namespace AutopilotMonitor.Functions.Tests;
 
 /// <summary>
-/// Counting rules of the tenant activity (GA → Metrics → Tenant Activity, MCP get_tenant_activity): the window is
+/// Counting rules of the tenant activity (GA → Metrics → Tenant Activity, MCP get_metrics(metric="tenant_activity")): the window is
 /// the N full UTC days through the last aggregated day, every signup has exactly one lifecycle stage, dormant and
 /// never-enrolled agree with the growth figures, the totals add up from the tenant rows, and the portal figures
 /// count people inside the window only.

@@ -13,7 +13,7 @@ namespace AutopilotMonitor.Functions.Functions.Rules
     /// <summary>
     /// Dry-runs a DRAFT analyze rule against one session's events and returns a full diagnostic
     /// trace (per-condition matched/evidence, confidence breakdown, verdict) WITHOUT persisting
-    /// anything. Powers the rule-authoring loop in the portal and the MCP `test_analyze_rule` tool.
+    /// anything. Powers the rule-authoring loop in the portal and the MCP `test_rule(mode="session")` tool.
     ///
     /// The rule arrives in the request body and never touches storage; the session status is never
     /// modified (the engine's dry-run path has no MarkSessionAsFailed side effect by construction).
@@ -152,7 +152,7 @@ namespace AutopilotMonitor.Functions.Functions.Rules
         /// (empty list = valid). Deliberately limited to what would make the dry-run silently
         /// meaningless or throw, plus the size limits every write path enforces too — full
         /// authoring lint (schema, guardrails, event-type catalog) lives client-side in the MCP
-        /// `validate_rule` tool. Also the gate of community rule submissions.
+        /// `test_rule(mode="validate")` tool. Also the gate of community rule submissions.
         /// </summary>
         internal static List<string> ValidateDraftRule(AnalyzeRule? rule)
         {

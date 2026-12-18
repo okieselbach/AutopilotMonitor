@@ -6,7 +6,7 @@ namespace AutopilotMonitor.Functions.Tests;
 
 /// <summary>
 /// Opt-in pagination wiring on <c>GET /api/config/all</c> (fixes the MCP
-/// list_tenants size-cap). The endpoint is GlobalAdminOnly with no filter
+/// get_tenants(view="list") size-cap). The endpoint is GlobalAdminOnly with no filter
 /// params; when <c>pageSize</c> is absent the function returns the legacy
 /// unpaginated bare array, so these helpers only engage once a caller opts in.
 /// The continuation token binds to the caller's identity to block cross-caller

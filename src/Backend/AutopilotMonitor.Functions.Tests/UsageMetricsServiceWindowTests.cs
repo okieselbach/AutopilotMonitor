@@ -96,7 +96,7 @@ public class UsageMetricsServiceWindowTests
     [Fact]
     public async Task Performance_clamps_runaway_session_duration_and_counts_it()
     {
-        // Regression for the get_usage_metrics duration skew: a stuck non-terminal session carries
+        // Regression for the get_metrics(metric="enrollments") duration skew: a stuck non-terminal session carries
         // an unclamped wall-clock duration (~40 days here). It must be capped to the shared ceiling
         // before avg/percentiles, and surfaced via ClampedSessionCount so the window stays honest.
         const int capMinutes = EventTimestampValidator.DefaultMaxDurationSeconds / 60; // 604800s -> 10080 min

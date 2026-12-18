@@ -111,7 +111,7 @@ const MCP_VOCABULARIES = [
   { section: "sessionBlockCauses", constName: "SESSION_BLOCK_CAUSES", typeName: "SessionBlockCause",
     doc: "Why the platform blocked a session (C# SessionBlockCauses)." },
   { section: "logSources", constName: "LOG_SOURCES", typeName: "LogSourceName",
-    doc: "Telemetry stores behind the operator KQL proxy — query_backend_logs `source` (C# LogQuerySources)." },
+    doc: "Telemetry stores behind the operator KQL proxy — query_logs(source=\"telemetry\") argument `store` (C# LogQuerySources)." },
   { section: "apiErrorCodes", constName: "API_ERROR_CODES", typeName: "ApiErrorCode",
     doc: "Every machine-readable `code` an error envelope can carry (C# Constants.ApiErrorCodes + DelegationCodes + DelegatedSlots)." },
   { section: "appFailureTypes", constName: "APP_FAILURE_TYPES", typeName: "AppFailureType",

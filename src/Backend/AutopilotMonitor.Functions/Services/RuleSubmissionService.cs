@@ -180,7 +180,7 @@ namespace AutopilotMonitor.Functions.Services
                     if (string.IsNullOrWhiteSpace(rule.OutputEventType)) findings.Add(new RuleSubmissionFinding { Level = "error", Message = "outputEventType is required" });
                     var scopeError = GatherRulesFunction.ValidateScopeAndEmitMode(rule);
                     if (scopeError != null) findings.Add(new RuleSubmissionFinding { Level = "error", Message = scopeError });
-                    findings.Add(new RuleSubmissionFinding { Level = "info", Message = "Collector guardrails are enforced on the device; the full allowlist check runs in the MCP validate_rule tool." });
+                    findings.Add(new RuleSubmissionFinding { Level = "info", Message = "Collector guardrails are enforced on the device; the full allowlist check runs in the MCP tool test_rule (mode \"validate\")." });
                 }
 
                 if (submission.RuleJson.Length > MaxRuleJsonLength)

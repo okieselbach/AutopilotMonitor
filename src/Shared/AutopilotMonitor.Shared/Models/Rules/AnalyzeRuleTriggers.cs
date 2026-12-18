@@ -29,7 +29,7 @@ namespace AutopilotMonitor.Shared.Models
         /// Enforcement is code-only by design (this set gates CRUD validation AND the runtime
         /// matching in <see cref="OnEventTypes"/>, so a row that ever slips past validation is
         /// still inert). rules/guardrails.json carries the display/pre-flight mirror consumed
-        /// by the MCP validate_rule lint; a parity test pins the two against drift.
+        /// by the MCP test_rule(mode="validate") lint; a parity test pins the two against drift.
         /// </summary>
         public static readonly IReadOnlyCollection<string> BlockedOnEventTypes = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {

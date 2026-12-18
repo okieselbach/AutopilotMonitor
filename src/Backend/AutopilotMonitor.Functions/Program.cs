@@ -196,7 +196,7 @@ builder.Services.AddSingleton<AutopilotMonitor.Functions.Services.Deletion.ISess
 // RestoreSessionFunction; GA-only via EndpointAccessPolicyCatalog. No hosted-service registration
 // needed — the function is HTTP-triggered.
 builder.Services.AddSingleton<AutopilotMonitor.Functions.Services.Deletion.SessionRestoreService>();
-// Session copy (GA, via MCP session_data): reads a session the way its deletion would, writes it under a new
+// Session copy (GA, via MCP manage_session(action="copy")): reads a session the way its deletion would, writes it under a new
 // session id into any tenant, insert only, through the TableStorageService partial.
 builder.Services.AddSingleton<AutopilotMonitor.Functions.Services.SessionCopy.ISessionCopyStore>(
     sp => sp.GetRequiredService<TableStorageService>());

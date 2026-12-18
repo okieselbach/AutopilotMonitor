@@ -11,7 +11,7 @@ using static AutopilotMonitor.Functions.Functions.Metrics.TenantLifecycleFacts;
 namespace AutopilotMonitor.Functions.Functions.Metrics
 {
     /// <summary>
-    /// Operator-only tenant activity (GA → Metrics → Tenant Activity and the MCP tool get_tenant_activity): how
+    /// Operator-only tenant activity (GA → Metrics → Tenant Activity and the MCP tool get_metrics(metric="tenant_activity")): how
     /// every signed-up tenant used the product in the last N full UTC days against the N days before —
     /// enrollments, success, active days, lifecycle stage and portal users. The configuration rows, the per-tenant
     /// counters, the daily usage rows and the portal sign-in history are joined here, once for both consumers.

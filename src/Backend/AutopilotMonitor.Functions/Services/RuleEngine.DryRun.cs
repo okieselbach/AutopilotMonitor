@@ -4,7 +4,7 @@ namespace AutopilotMonitor.Functions.Services
 {
     /// <summary>
     /// Dry-run (diagnostic) evaluation of a single draft analyze rule against a session's events.
-    /// Powers the rule-authoring loop (portal / MCP `test_analyze_rule`): the author gets a full
+    /// Powers the rule-authoring loop (portal / MCP `test_rule(mode="session")`): the author gets a full
     /// per-condition trace instead of the production path's fire-or-silent-null.
     ///
     /// Deliberately side-effect free: nothing is persisted, the session status is never touched,

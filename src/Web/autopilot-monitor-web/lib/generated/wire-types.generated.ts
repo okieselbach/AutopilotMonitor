@@ -1347,7 +1347,7 @@ export interface CustomsArchiveRunSummary {
   imeLogPatternsCount: number;
 }
 
-/** Fleet vulnerability exposure summary, aggregated from CveIndex rows. Serialized directly as the response body of GET metrics/vulnerability and GET global/metrics/vulnerability; consumed by the MCP get_vulnerability_summary tool - key names are part of that contract. */
+/** Fleet vulnerability exposure summary, aggregated from CveIndex rows. Serialized directly as the response body of GET metrics/vulnerability and GET global/metrics/vulnerability; consumed by the MCP get_metrics(metric="vulnerabilities") tool - key names are part of that contract. */
 export interface CveExposureSummary {
   windowDays: number;
   totalAffectedSessions: number;
@@ -4373,7 +4373,7 @@ export interface QueryBackendLogsErrorResponse {
   upstreamCode?: string;
   /** The store's HTTP status. */
   statusCode: number;
-  /** Which telemetry store answered (query_backend_logs source). */
+  /** Which telemetry store answered (the request's source). */
   source: string;
   hint?: string;
   /** The store's response body, capped; absent when empty. */
@@ -5962,7 +5962,7 @@ export interface SoftwareCve {
   affectedSessions: number;
 }
 
-/** Shared response of GET vulnerability/software-inventory (Global Admin, ?tenantId=) and GET metrics/software-inventory (caller's own tenant): the raw SoftwareInventory rows plus matched/unmatched counts. Consumed by the MCP get_software_inventory tool — key names are part of that contract. */
+/** Shared response of GET vulnerability/software-inventory (Global Admin, ?tenantId=) and GET metrics/software-inventory (caller's own tenant): the raw SoftwareInventory rows plus matched/unmatched counts. Consumed by the MCP get_metrics(metric="software") tool — key names are part of that contract. */
 export interface SoftwareInventoryResponse {
   success: boolean;
   tenantId: string;

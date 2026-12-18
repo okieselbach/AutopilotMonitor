@@ -149,7 +149,7 @@ public sealed class SharedManifestParityTests
             ["maintenanceTaskNames"] = MaintenanceTaskNames.All,
             ["maintenanceTaskGroups"] = MaintenanceTaskGroups.All,
             ["maintenanceTaskOutcomes"] = MaintenanceTaskOutcomes.All,
-            // Telemetry stores behind the operator KQL proxy (query_backend_logs `source`).
+            // Telemetry stores behind the operator KQL proxy (query_logs(source="telemetry") argument `store`).
             ["logSources"] = LogQuerySources.All,
             // Every machine-readable `code` an error envelope (IApiErrorResponse) can carry: the
             // generic catalog first, then the domain code classes. Declaration order kept.
@@ -159,7 +159,7 @@ public sealed class SharedManifestParityTests
                 .Concat(ConstStrings(typeof(Constants.BackupErrorCodes)))
                 .ToArray(),
             // The agent's app failure types (app_install_failed DataJson.failureType); the HRESULT constant
-            // that shares the class is not one. The MCP's lookup_error_code explains each.
+            // that shares the class is not one. The MCP's search_knowledge(source="error_code") explains each.
             ["appFailureTypes"] = ConstStrings(typeof(Constants.AppFailureTypes))
                 .Where(v => v != Constants.AppFailureTypes.DetectionFailureHResult)
                 .ToArray(),
@@ -174,7 +174,7 @@ public sealed class SharedManifestParityTests
             // the MCP tool's stage filter enumerates them — and the edition names the portal's plan facet uses.
             ["tenantActivityStages"] = TenantActivityStages.All,
             ["tenantEditions"] = TenantEditionNames.All,
-            // Which device address a build in GET health/ingest belongs to. The MCP's get_deployment_state
+            // Which device address a build in GET health/ingest belongs to. The MCP's get_platform(view="deployment")
             // picks the device endpoint's build by this key.
             ["ingestEndpointKeys"] = ConstStrings(typeof(IngestEndpointKeys)),
             // Vocabularies of the diagnosis headline (GET sessions/{id}/diagnosis): the portal's verdict

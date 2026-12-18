@@ -80,7 +80,7 @@ namespace AutopilotMonitor.Functions.Functions.Raw
             var agentVersionPrefix = query["agentVersionPrefix"];
             var imeAgentVersion = query["imeAgentVersion"];
             var imeAgentVersionPrefix = query["imeAgentVersionPrefix"];
-            // Device/hardware scalar filters — parity with search_sessions so the raw tool is a true
+            // Device/hardware scalar filters — parity with find_sessions(by="filters") so the raw tool is a true
             // superset, not a subset. All are already supported by SessionSearchFilter +
             // BuildSearchScanFilter / MatchesScanClientFilters; we only plumb the query params through.
             var manufacturer = query["manufacturer"];

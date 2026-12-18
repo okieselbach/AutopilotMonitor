@@ -65,7 +65,7 @@ public class BuiltInRuleCatalogPolicyTests
             ["ANALYZE-ID-004"] =
                 "A hybrid session whose user never obtained an Entra token must not lose its finding because " +
                 "the tracker skipped the remaining patterns on one line; the tracker state is shown next to " +
-                "the finding in get_session_summary (coverage) instead (plan session-coverage-and-absence-audit).",
+                "the finding in get_session(view=\"summary\") (coverage) instead (plan session-coverage-and-absence-audit).",
         };
 
     [Fact]
@@ -76,7 +76,7 @@ public class BuiltInRuleCatalogPolicyTests
         // line that carried it (ime_tracker_degraded). A built-in rule that asserts such an
         // absence either suppresses itself on degraded sessions (precondition
         // ime_tracker_degraded not_exists) or is listed above with the reason it does not.
-        // The IME-derived list is the guardrails.json mirror the MCP validate_rule lint reads,
+        // The IME-derived list is the guardrails.json mirror the MCP test_rule(mode="validate") lint reads,
         // so catalog and pre-flight judge by one list.
         var guardrailsPath = Path.Combine(FindRepoRoot(), "rules", "guardrails.json");
         var json = Newtonsoft.Json.Linq.JObject.Parse(File.ReadAllText(guardrailsPath));

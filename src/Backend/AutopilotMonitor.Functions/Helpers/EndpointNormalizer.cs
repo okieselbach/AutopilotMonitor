@@ -41,7 +41,7 @@ public static class EndpointNormalizer
     /// authenticated MCP-source caller can send it), and the key ends up in the CAS-conflict warning
     /// of the usage counter: control characters and line separators are removed, the characters Table
     /// Storage rejects in keys are replaced, and the length is capped. A real tool name
-    /// (<c>get_session_events</c>) passes through unchanged, so existing usage rows keep their keys.
+    /// (<c>query_events(mode="timeline")</c>) passes through unchanged, so existing usage rows keep their keys.
     /// Returns an empty string when nothing key-safe remains; callers then skip the prefix.
     /// </summary>
     public static string ToolNameKey(string? toolName)

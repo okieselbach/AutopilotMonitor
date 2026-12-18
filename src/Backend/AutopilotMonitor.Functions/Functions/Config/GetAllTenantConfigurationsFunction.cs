@@ -133,7 +133,7 @@ namespace AutopilotMonitor.Functions.Functions.Config
 
                 // Paginated mode: opt-in via ?pageSize=. Returns a secret-stripped projection
                 // so tenant secrets (webhook/SAS/branding URLs, allow-lists) never leave the
-                // backend. Consumed by the MCP list_tenants tool.
+                // backend. Consumed by the MCP get_tenants(view="list") tool.
                 _logger.LogInformation($"GetAllTenantConfigurations (page, size {parsed.PageSize}) by Global Admin {userIdentifier}");
 
                 var callerTenantId = TenantHelper.GetTenantId(req);

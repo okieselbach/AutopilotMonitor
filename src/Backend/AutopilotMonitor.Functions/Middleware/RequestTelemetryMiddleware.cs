@@ -49,7 +49,7 @@ public class RequestTelemetryMiddleware : IFunctionsWorkerMiddleware
     /// Query parameters whose value is a credential: the download tickets and the e-mail updates
     /// unsubscribe token (<c>t</c>), the delegation invitation (<c>token</c>), the Azure Monitor webhook
     /// secret (<c>secret</c>). The request row keeps that one was sent, never its value: whoever reads
-    /// the telemetry (a Global Admin's AI assistant through query_backend_logs included) must not find
+    /// the telemetry (a Global Admin's AI assistant through query_logs(source="telemetry") included) must not find
     /// a download, accept, unsubscribe or alert-sending capability there. A route that takes a new
     /// credential from the query adds its name here.
     /// </summary>

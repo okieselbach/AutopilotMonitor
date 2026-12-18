@@ -239,7 +239,7 @@ public class McpUsageOverviewAssemblyTests
     {
         var totals = Overview().Totals;
 
-        Assert.Equal(18, totals.Calls);       // every tool of the ranking, search_docs' 4 MCP-only calls included
+        Assert.Equal(18, totals.Calls);       // every tool of the ranking, search_knowledge(source="docs")' 4 MCP-only calls included
         Assert.Equal(4, totals.McpOnlyCalls);
         Assert.Equal(7, totals.Tools);
         Assert.Equal(62, totals.Requests);    // tenant A 55, tenant B 7 — the operator's 100 left out

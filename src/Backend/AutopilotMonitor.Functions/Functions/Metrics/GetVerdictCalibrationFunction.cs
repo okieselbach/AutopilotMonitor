@@ -14,7 +14,7 @@ namespace AutopilotMonitor.Functions.Functions.Metrics
     /// path, how many sessions it produced in the window, its share, how often it was overridden
     /// (admin / late completion / other), the 7-day re-enrollment proxy, and a 7d-vs-28d trend.
     /// Platform scope ("global" partition) or one tenant via ?tenantId=. Serves the admin
-    /// metrics page and the <c>get_verdict_calibration</c> MCP tool. Never customer-facing —
+    /// metrics page and the <c>get_metrics(metric="verdicts")</c> MCP tool. Never customer-facing —
     /// these are platform-internal classifier diagnostics, not product features.
     /// </summary>
     public class GetVerdictCalibrationFunction

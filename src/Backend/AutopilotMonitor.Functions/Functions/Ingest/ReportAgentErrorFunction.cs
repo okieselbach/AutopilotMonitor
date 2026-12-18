@@ -399,8 +399,8 @@ namespace AutopilotMonitor.Functions.Functions.Ingest
                     // EventType index is normally written by EventIngestProcessor, which this
                     // backend-materialized event never passes through. Without the upsert the event
                     // exists on the session timeline but is invisible to every search-by-eventType
-                    // surface (portal cross-session search, MCP search_sessions_by_event /
-                    // query_raw_events) — found the hard way in the 2026-07-22 incident analysis.
+                    // surface (portal cross-session search, MCP find_sessions(by="event") /
+                    // query_events(mode="raw")) — found the hard way in the 2026-07-22 incident analysis.
                     await sessionRepo.UpsertEventTypeIndexBatchAsync(
                         tenantId, report.SessionId, new List<EnrollmentEvent> { evt });
                 }

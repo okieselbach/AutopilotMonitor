@@ -107,7 +107,7 @@ namespace AutopilotMonitor.Functions.Functions.Metrics
         /// reconstructed delimited key. <paramref name="country"/> is required;
         /// <paramref name="region"/> and <paramref name="city"/> are optional
         /// wildcards that progressively narrow the result. Case-insensitive so a
-        /// country code or region/city label from get_geographic_metrics resolves
+        /// country code or region/city label from get_metrics(metric="geography") resolves
         /// regardless of casing — and so a country-only drilldown returns every
         /// session in that country (the broken case the opaque-key path produced
         /// 0 results for).

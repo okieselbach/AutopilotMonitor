@@ -1364,7 +1364,7 @@ namespace AutopilotMonitor.Functions.Services
         /// <summary>
         /// A tenant admin turned on-demand diagnostics upload on or off — the capability behind
         /// the session-detail Collect Logs button (portal Settings, the Collect Logs quick-config
-        /// dialog, MCP update_tenant_config, or a config revert). Fires only on the flip, not on
+        /// dialog, MCP manage_tenant_config(action="update"), or a config revert). Fires only on the flip, not on
         /// every diagnostics edit (<see cref="DiagnosticsUploadConfigChange.Detect"/>).
         /// Info-tier. The Collect Logs quick-config dialog (source <c>portal-collect-logs</c>)
         /// gets its own type <c>CollectLogsQuickConfigEnabled</c> so a rule can push on exactly

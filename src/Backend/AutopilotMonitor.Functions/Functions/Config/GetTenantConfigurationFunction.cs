@@ -86,7 +86,7 @@ namespace AutopilotMonitor.Functions.Functions.Config
 
         /// <summary>
         /// Redaction decision including the ?view=redacted opt-in, which forces the redacted
-        /// copy even for callers WITH secret clearance. Exists for the MCP get_tenant_config
+        /// copy even for callers WITH secret clearance. Exists for the MCP get_tenants(view="config")
         /// tool: a Global Admin's MCP session must never pull clear-text webhook/SAS secrets
         /// into model context. Pure static for unit-testing without an HttpRequestData mock.
         /// </summary>

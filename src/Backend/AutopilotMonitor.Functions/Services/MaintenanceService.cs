@@ -394,7 +394,7 @@ namespace AutopilotMonitor.Functions.Services
                                 // Backend-materialized events bypass EventIngestProcessor and thus the
                                 // cross-session EventType index — without this upsert session_timeout is
                                 // invisible to every search-by-eventType surface (portal cross-session
-                                // search, MCP search_sessions_by_event / query_raw_events).
+                                // search, MCP find_sessions(by="event") / query_events(mode="raw")).
                                 await _sessionRepo.UpsertEventTypeIndexBatchAsync(
                                     session.TenantId, session.SessionId, new List<EnrollmentEvent> { timeoutEvent });
 

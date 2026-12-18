@@ -7,7 +7,7 @@ namespace AutopilotMonitor.Functions.Helpers
 {
     /// <summary>
     /// Optional field projection for the <b>enriched</b> <see cref="EnrollmentEvent"/> stream served
-    /// by <c>/api/sessions/{id}/events</c> (the <c>get_session_events</c> tool). Callers that only
+    /// by <c>/api/sessions/{id}/events</c> (the <c>query_events(mode="timeline")</c> tool). Callers that only
     /// need to count or aggregate can request a lean subset and skip the heavy
     /// <see cref="EnrollmentEvent.Data"/> payload (a single <c>app_install_failed</c> event can be
     /// tens of KB), which otherwise dominates the response.

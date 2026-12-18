@@ -15,7 +15,7 @@ namespace AutopilotMonitor.Functions.Functions.Metrics
     /// succeeded, days to the first day with sessions, still active), plus the activity and plan state of
     /// every tenant. The configuration rows, the per-tenant counters and the daily usage rows are joined
     /// here, so the growth report never joins them itself. Tenants named in <c>excludeTenantIds</c> (the
-    /// operator's own and test tenants) leave every figure. Serves the <c>get_growth_metrics</c> MCP tool.
+    /// operator's own and test tenants) leave every figure. Serves the <c>get_metrics(metric="growth")</c> MCP tool.
     /// </summary>
     public class GetGrowthMetricsFunction
     {

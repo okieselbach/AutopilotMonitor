@@ -142,7 +142,7 @@ namespace AutopilotMonitor.Functions.Functions.Raw
                     .ToList();
                 // No error-code enrichment here by design: the raw endpoint returns the stored
                 // bytes verbatim (DataJson as the stored string). Decoded error meanings live on
-                // the enriched get_session_events / search_events tools.
+                // the enriched query_events(mode="timeline") / query_events(mode="search") tools.
 
                 string? singleNextLink = null;
                 if (!string.IsNullOrEmpty(sessionPage.NextRawToken))

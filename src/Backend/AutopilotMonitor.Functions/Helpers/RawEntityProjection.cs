@@ -10,8 +10,8 @@ namespace AutopilotMonitor.Functions.Helpers
     /// <c>/global</c> twins and <c>/api/global/raw/tables/{name}</c>). Unlike the curated DTO mappers (<c>MapIndexEntityToSessionSummary</c>,
     /// <c>MapToEnrollmentEvent</c>), this preserves <b>every stored column verbatim</b> — real
     /// PascalCase names plus <c>PartitionKey</c>/<c>RowKey</c>/<c>Timestamp</c> — so the raw tools
-    /// honour their name. The enriched/typed views live behind <c>search_sessions</c> /
-    /// <c>get_session</c> / <c>get_session_events</c> / <c>search_events</c>.
+    /// honour their name. The enriched/typed views live behind <c>find_sessions(by="filters")</c> /
+    /// <c>get_session</c> / <c>query_events(mode="timeline")</c> / <c>query_events(mode="search")</c>.
     /// </summary>
     /// <remarks>
     /// For sessions and events <see cref="ToDictionary"/> runs in the repository layer (it needs the Azure SDK type); the

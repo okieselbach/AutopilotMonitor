@@ -189,7 +189,7 @@ public class SearchSessionsFunction
     /// <summary>
     /// Projects SessionSummary objects down to the comma-separated field set. If no
     /// field name matches, returns a sensible default subset so callers passing typos
-    /// still get useful data instead of empty objects. The MCP tool search_sessions names
+    /// still get useful data instead of empty objects. The MCP tool find_sessions(by="filters") names
     /// these keys in the description of its fields argument; a test of the MCP server
     /// compares the two lists.
     /// </summary>
