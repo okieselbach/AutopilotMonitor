@@ -11,6 +11,7 @@ import type {
 import HowYouCompareSection from "../HowYouCompareSection";
 import PeerBenchmarkDetails from "../PeerBenchmarkDetails";
 import TimeAttributionSection from "../TimeAttributionSection";
+import { visibleText } from "@/test/markup";
 
 const metric = (own: number, typical: number, betterThanPct: number): PeerBenchmarkMetric => ({
   own, typical, p25: typical * 0.7, p75: typical * 1.4, betterThanPct,
@@ -20,8 +21,8 @@ const segment = (segmentKey: string, own: number, typical: number, betterThanPct
   segmentKey, duration: metric(own, typical, betterThanPct),
 });
 
-/** What a reader sees: the markup without tags. */
-const visibleText = (element: ReactElement) => renderToStaticMarkup(element).replace(/<[^>]+>/g, "").replace(/\s+/g, " ");
+/** What a reader sees of a rendered element. */
+const textOf = (element: ReactElement) => visibleText(renderToStaticMarkup(element));
 
 const userDriven = (over: Partial<PeerBenchmarkGroupResult> = {}): PeerBenchmarkGroupResult => ({
   group: "user_driven",
@@ -70,7 +71,7 @@ const timeAttribution: TimeAttributionMetricsResponse = {
 
 describe("RealmJoin positions count among the organizations that use it", () => {
   it("in the Time attribution hint", () => {
-    const realmJoin = visibleText(createElement(TimeAttributionSection, {
+    const realmJoin = textOf(createElement(TimeAttributionSection, {
       data: timeAttribution,
       peer: peer([segment("user_esp", 600, 620, 50), segment("realmjoin", 2040, 900, 15)]),
     }));
@@ -78,7 +79,7 @@ describe("RealmJoin positions count among the organizations that use it", () => 
       "RealmJoin takes 34.0 min here and 15.0 min at a typical organization that uses RealmJoin — longer than at 85% of organizations that use it.",
     );
 
-    const espApps = visibleText(createElement(TimeAttributionSection, {
+    const espApps = textOf(createElement(TimeAttributionSection, {
       data: timeAttribution,
       peer: peer([segment("esp_apps", 900, 300, 20), segment("realmjoin", 900, 900, 50)]),
     }));
@@ -86,13 +87,13 @@ describe("RealmJoin positions count among the organizations that use it", () => 
   });
 
   it("in the strength of What stands out", () => {
-    const realmJoin = visibleText(createElement(PeerBenchmarkDetails, {
+    const realmJoin = textOf(createElement(PeerBenchmarkDetails, {
       details: { segments: [segment("esp_apps", 300, 330, 55), segment("realmjoin", 600, 1500, 80)], apps: [] },
       ownSegments: [],
     }));
     expect(realmJoin).toContain("RealmJoin is shorter than at most organizations that use it: 10.0 min against 25.0 min.");
 
-    const espApps = visibleText(createElement(PeerBenchmarkDetails, {
+    const espApps = textOf(createElement(PeerBenchmarkDetails, {
       details: { segments: [segment("esp_apps", 120, 300, 85), segment("realmjoin", 900, 900, 50)], apps: [] },
       ownSegments: [],
     }));

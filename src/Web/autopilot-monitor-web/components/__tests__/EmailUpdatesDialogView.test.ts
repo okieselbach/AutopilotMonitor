@@ -3,6 +3,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { EmailUpdatesDialogView, type EmailUpdatesDialogViewProps } from "../EmailUpdatesDialogView";
 import type { EmailUpdatesStatusResponse } from "@/lib/generated/wire-types.generated";
+import { visibleText } from "@/test/markup";
 
 const noop = () => {};
 const ADDRESS = "anna@contoso.invalid";
@@ -37,21 +38,9 @@ function render(overrides: Partial<EmailUpdatesDialogViewProps>): string {
   return renderToStaticMarkup(createElement(EmailUpdatesDialogView, props));
 }
 
-/** The text a reader sees: tags out, entities decoded, whitespace collapsed. */
-function text(html: string): string {
-  return html
-    .replace(/<[^>]+>/g, " ")
-    .replace(/&#x27;/g, "'")
-    .replace(/&quot;/g, '"')
-    .replace(/&amp;/g, "&")
-    .replace(/\s+/g, " ")
-    .replace(/ ([.,;])/g, "$1")
-    .trim();
-}
-
 /** Every button as its label and opening tag. */
 function buttons(html: string): { label: string; tag: string }[] {
-  return [...html.matchAll(/(<button\b[^>]*>)([\s\S]*?)<\/button>/g)].map(([, tag, inner]) => ({ label: text(inner), tag }));
+  return [...html.matchAll(/(<button\b[^>]*>)([\s\S]*?)<\/button>/g)].map(([, tag, inner]) => ({ label: visibleText(inner), tag }));
 }
 
 function button(html: string, label: string): string {
@@ -71,17 +60,17 @@ describe("EmailUpdatesDialogView", () => {
 
   it("shows a failed read with Close only, also under view as", () => {
     const html = render({ status: null, loadError: "Your e-mail updates could not be loaded.", readOnly: true });
-    expect(text(html)).toContain("Your e-mail updates could not be loaded.");
+    expect(visibleText(html)).toContain("Your e-mail updates could not be loaded.");
     expect(buttons(html).map(b => b.label)).toEqual(["Close"]);
-    expect(text(html)).not.toContain("View as is read-only.");
+    expect(visibleText(html)).not.toContain("View as is read-only.");
   });
 
   it("offers both topics and the address to a person without a subscription", () => {
     const html = render({});
-    expect(text(html)).toContain("Get What's new and Service announcements by e-mail.");
+    expect(visibleText(html)).toContain("Get What's new and Service announcements by e-mail.");
     expect(html.match(/<input type="checkbox"[^>]*checked=""/g)).toHaveLength(2);
     expect(html).toContain(`value="${ADDRESS}"`);
-    expect(text(html)).toContain("We send a confirmation link to this address first.");
+    expect(visibleText(html)).toContain("We send a confirmation link to this address first.");
     expect(html).toMatch(/href="[^"]*\/privacy\/?"/);
     expect(buttons(html).map(b => b.label)).toEqual(["Cancel", "Subscribe"]);
     expect(isDisabled(button(html, "Subscribe"))).toBe(false);
@@ -106,40 +95,40 @@ describe("EmailUpdatesDialogView", () => {
   });
 
   it("names the address that was unsubscribed", () => {
-    expect(text(render({ unsubscribedFrom: ADDRESS }))).toContain(`Unsubscribed. No more update e-mails go to ${ADDRESS}.`);
+    expect(visibleText(render({ unsubscribedFrom: ADDRESS }))).toContain(`Unsubscribed. No more update e-mails go to ${ADDRESS}.`);
   });
 
   it("tells a pending person to check the inbox and how long the link works", () => {
     const html = render({ status: PENDING });
-    expect(text(html)).toContain(
+    expect(visibleText(html)).toContain(
       `Check your inbox We sent a confirmation link to ${ADDRESS}. Updates start once you confirm. The link works for 48 hours.`,
     );
-    expect(text(html)).toContain("Didn't get it? Check your junk folder, or send it again.");
+    expect(visibleText(html)).toContain("Didn't get it? Check your junk folder, or send it again.");
     expect(buttons(html).map(b => b.label)).toEqual(["send it again", "Cancel request", "Close"]);
   });
 
   it("says the link before stopped working after a resend", () => {
     const html = render({ status: PENDING, resent: true });
-    expect(text(html)).toContain("We sent a new link. The one before no longer works.");
+    expect(visibleText(html)).toContain("We sent a new link. The one before no longer works.");
     expect(buttons(html).map(b => b.label)).toEqual(["Cancel request", "Close"]);
   });
 
   it("drops send it again after the confirmation-mail limit and keeps it after any other failure", () => {
     const limited = render({ status: PENDING, error: { text: LIMIT, limit: true } });
     expect(limited).toContain('role="alert"');
-    expect(text(limited)).toContain(LIMIT);
+    expect(visibleText(limited)).toContain(LIMIT);
     expect(buttons(limited).map(b => b.label)).toEqual(["Cancel request", "Close"]);
 
     const failed = render({ status: PENDING, error: { text: "The confirmation e-mail could not be sent.", limit: false } });
-    expect(text(failed)).toContain("The confirmation e-mail could not be sent.");
+    expect(visibleText(failed)).toContain("The confirmation e-mail could not be sent.");
     expect(buttons(failed).map(b => b.label)).toEqual(["send it again", "Cancel request", "Close"]);
   });
 
   it("shows since when a subscription runs and keeps Save off until something changes", () => {
     const stored = { email: ADDRESS, whatsNew: true, announcements: false };
     const html = render({ status: CONFIRMED, form: stored });
-    expect(text(html)).toContain("Subscribed since Dec 7, 2026.");
-    expect(text(html)).toContain("A new address pauses updates until you confirm it.");
+    expect(visibleText(html)).toContain("Subscribed since Dec 7, 2026.");
+    expect(visibleText(html)).toContain("A new address pauses updates until you confirm it.");
     expect(buttons(html).map(b => b.label)).toEqual(["Unsubscribe", "Close", "Save"]);
     expect(isDisabled(button(html, "Save"))).toBe(true);
     expect(button(html, "Save")).not.toContain("title=");
@@ -154,15 +143,15 @@ describe("EmailUpdatesDialogView", () => {
 
   it("says Subscribed. when the confirmation time is missing", () => {
     const html = render({ status: { ...CONFIRMED, confirmedUtc: undefined } });
-    expect(text(html)).toContain("Subscribed.");
-    expect(text(html)).not.toContain("since");
+    expect(visibleText(html)).toContain("Subscribed.");
+    expect(visibleText(html)).not.toContain("since");
   });
 
   it("under view as shows the status but no control that writes", () => {
     for (const status of [NONE, PENDING, CONFIRMED]) {
       const html = render({ status, readOnly: true });
       expect(buttons(html).map(b => b.label)).toEqual(["Close"]);
-      expect(text(html)).toContain("View as is read-only.");
+      expect(visibleText(html)).toContain("View as is read-only.");
       expect(html.match(/<input(?![^>]*disabled="")[^>]*>/g)).toBeNull();
     }
   });

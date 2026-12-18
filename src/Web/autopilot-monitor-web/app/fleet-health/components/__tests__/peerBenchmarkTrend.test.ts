@@ -5,6 +5,7 @@ import type { PeerBenchmarkGroupResult, PeerBenchmarkMetric, PeerBenchmarkMonth,
 import { FULL_YEAR_MONTHS, RETENTION_COMPUTED_AT, RETENTION_MONTHS, START_MONTHS } from "@/lib/__tests__/peerBenchmarkTrendSamples";
 import HowYouCompareSection from "../HowYouCompareSection";
 import PeerBenchmarkTrend from "../PeerBenchmarkTrend";
+import { visibleText } from "@/test/markup";
 
 const metric = (own: number, typical: number, betterThanPct: number): PeerBenchmarkMetric => ({
   own, typical, p25: typical * 0.7, p75: typical * 1.4, betterThanPct,
@@ -39,10 +40,6 @@ const response = (g: PeerBenchmarkGroupResult, detailsIncluded = true): PeerBenc
 const section = (data: PeerBenchmarkResponse) =>
   renderToStaticMarkup(createElement(HowYouCompareSection, { state: { status: "ready", data }, showUpgrade: false }));
 
-/** What a reader sees: the markup without tags. */
-const visibleText = (html: string) =>
-  html.replace(/<[^>]+>/g, "").replace(/&#x27;/g, "'").replace(/&quot;/g, '"').replace(/&amp;/g, "&").replace(/\s+/g, " ");
-
 describe("How you compare carries two Pro lines", () => {
   it("Over the months first, then Where your minutes go, each opening its own part", () => {
     const html = section(response(group(START_MONTHS)));
@@ -75,8 +72,8 @@ describe("Over the months", () => {
     const text = visibleText(html);
     expect(text).toContain("Each point covers the 30 days up to its month's end.");
     expect(text).not.toContain("Over the months");
-    expect(text).toContain("Enrollment timeSuccess rateFirst-time-right");
-    expect(text).toContain("YouTypical organizationMiddle half of organizations");
+    expect(text).toContain("Enrollment time Success rate First-time-right");
+    expect(text).toContain("You Typical organization Middle half of organizations");
     expect(text).toContain("Show as table ▾");
     expect(html).toContain('role="img"');
     expect(html).toContain(
@@ -94,7 +91,7 @@ describe("Over the months", () => {
   it("explains own months cut by a short data retention", () => {
     const text = visibleText(render(RETENTION_MONTHS, { retentionDays: 90, computedAtUtc: RETENTION_COMPUTED_AT }));
     expect(text).toContain("Your own months go back 90 days, your data retention. Keep up to 365 days under Configuration → Maintenance → Data Management to see a full year.");
-    expect(text).toContain("Enrollment timeSuccess rate");
+    expect(text).toContain("Enrollment time Success rate");
     expect(text).not.toContain("First-time-right");
     expect(visibleText(render(RETENTION_MONTHS, { retentionDays: 365, computedAtUtc: RETENTION_COMPUTED_AT }))).not.toContain("data retention");
   });
