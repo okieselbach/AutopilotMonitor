@@ -539,6 +539,7 @@ public static class EndpointAccessPolicyCatalog
         // /api/global/.
         new("GET",    "global/sessions/{sessionId}/delete/preview",   EndpointPolicy.GlobalReadOrAdmin),
         new("POST",   "global/sessions/{sessionId}/restore",          EndpointPolicy.GlobalAdminOnly),
+        new("POST",   "global/sessions/{sessionId}/copy",             EndpointPolicy.GlobalAdminOnly),
         new("GET",    "global/sessions/{sessionId}/deletion-manifest", EndpointPolicy.GlobalReadOrAdmin),
         // Platform-operational (cascade-delete restore prep) — GA + read-only Reader only, NOT delegated.
         new("GET",    "global/tenants/{tenantId}/deletion-manifests",  EndpointPolicy.GlobalReadOrAdmin, TenantScoping.RouteParam, excludeDelegated: true),

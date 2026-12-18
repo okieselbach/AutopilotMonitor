@@ -24110,6 +24110,607 @@
         }
       ]
     },
+    "SessionCopyFinding": {
+      "kind": "object",
+      "doc": "An identity the copy found but has no replacement for.",
+      "fields": [
+        {
+          "name": "kind",
+          "type": {
+            "kind": "primitive",
+            "name": "string"
+          },
+          "doc": "SessionCopyReplacementKinds."
+        },
+        {
+          "name": "value",
+          "type": {
+            "kind": "primitive",
+            "name": "string"
+          }
+        }
+      ]
+    },
+    "SessionCopyFreeStrings": {
+      "kind": "object",
+      "doc": "Free text of the copy that no replacement touched, as it would be written.",
+      "fields": [
+        {
+          "name": "eventSources",
+          "type": {
+            "kind": "array",
+            "element": {
+              "kind": "primitive",
+              "name": "string"
+            }
+          }
+        },
+        {
+          "name": "appNames",
+          "type": {
+            "kind": "array",
+            "element": {
+              "kind": "primitive",
+              "name": "string"
+            }
+          }
+        },
+        {
+          "name": "softwareNames",
+          "type": {
+            "kind": "array",
+            "element": {
+              "kind": "primitive",
+              "name": "string"
+            }
+          },
+          "doc": "The software inventory names the copy adds to the target tenant."
+        },
+        {
+          "name": "failureReason",
+          "type": {
+            "kind": "primitive",
+            "name": "string"
+          },
+          "optional": true
+        },
+        {
+          "name": "sampleMessages",
+          "type": {
+            "kind": "map",
+            "value": {
+              "kind": "primitive",
+              "name": "string"
+            }
+          },
+          "doc": "The first message per event type."
+        },
+        {
+          "name": "sourceNotes",
+          "type": {
+            "kind": "array",
+            "element": {
+              "kind": "primitive",
+              "name": "string"
+            }
+          },
+          "doc": "The notes of the source session (\"lane: note\"); they are not copied."
+        }
+      ]
+    },
+    "SessionCopyGeo": {
+      "kind": "object",
+      "doc": "The location a copy shows in place of the source's.",
+      "fields": [
+        {
+          "name": "city",
+          "type": {
+            "kind": "primitive",
+            "name": "string"
+          }
+        },
+        {
+          "name": "region",
+          "type": {
+            "kind": "primitive",
+            "name": "string"
+          }
+        },
+        {
+          "name": "country",
+          "type": {
+            "kind": "primitive",
+            "name": "string"
+          },
+          "doc": "Two-letter country code."
+        },
+        {
+          "name": "latitude",
+          "type": {
+            "kind": "primitive",
+            "name": "number"
+          }
+        },
+        {
+          "name": "longitude",
+          "type": {
+            "kind": "primitive",
+            "name": "number"
+          }
+        }
+      ]
+    },
+    "SessionCopyLeak": {
+      "kind": "object",
+      "doc": "A source value that would remain in the copy.",
+      "fields": [
+        {
+          "name": "table",
+          "type": {
+            "kind": "primitive",
+            "name": "string"
+          }
+        },
+        {
+          "name": "partitionKey",
+          "type": {
+            "kind": "primitive",
+            "name": "string"
+          }
+        },
+        {
+          "name": "rowKey",
+          "type": {
+            "kind": "primitive",
+            "name": "string"
+          }
+        },
+        {
+          "name": "column",
+          "type": {
+            "kind": "primitive",
+            "name": "string"
+          }
+        },
+        {
+          "name": "value",
+          "type": {
+            "kind": "primitive",
+            "name": "string"
+          },
+          "doc": "The source value found."
+        },
+        {
+          "name": "context",
+          "type": {
+            "kind": "primitive",
+            "name": "string"
+          },
+          "doc": "The text around it."
+        }
+      ]
+    },
+    "SessionCopyReplacement": {
+      "kind": "object",
+      "doc": "One replacement: From becomes To in every value and key, ignoring case; a From of only letters and digits only as a whole word.",
+      "fields": [
+        {
+          "name": "from",
+          "type": {
+            "kind": "primitive",
+            "name": "string"
+          }
+        },
+        {
+          "name": "to",
+          "type": {
+            "kind": "primitive",
+            "name": "string"
+          }
+        },
+        {
+          "name": "kind",
+          "type": {
+            "kind": "primitive",
+            "name": "string"
+          },
+          "optional": true,
+          "doc": "Answers only: why the value is replaced (SessionCopyReplacementKinds)."
+        }
+      ]
+    },
+    "SessionCopyRequest": {
+      "kind": "object",
+      "doc": "Body of POST global/sessions/{sessionId}/copy. One shape for the dry run and the copy: a call without PlanToken writes nothing and answers with the plan; the same body plus the token of a clean plan writes the copy.",
+      "fields": [
+        {
+          "name": "targetTenantId",
+          "type": {
+            "kind": "primitive",
+            "name": "string",
+            "nullable": true
+          },
+          "optional": true,
+          "doc": "The tenant that receives the copy."
+        },
+        {
+          "name": "sourceTenantId",
+          "type": {
+            "kind": "primitive",
+            "name": "string",
+            "nullable": true
+          },
+          "optional": true,
+          "doc": "The tenant of the source session, for a session the lookup table does not know."
+        },
+        {
+          "name": "replacements",
+          "type": {
+            "kind": "array",
+            "element": {
+              "kind": "ref",
+              "name": "SessionCopyReplacement"
+            }
+          },
+          "optional": true,
+          "doc": "Replacements added to the suggested ones or overriding them; a to equal to from keeps the value."
+        },
+        {
+          "name": "scrub",
+          "type": {
+            "kind": "primitive",
+            "name": "boolean",
+            "nullable": true
+          },
+          "optional": true,
+          "doc": "Replace identities (people, device, domains, addresses). Always on across tenants, off by default within one."
+        },
+        {
+          "name": "namePool",
+          "type": {
+            "kind": "array",
+            "element": {
+              "kind": "primitive",
+              "name": "string"
+            }
+          },
+          "optional": true,
+          "doc": "Names for people (first.last) in place of the built-in pool."
+        },
+        {
+          "name": "timeShiftDays",
+          "type": {
+            "kind": "primitive",
+            "name": "number",
+            "nullable": true
+          },
+          "optional": true,
+          "doc": "Move the whole session by whole days (negative = earlier); not together with StartDate."
+        },
+        {
+          "name": "startDate",
+          "type": {
+            "kind": "primitive",
+            "name": "string",
+            "nullable": true
+          },
+          "optional": true,
+          "doc": "yyyy-MM-dd: move the session by whole days so it starts on this UTC day."
+        },
+        {
+          "name": "allowFuture",
+          "type": {
+            "kind": "primitive",
+            "name": "boolean",
+            "nullable": true
+          },
+          "optional": true,
+          "doc": "Accept a time shift that puts the end of the session after now."
+        },
+        {
+          "name": "geo",
+          "type": {
+            "kind": "ref",
+            "name": "SessionCopyGeo",
+            "nullable": true
+          },
+          "optional": true,
+          "doc": "Replaces the location of the session and of its device_location event."
+        },
+        {
+          "name": "note",
+          "type": {
+            "kind": "primitive",
+            "name": "string",
+            "nullable": true
+          },
+          "optional": true,
+          "doc": "Demo story, written as the operator note of the copy."
+        },
+        {
+          "name": "planToken",
+          "type": {
+            "kind": "primitive",
+            "name": "string",
+            "nullable": true
+          },
+          "optional": true,
+          "doc": "The token of a clean dry run with the same body; only with it is anything written."
+        }
+      ]
+    },
+    "SessionCopyResponse": {
+      "kind": "object",
+      "doc": "Answer of POST global/sessions/{sessionId}/copy, for the dry run and the copy.",
+      "fields": [
+        {
+          "name": "outcome",
+          "type": {
+            "kind": "primitive",
+            "name": "string"
+          },
+          "doc": "SessionCopyOutcomes: planned, blocked, copied or alreadyCopied."
+        },
+        {
+          "name": "message",
+          "type": {
+            "kind": "primitive",
+            "name": "string"
+          },
+          "doc": "What happened and what to do next."
+        },
+        {
+          "name": "planToken",
+          "type": {
+            "kind": "primitive",
+            "name": "string"
+          },
+          "optional": true,
+          "doc": "Planned only: send it with the same body to write the copy."
+        },
+        {
+          "name": "newSessionId",
+          "type": {
+            "kind": "primitive",
+            "name": "string"
+          }
+        },
+        {
+          "name": "sourceTenantId",
+          "type": {
+            "kind": "primitive",
+            "name": "string"
+          }
+        },
+        {
+          "name": "sourceSessionId",
+          "type": {
+            "kind": "primitive",
+            "name": "string"
+          }
+        },
+        {
+          "name": "targetTenantId",
+          "type": {
+            "kind": "primitive",
+            "name": "string"
+          }
+        },
+        {
+          "name": "targetDomain",
+          "type": {
+            "kind": "primitive",
+            "name": "string"
+          },
+          "optional": true,
+          "doc": "The domain name of the target tenant, the name it is known by."
+        },
+        {
+          "name": "scrub",
+          "type": {
+            "kind": "primitive",
+            "name": "boolean"
+          }
+        },
+        {
+          "name": "timeShiftDays",
+          "type": {
+            "kind": "primitive",
+            "name": "number"
+          }
+        },
+        {
+          "name": "timeChanges",
+          "type": {
+            "kind": "array",
+            "element": {
+              "kind": "ref",
+              "name": "SessionCopyTimeChange"
+            }
+          },
+          "optional": true,
+          "doc": "The time columns of the session row before and after the shift."
+        },
+        {
+          "name": "rowsByTable",
+          "type": {
+            "kind": "map",
+            "value": {
+              "kind": "primitive",
+              "name": "number"
+            }
+          },
+          "optional": true,
+          "doc": "Rows the copy writes (or wrote) per table."
+        },
+        {
+          "name": "inventoryCounters",
+          "type": {
+            "kind": "primitive",
+            "name": "number"
+          },
+          "doc": "Software inventory counters of the target the copy adds one to."
+        },
+        {
+          "name": "replacements",
+          "type": {
+            "kind": "array",
+            "element": {
+              "kind": "ref",
+              "name": "SessionCopyReplacement"
+            }
+          },
+          "optional": true,
+          "doc": "Every replacement, longest first."
+        },
+        {
+          "name": "unresolved",
+          "type": {
+            "kind": "array",
+            "element": {
+              "kind": "ref",
+              "name": "SessionCopyFinding"
+            }
+          },
+          "optional": true,
+          "doc": "Identities found without a replacement; each needs one in replacements before a copy."
+        },
+        {
+          "name": "leaks",
+          "type": {
+            "kind": "array",
+            "element": {
+              "kind": "ref",
+              "name": "SessionCopyLeak"
+            }
+          },
+          "optional": true,
+          "doc": "Places where a source value would remain after the replacements."
+        },
+        {
+          "name": "blockers",
+          "type": {
+            "kind": "array",
+            "element": {
+              "kind": "primitive",
+              "name": "string"
+            }
+          },
+          "optional": true,
+          "doc": "Other reasons the plan cannot be written."
+        },
+        {
+          "name": "freeStrings",
+          "type": {
+            "kind": "ref",
+            "name": "SessionCopyFreeStrings"
+          },
+          "optional": true,
+          "doc": "Free text that stays as it is, for review."
+        },
+        {
+          "name": "sessionRow",
+          "type": {
+            "kind": "map",
+            "value": {
+              "kind": "primitive",
+              "name": "string"
+            }
+          },
+          "optional": true,
+          "doc": "The session row as the copy writes it (values cut to 120 characters)."
+        },
+        {
+          "name": "verification",
+          "type": {
+            "kind": "ref",
+            "name": "SessionCopyVerification"
+          },
+          "optional": true,
+          "doc": "Copied only: the read-back of the new session."
+        },
+        {
+          "name": "omitted",
+          "type": {
+            "kind": "map",
+            "value": {
+              "kind": "primitive",
+              "name": "number"
+            }
+          },
+          "optional": true,
+          "doc": "Entries left out of the lists above to keep the answer small, by list."
+        },
+        {
+          "name": "durationMs",
+          "type": {
+            "kind": "primitive",
+            "name": "number"
+          }
+        }
+      ]
+    },
+    "SessionCopyTimeChange": {
+      "kind": "object",
+      "doc": "One time column of the session row, before and after the shift (ISO 8601, UTC).",
+      "fields": [
+        {
+          "name": "column",
+          "type": {
+            "kind": "primitive",
+            "name": "string"
+          }
+        },
+        {
+          "name": "from",
+          "type": {
+            "kind": "primitive",
+            "name": "string"
+          }
+        },
+        {
+          "name": "to",
+          "type": {
+            "kind": "primitive",
+            "name": "string"
+          }
+        }
+      ]
+    },
+    "SessionCopyVerification": {
+      "kind": "object",
+      "doc": "The read-back of a written copy.",
+      "fields": [
+        {
+          "name": "ok",
+          "type": {
+            "kind": "primitive",
+            "name": "boolean"
+          }
+        },
+        {
+          "name": "rowsByTable",
+          "type": {
+            "kind": "map",
+            "value": {
+              "kind": "primitive",
+              "name": "number"
+            }
+          },
+          "doc": "Rows found under the new session id per table, as the deletion of the session would find them."
+        },
+        {
+          "name": "problems",
+          "type": {
+            "kind": "array",
+            "element": {
+              "kind": "primitive",
+              "name": "string"
+            }
+          }
+        }
+      ]
+    },
     "SessionDeletionListItem": {
       "kind": "object",
       "doc": "One session row in a cascade-deletion state (GetSessionDeletionsList).",

@@ -30,6 +30,7 @@ public class DetectionOptOutRouteCoverageTests
     {
         "POST global/raw/logs",
         "POST global/session-reports/download-ticket",
+        "POST global/sessions/{sessionId}/copy",
     };
 
     /// <summary>
@@ -100,6 +101,8 @@ public class DetectionOptOutRouteCoverageTests
         ["GET global/delegated-slots/{tenantId}"] = Targeted,
         ["GET global/customs-archive/{tenantId}/{historyRowKey}"] = Targeted,
         ["GET global/customs-archive/{tenantId}/{historyRowKey}/{archiveRowKey}"] = Targeted,
+        // The dry run reports one session; unlike the support reads it refuses an opted-out source tenant (422).
+        ["POST global/sessions/{sessionId}/copy"] = Targeted,
 
         // Operational
         ["GET global/session-deletions"] = Operational,

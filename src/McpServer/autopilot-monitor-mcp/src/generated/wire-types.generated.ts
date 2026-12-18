@@ -5256,6 +5256,138 @@ export interface SessionAnnotationScopedItem {
   ruleIds: string[];
 }
 
+/** An identity the copy found but has no replacement for. */
+export interface SessionCopyFinding {
+  /** SessionCopyReplacementKinds. */
+  kind: string;
+  value: string;
+}
+
+/** Free text of the copy that no replacement touched, as it would be written. */
+export interface SessionCopyFreeStrings {
+  eventSources: string[];
+  appNames: string[];
+  /** The software inventory names the copy adds to the target tenant. */
+  softwareNames: string[];
+  failureReason?: string;
+  /** The first message per event type. */
+  sampleMessages: Record<string, string>;
+  /** The notes of the source session ("lane: note"); they are not copied. */
+  sourceNotes: string[];
+}
+
+/** The location a copy shows in place of the source's. */
+export interface SessionCopyGeo {
+  city: string;
+  region: string;
+  /** Two-letter country code. */
+  country: string;
+  latitude: number;
+  longitude: number;
+}
+
+/** A source value that would remain in the copy. */
+export interface SessionCopyLeak {
+  table: string;
+  partitionKey: string;
+  rowKey: string;
+  column: string;
+  /** The source value found. */
+  value: string;
+  /** The text around it. */
+  context: string;
+}
+
+/** One replacement: From becomes To in every value and key, ignoring case; a From of only letters and digits only as a whole word. */
+export interface SessionCopyReplacement {
+  from: string;
+  to: string;
+  /** Answers only: why the value is replaced (SessionCopyReplacementKinds). */
+  kind?: string;
+}
+
+/** Body of POST global/sessions/{sessionId}/copy. One shape for the dry run and the copy: a call without PlanToken writes nothing and answers with the plan; the same body plus the token of a clean plan writes the copy. */
+export interface SessionCopyRequest {
+  /** The tenant that receives the copy. */
+  targetTenantId?: string | null;
+  /** The tenant of the source session, for a session the lookup table does not know. */
+  sourceTenantId?: string | null;
+  /** Replacements added to the suggested ones or overriding them; a to equal to from keeps the value. */
+  replacements?: SessionCopyReplacement[];
+  /** Replace identities (people, device, domains, addresses). Always on across tenants, off by default within one. */
+  scrub?: boolean | null;
+  /** Names for people (first.last) in place of the built-in pool. */
+  namePool?: string[];
+  /** Move the whole session by whole days (negative = earlier); not together with StartDate. */
+  timeShiftDays?: number | null;
+  /** yyyy-MM-dd: move the session by whole days so it starts on this UTC day. */
+  startDate?: string | null;
+  /** Accept a time shift that puts the end of the session after now. */
+  allowFuture?: boolean | null;
+  /** Replaces the location of the session and of its device_location event. */
+  geo?: SessionCopyGeo | null;
+  /** Demo story, written as the operator note of the copy. */
+  note?: string | null;
+  /** The token of a clean dry run with the same body; only with it is anything written. */
+  planToken?: string | null;
+}
+
+/** Answer of POST global/sessions/{sessionId}/copy, for the dry run and the copy. */
+export interface SessionCopyResponse {
+  /** SessionCopyOutcomes: planned, blocked, copied or alreadyCopied. */
+  outcome: string;
+  /** What happened and what to do next. */
+  message: string;
+  /** Planned only: send it with the same body to write the copy. */
+  planToken?: string;
+  newSessionId: string;
+  sourceTenantId: string;
+  sourceSessionId: string;
+  targetTenantId: string;
+  /** The domain name of the target tenant, the name it is known by. */
+  targetDomain?: string;
+  scrub: boolean;
+  timeShiftDays: number;
+  /** The time columns of the session row before and after the shift. */
+  timeChanges?: SessionCopyTimeChange[];
+  /** Rows the copy writes (or wrote) per table. */
+  rowsByTable?: Record<string, number>;
+  /** Software inventory counters of the target the copy adds one to. */
+  inventoryCounters: number;
+  /** Every replacement, longest first. */
+  replacements?: SessionCopyReplacement[];
+  /** Identities found without a replacement; each needs one in replacements before a copy. */
+  unresolved?: SessionCopyFinding[];
+  /** Places where a source value would remain after the replacements. */
+  leaks?: SessionCopyLeak[];
+  /** Other reasons the plan cannot be written. */
+  blockers?: string[];
+  /** Free text that stays as it is, for review. */
+  freeStrings?: SessionCopyFreeStrings;
+  /** The session row as the copy writes it (values cut to 120 characters). */
+  sessionRow?: Record<string, string>;
+  /** Copied only: the read-back of the new session. */
+  verification?: SessionCopyVerification;
+  /** Entries left out of the lists above to keep the answer small, by list. */
+  omitted?: Record<string, number>;
+  durationMs: number;
+}
+
+/** One time column of the session row, before and after the shift (ISO 8601, UTC). */
+export interface SessionCopyTimeChange {
+  column: string;
+  from: string;
+  to: string;
+}
+
+/** The read-back of a written copy. */
+export interface SessionCopyVerification {
+  ok: boolean;
+  /** Rows found under the new session id per table, as the deletion of the session would find them. */
+  rowsByTable: Record<string, number>;
+  problems: string[];
+}
+
 /** One session row in a cascade-deletion state (GetSessionDeletionsList). */
 export interface SessionDeletionListItem {
   tenantId: string;

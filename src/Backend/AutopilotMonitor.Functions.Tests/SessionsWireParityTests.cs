@@ -1032,6 +1032,155 @@ public class SessionsWireParityTests
             });
     }
 
+    // ---- CopySession (POST global/sessions/{sessionId}/copy) -----------------------------------
+
+    [Fact]
+    public void SessionCopyResponse_pins_the_dry_run_report_shape()
+    {
+        var rows = new Dictionary<string, int> { ["Events"] = 412, ["Sessions"] = 1, ["SessionAnnotations"] = 2 };
+        var sessionRow = new Dictionary<string, string> { ["DeviceName"] = "DESKTOP-K2V9XQ4", ["Status"] = "Succeeded" };
+        var samples = new Dictionary<string, string> { ["app_install_failed"] = "Company Portal failed with 0x87D1041C" };
+        var omitted = new Dictionary<string, int> { ["appNames"] = 12 };
+        AssertParity(
+            new
+            {
+                outcome = "planned",
+                message = "Dry run: nothing was written.",
+                planToken = "v1.0b6f7a37-1111-4d61-9c93-0aa111111111." + new string('a', 64),
+                newSessionId = "0b6f7a37-1111-4d61-9c93-0aa111111111",
+                sourceTenantId = "6a6a35a2-30b2-4f2f-9a1b-6d9f1a2b3c4d",
+                sourceSessionId = "0b6f7a37-2222-4d61-9c93-0aa222222222",
+                targetTenantId = "7b7b46b3-41c3-4a3a-8b2c-7e0a2b3c4d5e",
+                targetDomain = "tatooine.example",
+                scrub = true,
+                timeShiftDays = 14,
+                timeChanges = new[] { new { column = "StartedAt", from = "2026-11-02T08:00:00.0000000Z", to = "2026-11-16T08:00:00.0000000Z" } },
+                rowsByTable = rows,
+                inventoryCounters = 37,
+                replacements = new[] { new { from = "jdoe@contoso.com", to = "leia.organa@tatooine.example", kind = "upn" } },
+                unresolved = new[] { new { kind = "domain", value = "contoso.onmicrosoft.com" } },
+                leaks = new[]
+                {
+                    new
+                    {
+                        table = "Events", partitionKey = "7b7b46b3-41c3-4a3a-8b2c-7e0a2b3c4d5e_0b6f7a37-1111-4d61-9c93-0aa111111111",
+                        rowKey = "20261116080000123_0000000042", column = "Message", value = "jdoe", context = "Saved jdoePhoto.png",
+                    },
+                },
+                blockers = new[] { "The session has rows in table FutureTable, which the copy does not know yet." },
+                freeStrings = new
+                {
+                    eventSources = new[] { "Agent", "IME" },
+                    appNames = new[] { "Company Portal" },
+                    softwareNames = new[] { "Microsoft Edge" },
+                    failureReason = "App installation failed",
+                    sampleMessages = samples,
+                    sourceNotes = new[] { "operator: [root_cause_confirmed] Proxy blocked the ESP" },
+                },
+                sessionRow,
+                omitted,
+                durationMs = 840L,
+            },
+            new SessionCopyResponse
+            {
+                Outcome = SessionCopyOutcomes.Planned,
+                Message = "Dry run: nothing was written.",
+                PlanToken = "v1.0b6f7a37-1111-4d61-9c93-0aa111111111." + new string('a', 64),
+                NewSessionId = "0b6f7a37-1111-4d61-9c93-0aa111111111",
+                SourceTenantId = "6a6a35a2-30b2-4f2f-9a1b-6d9f1a2b3c4d",
+                SourceSessionId = "0b6f7a37-2222-4d61-9c93-0aa222222222",
+                TargetTenantId = "7b7b46b3-41c3-4a3a-8b2c-7e0a2b3c4d5e",
+                TargetDomain = "tatooine.example",
+                Scrub = true,
+                TimeShiftDays = 14,
+                TimeChanges = new() { new SessionCopyTimeChange { Column = "StartedAt", From = "2026-11-02T08:00:00.0000000Z", To = "2026-11-16T08:00:00.0000000Z" } },
+                RowsByTable = rows,
+                InventoryCounters = 37,
+                Replacements = new() { new SessionCopyReplacement { From = "jdoe@contoso.com", To = "leia.organa@tatooine.example", Kind = SessionCopyReplacementKinds.Upn } },
+                Unresolved = new() { new SessionCopyFinding { Kind = SessionCopyReplacementKinds.Domain, Value = "contoso.onmicrosoft.com" } },
+                Leaks = new()
+                {
+                    new SessionCopyLeak
+                    {
+                        Table = "Events", PartitionKey = "7b7b46b3-41c3-4a3a-8b2c-7e0a2b3c4d5e_0b6f7a37-1111-4d61-9c93-0aa111111111",
+                        RowKey = "20261116080000123_0000000042", Column = "Message", Value = "jdoe", Context = "Saved jdoePhoto.png",
+                    },
+                },
+                Blockers = new() { "The session has rows in table FutureTable, which the copy does not know yet." },
+                FreeStrings = new SessionCopyFreeStrings
+                {
+                    EventSources = new() { "Agent", "IME" },
+                    AppNames = new() { "Company Portal" },
+                    SoftwareNames = new() { "Microsoft Edge" },
+                    FailureReason = "App installation failed",
+                    SampleMessages = samples,
+                    SourceNotes = new() { "operator: [root_cause_confirmed] Proxy blocked the ESP" },
+                },
+                SessionRow = sessionRow,
+                Omitted = omitted,
+                DurationMs = 840,
+            });
+    }
+
+    [Fact]
+    public void SessionCopyResponse_pins_the_copy_with_its_read_back_and_drops_the_report_when_already_copied()
+    {
+        var found = new Dictionary<string, int> { ["Events"] = 412, ["Sessions"] = 1 };
+        AssertParity(
+            new
+            {
+                outcome = "copied",
+                message = "Copied as session 0b6f7a37-1111-4d61-9c93-0aa111111111.",
+                newSessionId = "0b6f7a37-1111-4d61-9c93-0aa111111111",
+                sourceTenantId = "6a6a35a2-30b2-4f2f-9a1b-6d9f1a2b3c4d",
+                sourceSessionId = "0b6f7a37-2222-4d61-9c93-0aa222222222",
+                targetTenantId = "7b7b46b3-41c3-4a3a-8b2c-7e0a2b3c4d5e",
+                scrub = false,
+                timeShiftDays = 0,
+                inventoryCounters = 0,
+                verification = new { ok = false, rowsByTable = found, problems = new[] { "SessionsIndex: 0 of 1 rows found" } },
+                durationMs = 2100L,
+            },
+            new SessionCopyResponse
+            {
+                Outcome = SessionCopyOutcomes.Copied,
+                Message = "Copied as session 0b6f7a37-1111-4d61-9c93-0aa111111111.",
+                NewSessionId = "0b6f7a37-1111-4d61-9c93-0aa111111111",
+                SourceTenantId = "6a6a35a2-30b2-4f2f-9a1b-6d9f1a2b3c4d",
+                SourceSessionId = "0b6f7a37-2222-4d61-9c93-0aa222222222",
+                TargetTenantId = "7b7b46b3-41c3-4a3a-8b2c-7e0a2b3c4d5e",
+                Verification = new SessionCopyVerification { Ok = false, RowsByTable = found, Problems = new() { "SessionsIndex: 0 of 1 rows found" } },
+                DurationMs = 2100,
+            });
+        AssertParity(
+            new
+            {
+                outcome = "alreadyCopied",
+                message = "This plan token was copied already.",
+                newSessionId = "0b6f7a37-1111-4d61-9c93-0aa111111111",
+                sourceTenantId = "6a6a35a2-30b2-4f2f-9a1b-6d9f1a2b3c4d",
+                sourceSessionId = "0b6f7a37-2222-4d61-9c93-0aa222222222",
+                targetTenantId = "7b7b46b3-41c3-4a3a-8b2c-7e0a2b3c4d5e",
+                targetDomain = "tatooine.example",
+                scrub = true,
+                timeShiftDays = 0,
+                inventoryCounters = 0,
+                durationMs = 12L,
+            },
+            new SessionCopyResponse
+            {
+                Outcome = SessionCopyOutcomes.AlreadyCopied,
+                Message = "This plan token was copied already.",
+                NewSessionId = "0b6f7a37-1111-4d61-9c93-0aa111111111",
+                SourceTenantId = "6a6a35a2-30b2-4f2f-9a1b-6d9f1a2b3c4d",
+                SourceSessionId = "0b6f7a37-2222-4d61-9c93-0aa222222222",
+                TargetTenantId = "7b7b46b3-41c3-4a3a-8b2c-7e0a2b3c4d5e",
+                TargetDomain = "tatooine.example",
+                Scrub = true,
+                DurationMs = 12,
+            });
+    }
+
     private static void AssertParity(object anonymousLiteral, IApiResponse typed)
         => ApiResponseWireParityTests.AssertWireIdentical(anonymousLiteral, typed);
 }

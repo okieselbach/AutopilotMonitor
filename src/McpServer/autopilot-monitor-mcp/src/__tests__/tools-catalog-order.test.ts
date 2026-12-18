@@ -188,6 +188,8 @@ describe('role catalog snapshot — privilege-leak guard', () => {
     'search_sessions',
     'search_sessions_by_cve',
     'search_sessions_by_event',
+    // Session data write surface (strictGa): copies a session into a tenant (GlobalAdminOnly route).
+    'session_data',
     // Rule-authoring trio: validate_rule is MCP-local (no backend call) and listed
     // for every role; test_analyze_rule and test_log_pattern call routes that are
     // TenantAdminOrGlobalReader, so they are listed only where the backend would
@@ -228,6 +230,10 @@ describe('role catalog snapshot — privilege-leak guard', () => {
   // (get_maintenance_tasks) but never queues a run (POST maintenance/trigger is GlobalAdminOnly).
   const MAINTENANCE_WRITE_GA_STRICT = ['run_maintenance'];
 
+  // Session data write surface: strictGa only — a copy writes into any tenant
+  // (POST global/sessions/{sessionId}/copy is GlobalAdminOnly).
+  const SESSION_DATA_GA_STRICT = ['session_data'];
+
   // Platform-only tools: a non-platform caller (tenant or delegated) gets no
   // cross-fleet aggregate surface at all. Superset of RAW_GA_STRICT and
   // CONFIG_WRITE_GA_STRICT (those are also platform-only) plus the curated
@@ -263,6 +269,7 @@ describe('role catalog snapshot — privilege-leak guard', () => {
     'revert_tenant_config',
     'review_rule_submission',
     'run_maintenance',
+    'session_data',
     'update_tenant_config',
   ];
 
@@ -287,7 +294,7 @@ describe('role catalog snapshot — privilege-leak guard', () => {
 
   it('Global Reader = GA minus the secret-bearing raw tools, the config-write surface and the annotation write (strictGa split)', () => {
     expect(registeredToolNames(true, false)).toEqual(
-      without(GA_FULL, [...RAW_GA_STRICT, ...CONFIG_WRITE_GA_STRICT, ...ANNOTATION_WRITE_GA_STRICT, ...RULE_SUBMISSION_WRITE_GA_STRICT, ...MAINTENANCE_WRITE_GA_STRICT]));
+      without(GA_FULL, [...RAW_GA_STRICT, ...CONFIG_WRITE_GA_STRICT, ...ANNOTATION_WRITE_GA_STRICT, ...RULE_SUBMISSION_WRITE_GA_STRICT, ...MAINTENANCE_WRITE_GA_STRICT, ...SESSION_DATA_GA_STRICT]));
   });
 
   it('Tenant Admin = GA minus all platform-only tools', () => {
@@ -318,6 +325,7 @@ describe('role catalog snapshot — privilege-leak guard', () => {
       ['ANNOTATION_WRITE_GA_STRICT', ANNOTATION_WRITE_GA_STRICT],
       ['RULE_SUBMISSION_WRITE_GA_STRICT', RULE_SUBMISSION_WRITE_GA_STRICT],
       ['MAINTENANCE_WRITE_GA_STRICT', MAINTENANCE_WRITE_GA_STRICT],
+      ['SESSION_DATA_GA_STRICT', SESSION_DATA_GA_STRICT],
       ['PLATFORM_ONLY', PLATFORM_ONLY],
       ['DELEGATED_HIDDEN', DELEGATED_HIDDEN],
       ['DELEGATED_ADDED', DELEGATED_ADDED],
@@ -336,7 +344,7 @@ describe('role catalog snapshot — privilege-leak guard', () => {
     const registeredDiff = registeredToolNames(true, true).filter((n) => !readerNames.includes(n)).sort();
     expect([...GA_STRICT_TOOL_NAMES].sort()).toEqual(registeredDiff);
     expect([...GA_STRICT_TOOL_NAMES].sort()).toEqual(
-      [...RAW_GA_STRICT, ...CONFIG_WRITE_GA_STRICT, ...ANNOTATION_WRITE_GA_STRICT, ...RULE_SUBMISSION_WRITE_GA_STRICT, ...MAINTENANCE_WRITE_GA_STRICT].sort());
+      [...RAW_GA_STRICT, ...CONFIG_WRITE_GA_STRICT, ...ANNOTATION_WRITE_GA_STRICT, ...RULE_SUBMISSION_WRITE_GA_STRICT, ...MAINTENANCE_WRITE_GA_STRICT, ...SESSION_DATA_GA_STRICT].sort());
   });
 
   it('the secret-bearing raw tools are a subset of the platform-only tools', () => {

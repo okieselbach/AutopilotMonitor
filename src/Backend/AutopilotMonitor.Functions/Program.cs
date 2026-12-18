@@ -196,6 +196,11 @@ builder.Services.AddSingleton<AutopilotMonitor.Functions.Services.Deletion.ISess
 // RestoreSessionFunction; GA-only via EndpointAccessPolicyCatalog. No hosted-service registration
 // needed — the function is HTTP-triggered.
 builder.Services.AddSingleton<AutopilotMonitor.Functions.Services.Deletion.SessionRestoreService>();
+// Session copy (GA, via MCP session_data): reads a session the way its deletion would, writes it under a new
+// session id into any tenant, insert only, through the TableStorageService partial.
+builder.Services.AddSingleton<AutopilotMonitor.Functions.Services.SessionCopy.ISessionCopyStore>(
+    sp => sp.GetRequiredService<TableStorageService>());
+builder.Services.AddSingleton<AutopilotMonitor.Functions.Services.SessionCopy.SessionCopyService>();
 // PR4: cascade-delete worker pipeline. Verifier + Handler are pure DI plumbing; Worker is the
 // queue poll-loop. Registered as HostedService in PR5 (the producer-wiring PR) so the queue
 // drains as soon as the flag-gated DeleteSessionFunction starts producing envelopes; without

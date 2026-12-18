@@ -29,7 +29,17 @@ export const GA_STRICT_TOOL_NAMES: ReadonlySet<string> = new Set([
   'reseed_rules_from_github',
   'delete_rule_submission',
   'run_maintenance',
+  'session_data',
 ]);
+
+/** session_data actions; export and import are to follow under the same tool. */
+const SESSION_DATA_ACTIONS = ['copy'] as const;
+
+/**
+ * Backend deadline of session_data: the copy reads the whole source session, writes it and reads it back. The largest
+ * sessions run to about 9,000 rows, written in batches; the 30 s default leaves no headroom for a cold instance.
+ */
+const SESSION_DATA_TIMEOUT_MS = 120_000;
 
 /** Default first-page size of get_fleet_overview's session list (a fleet snapshot, not a sweep). */
 const FLEET_OVERVIEW_PAGE_SIZE = 25;
@@ -139,6 +149,8 @@ import type {
   RuleStatsResponse,
   RuleStatsRuleAggregate,
   SessionAnnotationListResponse,
+  SessionCopyRequest,
+  SessionCopyResponse,
   SessionListResponse,
   SessionReportListResponse,
   SessionStatsResponse,
@@ -1442,6 +1454,55 @@ export function registerAdminTools(server: McpServer, ga: boolean, strictGa: boo
         return toolError('run_maintenance', args, error);
       }
     })
+  );
+
+  // Tool 18j: session_data — real Global Admin only (write). action=copy copies one finished session into a tenant under
+  // a new session id for demos; a call without planToken is the dry run and writes nothing.
+  if (strictGa) server.registerTool(
+    'session_data',
+    {
+      title: 'Session Data',
+      description:
+        'action=copy: copy one finished session into a tenant under a new session id, for demos. Without planToken ' +
+        'it is a dry run that writes nothing and reports replacements (the identities found), unresolved (each needs a ' +
+        'replacement), leaks, blockers, freeStrings (untouched text: read it for names), timeChanges and sessionRow; a ' +
+        'clean plan carries planToken. The SAME arguments plus planToken write the copy (answer: verification); a ' +
+        'changed body or source answers 409, the same token again alreadyCopied. Across tenants identities are always ' +
+        'replaced, within one only with scrub=true. Check targetDomain: it names the receiving tenant.',
+      inputSchema: {
+        action: z.enum(SESSION_DATA_ACTIONS).describe('copy.'),
+        sessionId: SessionIdSchema.describe('The session to copy.'),
+        targetTenantId: TenantGuidSchema.describe('The receiving tenant.'),
+        sourceTenantId: TenantGuidSchema.optional().describe('The session\'s tenant, if the lookup does not know the session.'),
+        replacements: z.array(z.object({ from: z.string(), to: z.string() })).optional()
+          .describe('On top of the dry run\'s suggestions: the same from overrides one, to equal to from keeps the value, ' +
+                    'a new from is replaced everywhere (case-insensitive; letters-and-digits values as whole words).'),
+        scrub: z.boolean().optional().describe('Within one tenant: replace identities too.'),
+        namePool: z.array(z.string()).optional().describe('first.last names instead of the built-in pool.'),
+        timeShiftDays: z.number().int().optional().describe('Move the session by whole days; not with startDate.'),
+        startDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().describe('yyyy-MM-dd: the UTC day the session starts on.'),
+        allowFuture: z.boolean().optional().describe('Accept session times after now.'),
+        geo: z.object({ city: z.string(), region: z.string(), country: z.string(), latitude: z.number(), longitude: z.number() })
+          .optional().describe('New location (two-letter country); drops the network operator.'),
+        note: z.string().optional().describe('Operator note of the copy (the receiving tenant sees it).'),
+        planToken: z.string().optional().describe('Token of a clean dry run; only with it is anything written.'),
+      },
+      annotations: MUTATING,
+    },
+    async (args) => withToolTelemetry('session_data', args, async () => {
+      try {
+        const { action: _action, sessionId, ...body } = args;
+        const data = await apiFetch<SessionCopyResponse>(`/api/global/sessions/${encodeURIComponent(sessionId)}/copy`, {
+          method: 'POST',
+          body: jsonBody<SessionCopyRequest>(body),
+          signal: AbortSignal.timeout(SESSION_DATA_TIMEOUT_MS),
+        });
+        return toolResultText(data, MAX_RESULT_SIZE_CHARS.adminStream);
+      } catch (error: unknown) {
+        return toolError('session_data', args, error);
+      }
+    // replacements, namePool and note name the source's people and domains: the tool log keeps their count only.
+    }, { replacements: 'keys', namePool: 'keys', note: 'drop', geo: 'keys' })
   );
 
   // Tool 18a: get_deployment_state — platform scope; every source but the device app's build

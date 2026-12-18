@@ -66,7 +66,9 @@ const ROLES: Role[] = [
   // 52,348 and 56,713 chars).
   // Raised 2026-12-17 by +41 (GA and tenant-admin; the other roles stayed under their ceilings): get_peer_benchmark
   // says its durations leave out the wait for RealmJoin to begin (measured 100,005 and 55,580 chars).
-  { label: 'global-admin', isGlobalAdmin: true, isGlobalReader: false, maxCatalogChars: 100_009 },
+  // Raised 2026-12-18 by +2,899 (GA only): session_data, the copy of a session into a tenant for demos (13 arguments,
+  // a dry run and a token call; measured 102,904 chars).
+  { label: 'global-admin', isGlobalAdmin: true, isGlobalReader: false, maxCatalogChars: 102_908 },
   { label: 'global-reader', isGlobalAdmin: false, isGlobalReader: true, maxCatalogChars: 83_276 },
   // Raised 2026-11-04 by +400: search_sessions gained the groupTag filter and five Autopilot
   // projection keys (measured 53,318 chars; the other roles stayed under their ceilings).

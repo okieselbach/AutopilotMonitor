@@ -455,7 +455,7 @@ namespace AutopilotMonitor.Functions.Services
         /// SoftwareInventory RowKey format: <c>vendor:name:version</c> through
         /// <see cref="TableKeySanitizer"/>, capped at 512 characters.
         /// </summary>
-        private static string BuildSoftwareInventoryRowKey(string vendor, string name, string version)
+        internal static string BuildSoftwareInventoryRowKey(string vendor, string name, string version)
         {
             var raw = $"{vendor ?? string.Empty}:{name ?? string.Empty}:{version ?? string.Empty}";
             var sanitized = TableKeySanitizer.Sanitize(raw);
