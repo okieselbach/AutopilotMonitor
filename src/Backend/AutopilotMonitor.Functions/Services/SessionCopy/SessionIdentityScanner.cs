@@ -134,6 +134,12 @@ namespace AutopilotMonitor.Functions.Services.SessionCopy
         private static readonly Regex Mac = new(
             @"(?<![0-9A-Fa-f:\-])(?:[0-9A-Fa-f]{2}[:\-]){5}[0-9A-Fa-f]{2}(?![0-9A-Fa-f:\-])", Options, SessionCopyReplacer.MatchTimeout);
 
+        // Twelve digits without separators are an address only under a key that says so: the agent writes the
+        // adapter's address in .NET's spelling ("macAddress":"00155D…"). Elsewhere they are ids of anything.
+        private static readonly Regex MacField = new(
+            @"(?<![A-Za-z])[A-Za-z]*Mac(?:Address)?(?:\\*"")?[ \t]*[:=][ \t]*(?:\\*"")?([0-9A-Fa-f]{12})(?![0-9A-Za-z])",
+            Options | RegexOptions.IgnoreCase, SessionCopyReplacer.MatchTimeout);
+
         // An address is an identity only where the field says so (outbound or public IP, gateway, DNS, adapter
         // address); a dotted quad elsewhere is almost always a product version (1.104.102.0).
         private static readonly Regex IpField = new(
@@ -242,6 +248,8 @@ namespace AutopilotMonitor.Functions.Services.SessionCopy
                 }
                 foreach (Match m in Mac.Matches(text))
                     macs.Add(m.Value);
+                foreach (Match m in MacField.Matches(text))
+                    macs.Add(m.Groups[1].Value);
                 foreach (Match m in IpField.Matches(text))
                 {
                     var ip = m.Groups[1].Value;
@@ -362,6 +370,7 @@ namespace AutopilotMonitor.Functions.Services.SessionCopy
 
             foreach (var thumbprint in thumbprints)
                 found.AddOrReplace(SessionCopyReplacementKinds.Thumbprint, thumbprint, HexString(Derive(key, "thumbprint", thumbprint, 20)));
+            AddUnseparatedSpellings(macs, input.Strings);
             foreach (var mac in macs)
                 found.AddOrReplace(SessionCopyReplacementKinds.Mac, mac, MacAddress(key, mac));
             var n = 0;
@@ -527,16 +536,42 @@ namespace AutopilotMonitor.Functions.Services.SessionCopy
             return new string(chars);
         }
 
-        /// <summary>A locally administered unicast address with the source's separator.</summary>
+        /// <summary>
+        /// The Delivery Optimization group id ends in the gateway's address without separators, in lower case like
+        /// any GUID: an address found with separators is also looked for in that spelling.
+        /// </summary>
+        private static void AddUnseparatedSpellings(SortedSet<string> macs, IReadOnlyList<string> strings)
+        {
+            foreach (var digits in macs.Select(MacDigits).Where(d => !macs.Contains(d)).Distinct().ToList())
+            {
+                foreach (var text in strings)
+                {
+                    var at = text?.IndexOf(digits, StringComparison.OrdinalIgnoreCase) ?? -1;
+                    if (at >= 0)
+                    {
+                        macs.Add(text!.Substring(at, digits.Length));
+                        break;
+                    }
+                }
+            }
+        }
+
+        private static string MacDigits(string mac) => mac.Replace(":", string.Empty).Replace("-", string.Empty).ToUpperInvariant();
+
+        /// <summary>
+        /// A locally administered unicast address in the source's spelling (separator ':', '-' or none, and its case),
+        /// derived from the twelve digits alone: every spelling of one address gets the same new one.
+        /// </summary>
         private static string MacAddress(byte[] key, string mac)
         {
-            var bytes = Derive(key, "mac", mac, 12);
-            var separator = mac.Contains(':') ? ":" : "-";
+            var bytes = Derive(key, "mac", MacDigits(mac), 12);
+            var separator = mac.Contains(':') ? ":" : mac.Contains('-') ? "-" : string.Empty;
             var octets = new string[6];
             octets[0] = new string(new[] { Hex[bytes[0] % 16], "26AE"[bytes[1] % 4] });
             for (var i = 1; i < 6; i++)
                 octets[i] = new string(new[] { Hex[bytes[2 * i] % 16], Hex[bytes[2 * i + 1] % 16] });
-            return string.Join(separator, octets);
+            var address = string.Join(separator, octets);
+            return mac.Any(char.IsAsciiLetterLower) && !mac.Any(char.IsAsciiLetterUpper) ? address.ToLowerInvariant() : address;
         }
 
         private static string HexString(byte[] bytes) => Convert.ToHexString(bytes);

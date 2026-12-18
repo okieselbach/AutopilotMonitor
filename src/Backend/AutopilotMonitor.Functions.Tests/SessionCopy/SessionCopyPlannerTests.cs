@@ -299,6 +299,32 @@ public class SessionCopyPlannerTests
     }
 
     [Fact]
+    public void A_mac_leaves_no_trace_in_the_copy_in_any_spelling()
+    {
+        var rows = StandardRows();
+        rows.Add(Event(3, Started.AddMinutes(3), "network_interface_info",
+            "{\"adapterName\":\"Ethernet\",\"macAddress\":\"AABBCC00006F\"}", "Active interface: Ethernet"));
+        rows.Add(Event(4, Started.AddMinutes(4), "do_group_id_auto_set",
+            "{\"groupId\":\"00063065-0000-00a8-0101-aabbcc000007\",\"gatewayMac\":\"AA-BB-CC-00-00-07\"}",
+            "Delivery Optimization GroupId set to 00063065-0000-00a8-0101-aabbcc000007 (gateway 192.168.1.1)"));
+
+        var plan = Plan(Source(rows), replacements: new[] { TenantDomain });
+
+        Assert.True(plan.IsClean, Report(plan));
+        foreach (var text in plan.Rows.SelectMany(r => r.Values.Values).Select(v => v?.ToString() ?? string.Empty))
+        {
+            foreach (var source in new[] { "AABBCC00006F", "AABBCC000007", "AA-BB-CC-00-00-07" })
+                Assert.DoesNotContain(source, text, StringComparison.OrdinalIgnoreCase);
+        }
+        var groupIdEvent = plan.Rows.Single(r => r.GetString("EventType") == "do_group_id_auto_set");
+        var data = JsonNode.Parse(groupIdEvent.GetString("DataJson")!)!;
+        var gateway = data["gatewayMac"]!.GetValue<string>();
+        var groupId = data["groupId"]!.GetValue<string>();
+        Assert.EndsWith("-" + gateway.Replace("-", string.Empty, StringComparison.Ordinal).ToLowerInvariant(), groupId, StringComparison.Ordinal);
+        Assert.Contains(groupId, groupIdEvent.GetString("Message"), StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void A_guid_column_whose_replacement_is_no_guid_blocks()
     {
         var device = Guid.Parse("eeeeeeee-1111-4000-8000-000000000001");

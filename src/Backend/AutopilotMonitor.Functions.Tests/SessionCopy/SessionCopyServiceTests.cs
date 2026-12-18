@@ -241,6 +241,9 @@ public class SessionCopyServiceTests
     {
         var f = new Fixture();
         var dryRun = (await f.CopyAsync(Body())).Response!;
+        // The provenance note is a row of the copy too: the message, the table counts and the audit agree.
+        var rows = dryRun.RowsByTable!.Values.Sum().ToString(CultureInfo.InvariantCulture);
+        Assert.Contains("would write " + rows + " rows", dryRun.Message, StringComparison.Ordinal);
 
         var result = await f.CopyAsync(Body(b => b.PlanToken = dryRun.PlanToken));
 
@@ -255,7 +258,7 @@ public class SessionCopyServiceTests
                                     && ((string)e["Note"]).StartsWith("copy: source=" + SourceTenant + "/" + SourceSession + " at=", StringComparison.Ordinal)),
             It.IsAny<CancellationToken>()), Times.Once);
         f.Audit.Verify(a => a.LogAuditEntryAsync(Constants.AuditGlobalTenantId, SessionCopyService.AuditAction, "Session",
-            dryRun.NewSessionId, Actor, It.Is<Dictionary<string, string>>(d => d["sourceSessionId"] == SourceSession && d["targetTenantId"] == TargetTenant)),
+            dryRun.NewSessionId, Actor, It.Is<Dictionary<string, string>>(d => d["sourceSessionId"] == SourceSession && d["targetTenantId"] == TargetTenant && d["rows"] == rows)),
             Times.Once);
         f.Audit.VerifyNoOtherCalls();
     }

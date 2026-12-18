@@ -286,7 +286,7 @@ namespace AutopilotMonitor.Functions.Services.SessionCopy
                 response.Outcome = plan.IsClean ? SessionCopyOutcomes.Planned : SessionCopyOutcomes.Blocked;
                 response.PlanToken = plan.IsClean ? "v1." + newSessionId + "." + plan.Fingerprint : null;
                 response.Message = plan.IsClean
-                    ? $"Dry run: nothing was written. The copy would write {plan.Rows.Count} rows into tenant {target} ({targetConfig.DomainName}) as session {newSessionId}. Send the same body with planToken to write it."
+                    ? $"Dry run: nothing was written. The copy would write {plan.RowsByTable().Values.Sum()} rows into tenant {target} ({targetConfig.DomainName}) as session {newSessionId}. Send the same body with planToken to write it."
                     : $"Dry run: the copy cannot be written yet ({plan.Unresolved.Count} unresolved, {plan.Leaks.Count} leaks, {plan.Blockers.Count} blockers). Add replacements for the unresolved values and the leaks, then run the dry run again.";
                 response.DurationMs = watch.ElapsedMilliseconds;
                 return SessionCopyResult.Ok(response);
@@ -341,7 +341,7 @@ namespace AutopilotMonitor.Functions.Services.SessionCopy
                     ["newSessionId"] = newSessionId,
                     ["scrub"] = scrub ? "on" : "off",
                     ["timeShiftDays"] = days.ToString(CultureInfo.InvariantCulture),
-                    ["rows"] = plan.Rows.Count.ToString(CultureInfo.InvariantCulture),
+                    ["rows"] = plan.RowsByTable().Values.Sum().ToString(CultureInfo.InvariantCulture),
                     ["inventoryCounters"] = plan.Counters.Count.ToString(CultureInfo.InvariantCulture),
                     ["replacements"] = plan.Replacements.Count.ToString(CultureInfo.InvariantCulture),
                     ["verified"] = response.Verification.Ok ? "true" : "false",

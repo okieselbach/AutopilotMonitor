@@ -175,6 +175,33 @@ public class SessionIdentityScannerTests
         Assert.Matches("^[0-9A-F][26AE](-[0-9A-F]{2}){5}$", Find(found, "AA-BB-CC-DD-EE-FF")!.To!);
     }
 
+    [Fact]
+    public void A_mac_gets_one_new_address_in_every_spelling()
+    {
+        var found = Scan(new[]
+        {
+            "{\"adapterName\":\"Ethernet\",\"macAddress\":\"AABBCC00006F\"}",
+            "{\"MACAddress\":\"aa:bb:cc:00:00:6f\"}",
+            "{\"groupId\":\"00063065-0000-00a8-0101-aabbcc000007\",\"gatewayMac\":\"AA-BB-CC-00-00-07\"}",
+        });
+
+        var adapter = Find(found, "AABBCC00006F")!.To!;
+        Assert.Matches("^[0-9A-F][26AE][0-9A-F]{10}$", adapter);
+        Assert.Equal(adapter.ToLowerInvariant(), Find(found, "aa:bb:cc:00:00:6f")!.To!.Replace(":", string.Empty, StringComparison.Ordinal));
+        var gateway = Find(found, "AA-BB-CC-00-00-07")!.To!;
+        var inGroupId = Assert.Single(found, s => s.From == "aabbcc000007");
+        Assert.Equal(gateway.Replace("-", string.Empty, StringComparison.Ordinal).ToLowerInvariant(), inGroupId.To);
+    }
+
+    [Theory]
+    [InlineData("{\"buildId\":\"AABBCC00006F\"}")]
+    [InlineData("{\"interfaceId\":\"{0F0E0D0C-1111-4222-8333-AABBCC00006F}\"}")]
+    [InlineData("{\"macAddress\":\"AABBCC00006F01\"}")]
+    public void Twelve_hex_digits_are_an_address_only_under_a_mac_key(string text)
+    {
+        Assert.DoesNotContain(Scan(new[] { text }), s => s.Kind == SessionCopyReplacementKinds.Mac);
+    }
+
     [Theory]
     [InlineData("0123456789")]
     [InlineData("System Serial Number")]
