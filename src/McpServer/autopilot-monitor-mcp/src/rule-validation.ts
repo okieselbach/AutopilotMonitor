@@ -1,5 +1,5 @@
 /**
- * MCP-local validation of draft gather/analyze rules for the `validate_rule` tool.
+ * MCP-local validation of draft gather/analyze rules for the `test_rule(mode="validate")` tool.
  *
  * Three layers:
  * 1. JSON-Schema validation (ajv, draft 2020-12) against the baked schemas — the same
@@ -468,7 +468,7 @@ function lintAnalyzeRule(rule: Record<string, unknown>): ValidationFinding[] {
           'it is only as good as the log tracker that would have matched it. Either add a precondition ' +
           `{ eventType: "${IME_TRACKER_DEGRADED_EVENT_TYPE}", operator: "not_exists" } so the rule stays silent when the tracker ` +
           'skipped work, or build the rule on a positive agent signal instead (pattern: app_install_starved). ' +
-          'get_session_summary → coverage.gaps shows the tracker state per session.',
+          'get_session(view="summary") → coverage.gaps shows the tracker state per session.',
       });
     }
   }
@@ -689,7 +689,7 @@ function lintGatherRule(rule: Record<string, unknown>): ValidationFinding[] {
 
 /** logparser-specific parameter lint. Matching runs on the DEVICE with .NET regex —
  * this only pre-checks what would make the rule dead; real pattern testing belongs in
- * test_log_pattern (agent-exact engine). */
+ * test_rule(mode="log_pattern") (agent-exact engine). */
 function lintLogparserParameters(rule: Record<string, unknown>): ValidationFinding[] {
   const findings: ValidationFinding[] = [];
   const parameters = (rule.parameters ?? {}) as Record<string, unknown>;
@@ -712,7 +712,7 @@ function lintLogparserParameters(rule: Record<string, unknown>): ValidationFindi
     level: 'info',
     message:
       'logparser matching is case-SENSITIVE and runs on the agent\'s .NET regex engine — a pattern verified in a JS/PHP/Python tester can behave differently. ' +
-      'Test it with test_log_pattern(pattern, sampleLines) against real lines from the log file before deploying (Tenant Admin).',
+      'Test it with test_rule(mode="log_pattern", pattern, sampleLines) against real lines from the log file before deploying (Tenant Admin).',
   });
 
   const format = parameters.format;

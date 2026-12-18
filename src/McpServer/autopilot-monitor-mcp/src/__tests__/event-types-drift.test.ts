@@ -89,10 +89,10 @@ describe('event-type catalog drift vs C# Constants.EventTypes', () => {
   });
 });
 
-describe('get_session_summary event-type sets ⊆ canonical catalog', () => {
+describe('get_session(view="summary") event-type sets ⊆ canonical catalog', () => {
   // These hand-curated sets in sessions.ts drive timeline filtering/ranking.
   // A phantom member (a string with no matching event type) silently degrades
-  // get_session_summary — collector noise leaks in, or a real event never
+  // get_session(view="summary") — collector noise leaks in, or a real event never
   // key-ranks. They bypass the C#-drift test above (which only checks the
   // public catalog), so guard them directly against ALL_EVENT_TYPES.
   const known = new Set(ALL_EVENT_TYPES);

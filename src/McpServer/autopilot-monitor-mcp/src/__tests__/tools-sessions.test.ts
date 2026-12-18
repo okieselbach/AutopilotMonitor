@@ -18,7 +18,7 @@ beforeAll(() => {
   if (RUN_INTEGRATION) getToken(); // Fail fast if no token
 });
 
-suite('search_sessions', () => {
+suite('find_sessions(by="filters")', () => {
   it('should return sessions (cross-tenant, no filters)', async () => {
     const data = await apiFetch<any>(`/api/global/search/sessions?limit=3`);
     expect(data.success).toBe(true);
@@ -54,7 +54,7 @@ suite('search_sessions', () => {
   });
 });
 
-suite('search_sessions_by_event', () => {
+suite('find_sessions(by="event")', () => {
   it('should find sessions with enrollment_complete events', async () => {
     const data = await apiFetch<any>(
       `/api/global/search/sessions-by-event?eventType=enrollment_complete&limit=3`,
@@ -72,7 +72,7 @@ suite('search_sessions_by_event', () => {
   });
 });
 
-suite('get_session', () => {
+suite('get_session(view="record")', () => {
   it('should return session details', async () => {
     const data = await apiFetch<any>(`/api/sessions/${knownSessionId}`);
     expect(data.success).toBe(true);
@@ -97,7 +97,7 @@ suite('get_session', () => {
   });
 });
 
-suite('get_session_events', () => {
+suite('query_events(mode="timeline")', () => {
   it('should return events for a session', async () => {
     const data = await apiFetch<any>(`/api/sessions/${knownSessionId}/events`);
     expect(data.success).toBe(true);
@@ -132,7 +132,7 @@ suite('get_session_events', () => {
   });
 });
 
-suite('get_session_analysis', () => {
+suite('get_session(view="record", includeAnalysis=true)', () => {
   it('should return analysis results', async () => {
     const data = await apiFetch<any>(`/api/sessions/${knownSessionId}/analysis`);
     expect(data.success).toBe(true);
@@ -141,7 +141,7 @@ suite('get_session_analysis', () => {
   });
 });
 
-suite('search_sessions_by_cve', () => {
+suite('find_sessions(by="cve")', () => {
   it('should return results (possibly empty) for a CVE search', async () => {
     const data = await apiFetch<any>(
       `/api/global/search/sessions-by-cve?cveId=CVE-2024-21447&limit=3`,
@@ -159,7 +159,7 @@ suite('search_sessions_by_cve', () => {
   });
 });
 
-suite('list_blocked_devices', () => {
+suite('get_platform(view="blocked_devices")', () => {
   it('should return blocked devices list (cross-tenant)', async () => {
     const data = await apiFetch<any>(`/api/global/devices/blocked`);
     expect(data.success).toBe(true);

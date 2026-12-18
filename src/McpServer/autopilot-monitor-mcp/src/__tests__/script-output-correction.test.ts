@@ -1,29 +1,18 @@
 /**
  * D-316: a platform run whose script_failed came from another script's end block is corrected by a later
- * script_output_reconciliation (outcome "foreign", IME result Success). get_session_summary must not count the
- * stored script_failed as an error, must not rank it as one and must not attach the foreign exit code's catalog
+ * script_output_reconciliation (outcome "foreign", IME result Success). get_session(view="summary") must not count
+ * the stored script_failed as an error, must not rank it as one and must not attach the foreign exit code's catalog
  * text; the correction itself stays a Warning key event.
  *
  * Pure unit tests: fetch is stubbed and the registered tool handler is invoked directly.
  */
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { McpServer } from '@modelcontextprotocol/server';
-import { registerTools } from '../tools.js';
 import { runWithCaller } from '../client.js';
 import { foreignSuccessRunIds, isCorrectedForeignFailure } from '../tools/shared.js';
-
-type ToolHandler = (args: Record<string, unknown>, extra: unknown) => Promise<{ content?: Array<{ type: string; text?: string }> }>;
+import { callTool, ROLES, resultText } from './helpers/catalog-harness.js';
 
 const SESSION = 'e259c121-1234-4abc-9def-0123456789ab';
 const GA = { token: 'ga', isGlobalAdmin: true };
-const extra = { signal: new AbortController().signal };
-
-function summaryHandler(): ToolHandler {
-  const server = new McpServer({ name: 'test', version: '0.0.0' });
-  registerTools(server, undefined, undefined, undefined, true, true, false);
-  const registry = (server as unknown as { _registeredTools: Record<string, { handler: ToolHandler }> })._registeredTools;
-  return registry['get_session_summary'].handler;
-}
 
 function stubBackend(events: unknown[]): void {
   const body = {
@@ -59,11 +48,11 @@ const correction = (data: Record<string, unknown>) => ({
 
 async function summary(events: unknown[]): Promise<Record<string, any>> {
   stubBackend(events);
-  const result = await runWithCaller(GA, () => summaryHandler()({ sessionId: SESSION }, extra));
-  return JSON.parse((result.content ?? []).map((c) => c.text ?? '').join(''));
+  const result = await runWithCaller(GA, () => callTool(ROLES.globalAdmin, 'get_session', { view: 'summary', sessionId: SESSION }));
+  return JSON.parse(resultText(result));
 }
 
-describe('get_session_summary with a corrected platform run', () => {
+describe('get_session(view="summary") with a corrected platform run', () => {
   it('does not count the foreign script_failed as an error and drops its exit-code text', async () => {
     const body = await summary([foreignFailure, correction({})]);
 

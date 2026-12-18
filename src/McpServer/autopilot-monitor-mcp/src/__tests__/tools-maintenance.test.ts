@@ -1,9 +1,10 @@
 /**
- * Unit tests for the maintenance tools (D-460): get_maintenance_tasks (platform read) and run_maintenance (real Global
- * Admin write) — role placement, request shapes, the 202 answer naming its runId, and a 409 surfacing as an error with
- * the backend's hint and wait. apiFetch is mocked so these run with no backend / token.
+ * Unit tests for the maintenance operations (D-460): get_platform(view="maintenance") (platform read) and
+ * run_maintenance (real Global Admin write) — role placement, request shapes, the 202 answer naming its runId, and
+ * a 409 surfacing as an error with the backend's hint and wait. apiFetch is mocked so these run with no backend / token.
  */
 import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { z } from 'zod';
 
 const { apiFetchMock } = vi.hoisted(() => ({ apiFetchMock: vi.fn() }));
 
@@ -13,16 +14,8 @@ vi.mock('../client.js', async (importOriginal) => {
 });
 
 import { ApiError } from '../client.js';
-import { registerAdminTools } from '../tools/admin.js';
-
-type Handler = (args: Record<string, unknown>) => Promise<{ content: Array<{ text: string }>; isError?: boolean }>;
-
-function captureToolHandlers(ga: boolean, strictGa: boolean): Record<string, Handler> {
-  const handlers: Record<string, Handler> = {};
-  const fake = { registerTool: (name: string, _def: unknown, handler: Handler) => { handlers[name] = handler; } };
-  registerAdminTools(fake as never, ga, strictGa, false);
-  return handlers;
-}
+import type { CatalogContext } from '../tools/catalog.js';
+import { callTool, captureTools, resultText, ROLES } from './helpers/catalog-harness.js';
 
 const QUEUED = {
   message: 'Maintenance run queued',
@@ -32,28 +25,29 @@ const QUEUED = {
   tasks: ['aggregateMetrics', 'platformStats'],
 };
 
+function offersTaskCatalog(role: Partial<CatalogContext>): boolean {
+  const tool = captureTools(role).get_platform;
+  return tool !== undefined && z.safeParse(tool.inputSchema.shape.view, 'maintenance').success;
+}
+
+beforeEach(() => apiFetchMock.mockReset());
+
 describe('maintenance tool registration', () => {
   it('lists the catalog for the platform roles and queues runs for a real Global Admin only', () => {
-    const ga = captureToolHandlers(true, true);
-    const reader = captureToolHandlers(true, false);
-    const tenant = captureToolHandlers(false, false);
-
-    expect(ga).toHaveProperty('get_maintenance_tasks');
-    expect(reader).toHaveProperty('get_maintenance_tasks');
-    expect(tenant).not.toHaveProperty('get_maintenance_tasks');
-    expect(ga).toHaveProperty('run_maintenance');
-    expect(reader).not.toHaveProperty('run_maintenance');
-    expect(tenant).not.toHaveProperty('run_maintenance');
+    expect(offersTaskCatalog(ROLES.globalAdmin)).toBe(true);
+    expect(offersTaskCatalog(ROLES.globalReader)).toBe(true);
+    expect(offersTaskCatalog(ROLES.tenantUser)).toBe(false);
+    expect(captureTools(ROLES.globalAdmin)).toHaveProperty('run_maintenance');
+    expect(captureTools(ROLES.globalReader)).not.toHaveProperty('run_maintenance');
+    expect(captureTools(ROLES.tenantUser)).not.toHaveProperty('run_maintenance');
   });
 });
 
-describe('get_maintenance_tasks', () => {
-  beforeEach(() => apiFetchMock.mockReset());
-
+describe('get_platform(view="maintenance")', () => {
   it('GETs the task overview', async () => {
     apiFetchMock.mockResolvedValueOnce({ runActive: false, tasks: [] });
 
-    const result = await captureToolHandlers(true, false).get_maintenance_tasks({});
+    const result = await callTool(ROLES.globalReader, 'get_platform', { view: 'maintenance' });
 
     expect(apiFetchMock).toHaveBeenCalledTimes(1);
     expect(apiFetchMock.mock.calls[0][0]).toBe('/api/maintenance/tasks');
@@ -63,27 +57,27 @@ describe('get_maintenance_tasks', () => {
 });
 
 describe('run_maintenance', () => {
-  beforeEach(() => apiFetchMock.mockReset());
-
   it('POSTs the named tasks and answers with the runId and where to read the outcome', async () => {
     apiFetchMock.mockResolvedValueOnce(QUEUED);
 
-    const result = await captureToolHandlers(true, true).run_maintenance({ tasks: ['platformStats', 'aggregateMetrics'] });
+    const result = await callTool(ROLES.globalAdmin, 'run_maintenance', { tasks: ['platformStats', 'aggregateMetrics'] });
 
     const [path, init] = apiFetchMock.mock.calls[0] as [string, RequestInit];
     expect(path).toBe('/api/maintenance/trigger');
     expect(init.method).toBe('POST');
     expect(JSON.parse(init.body as string)).toEqual({ tasks: ['platformStats', 'aggregateMetrics'], all: false });
-    const text = result.content[0].text;
-    expect(text).toContain(`Queued as run ${QUEUED.runId}`);
-    expect(text).toContain('get_maintenance_tasks');
     expect(result.isError).toBeFalsy();
+    // The pointers must name calls the current catalog answers.
+    const { followUp } = JSON.parse(resultText(result)) as { followUp: string };
+    expect(followUp).toContain(`Queued as run ${QUEUED.runId}`);
+    expect(followUp).toContain('get_platform(view="maintenance")');
+    expect(followUp).toContain('query_logs(source="ops", eventType="MaintenanceCompleted")');
   });
 
   it('passes all and the date through, so the backend resolves and checks them', async () => {
     apiFetchMock.mockResolvedValueOnce({ ...QUEUED, targetDate: '2026-11-30' });
 
-    await captureToolHandlers(true, true).run_maintenance({ all: true, date: '2026-11-30' });
+    await callTool(ROLES.globalAdmin, 'run_maintenance', { all: true, date: '2026-11-30' });
 
     const init = apiFetchMock.mock.calls[0][1] as RequestInit;
     expect(JSON.parse(init.body as string)).toEqual({ all: true, date: '2026-11-30' });
@@ -98,10 +92,10 @@ describe('run_maintenance', () => {
       retryAfterSeconds: 120,
     }), 'corr-1', '120'));
 
-    const result = await captureToolHandlers(true, true).run_maintenance({ all: true });
+    const result = await callTool(ROLES.globalAdmin, 'run_maintenance', { all: true });
 
     expect(result.isError).toBe(true);
-    const text = result.content[0].text;
+    const text = resultText(result);
     expect(text).toContain('A maintenance run is active.');
     expect(text).toContain('Request the run again once it has finished');
     expect(text).toContain('120 s');

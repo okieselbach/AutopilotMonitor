@@ -1,17 +1,16 @@
-import { McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import { apiFetch, buildQuery, enforceDelegatedTenant, followNextLink, getCallerSignal, pickGlobalOrTenantPath } from '../client.js';
-import { withToolTelemetry, logSearchZeroHit } from '../telemetry.js';
-import type { SearchProvider, DocsSearchBundle } from '../search-provider.js';
+import { logSearchZeroHit } from '../telemetry.js';
+import { defineOp, type OperationRegistry } from './operation-tool.js';
+import type { CatalogContext } from './catalog.js';
+import type { SearchProvider } from '../search-provider.js';
 import { READ_ONLY, MAX_RESULT_SIZE_CHARS, toolResultText, SessionIdSchema, isBenignHealthDetectionReport, tenantIdDescription } from './shared.js';
-import { toolError } from './error-handler.js';
 import type {
   GetSessionEventsResponse,
   QueryRawEventsResponse,
   SearchSessionsResponse,
 } from '../generated/wire-types.generated.js';
 import { ALL_EVENT_TYPES } from '../resource-catalog.js';
-import { DOCS_BASE_URL } from '../config.js';
 import { scanLexical } from '../search-provider.js';
 import { errorCodeSearchDocuments, lookupErrorCode } from '../error-code-catalog.js';
 
@@ -150,7 +149,7 @@ const SEMANTIC_BUDGET: FetchBudget = { maxPagesPerType: 5, wallClockMs: 20_000 }
 const DEEP_BUDGET: FetchBudget = { maxPagesPerType: 30, wallClockMs: 50_000 };
 
 /**
- * `depth` presets for the unified search_events tool. "fast" is the former TIER-1 (quick,
+ * `depth` presets for the unified query_events(mode="search") tool. "fast" is the former TIER-1 (quick,
  * a few pages per type); "deep" is the former TIER-3 (broad multi-page scan + a lower
  * threshold so weakly-matching events still surface). Each sets the budget plus the default
  * topK/minScore the caller falls back to when it doesn't pass them explicitly.
@@ -168,7 +167,7 @@ const DEPTH_PRESETS = {
 
 /** Longest `query` the three search tools accept. */
 export const MAX_SEARCH_QUERY_CHARS = 1000;
-/** Most caller-supplied `keywords` per search_events call. */
+/** Most caller-supplied `keywords` per query_events(mode="search") call. */
 export const MAX_SEARCH_KEYWORDS = 20;
 /** Longest caller-supplied keyword. */
 export const MAX_SEARCH_KEYWORD_CHARS = 100;
@@ -177,7 +176,7 @@ export const MAX_SCORED_KEYWORDS = 32;
 const KEYWORDS_DROPPED_NOTE =
   `Only the first ${MAX_SCORED_KEYWORDS} distinct keywords were scored (your keywords first, then words from the ` +
   'query); shorten the query to choose which ones count.';
-/** Longest search_docs `section` (a top-level folder of the docs bundle). */
+/** Longest search_knowledge(source="docs") `section` (a top-level folder of the docs bundle). */
 const MAX_DOCS_SECTION_CHARS = 100;
 
 /**
@@ -368,7 +367,7 @@ function recallSummary(searchMethod: string, truncated: boolean, entityRecallHin
       recallNote:
         'The scan stopped at its page/time budget before draining every matching session, so results are ' +
         'incomplete. Narrow the query (add a sessionId, a specific eventType, or tighter keywords), or use ' +
-        'search_sessions_by_event / get_session_events for exhaustive per-type recall.' +
+        'find_sessions(by="event") / query_events(mode="timeline") for exhaustive per-type recall.' +
         (entityRecallHint ? ` ${entityRecallHint}` : ''),
     };
   }
@@ -378,7 +377,7 @@ function recallSummary(searchMethod: string, truncated: boolean, entityRecallHin
 /**
  * Build a recallNote suffix that names the SPECIFIC event type(s) behind a rare named-entity
  * keyword, so a truncated entity query (e.g. "BitLocker…") points straight at
- * search_sessions_by_event(eventType="bitlocker_status") for exhaustive recall.
+ * find_sessions(by="event", eventType="bitlocker_status") for exhaustive recall.
  */
 export function entityRecallHint(keywords: string[], specificity: Map<string, number>): string | undefined {
   const types = [...new Set(
@@ -388,7 +387,7 @@ export function entityRecallHint(keywords: string[], specificity: Map<string, nu
   )].slice(0, 3);
   if (types.length === 0) return undefined;
   return `For the named entity, scan its exact type(s) exhaustively: ` +
-    `search_sessions_by_event(eventType="${types.join('" / "')}").`;
+    `find_sessions(by="event", eventType="${types.join('" / "')}").`;
 }
 
 /**
@@ -1150,267 +1149,201 @@ function safeCatalogScan(needles: string[]): ReturnType<typeof scanLexical> {
   }
 }
 
-export function registerSearchTools(
-  server: McpServer,
-  knowledgeBase: SearchProvider | undefined,
-  eventTypeIndex: SearchProvider | undefined,
-  docs: DocsSearchBundle | undefined,
-  ga: boolean,
-  delegated: boolean = false,
-): void {
-  // Tool 9: search_events — hybrid keyword + semantic event search (depth: fast | deep)
-  server.registerTool(
-    'search_events',
-    {
-      title: 'Search Events',
-      description:
-        'Hybrid keyword + semantic event search, ranked (try this first). Candidate event TYPES are ' +
-        'selected semantically and lexically; each event is then scored by prefix- and synonym-aware keyword matching ' +
-        'blended with its type\'s semantic relevance, so intent-only queries hit without literal word overlap ' +
-        '("machine restarted unexpectedly" finds system_reboot_detected; "app stuck downloading" finds download_progress). ' +
-        'Hits with no keyword match are flagged `semanticOnly` (`semanticOnlyCount` totals them). Problem wording ' +
-        '(error/fail/stuck/timeout) lifts failure and Warning events and damps benign Info/Trace. ' +
-        'Returns only the top `topK` — compare resultCount with eventsMatched; `matchedSessionIds` are the sessions to ' +
-        'drill into next, `sessionsSearchedCount` how many were scanned. ' +
-        'Cross-session recall is event-TYPE-driven: without a sessionId the query is mapped to known event types ' +
-        '(event_types catalog) and only those are fetched, so a concept with no related event type does not surface ' +
-        'even when it sits inside another event\'s data — pass a sessionId for a complete scan of every event field. ' +
-        '`truncated: true` means incomplete recall: narrow per `recallNote` or use depth="deep".',
-      inputSchema: {
-        query: z.string().max(MAX_SEARCH_QUERY_CHARS).describe('Natural-language description of what to find (e.g. "machine restarted unexpectedly", "app download stuck", "certificate error")'),
-        sessionId: SessionIdSchema.optional().describe('Search within one session (complete scan). Omitted: cross-session search by event type.'),
-        tenantId: z.string().optional().describe(tenantIdDescription(ga, delegated)),
-        depth: z.enum(['fast', 'deep']).optional().default('fast')
-          .describe('"fast" (default): a few pages per type. "deep": more pages per type and a lower threshold, for exhaustive recall.'),
-        topK: z.coerce.number().min(1).max(50).optional()
-          .describe('Number of matching events to return (1-50). Defaults: 10 (fast) / 20 (deep).'),
-        minScore: z.coerce.number().min(0).max(1).optional()
-          .describe('Minimum relevance score (0-1). Defaults: 0.1 (fast) / 0.05 (deep). Lower surfaces weaker matches.'),
-        keywords: z.array(z.string().max(MAX_SEARCH_KEYWORD_CHARS)).max(MAX_SEARCH_KEYWORDS).optional()
-          .describe('Additional exact keywords, merged (case-insensitively) with those auto-extracted from the query.'),
-        guaranteedTopRanked: z.coerce.number().min(0).max(50).optional().default(3)
-          .describe('How many top hits (by pure score) stay at the head in rank order, exempt from cross-session diversification (default 3). Set =topK to disable diversification, 0 for maximum session spread. Ignored with sessionId.'),
-      },
-      annotations: READ_ONLY,
+export function addSearchOperations(reg: OperationRegistry, ctx: CatalogContext): void {
+  const { knowledgeBase, eventTypeIndex, docs, ga, delegated } = ctx;
+  // query_events(mode="search") — hybrid keyword + semantic event search (depth: fast | deep)
+  reg.add('query_events', 'search', defineOp({
+    annotations: READ_ONLY,
+    input: {
+      query: z.string().max(MAX_SEARCH_QUERY_CHARS).describe('Natural-language description of what to find (e.g. "machine restarted unexpectedly", "app download stuck", "certificate error")'),
+      sessionId: SessionIdSchema.optional().describe('Search within one session (complete scan). Omitted: cross-session search by event type.'),
+      tenantId: z.string().optional().describe(tenantIdDescription(ga, delegated)),
+      depth: z.enum(['fast', 'deep']).optional().default('fast')
+        .describe('"fast" (default): a few pages per type. "deep": more pages per type and a lower threshold, for exhaustive recall.'),
+      topK: z.coerce.number().min(1).max(50).optional()
+        .describe('Number of matching events to return (1-50). Defaults: 10 (fast) / 20 (deep).'),
+      minScore: z.coerce.number().min(0).max(1).optional()
+        .describe('Minimum relevance score (0-1). Defaults: 0.1 (fast) / 0.05 (deep). Lower surfaces weaker matches.'),
+      keywords: z.array(z.string().max(MAX_SEARCH_KEYWORD_CHARS)).max(MAX_SEARCH_KEYWORDS).optional()
+        .describe('Additional exact keywords, merged (case-insensitively) with those auto-extracted from the query.'),
+      guaranteedTopRanked: z.coerce.number().min(0).max(50).optional().default(3)
+        .describe('How many top hits (by pure score) stay at the head in rank order, exempt from cross-session diversification (default 3). Set =topK to disable diversification, 0 for maximum session spread. Ignored with sessionId.'),
     },
-    async (args) => withToolTelemetry('search_events', args, async () => {
-      try {
-        const { query, sessionId, tenantId: rawTenantId, depth, keywords, guaranteedTopRanked } = args;
-        // Delegated (MSP): require a managed tenantId (no cross-tenant aggregate); no-op for others.
-        const tenantId = enforceDelegatedTenant(rawTenantId);
-        const preset = DEPTH_PRESETS[depth];
-        const topK = args.topK ?? preset.defaultTopK;
-        const minScore = args.minScore ?? preset.defaultMinScore;
+    run: async (args) => {
+      const { query, sessionId, tenantId: rawTenantId, depth, keywords, guaranteedTopRanked } = args;
+      // Delegated (MSP): require a managed tenantId (no cross-tenant aggregate); no-op for others.
+      const tenantId = enforceDelegatedTenant(rawTenantId);
+      const preset = DEPTH_PRESETS[depth];
+      const topK = args.topK ?? preset.defaultTopK;
+      const minScore = args.minScore ?? preset.defaultMinScore;
 
-        // Extract keywords FIRST so we can use them for index-based pre-filtering. Everything below
-        // sees only the first MAX_SCORED_KEYWORDS; the response reports the rest as dropped.
-        const allKeywords = resolveQueryKeywords(query, keywords);
-        const queryKeywords = allKeywords.slice(0, MAX_SCORED_KEYWORDS);
-        const keywordsDropped = allKeywords.length - queryKeywords.length;
-        if (queryKeywords.length === 0) {
-          logSearchZeroHit('search_events', query, { reason: 'no_keywords' });
-          return toolResultText(
-            { query, resultCount: 0, results: [], note: 'No searchable keywords extracted from query.' },
-            MAX_RESULT_SIZE_CHARS.small);
-        }
-
-        // Keyword specificity drives both candidate-walk order (rare type first, no starvation)
-        // and the scorer's named-entity boost.
-        const keywordSpecificity = computeKeywordSpecificity(queryKeywords);
-
-        const { events, sessionIds, searchMethod, truncated, semanticTypeScores } =
-          await fetchSessionEvents(sessionId, tenantId, queryKeywords, preset.budget, query, eventTypeIndex, keywordSpecificity);
-
-        const boostFailures = queryHasProblemIntent(queryKeywords);
-        const scored = await scoreEvents(events, queryKeywords, boostFailures, semanticTypeScores, keywordSpecificity, minScore);
-
-        scored.sort((a, b) => b.score - a.score);
-        const results = diversifyBySession(scored, topK, 2, guaranteedTopRanked).map((s) => ({
-          score: Math.round(s.score * 1000) / 1000,
-          matchedKeywords: s.matchedKeywords,
-          bestFields: s.bestFields,
-          // Present only when true — surfaced purely on semantic type-relevance, no keyword hit.
-          semanticOnly: s.matchedKeywords.length === 0 ? true : undefined,
-          sessionId: s.event._sessionId ?? sessionId,
-          eventType: s.event.eventType,
-          severity: s.event.severity,
-          source: s.event.source,
-          phase: s.event.phase,
-          timestamp: s.event.timestamp,
-          message: s.event.message,
-        }));
-
-        // Distinct session UUIDs behind the ranked hits — the set to drill into next.
-        const matchedSessionIds = [...new Set(results.map((r) => r.sessionId).filter(Boolean))];
-        const semanticOnlyCount = results.filter((r) => r.semanticOnly).length;
-
-        if (results.length === 0) {
-          logSearchZeroHit('search_events', query, { eventsFetched: events.length, sessionsSearched: sessionIds.length });
-        }
-
-        return toolResultText({
-          query,
-          // Honest reporting: semantic type-selection contributed only when the
-          // per-type cosine map is non-empty. Single-session, legacy-fallback,
-          // fuse-backend and embedder-failure paths all rank purely by keyword.
-          searchBackend: semanticTypeScores.size > 0 ? 'hybrid-keyword-semantic' : 'keyword-only',
-          searchProvider: eventTypeIndex?.name,
-          depth,
-          searchMethod,
-          keywordsUsed: queryKeywords,
-          ...(keywordsDropped > 0 ? { keywordsDropped, keywordNote: KEYWORDS_DROPPED_NOTE } : {}),
-          sessionsSearchedCount: sessionIds.length,
-          eventsFetched: events.length,
-          eventsMatched: scored.length,
-          resultCount: results.length,
-          semanticOnlyCount,
-          matchedSessionIds,
-          ...recallSummary(searchMethod, truncated, entityRecallHint(queryKeywords, keywordSpecificity)),
-          results,
-        }, MAX_RESULT_SIZE_CHARS.small);
-      } catch (error: unknown) {
-        return toolError('search_events', args, error);
+      // Extract keywords FIRST so we can use them for index-based pre-filtering. Everything below
+      // sees only the first MAX_SCORED_KEYWORDS; the response reports the rest as dropped.
+      const allKeywords = resolveQueryKeywords(query, keywords);
+      const queryKeywords = allKeywords.slice(0, MAX_SCORED_KEYWORDS);
+      const keywordsDropped = allKeywords.length - queryKeywords.length;
+      if (queryKeywords.length === 0) {
+        logSearchZeroHit('query_events.search', query, { reason: 'no_keywords' });
+        return toolResultText(
+          { query, resultCount: 0, results: [], note: 'No searchable keywords extracted from query.' },
+          MAX_RESULT_SIZE_CHARS.small);
       }
-    })
-  );
 
-  // Tool 10: search_knowledge (unchanged — vector, pre-indexed at startup)
-  server.registerTool(
-    'search_knowledge',
-    {
-      title: 'Search Knowledge Base',
-      description:
-        'Semantic search over the knowledge base: analysis rules, gather rules, IME log patterns and (literal matches ' +
-        'only) the error-code catalog — why an enrollment failed and how to remediate, not how the product works ' +
-        '(that is search_docs). Natural-language queries such as "app install timeout", "BitLocker issues", ' +
-        '"detection script failure". ' +
-        'QUERY IN ENGLISH: the rules and the embedding model are English-only, so a query in another language ' +
-        'matches nothing; translate the user\'s question first and answer them in their own language. ' +
-        'ERROR CODES: a query containing an HRESULT/Win32 hex code ("0x87D1041C", "0x80070002") also runs a literal ' +
-        'substring fallback — rules naming the code verbatim and the catalog entry for the code itself (type ' +
-        '"error-code": symbol, meaning, family) are returned regardless of minScore, flagged `matchType: "error-code"`, ' +
-        'because opaque codes embed poorly. For one known code, lookup_error_code is the direct answer (accepts ' +
-        'decimal, symbol and enforcement-state input too).',
-      inputSchema: {
-        query: z.string().max(MAX_SEARCH_QUERY_CHARS).describe('Natural language search query (e.g. "app download timeout", "TPM not ready", "ESP stuck")'),
-        topK: z.coerce.number().min(1).max(20).optional().default(5).describe('Number of results to return (1-20, default 5)'),
-        type: z.enum(['all', 'analyze-rule', 'gather-rule', 'ime-log-pattern', 'error-code']).optional().default('all')
-          .describe('Filter by document type. Default: search all types.'),
-        minScore: z.coerce.number().min(0).max(1).optional().default(0.25)
-          .describe('Minimum similarity (0-1, default 0.25). Short keyword queries score low on all-MiniLM embeddings ' +
-            '(a relevant-but-marginal hit lands ~0.25-0.35), so the default keeps that band; error-code hits bypass it.'),
-      },
-      annotations: READ_ONLY,
+      // Keyword specificity drives both candidate-walk order (rare type first, no starvation)
+      // and the scorer's named-entity boost.
+      const keywordSpecificity = computeKeywordSpecificity(queryKeywords);
+
+      const { events, sessionIds, searchMethod, truncated, semanticTypeScores } =
+        await fetchSessionEvents(sessionId, tenantId, queryKeywords, preset.budget, query, eventTypeIndex, keywordSpecificity);
+
+      const boostFailures = queryHasProblemIntent(queryKeywords);
+      const scored = await scoreEvents(events, queryKeywords, boostFailures, semanticTypeScores, keywordSpecificity, minScore);
+
+      scored.sort((a, b) => b.score - a.score);
+      const results = diversifyBySession(scored, topK, 2, guaranteedTopRanked).map((s) => ({
+        score: Math.round(s.score * 1000) / 1000,
+        matchedKeywords: s.matchedKeywords,
+        bestFields: s.bestFields,
+        // Present only when true — surfaced purely on semantic type-relevance, no keyword hit.
+        semanticOnly: s.matchedKeywords.length === 0 ? true : undefined,
+        sessionId: s.event._sessionId ?? sessionId,
+        eventType: s.event.eventType,
+        severity: s.event.severity,
+        source: s.event.source,
+        phase: s.event.phase,
+        timestamp: s.event.timestamp,
+        message: s.event.message,
+      }));
+
+      // Distinct session UUIDs behind the ranked hits — the set to drill into next.
+      const matchedSessionIds = [...new Set(results.map((r) => r.sessionId).filter(Boolean))];
+      const semanticOnlyCount = results.filter((r) => r.semanticOnly).length;
+
+      if (results.length === 0) {
+        logSearchZeroHit('query_events.search', query, { eventsFetched: events.length, sessionsSearched: sessionIds.length });
+      }
+
+      return toolResultText({
+        query,
+        // Honest reporting: semantic type-selection contributed only when the
+        // per-type cosine map is non-empty. Single-session, legacy-fallback,
+        // fuse-backend and embedder-failure paths all rank purely by keyword.
+        searchBackend: semanticTypeScores.size > 0 ? 'hybrid-keyword-semantic' : 'keyword-only',
+        searchProvider: eventTypeIndex?.name,
+        depth,
+        searchMethod,
+        keywordsUsed: queryKeywords,
+        ...(keywordsDropped > 0 ? { keywordsDropped, keywordNote: KEYWORDS_DROPPED_NOTE } : {}),
+        sessionsSearchedCount: sessionIds.length,
+        eventsFetched: events.length,
+        eventsMatched: scored.length,
+        resultCount: results.length,
+        semanticOnlyCount,
+        matchedSessionIds,
+        ...recallSummary(searchMethod, truncated, entityRecallHint(queryKeywords, keywordSpecificity)),
+        results,
+      }, MAX_RESULT_SIZE_CHARS.small);
     },
-    async (args) => withToolTelemetry('search_knowledge', args, async () => {
-      try {
-        const { query, topK, type, minScore } = args;
-        if (!knowledgeBase || knowledgeBase.size === 0) {
-          return {
-            isError: true,
-            content: [{
-              type: 'text' as const,
-              text: JSON.stringify({ error: 'Knowledge base not initialized. The server may still be loading.' }),
-            }],
-            _meta: { 'anthropic/maxResultSizeChars': MAX_RESULT_SIZE_CHARS.small },
-          };
-        }
+  }));
 
-        const fetchK = type === 'all' ? topK : topK * 3;
-        let results = await knowledgeBase.search(query, { topK: fetchK, minScore });
-
-        // Error-code fallback: opaque HRESULT/Win32 tokens embed poorly, so the semantic score for a
-        // query like "0x87D1041C" can fall below minScore even though a rule names the code verbatim.
-        // Fold in literal substring matches, exempt from minScore and scored 1.0 so they rank first.
-        const needles = extractErrorCodeNeedles(query);
-        const errorCodeHitIds = new Set<string>();
-        if (needles.length > 0) {
-          const byId = new Map(results.map((r) => [r.id, r] as const));
-          // Rules that name the code verbatim, plus the catalog entry for the code itself (the
-          // catalog is lexical-only: it never enters the vector index, see error-code-catalog.ts).
-          const lexicalHits = [
-            ...(knowledgeBase.lexicalMatch ? knowledgeBase.lexicalMatch(needles) : []),
-            ...safeCatalogScan(needles),
-          ];
-          for (const hit of lexicalHits) {
-            errorCodeHitIds.add(hit.id);
-            const existing = byId.get(hit.id);
-            if (!existing || hit.score > existing.score) byId.set(hit.id, hit);
-          }
-          results = [...byId.values()].sort((a, b) => b.score - a.score);
-        }
-
-        if (type !== 'all') {
-          results = results.filter((r) => r.metadata.type === type);
-        }
-
-        results = results.slice(0, topK);
-
-        const formatted = results.map((r) => {
-          // `type` and `title` are lifted to the top level — the remaining metadata (severity,
-          // category, tags, action) is what a caller cannot get from the lifted fields or `content`.
-          const { type: _type, title: _title, ...metadata } = r.metadata;
-          return {
-            id: r.id,
-            score: Math.round(r.score * 1000) / 1000,
-            type: r.metadata.type,
-            title: r.metadata.title ?? r.metadata.description ?? r.id,
-            content: r.text,
-            metadata,
-            // Surfaced by literal error-code match rather than (or in addition to) semantic similarity.
-            matchType: errorCodeHitIds.has(r.id) ? ('error-code' as const) : undefined,
-          };
-        });
-
-        if (formatted.length === 0) logSearchZeroHit('search_knowledge', query);
-
-        return toolResultText({
-          query,
-          searchBackend: knowledgeBase.name,
-          resultCount: formatted.length,
-          ...(needles.length > 0 ? { errorCodeFallback: { codes: needles, matchedCount: errorCodeHitIds.size } } : {}),
-          results: formatted,
-        }, MAX_RESULT_SIZE_CHARS.small);
-      } catch (error: unknown) {
-        return toolError('search_knowledge', args, error);
+  // search_knowledge (unchanged — vector, pre-indexed at startup)
+  reg.add('search_knowledge', 'rules', defineOp({
+    annotations: READ_ONLY,
+    input: {
+      query: z.string().max(MAX_SEARCH_QUERY_CHARS).describe('Natural language search query (e.g. "app download timeout", "TPM not ready", "ESP stuck")'),
+      topK: z.coerce.number().min(1).max(20).optional().default(5).describe('Number of results to return (1-20, default 5)'),
+      type: z.enum(['all', 'analyze-rule', 'gather-rule', 'ime-log-pattern', 'error-code']).optional().default('all')
+        .describe('Filter by document type. Default: search all types.'),
+      minScore: z.coerce.number().min(0).max(1).optional().default(0.25)
+        .describe('Minimum similarity (0-1, default 0.25). Short keyword queries score low on all-MiniLM embeddings ' +
+          '(a relevant-but-marginal hit lands ~0.25-0.35), so the default keeps that band; error-code hits bypass it.'),
+    },
+    run: async (args) => {
+      const { query, topK, type, minScore } = args;
+      if (!knowledgeBase || knowledgeBase.size === 0) {
+        return {
+          isError: true,
+          content: [{
+            type: 'text' as const,
+            text: JSON.stringify({ error: 'Knowledge base not initialized. The server may still be loading.' }),
+          }],
+          _meta: { 'anthropic/maxResultSizeChars': MAX_RESULT_SIZE_CHARS.small },
+        };
       }
-    })
-  );
 
-  // Tool 10b: lookup_error_code — point lookup in the error-code catalog. Every role: the
+      const fetchK = type === 'all' ? topK : topK * 3;
+      let results = await knowledgeBase.search(query, { topK: fetchK, minScore });
+
+      // Error-code fallback: opaque HRESULT/Win32 tokens embed poorly, so the semantic score for a
+      // query like "0x87D1041C" can fall below minScore even though a rule names the code verbatim.
+      // Fold in literal substring matches, exempt from minScore and scored 1.0 so they rank first.
+      const needles = extractErrorCodeNeedles(query);
+      const errorCodeHitIds = new Set<string>();
+      if (needles.length > 0) {
+        const byId = new Map(results.map((r) => [r.id, r] as const));
+        // Rules that name the code verbatim, plus the catalog entry for the code itself (the
+        // catalog is lexical-only: it never enters the vector index, see error-code-catalog.ts).
+        const lexicalHits = [
+          ...(knowledgeBase.lexicalMatch ? knowledgeBase.lexicalMatch(needles) : []),
+          ...safeCatalogScan(needles),
+        ];
+        for (const hit of lexicalHits) {
+          errorCodeHitIds.add(hit.id);
+          const existing = byId.get(hit.id);
+          if (!existing || hit.score > existing.score) byId.set(hit.id, hit);
+        }
+        results = [...byId.values()].sort((a, b) => b.score - a.score);
+      }
+
+      if (type !== 'all') {
+        results = results.filter((r) => r.metadata.type === type);
+      }
+
+      results = results.slice(0, topK);
+
+      const formatted = results.map((r) => {
+        // `type` and `title` are lifted to the top level — the remaining metadata (severity,
+        // category, tags, action) is what a caller cannot get from the lifted fields or `content`.
+        const { type: _type, title: _title, ...metadata } = r.metadata;
+        return {
+          id: r.id,
+          score: Math.round(r.score * 1000) / 1000,
+          type: r.metadata.type,
+          title: r.metadata.title ?? r.metadata.description ?? r.id,
+          content: r.text,
+          metadata,
+          // Surfaced by literal error-code match rather than (or in addition to) semantic similarity.
+          matchType: errorCodeHitIds.has(r.id) ? ('error-code' as const) : undefined,
+        };
+      });
+
+      if (formatted.length === 0) logSearchZeroHit('search_knowledge.rules', query);
+
+      return toolResultText({
+        query,
+        searchBackend: knowledgeBase.name,
+        resultCount: formatted.length,
+        ...(needles.length > 0 ? { errorCodeFallback: { codes: needles, matchedCount: errorCodeHitIds.size } } : {}),
+        results: formatted,
+      }, MAX_RESULT_SIZE_CHARS.small);
+    },
+  }));
+
+  // search_knowledge(source="error_code") — point lookup in the error-code catalog. Every role: the
   // catalog is public reference data (Windows / MSI / Intune codes), no tenant data.
-  server.registerTool(
-    'lookup_error_code',
-    {
-      title: 'Look Up Error Code',
-      description:
-        'Explain ONE Windows / MSI / Windows Update / AppX / Intune error code from the shared error-code catalog ' +
-        '(the one events are enriched with). ' +
-        'Input: hex ("0x87D30067", "87d30067"), signed or unsigned decimal as the IME logs print it ("-2016214937"), ' +
-        'an MSI exit code ("1603"), a symbol ("ERROR_INSTALL_FAILURE", "UnzipError"), an IME enforcement ' +
-        'state by number or name ("6001", "NotAttemptedDependencyWithFailure") or a failureType ("esp_apps_timeout"). ' +
-        'Returns normalised hex, signed decimal, symbol, category (family), meaning, confidence and source kind; ' +
-        'a 0x8007xxxx value that resolves through its low word to an MSI exit code reports `derivedFromWin32`; ' +
-        '`imeRetriesDuringEsp` marks the MSI return codes the IME retries automatically during the ESP. ' +
-        'An unknown code answers `found: false` with the normalised hex — say so rather than guessing a meaning. ' +
-        'For "which rule covers this code" use search_knowledge with the code in the query.',
-      inputSchema: {
-        code: z.string().min(1).max(80).describe('The code, symbol or enforcement state to explain (one value).'),
-      },
-      annotations: READ_ONLY,
+  reg.add('search_knowledge', 'error_code', defineOp({
+    annotations: READ_ONLY,
+    input: {
+      query: z.string().min(1).max(80).describe('The code, symbol or enforcement state to explain (one value).'),
     },
-    async (args) => withToolTelemetry('lookup_error_code', args, async () => {
-      try {
-        const result = lookupErrorCode(args.code);
-        if (!result.found) logSearchZeroHit('lookup_error_code', args.code, { normalizedHex: result.normalizedHex });
-        return toolResultText(result, MAX_RESULT_SIZE_CHARS.small);
-      } catch (error: unknown) {
-        return toolError('lookup_error_code', args, error);
-      }
-    })
-  );
+    run: async (args) => {
+      const result = lookupErrorCode(args.query);
+      if (!result.found) logSearchZeroHit('search_knowledge.error_code', args.query, { normalizedHex: result.normalizedHex });
+      return toolResultText(result, MAX_RESULT_SIZE_CHARS.small);
+    },
+  }));
 
-  // Tool 11: search_docs — semantic search over the published customer documentation.
+  // search_knowledge(source="docs") — semantic search over the published customer documentation.
   //
   // Registered for EVERY role, unlike the platform tools: this is public product
   // documentation (docs.autopilotmonitor.com), carries no tenant data, and a
@@ -1419,159 +1352,136 @@ export function registerSearchTools(
   // into the image, so a doc-less build advertises no broken tool.
   if (docs && docs.vector.size > 0) {
     const docsIndex = docs.vector;
-    server.registerTool(
-      'search_docs',
-      {
-        title: 'Search Product Documentation',
-        description:
-          'The published Autopilot Monitor customer documentation ' +
-          `(${DOCS_BASE_URL}), chunked by section and ranked semantically. ` +
-          'For how the PRODUCT works, not what one enrollment did: onboarding, agent deployment, portal features, ' +
-          'roles, settings, notifications, network endpoints, security/privacy/data residency, plans, troubleshooting. ' +
-          'Prefer this over fetching the docs site: exact shipped version, semantic match. ' +
-          'Each result carries the page `title`, `heading` breadcrumb and a citable `url` — quote the url in the answer. ' +
-          'When semantic matching finds too little, exact keyword matches are added (appended, or in front when no ' +
-          'semantic hit is convincing), flagged `matchType: "keyword"`; their scores use a different scale, so rank ' +
-          'order across the two is not comparable. ' +
-          'QUERY IN ENGLISH: the documentation and the embedding model are English-only, so a query in another ' +
-          'language returns zero results; translate the user\'s question first and answer in their language. ' +
-          'NOT the same corpus as search_knowledge (rules and IME log patterns: why an enrollment failed). ' +
-          'Rule of thumb: "how does X work?" → search_docs; "why did this session fail?" → search_knowledge or ' +
-          'get_session_summary.',
-        inputSchema: {
-          query: z.string().max(MAX_SEARCH_QUERY_CHARS).describe('Natural language question (e.g. "how do I deploy the agent with Intune", "where is my data stored", "which roles exist")'),
-          topK: z.coerce.number().min(1).max(20).optional().default(5).describe('Number of results to return (1-20, default 5)'),
-          section: z.string().max(MAX_DOCS_SECTION_CHARS).optional()
-            .describe('Restrict to one documentation area, matching the bundle\'s top-level folder ' +
-              `(one of: ${docs.sections.join(', ')}). Omit to search everything.`),
-          minScore: z.coerce.number().min(0).max(1).optional().default(0.25)
-            .describe('Minimum similarity (0-1, default 0.25). Short keyword queries score low on all-MiniLM ' +
-              'embeddings, so the default keeps the relevant-but-marginal band.'),
-        },
-        annotations: READ_ONLY,
+    reg.add('search_knowledge', 'docs', defineOp({
+    annotations: READ_ONLY,
+    input: {
+        query: z.string().max(MAX_SEARCH_QUERY_CHARS).describe('Natural language question (e.g. "how do I deploy the agent with Intune", "where is my data stored", "which roles exist")'),
+        topK: z.coerce.number().min(1).max(20).optional().default(5).describe('Number of results to return (1-20, default 5)'),
+        section: z.string().max(MAX_DOCS_SECTION_CHARS).optional()
+          .describe('Restrict to one documentation area, matching the bundle\'s top-level folder ' +
+            `(one of: ${docs.sections.join(', ')}). Omit to search everything.`),
+        minScore: z.coerce.number().min(0).max(1).optional().default(0.25)
+          .describe('Minimum similarity (0-1, default 0.25). Short keyword queries score low on all-MiniLM ' +
+            'embeddings, so the default keeps the relevant-but-marginal band.'),
       },
-      async (args) => withToolTelemetry('search_docs', args, async () => {
-        try {
-          const { query, topK, section, minScore } = args;
+    run: async (args) => {
+        const { query, topK, section, minScore } = args;
 
-          // Over-fetch before filtering by section, exactly as search_knowledge does
-          // for `type` — filtering a topK-sized result set would otherwise return
-          // fewer than topK hits whenever the top matches sit in other sections.
-          const fetchK = section ? topK * 4 : topK;
-          let results = await docsIndex.search(query, { topK: fetchK, minScore });
+        // Over-fetch before filtering by section, exactly as search_knowledge does
+        // for `type` — filtering a topK-sized result set would otherwise return
+        // fewer than topK hits whenever the top matches sit in other sections.
+        const fetchK = section ? topK * 4 : topK;
+        let results = await docsIndex.search(query, { topK: fetchK, minScore });
 
-          // Same rationale as search_knowledge: opaque HRESULT/Win32 tokens embed
-          // poorly, and the troubleshooting pages name them verbatim.
-          const needles = extractErrorCodeNeedles(query);
-          const errorCodeHitIds = new Set<string>();
-          if (needles.length > 0 && docsIndex.lexicalMatch) {
-            const byId = new Map(results.map((r) => [r.id, r] as const));
-            for (const hit of docsIndex.lexicalMatch(needles)) {
-              errorCodeHitIds.add(hit.id);
-              const existing = byId.get(hit.id);
-              if (!existing || hit.score > existing.score) byId.set(hit.id, hit);
-            }
-            results = [...byId.values()].sort((a, b) => b.score - a.score);
+        // Same rationale as search_knowledge: opaque HRESULT/Win32 tokens embed
+        // poorly, and the troubleshooting pages name them verbatim.
+        const needles = extractErrorCodeNeedles(query);
+        const errorCodeHitIds = new Set<string>();
+        if (needles.length > 0 && docsIndex.lexicalMatch) {
+          const byId = new Map(results.map((r) => [r.id, r] as const));
+          for (const hit of docsIndex.lexicalMatch(needles)) {
+            errorCodeHitIds.add(hit.id);
+            const existing = byId.get(hit.id);
+            if (!existing || hit.score > existing.score) byId.set(hit.id, hit);
           }
-
-          if (section) {
-            results = results.filter((r) => r.metadata.section === section);
-          }
-          results = results.slice(0, topK);
-
-          // Keyword fallback: exact, literal term matching to top up a short result set.
-          //
-          // Proper nouns embed poorly — measured on this corpus, "RealmJoin" appears in
-          // 3 chunks yet scores below the semantic threshold. Fuzzy matching is the wrong
-          // remedy: at a threshold low enough to surface "RealmJoin" (0.28), Fuse also
-          // returns 5 hits for "SCEPman", a word that appears in the corpus zero times.
-          // Literal containment has neither problem — it finds the first and returns
-          // nothing for the second.
-          //
-          // APPENDED, never merged: these carry no cosine similarity, so semantic hits
-          // keep the head of the list and keyword hits fill the tail, flagged for the
-          // caller. Ranked among themselves by how many query terms they contain.
-          const keywordHitIds = new Set<string>();
-          const terms = extractDistinctiveTerms(query);
-          // A weak semantic head means "nothing here really matches" — measured, that
-          // is where exact matches belong in front. Topping up only when the list is
-          // SHORT misses this: a pasted identifier like "WOW6432Node" returns three
-          // chunks at 0.29 that do not contain the word, while the one chunk that does
-          // never gets considered. Over 2465 evaluation queries, acting on a weak head
-          // below this threshold fixed 335 and broke 0 (see scripts/eval-docs-search.ts);
-          // raising it to 0.40 fixed more but started demoting hand-written questions,
-          // so it stays here.
-          const semanticIsWeak = (results[0]?.score ?? 0) < WEAK_SEMANTIC_SCORE;
-          if ((results.length < topK || semanticIsWeak) && terms.length > 0 && docsIndex.lexicalMatch) {
-            // lexicalMatch is ANY-of-needles, which alone is far too generous: for
-            // "how do I bake sourdough bread" the single word "bake" matches "baked
-            // into the image" and a page about LLM providers comes back as a hit.
-            // A multi-term query must therefore corroborate — at least two of its
-            // terms in the same chunk. A single-term query ("RealmJoin") still needs
-            // just that one, which is the case this fallback exists for.
-            const required = Math.min(2, terms.length);
-            const seen = new Set(results.map((r) => r.id));
-            const ranked = docsIndex
-              .lexicalMatch(terms)
-              .map((hit) => {
-                const haystack = hit.text.toLowerCase();
-                return { hit, matched: terms.filter((t) => haystack.includes(t)).length };
-              })
-              .filter(({ matched }) => matched >= required)
-              .sort((a, b) => b.matched - a.matched);
-
-            const fresh = ranked
-              .map(({ hit }) => hit)
-              .filter((hit) => !seen.has(hit.id) && (!section || hit.metadata.section === section));
-
-            if (results.length < topK) {
-              // Free slots: append, semantic keeps the head.
-              for (const hit of fresh) {
-                if (results.length >= topK) break;
-                keywordHitIds.add(hit.id);
-                results.push(hit);
-              }
-            } else if (semanticIsWeak && fresh.length > 0) {
-              // No free slots, but nothing semantic is convincing. Exact matches go to
-              // the front — while keeping at least one semantic result, so a
-              // weak-but-correct hit is never pushed out entirely.
-              for (const hit of fresh.slice(0, topK - 1)) keywordHitIds.add(hit.id);
-              results = [...fresh.slice(0, topK - 1), ...results].slice(0, topK);
-            }
-          }
-
-          const formatted = results.map((r) => ({
-            id: r.id,
-            score: Math.round(r.score * 1000) / 1000,
-            title: r.metadata.title,
-            heading: r.metadata.heading,
-            section: r.metadata.section,
-            path: r.metadata.path,
-            url: r.metadata.url,
-            tags: r.metadata.tags,
-            content: r.text,
-            matchType: errorCodeHitIds.has(r.id)
-              ? ('error-code' as const)
-              : keywordHitIds.has(r.id)
-                ? ('keyword' as const)
-                : undefined,
-          }));
-
-          if (formatted.length === 0) logSearchZeroHit('search_docs', query, section ? { section } : undefined);
-
-          return toolResultText({
-            query,
-            searchBackend: docsIndex.name,
-            ...(section ? { section } : {}),
-            resultCount: formatted.length,
-            ...(needles.length > 0 ? { errorCodeFallback: { codes: needles, matchedCount: errorCodeHitIds.size } } : {}),
-            ...(keywordHitIds.size > 0 ? { keywordFallback: { used: true, added: keywordHitIds.size } } : {}),
-            results: formatted,
-          }, MAX_RESULT_SIZE_CHARS.small);
-        } catch (error: unknown) {
-          return toolError('search_docs', args, error);
+          results = [...byId.values()].sort((a, b) => b.score - a.score);
         }
-      })
-    );
+
+        if (section) {
+          results = results.filter((r) => r.metadata.section === section);
+        }
+        results = results.slice(0, topK);
+
+        // Keyword fallback: exact, literal term matching to top up a short result set.
+        //
+        // Proper nouns embed poorly — measured on this corpus, "RealmJoin" appears in
+        // 3 chunks yet scores below the semantic threshold. Fuzzy matching is the wrong
+        // remedy: at a threshold low enough to surface "RealmJoin" (0.28), Fuse also
+        // returns 5 hits for "SCEPman", a word that appears in the corpus zero times.
+        // Literal containment has neither problem — it finds the first and returns
+        // nothing for the second.
+        //
+        // APPENDED, never merged: these carry no cosine similarity, so semantic hits
+        // keep the head of the list and keyword hits fill the tail, flagged for the
+        // caller. Ranked among themselves by how many query terms they contain.
+        const keywordHitIds = new Set<string>();
+        const terms = extractDistinctiveTerms(query);
+        // A weak semantic head means "nothing here really matches" — measured, that
+        // is where exact matches belong in front. Topping up only when the list is
+        // SHORT misses this: a pasted identifier like "WOW6432Node" returns three
+        // chunks at 0.29 that do not contain the word, while the one chunk that does
+        // never gets considered. Over 2465 evaluation queries, acting on a weak head
+        // below this threshold fixed 335 and broke 0 (see scripts/eval-docs-search.ts);
+        // raising it to 0.40 fixed more but started demoting hand-written questions,
+        // so it stays here.
+        const semanticIsWeak = (results[0]?.score ?? 0) < WEAK_SEMANTIC_SCORE;
+        if ((results.length < topK || semanticIsWeak) && terms.length > 0 && docsIndex.lexicalMatch) {
+          // lexicalMatch is ANY-of-needles, which alone is far too generous: for
+          // "how do I bake sourdough bread" the single word "bake" matches "baked
+          // into the image" and a page about LLM providers comes back as a hit.
+          // A multi-term query must therefore corroborate — at least two of its
+          // terms in the same chunk. A single-term query ("RealmJoin") still needs
+          // just that one, which is the case this fallback exists for.
+          const required = Math.min(2, terms.length);
+          const seen = new Set(results.map((r) => r.id));
+          const ranked = docsIndex
+            .lexicalMatch(terms)
+            .map((hit) => {
+              const haystack = hit.text.toLowerCase();
+              return { hit, matched: terms.filter((t) => haystack.includes(t)).length };
+            })
+            .filter(({ matched }) => matched >= required)
+            .sort((a, b) => b.matched - a.matched);
+
+          const fresh = ranked
+            .map(({ hit }) => hit)
+            .filter((hit) => !seen.has(hit.id) && (!section || hit.metadata.section === section));
+
+          if (results.length < topK) {
+            // Free slots: append, semantic keeps the head.
+            for (const hit of fresh) {
+              if (results.length >= topK) break;
+              keywordHitIds.add(hit.id);
+              results.push(hit);
+            }
+          } else if (semanticIsWeak && fresh.length > 0) {
+            // No free slots, but nothing semantic is convincing. Exact matches go to
+            // the front — while keeping at least one semantic result, so a
+            // weak-but-correct hit is never pushed out entirely.
+            for (const hit of fresh.slice(0, topK - 1)) keywordHitIds.add(hit.id);
+            results = [...fresh.slice(0, topK - 1), ...results].slice(0, topK);
+          }
+        }
+
+        const formatted = results.map((r) => ({
+          id: r.id,
+          score: Math.round(r.score * 1000) / 1000,
+          title: r.metadata.title,
+          heading: r.metadata.heading,
+          section: r.metadata.section,
+          path: r.metadata.path,
+          url: r.metadata.url,
+          tags: r.metadata.tags,
+          content: r.text,
+          matchType: errorCodeHitIds.has(r.id)
+            ? ('error-code' as const)
+            : keywordHitIds.has(r.id)
+              ? ('keyword' as const)
+              : undefined,
+        }));
+
+        if (formatted.length === 0) logSearchZeroHit('search_knowledge.docs', query, section ? { section } : undefined);
+
+        return toolResultText({
+          query,
+          searchBackend: docsIndex.name,
+          ...(section ? { section } : {}),
+          resultCount: formatted.length,
+          ...(needles.length > 0 ? { errorCodeFallback: { codes: needles, matchedCount: errorCodeHitIds.size } } : {}),
+          ...(keywordHitIds.size > 0 ? { keywordFallback: { used: true, added: keywordHitIds.size } } : {}),
+          results: formatted,
+        }, MAX_RESULT_SIZE_CHARS.small);
+    },
+  }));
   }
 }

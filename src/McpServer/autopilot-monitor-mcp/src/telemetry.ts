@@ -3,7 +3,7 @@ import {
   createToolCallContext, runWithToolCallContext, hasGlobalScope, isDelegated, getCallerUpn, getCallerSignal,
   type ArgPolicy,
 } from './client.js';
-import { OVERFLOW_META_KEY } from './tools/shared.js';
+import { InvalidArgumentsError, OVERFLOW_META_KEY } from './tools/shared.js';
 
 export const toolLoggingEnabled = process.env.MCP_TOOL_LOGGING === 'true';
 
@@ -19,7 +19,7 @@ export function bootLine(
   return JSON.stringify({ type: 'boot', ...fields, timestamp: now.toISOString() });
 }
 
-// Caps keep a single log line small no matter what the model sends (validate_rule
+// Caps keep a single log line small no matter what the model sends (test_rule(mode="validate")
 // takes whole rule JSON objects; queries are free text).
 const ARG_VALUE_CAP = 200;
 const ARGS_TOTAL_CAP = 1500;
@@ -35,7 +35,7 @@ function cap(s: string, max: number): string {
  * withToolTelemetry call site so schema, handler and policy are reviewed
  * together. It travels in the tool-call context, so the SAME policy governs the
  * `tool_call` log line and the "Parameters used" block toolError appends to an
- * error result. For update_tenant_config.fields this keeps the useful signal
+ * error result. For manage_tenant_config(action="update").fields this keeps the useful signal
  * (which fields a Global Admin changes) while the clear-text values (webhook
  * URLs, SAS URLs, custom headers) never reach the container log stream — the
  * backend keeps them in the backup snapshot and the audit log, both GA-gated.
@@ -101,7 +101,7 @@ interface ToolResultShape {
  *    true`), result size vs. the tool's inline-size cap (overCap = the host
  *    will truncate), a size-bounded argument summary, and the caller scope.
  *    This is also the ONLY telemetry for tools that never call the backend
- *    (search_docs, search_knowledge ranking, validate_rule, get_resource).
+ *    (search_knowledge(source="docs"), search_knowledge ranking, test_rule(mode="validate"), get_resource).
  */
 export async function withToolTelemetry<T>(
   toolName: string,
@@ -119,6 +119,7 @@ export async function withToolTelemetry<T>(
 
   const start = Date.now();
   let threw = false;
+  let rejected = false;
   let thrownMessage: string | undefined;
   let result: T | undefined;
   try {
@@ -126,49 +127,54 @@ export async function withToolTelemetry<T>(
     return result;
   } catch (err) {
     threw = true;
+    // Refused arguments: the caller answers them as -32602 and the transport sniffer logs that
+    // as tool_call_rejected. A tool_call line as well would count one refusal as a failed call.
+    rejected = err instanceof InvalidArgumentsError;
     thrownMessage = err instanceof Error ? err.message : String(err);
     throw err;
   } finally {
-    try {
-      const r = result as ToolResultShape | undefined;
-      // A page the server refused to send (toolResultText overflow) is logged at the size it
-      // WOULD have had, so the size distribution keeps naming the offending calls.
-      const overflow = r?._meta?.[OVERFLOW_META_KEY] as { responseChars?: number } | undefined;
-      const resultChars = overflow?.responseChars
-        ?? (r?.content?.reduce((sum, c) => sum + (c.text?.length ?? 0), 0) ?? 0);
-      const capValue = Number(r?._meta?.['anthropic/maxResultSizeChars']);
-      // The client closed the request before the result was written: the call was abandoned,
-      // not failed — it must not count towards the tool's error rate.
-      const cancelled = getCallerSignal()?.aborted === true;
-      const isError = !cancelled && (threw || r?.isError === true);
-      // What actually failed — without this every error drilldown ends at
-      // guessing from args. Soft errors carry the toolError text (its first
-      // lines name the error class: HTTP status / timeout / auth / not found).
-      const errorMessage = !isError
-        ? undefined
-        : cap(thrownMessage ?? r?.content?.find((c) => c.type === 'text')?.text ?? '', ERROR_MESSAGE_CAP);
-      console.error(JSON.stringify({
-        type: 'tool_call',
-        tool: toolName,
-        correlationId,
-        durationMs: Date.now() - start,
-        isError,
-        errorMessage,
-        cancelled: cancelled ? true : undefined,
-        resultChars,
-        // Result exceeds the tool's size cap: the server answered with an overflow error
-        // instead of the page (marker), or the advisory hint was exceeded and the host
-        // truncates. A tool that is frequently overCap needs tighter defaults or projections.
-        overCap: overflow !== undefined || (Number.isFinite(capValue) && capValue > 0 ? resultChars > capValue : false),
-        // Automatic 429/503 retries apiFetch made for this call (absent when none): a tool that
-        // retries often is hitting a rate limit its defaults should avoid.
-        retries: context.retries > 0 ? context.retries : undefined,
-        scope: callerScope(),
-        args: summarizeArgs(args, argPolicy),
-        timestamp: new Date().toISOString(),
-      }));
-    } catch {
-      // Telemetry must never break a tool response.
+    if (!rejected) {
+      try {
+        const r = result as ToolResultShape | undefined;
+        // A page the server refused to send (toolResultText overflow) is logged at the size it
+        // WOULD have had, so the size distribution keeps naming the offending calls.
+        const overflow = r?._meta?.[OVERFLOW_META_KEY] as { responseChars?: number } | undefined;
+        const resultChars = overflow?.responseChars
+          ?? (r?.content?.reduce((sum, c) => sum + (c.text?.length ?? 0), 0) ?? 0);
+        const capValue = Number(r?._meta?.['anthropic/maxResultSizeChars']);
+        // The client closed the request before the result was written: the call was abandoned,
+        // not failed — it must not count towards the tool's error rate.
+        const cancelled = getCallerSignal()?.aborted === true;
+        const isError = !cancelled && (threw || r?.isError === true);
+        // What actually failed — without this every error drilldown ends at
+        // guessing from args. Soft errors carry the toolError text (its first
+        // lines name the error class: HTTP status / timeout / auth / not found).
+        const errorMessage = !isError
+          ? undefined
+          : cap(thrownMessage ?? r?.content?.find((c) => c.type === 'text')?.text ?? '', ERROR_MESSAGE_CAP);
+        console.error(JSON.stringify({
+          type: 'tool_call',
+          tool: toolName,
+          correlationId,
+          durationMs: Date.now() - start,
+          isError,
+          errorMessage,
+          cancelled: cancelled ? true : undefined,
+          resultChars,
+          // Result exceeds the tool's size cap: the server answered with an overflow error
+          // instead of the page (marker), or the advisory hint was exceeded and the host
+          // truncates. A tool that is frequently overCap needs tighter defaults or projections.
+          overCap: overflow !== undefined || (Number.isFinite(capValue) && capValue > 0 ? resultChars > capValue : false),
+          // Automatic 429/503 retries apiFetch made for this call (absent when none): a tool that
+          // retries often is hitting a rate limit its defaults should avoid.
+          retries: context.retries > 0 ? context.retries : undefined,
+          scope: callerScope(),
+          args: summarizeArgs(args, argPolicy),
+          timestamp: new Date().toISOString(),
+        }));
+      } catch {
+        // Telemetry must never break a tool response.
+      }
     }
   }
 }

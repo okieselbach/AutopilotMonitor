@@ -92,8 +92,8 @@ export function scanLexical(documents: SearchDocument[], needles: string[]): Sea
 export type SearchBackend = 'vector' | 'fuse';
 
 /**
- * What `search_docs` runs on, as one value rather than a growing tail of positional
- * parameters through registerTools → registerSearchTools.
+ * What `search_knowledge(source="docs")` runs on, as one value rather than a growing tail of positional
+ * parameters through registerTools → registerCatalog → addSearchOperations.
  *
  * The keyword fallback needs no second provider: it uses `vector.lexicalMatch`,
  * the literal-containment scan every provider already exposes.

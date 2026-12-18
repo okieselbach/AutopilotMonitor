@@ -4,32 +4,38 @@
  * MCP clients render tools in the exact order the server lists them, and the SDK
  * lists them in registration order. registerTools() sorts the catalog after all
  * modules have registered so the surface is stable and grouped by verb prefix
- * (get_* / list_* / query_* / search_*). The ordering tests lock that in.
+ * (find_* / get_* / manage_* / query_* / …). The ordering tests lock that in.
  *
  * The "role catalog snapshot" block is a fail-closed privilege-leak guard: it
- * pins the EXACT tool-name set each role sees, derived from one master set
- * (Global Admin) minus named difference lists — the same discipline as the
- * backend EndpointAccessPolicyCatalog. A new tool added with the wrong (or a
+ * pins the EXACT operation set each role sees (`tool.operation`, or the bare tool
+ * name for a tool with one operation), derived from one master set (Global Admin)
+ * minus named difference lists — the same discipline as the backend
+ * EndpointAccessPolicyCatalog. The role boundary runs through tools now (a Global
+ * Reader sees query_logs but not its telemetry source), so the snapshot pins
+ * operations, not tool names. A new operation added with the wrong (or a
  * copy-pasted) role guard cannot ship silently: it either breaks the GA master
  * assertion (forcing a conscious placement decision in the same PR) or lands in
  * the wrong derived set and breaks that role's assertion.
  *
- * All of this needs no backend token — registerTools only wires handlers, it
+ * All of this needs no backend token — registration only wires handlers, it
  * never calls the API.
  */
 import { describe, it, expect } from 'vitest';
 import { McpServer } from '@modelcontextprotocol/server';
 import { registerTools } from '../tools.js';
-import { GA_STRICT_TOOL_NAMES } from '../tools/admin.js';
+import { registerCatalog, strictGaSurface, type CatalogContext } from '../tools/catalog.js';
+import { RETIRED_TOOL_NAMES } from '../tools/retired-tools.js';
 import type { SearchProvider } from '../search-provider.js';
+import { ROLES } from './helpers/catalog-harness.js';
 
-function registeredToolNames(ga: boolean, strictGa: boolean = ga, delegated: boolean = false, ruleDryRun: boolean = ga): string[] {
+/** Names of the listed tools (registered minus the hidden retired names), in registry order. */
+function listedToolNames(ga: boolean, strictGa: boolean = ga, delegated: boolean = false, ruleDryRun: boolean = ga): string[] {
   const server = new McpServer({ name: 'test', version: '0.0.0' });
   // knowledgeBase / eventTypeIndex are optional — pass undefined so this stays a
   // pure unit test with no search-provider or backend dependency.
   registerTools(server, undefined, undefined, undefined, ga, strictGa, delegated, ruleDryRun);
   const internal = server as unknown as { _registeredTools: Record<string, unknown> };
-  return Object.keys(internal._registeredTools);
+  return Object.keys(internal._registeredTools).filter((n) => !RETIRED_TOOL_NAMES.has(n));
 }
 
 /** Minimal stand-in for an indexed docs corpus — registration only checks `size`. */
@@ -43,324 +49,286 @@ function stubDocsIndex(size = 3): SearchProvider {
   };
 }
 
-function namesWithDocs(ga: boolean, strictGa: boolean = ga, delegated: boolean = false): string[] {
-  const server = new McpServer({ name: 'test', version: '0.0.0' });
-  registerTools(server, undefined, undefined, { vector: stubDocsIndex(), sections: ['concepts', 'trust'] }, ga, strictGa, delegated);
-  const internal = server as unknown as { _registeredTools: Record<string, unknown> };
-  return Object.keys(internal._registeredTools);
+const label = (tool: string, op: string) => (op === '' ? tool : `${tool}.${op}`);
+
+/** Every operation the role may run, as sorted `tool.operation` labels. */
+function operationLabels(ctx: CatalogContext): string[] {
+  const fake = { registerTool: () => undefined } as unknown as McpServer;
+  return registerCatalog(fake, ctx)
+    .flatMap((t) => t.operations.map((op) => label(t.name, op)))
+    .sort();
 }
 
-describe('search_docs registration', () => {
+describe('search_knowledge(source="docs") registration', () => {
+  const docs = (size: number) => ({ vector: stubDocsIndex(size), sections: ['concepts', 'trust'] });
+
   it('is NOT registered when no documentation corpus was baked into the image', () => {
-    expect(registeredToolNames(true)).not.toContain('search_docs');
+    expect(operationLabels(ROLES.globalAdmin)).not.toContain('search_knowledge.docs');
   });
 
   it('is registered when a corpus is present — for EVERY role, including a plain tenant user', () => {
     // Published product documentation carries no tenant data, so unlike the
-    // platform tools it is deliberately ungated. A tenant user asking "how do I
+    // platform operations it is deliberately ungated. A tenant user asking "how do I
     // deploy the agent" has exactly as much business here as a Global Admin.
-    expect(namesWithDocs(true, true)).toContain('search_docs');
-    expect(namesWithDocs(false, false)).toContain('search_docs');
-    expect(namesWithDocs(false, false, true)).toContain('search_docs');
+    for (const role of Object.values(ROLES)) {
+      expect(operationLabels({ ...role, docs: docs(3) })).toContain('search_knowledge.docs');
+    }
   });
 
-  it('is skipped for an empty corpus, so a doc-less build advertises no broken tool', () => {
-    const server = new McpServer({ name: 'test', version: '0.0.0' });
-    registerTools(server, undefined, undefined, { vector: stubDocsIndex(0), sections: [] }, true, true, false);
-    const internal = server as unknown as { _registeredTools: Record<string, unknown> };
-    expect(Object.keys(internal._registeredTools)).not.toContain('search_docs');
-  });
-
-  it('keeps the catalog alphabetically sorted once it joins', () => {
-    const names = namesWithDocs(true);
-    expect(names).toEqual([...names].sort());
+  it('is skipped for an empty corpus, so a doc-less build advertises no broken operation', () => {
+    expect(operationLabels({ ...ROLES.globalAdmin, docs: docs(0) })).not.toContain('search_knowledge.docs');
   });
 });
 
 describe('tool catalog ordering', () => {
   it('lists tools in alphabetical order for a Global Admin', () => {
-    const names = registeredToolNames(true);
+    const names = listedToolNames(true);
     expect(names.length).toBeGreaterThan(0);
     expect(names).toEqual([...names].sort());
   });
 
   it('lists tools in alphabetical order for a tenant user', () => {
-    const names = registeredToolNames(false);
+    const names = listedToolNames(false);
     expect(names.length).toBeGreaterThan(0);
     expect(names).toEqual([...names].sort());
   });
 
   it('groups tools by verb prefix as a side effect of the sort', () => {
-    const names = registeredToolNames(true);
-    // Once sorted, every tool sharing a prefix is contiguous: the index of the
-    // last get_* is below the index of the first list_*, etc.
-    const lastIndexOfPrefix = (p: string) =>
-      names.reduce((acc, n, i) => (n.startsWith(p) ? i : acc), -1);
-    const firstIndexOfPrefix = (p: string) => names.findIndex((n) => n.startsWith(p));
-
-    expect(lastIndexOfPrefix('get_')).toBeLessThan(firstIndexOfPrefix('list_'));
-    expect(lastIndexOfPrefix('list_')).toBeLessThan(firstIndexOfPrefix('query_'));
-    expect(lastIndexOfPrefix('query_')).toBeLessThan(firstIndexOfPrefix('search_'));
+    const names = listedToolNames(true);
+    const prefixes = names.map((n) => n.split('_')[0]);
+    // Every prefix forms one contiguous run: once it ends, it never reappears.
+    const runs = prefixes.filter((p, i) => i === 0 || p !== prefixes[i - 1]);
+    expect(runs).toEqual([...new Set(runs)]);
+    expect(runs).toEqual(['find', 'get', 'manage', 'query', 'run', 'search', 'test']);
   });
 });
 
 describe('role catalog snapshot — privilege-leak guard', () => {
-  // ── The master set: every tool a real Global Admin (ga + strictGa) sees. ──
-  // This is the source of truth. A new tool MUST be added here, or the GA test
+  // ── The master set: every operation a real Global Admin (ga + strictGa) may run. ──
+  // This is the source of truth. A new operation MUST be added here, or the GA test
   // fails — that failure is the deliberate prompt to decide its role placement.
   const GA_FULL = [
-    'annotate_session',
-    // Community rule submission write surface (strictGa): operator hard delete.
-    'delete_rule_submission',
-    'get_agent_efficiency_metrics',
-    'get_api_usage',
-    'get_app_install_metrics',
-    'get_audit_logs',
-    // Platform scope (GA + Global Reader): public endpoints only (health, manifests), operator view.
-    'get_deployment_state',
-    // Available to every role: backed by MemberRead endpoints with TenantScoping.QueryParam /
-    // role-aware routing to the GlobalReadOrAdmin fleet variant — same placement as
-    // get_time_attribution (F2 counterpart).
-    'get_device_history',
+    'find_sessions.cve',
+    'find_sessions.event',
+    'find_sessions.filters',
+    'find_sessions.location',
+    // Platform scope (GA + Global Reader): GlobalReadOrAdmin endpoints, operator views.
+    'get_metrics.agent_efficiency',
+    'get_metrics.agent_performance',
+    // Every role: MemberRead endpoints with TenantScoping.QueryParam / role-aware routing.
+    'get_metrics.apps',
+    'get_metrics.devices',
+    'get_metrics.enrollments',
     // Platform scope + delegated (MSP): the bounded fleet aggregate over the two
     // GlobalReadOrDelegatedSubset routes (global/stats/sessions + global/sessions).
-    'get_fleet_overview',
-    'get_geographic_metrics',
-    'get_geographic_sessions',
-    // Platform scope (GA + Global Reader): GlobalReadOrAdmin endpoint, operator growth figures.
-    'get_growth_metrics',
-    'get_ime_pattern_health',
-    'get_ime_version_history',
-    // Platform scope (GA + Global Reader): GlobalReadOrAdmin endpoint, the maintenance catalog and its last runs.
-    'get_maintenance_tasks',
-    'get_metrics',
-    'get_ops_events',
-    // Available to every role: one MemberRead endpoint with TenantScoping.QueryParam — the backend decides
-    // who sees the comparison (PeerBenchmarkVisibility).
-    'get_peer_benchmark',
-    'get_platform_metrics',
+    'get_metrics.fleet',
+    'get_metrics.geography',
+    'get_metrics.growth',
+    'get_metrics.ime_patterns',
+    'get_metrics.ime_versions',
+    'get_metrics.mcp_usage',
+    'get_metrics.outcomes',
+    // Every role: one MemberRead endpoint — the backend decides who sees the comparison
+    // (PeerBenchmarkVisibility).
+    'get_metrics.peers',
+    'get_metrics.rules',
+    'get_metrics.software',
+    'get_metrics.tenant_activity',
+    'get_metrics.time',
+    'get_metrics.verdicts',
+    'get_metrics.vulnerabilities',
+    // Platform scope (GA + Global Reader): the operator inbox and platform state.
+    'get_platform.annotations',
+    'get_platform.blocked_devices',
+    'get_platform.deployment',
+    'get_platform.maintenance',
+    'get_platform.report_download',
+    'get_platform.rule_submissions',
+    'get_platform.session_reports',
     'get_resource',
-    'get_rule_stats',
-    // Platform scope (GA + Global Reader): one community rule submission with its frozen rule.
-    'get_rule_submission',
-    'get_session',
-    'get_session_diagnostics',
-    'get_session_events',
-    // Platform scope (GA + Global Reader): ticket-gated download of a submitted report ZIP /
-    // preserved diagnostics copy — the report counterpart of get_session_diagnostics.
-    'get_session_report_download',
-    'get_session_summary',
-    'get_software_inventory',
-    // Platform scope (GA + Global Reader): GlobalReadOrAdmin endpoint, usage per signed-up customer tenant.
-    'get_tenant_activity',
-    'get_tenant_config',
-    'get_tenant_config_schema',
-    // Available to every role: backed by MemberRead endpoints (tenant) with role-aware
-    // routing to the GlobalReadOrAdmin variant — same placement as get_app_install_metrics.
-    'get_time_attribution',
-    'get_usage_metrics',
-    // Platform scope (GA + Global Reader): GlobalReadOrAdmin endpoint, operator-only
-    // classifier diagnostics.
-    'get_verdict_calibration',
-    'get_vulnerability_summary',
-    'list_blocked_devices',
-    // Platform scope (GA + Global Reader): community rule submissions across tenants.
-    'list_rule_submissions',
-    'list_session_annotations',
-    'list_session_reports',
-    'list_tables',
-    'list_tenant_config_backups',
-    'list_tenants',
-    // Every role: public reference data (the shared error-code catalog), no tenant data.
-    'lookup_error_code',
-    'query_backend_logs',
-    'query_raw_events',
-    'query_raw_sessions',
+    'get_session.diagnostics',
+    'get_session.record',
+    'get_session.summary',
+    'get_session.timing',
+    'get_tenants.config',
+    'get_tenants.config_backups',
+    'get_tenants.config_schema',
+    'get_tenants.list',
+    // Community rule submission write surface (strictGa).
+    'manage_rules.delete_submission',
+    'manage_rules.reseed',
+    'manage_rules.review',
+    // Session write surface (strictGa): the GA annotation lane and the copy into any tenant.
+    'manage_session.annotate',
+    'manage_session.copy',
+    'manage_tenant_config.revert',
+    'manage_tenant_config.update',
+    'query_events.raw',
+    'query_events.search',
+    'query_events.timeline',
+    'query_logs.audit',
+    'query_logs.ops',
+    'query_logs.telemetry',
     'query_table',
-    // Community rule submission write surface (strictGa): the publish step and the decision.
-    'reseed_rules_from_github',
-    'revert_tenant_config',
-    'review_rule_submission',
     // Maintenance write surface (strictGa): queues a maintenance run (GlobalAdminOnly route).
     'run_maintenance',
-    'search_events',
-    'search_knowledge',
-    'search_sessions',
-    'search_sessions_by_cve',
-    'search_sessions_by_event',
-    // Session data write surface (strictGa): copies a session into a tenant (GlobalAdminOnly route).
-    'session_data',
-    // Rule-authoring trio: validate_rule is MCP-local (no backend call) and listed
-    // for every role; test_analyze_rule and test_log_pattern call routes that are
-    // TenantAdminOrGlobalReader, so they are listed only where the backend would
-    // answer (RULE_DRY_RUN below).
-    'test_analyze_rule',
-    'test_log_pattern',
-    'update_tenant_config',
-    'validate_rule',
+    // Every role: the analysis-rule corpus and the shared error-code catalog (public
+    // reference data, no tenant data).
+    'search_knowledge.error_code',
+    'search_knowledge.rules',
+    // validate is MCP-local (no backend call) and listed for every role; session and
+    // log_pattern call routes that are TenantAdminOrGlobalReader, so they are listed only
+    // where the backend would answer (RULE_DRY_RUN below).
+    'test_rule.log_pattern',
+    'test_rule.session',
+    'test_rule.validate',
   ];
 
   // ── Named difference lists (each a deliberate role-boundary decision). ──
-  // Secret-bearing raw tools: their backend endpoints stay GlobalAdminOnly, so a
+  // Secret-bearing raw reads: their backend endpoints stay GlobalAdminOnly, so a
   // read-only Global Reader must NOT see them (they can dump tables the Reader's
-  // config redaction would otherwise hide). strictGa gate.
-  const RAW_GA_STRICT = ['list_tables', 'query_backend_logs', 'query_table'];
+  // config redaction would otherwise hide, and the KQL proxy reaches portal user
+  // telemetry and the MCP container logs). strictGa gate.
+  const RAW_GA_STRICT = ['query_logs.telemetry', 'query_table'];
 
-  // Tenant-config write surface (+ its full-config read and backup list): strictGa
+  // Tenant-config surface (writes + the full-config reads and backup list): strictGa
   // only, matching the GlobalAdminOnly backend routes. A read-only Global Reader must
-  // see NONE of these — not even get_tenant_config (redacted or not, the full
-  // operational config is a GA surface; Readers use list_tenants' keep-list view).
-  const CONFIG_WRITE_GA_STRICT = [
-    'get_tenant_config',
-    'get_tenant_config_schema',
-    'list_tenant_config_backups',
-    'revert_tenant_config',
-    'update_tenant_config',
+  // see NONE of these — not even the config read (redacted or not, the full operational
+  // config is a GA surface; Readers use get_tenants(view="list")'s keep-list view).
+  const CONFIG_GA_STRICT = [
+    'get_tenants.config',
+    'get_tenants.config_backups',
+    'get_tenants.config_schema',
+    'manage_tenant_config.revert',
+    'manage_tenant_config.update',
   ];
 
-  // Session-annotation write surface: strictGa only — a read-only Global Reader
-  // reads annotations (list_session_annotations) but never writes the GA lane.
-  const ANNOTATION_WRITE_GA_STRICT = ['annotate_session'];
+  // Session-annotation write: strictGa only — a read-only Global Reader reads annotations
+  // (get_platform(view="annotations")) but never writes the GA lane.
+  const ANNOTATION_WRITE_GA_STRICT = ['manage_session.annotate'];
 
-  // Community rule submission write surface: strictGa only — a read-only Global Reader
-  // lists and reads submissions but never decides one or triggers the reseed that publishes.
-  const RULE_SUBMISSION_WRITE_GA_STRICT = ['delete_rule_submission', 'reseed_rules_from_github', 'review_rule_submission'];
+  // Community rule submission writes: strictGa only — a Global Reader lists and reads
+  // submissions but never decides one or triggers the reseed that publishes.
+  const RULE_SUBMISSION_WRITE_GA_STRICT = ['manage_rules.delete_submission', 'manage_rules.reseed', 'manage_rules.review'];
 
-  // Maintenance write surface: strictGa only — a read-only Global Reader reads the task catalog
-  // (get_maintenance_tasks) but never queues a run (POST maintenance/trigger is GlobalAdminOnly).
+  // Maintenance write: strictGa only — a Global Reader reads the task catalog
+  // (get_platform(view="maintenance")) but never queues a run (POST maintenance/trigger is GlobalAdminOnly).
   const MAINTENANCE_WRITE_GA_STRICT = ['run_maintenance'];
 
-  // Session data write surface: strictGa only — a copy writes into any tenant
+  // Session copy: strictGa only — a copy writes into any tenant
   // (POST global/sessions/{sessionId}/copy is GlobalAdminOnly).
-  const SESSION_DATA_GA_STRICT = ['session_data'];
+  const SESSION_COPY_GA_STRICT = ['manage_session.copy'];
 
-  // Platform-only tools: a non-platform caller (tenant or delegated) gets no
-  // cross-fleet aggregate surface at all. Superset of RAW_GA_STRICT and
-  // CONFIG_WRITE_GA_STRICT (those are also platform-only) plus the curated
-  // cross-tenant aggregates.
+  const GA_STRICT = [
+    ...RAW_GA_STRICT,
+    ...CONFIG_GA_STRICT,
+    ...ANNOTATION_WRITE_GA_STRICT,
+    ...RULE_SUBMISSION_WRITE_GA_STRICT,
+    ...MAINTENANCE_WRITE_GA_STRICT,
+    ...SESSION_COPY_GA_STRICT,
+  ];
+
+  // Platform-only operations: a non-platform caller (tenant or delegated) gets no
+  // cross-fleet aggregate surface at all. Superset of GA_STRICT plus the curated
+  // cross-tenant aggregates and the operator inbox.
   const PLATFORM_ONLY = [
-    'annotate_session',
-    'delete_rule_submission',
-    'get_agent_efficiency_metrics',
-    'get_api_usage',
-    'get_deployment_state',
-    'get_fleet_overview',
-    'get_growth_metrics',
-    'get_ime_pattern_health',
-    'get_maintenance_tasks',
-    'get_ops_events',
-    'get_platform_metrics',
-    'get_rule_submission',
-    'get_session_report_download',
-    'get_tenant_activity',
-    'get_tenant_config',
-    'get_tenant_config_schema',
-    'get_verdict_calibration',
-    'list_blocked_devices',
-    'list_rule_submissions',
-    'list_session_annotations',
-    'list_session_reports',
-    'list_tables',
-    'list_tenant_config_backups',
-    'list_tenants',
-    'query_backend_logs',
-    'query_table',
-    'reseed_rules_from_github',
-    'revert_tenant_config',
-    'review_rule_submission',
-    'run_maintenance',
-    'session_data',
-    'update_tenant_config',
+    ...GA_STRICT,
+    'get_metrics.agent_efficiency',
+    'get_metrics.agent_performance',
+    'get_metrics.fleet',
+    'get_metrics.growth',
+    'get_metrics.ime_patterns',
+    'get_metrics.mcp_usage',
+    'get_metrics.tenant_activity',
+    'get_metrics.verdicts',
+    'get_platform.annotations',
+    'get_platform.blocked_devices',
+    'get_platform.deployment',
+    'get_platform.maintenance',
+    'get_platform.report_download',
+    'get_platform.rule_submissions',
+    'get_platform.session_reports',
+    'get_tenants.list',
+    'query_logs.ops',
   ];
 
   // Deltas between a plain tenant user and a delegated (MSP) caller: the global
-  // (non-tenant) IME-version archive is hidden, while list_tenants — platform-only
-  // for tenant users — is ADDED back so a delegated caller can resolve its managed
-  // tenants' display names (backend bounds config/all to the managed subset).
-  const DELEGATED_HIDDEN = ['get_ime_version_history'];
-  // get_fleet_overview is the ONE delegated tool without a tenantId: the backend bounds the two
-  // subset-tier routes it calls to the caller's managed set (never a client-side fan-out).
-  const DELEGATED_ADDED = ['get_fleet_overview', 'list_tenants'];
+  // (non-tenant) IME-version archive is hidden, while get_tenants(view="list") —
+  // platform-only for tenant users — is ADDED back so a delegated caller can resolve
+  // its managed tenants' display names (backend bounds config/all to the managed subset).
+  const DELEGATED_HIDDEN = ['get_metrics.ime_versions'];
+  // get_metrics(metric="fleet") is the ONE delegated operation without a tenantId: the backend
+  // bounds the two subset-tier routes it calls to the caller's managed set (never a client-side fan-out).
+  const DELEGATED_ADDED = ['get_metrics.fleet', 'get_tenants.list'];
 
   // Rule dry-runs: listed for platform roles and a Tenant Admin of the token's tenant only
   // (ruleDryRun gate = client.ts canRunRuleDryRun); an Operator or Viewer would only collect a 403.
-  const RULE_DRY_RUN = ['test_analyze_rule', 'test_log_pattern'];
+  const RULE_DRY_RUN = ['test_rule.log_pattern', 'test_rule.session'];
 
   const without = (set: string[], remove: string[]) => set.filter((n) => !remove.includes(n));
 
   it('Global Admin sees exactly the master set', () => {
-    expect(registeredToolNames(true, true)).toEqual(GA_FULL);
+    expect(operationLabels(ROLES.globalAdmin)).toEqual(GA_FULL);
   });
 
-  it('Global Reader = GA minus the secret-bearing raw tools, the config-write surface and the annotation write (strictGa split)', () => {
-    expect(registeredToolNames(true, false)).toEqual(
-      without(GA_FULL, [...RAW_GA_STRICT, ...CONFIG_WRITE_GA_STRICT, ...ANNOTATION_WRITE_GA_STRICT, ...RULE_SUBMISSION_WRITE_GA_STRICT, ...MAINTENANCE_WRITE_GA_STRICT, ...SESSION_DATA_GA_STRICT]));
+  it('Global Reader = GA minus the secret-bearing raw reads, the config surface and every write (strictGa split)', () => {
+    expect(operationLabels(ROLES.globalReader)).toEqual(without(GA_FULL, GA_STRICT));
   });
 
-  it('Tenant Admin = GA minus all platform-only tools', () => {
-    expect(registeredToolNames(false, false, false, true)).toEqual(without(GA_FULL, PLATFORM_ONLY));
+  it('Tenant Admin = GA minus all platform-only operations', () => {
+    expect(operationLabels(ROLES.tenantAdmin)).toEqual(without(GA_FULL, PLATFORM_ONLY));
   });
 
   it('tenant Operator / Viewer = Tenant Admin minus the rule dry-runs', () => {
-    expect(registeredToolNames(false, false, false, false)).toEqual(without(GA_FULL, [...PLATFORM_ONLY, ...RULE_DRY_RUN]));
+    expect(operationLabels(ROLES.tenantUser)).toEqual(without(GA_FULL, [...PLATFORM_ONLY, ...RULE_DRY_RUN]));
   });
 
-  it('delegated (MSP) caller = tenant member minus the global IME archive, plus list_tenants + get_fleet_overview', () => {
+  it('delegated (MSP) caller = tenant member minus the global IME archive, plus the tenant list and the fleet aggregate', () => {
     const tenant = without(GA_FULL, [...PLATFORM_ONLY, ...RULE_DRY_RUN]);
     const expected = [...without(tenant, DELEGATED_HIDDEN), ...DELEGATED_ADDED].sort();
-    expect(registeredToolNames(false, false, true)).toEqual(expected);
+    expect(operationLabels(ROLES.delegated)).toEqual(expected);
   });
 
   it('a delegated caller who is Tenant Admin of the home tenant keeps the rule dry-runs', () => {
     const tenant = without(GA_FULL, PLATFORM_ONLY);
     const expected = [...without(tenant, DELEGATED_HIDDEN), ...DELEGATED_ADDED].sort();
-    expect(registeredToolNames(false, false, true, true)).toEqual(expected);
+    expect(operationLabels({ ...ROLES.delegated, ruleDryRun: true })).toEqual(expected);
+  });
+
+  it('lists only the tools with at least one visible operation', () => {
+    const toolsOf = (labels: string[]) => [...new Set(labels.map((l) => l.split('.')[0]))].sort();
+    expect(listedToolNames(true, true)).toEqual(toolsOf(GA_FULL));
+    expect(listedToolNames(true, false)).toEqual(toolsOf(without(GA_FULL, GA_STRICT)));
+    expect(listedToolNames(false, false, false, false)).toEqual(toolsOf(without(GA_FULL, [...PLATFORM_ONLY, ...RULE_DRY_RUN])));
+    expect(listedToolNames(false, false, true, false)).toEqual(
+      toolsOf([...without(without(GA_FULL, [...PLATFORM_ONLY, ...RULE_DRY_RUN]), DELEGATED_HIDDEN), ...DELEGATED_ADDED]));
   });
 
   // ── Consistency of the difference lists themselves (catch stale entries). ──
-  it('every difference-list entry is a real GA tool', () => {
-    for (const [label, list] of [
-      ['RAW_GA_STRICT', RAW_GA_STRICT],
-      ['CONFIG_WRITE_GA_STRICT', CONFIG_WRITE_GA_STRICT],
-      ['ANNOTATION_WRITE_GA_STRICT', ANNOTATION_WRITE_GA_STRICT],
-      ['RULE_SUBMISSION_WRITE_GA_STRICT', RULE_SUBMISSION_WRITE_GA_STRICT],
-      ['MAINTENANCE_WRITE_GA_STRICT', MAINTENANCE_WRITE_GA_STRICT],
-      ['SESSION_DATA_GA_STRICT', SESSION_DATA_GA_STRICT],
+  it('every difference-list entry is a real GA operation', () => {
+    for (const [name, list] of [
+      ['GA_STRICT', GA_STRICT],
       ['PLATFORM_ONLY', PLATFORM_ONLY],
       ['DELEGATED_HIDDEN', DELEGATED_HIDDEN],
       ['DELEGATED_ADDED', DELEGATED_ADDED],
       ['RULE_DRY_RUN', RULE_DRY_RUN],
     ] as const) {
       const stale = list.filter((n) => !GA_FULL.includes(n));
-      expect(stale, `${label} lists tools not present in the GA master set`).toEqual([]);
+      expect(stale, `${name} lists operations not present in the GA master set`).toEqual([]);
     }
   });
 
-  // The static set the assume-breach probe (ga-tool-probe.ts) classifies against must equal the
-  // REGISTERED strictGa difference — a new `if (strictGa)` site that forgets the set would leave
-  // that tool's probes unreported; a stale entry would report a tool Readers legitimately see.
-  it('GA_STRICT_TOOL_NAMES equals the registered strictGa difference (GA minus Global Reader)', () => {
-    const readerNames = registeredToolNames(true, false);
-    const registeredDiff = registeredToolNames(true, true).filter((n) => !readerNames.includes(n)).sort();
-    expect([...GA_STRICT_TOOL_NAMES].sort()).toEqual(registeredDiff);
-    expect([...GA_STRICT_TOOL_NAMES].sort()).toEqual(
-      [...RAW_GA_STRICT, ...CONFIG_WRITE_GA_STRICT, ...ANNOTATION_WRITE_GA_STRICT, ...RULE_SUBMISSION_WRITE_GA_STRICT, ...MAINTENANCE_WRITE_GA_STRICT, ...SESSION_DATA_GA_STRICT].sort());
-  });
-
-  it('the secret-bearing raw tools are a subset of the platform-only tools', () => {
-    // A raw GA-strict tool is by definition also platform-only; this documents
-    // (and enforces) that the Reader split never re-exposes a tenant-hidden tool.
-    const leaked = RAW_GA_STRICT.filter((n) => !PLATFORM_ONLY.includes(n));
-    expect(leaked, 'a raw GA-strict tool is not also marked platform-only').toEqual([]);
-  });
-
-  it('the config-write tools are a subset of the platform-only tools', () => {
-    const leaked = CONFIG_WRITE_GA_STRICT.filter((n) => !PLATFORM_ONLY.includes(n));
-    expect(leaked, 'a config-write GA-strict tool is not also marked platform-only').toEqual([]);
-  });
-
-  it('the annotation write tool is a subset of the platform-only tools', () => {
-    const leaked = ANNOTATION_WRITE_GA_STRICT.filter((n) => !PLATFORM_ONLY.includes(n));
-    expect(leaked, 'the annotation write tool is not also marked platform-only').toEqual([]);
+  // The surface the assume-breach probe (ga-tool-probe.ts) classifies against is derived from
+  // the catalog (GA minus Global Reader). It must equal the hand-written strict list: a new
+  // `if (strictGa)` site shows up here as a conscious decision, and a strict operation that
+  // drifts to `if (ga)` breaks the Reader assertion above.
+  it('strictGaSurface() equals the hand-written strictGa difference', () => {
+    const surface = strictGaSurface();
+    const labels = [
+      ...[...surface.tools].flatMap((t) => GA_FULL.filter((l) => l === t || l.startsWith(`${t}.`))),
+      ...[...surface.operations].flatMap(([t, { keys }]) => [...keys].map((k) => label(t, k))),
+    ].sort();
+    expect(labels).toEqual([...GA_STRICT].sort());
+    expect([...surface.tools].sort()).toEqual(['manage_rules', 'manage_session', 'manage_tenant_config', 'query_table', 'run_maintenance']);
   });
 });

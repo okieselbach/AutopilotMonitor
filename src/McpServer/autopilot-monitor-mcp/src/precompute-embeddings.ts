@@ -35,10 +35,10 @@ const eventTypeDocs = buildEventTypeSearchDocs();
 // Docs are optional: the production image always passes docsDir (the workflow
 // checks the docs repo out into the build context), but a local build without it
 // must still produce a usable index rather than fail. Warn loudly instead —
-// a silently doc-less production image would leave search_docs unregistered.
+// a silently doc-less production image would leave search_knowledge(source="docs") unregistered.
 const docsDocs = docsDir ? await loadDocsCorpus(docsDir) : [];
 if (docsDir && docsDocs.length === 0) {
-  console.error(`WARNING: docs dir ${docsDir} yielded no documents — search_docs will not be registered`);
+  console.error(`WARNING: docs dir ${docsDir} yielded no documents — search_knowledge(source="docs") will not be registered`);
 } else if (!docsDir) {
   console.error('no docsDir argument — building an index without the documentation corpus');
 }

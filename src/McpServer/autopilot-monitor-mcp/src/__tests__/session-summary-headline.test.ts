@@ -1,29 +1,18 @@
 /**
- * get_session_summary carries the backend verdict (GET sessions/{id}/diagnosis) as `headline`, right
- * after coverage; a failed or missing diagnosis call leaves `headline: null` and the rest intact.
- * Its overview names the address the device reported to (`deviceEndpoint`) and, where that was the
- * device's fallback address, the agent's reason (`endpointFallbackReason`); each is null when the
- * session has none.
+ * get_session(view="summary") carries the backend verdict (GET sessions/{id}/diagnosis) as
+ * `headline`, right after coverage; a failed or missing diagnosis call leaves `headline: null` and
+ * the rest intact. Its overview names the address the device reported to (`deviceEndpoint`) and,
+ * where that was the device's fallback address, the agent's reason (`endpointFallbackReason`); each
+ * is null when the session has none.
  *
  * Pure unit tests: fetch is stubbed per URL and the registered tool handler is invoked directly.
  */
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { McpServer } from '@modelcontextprotocol/server';
-import { registerTools } from '../tools.js';
 import { runWithCaller } from '../client.js';
-
-type ToolHandler = (args: Record<string, unknown>, extra: unknown) => Promise<{ content?: { text?: string }[]; isError?: boolean }>;
+import { callTool, resultText, ROLES } from './helpers/catalog-harness.js';
 
 const SESSION = 'e259c121-1234-4abc-9def-0123456789ab';
 const GA = { token: 'ga', isGlobalAdmin: true };
-const extra = { signal: new AbortController().signal };
-
-function summaryHandler(): ToolHandler {
-  const server = new McpServer({ name: 'test', version: '0.0.0' });
-  registerTools(server, undefined, undefined, undefined, true, true, false);
-  const registry = (server as unknown as { _registeredTools: Record<string, { handler: ToolHandler }> })._registeredTools;
-  return registry['get_session_summary'].handler;
-}
 
 const headline = {
   outcome: 'failed',
@@ -51,14 +40,15 @@ function stubBackend(diagnosis: { status: number; body?: unknown }, sessionField
 }
 
 async function summary() {
-  const result = await runWithCaller(GA, () => summaryHandler()({ sessionId: SESSION }, extra));
+  const result = await runWithCaller(GA, () => callTool(ROLES.globalAdmin, 'get_session', { view: 'summary', sessionId: SESSION }));
   expect(result.isError).toBeFalsy();
-  return JSON.parse((result.content ?? []).map((c) => c.text ?? '').join('')) as Record<string, unknown>;
+  // The first content block is the summary; the operation notes follow as a second block.
+  return JSON.parse(resultText(result)) as Record<string, unknown>;
 }
 
 afterEach(() => vi.unstubAllGlobals());
 
-describe('get_session_summary headline', () => {
+describe('get_session(view="summary") headline', () => {
   it('passes the backend verdict through right after coverage', async () => {
     stubBackend({ status: 200, body: { success: true, sessionId: SESSION, headline } });
 
@@ -78,7 +68,7 @@ describe('get_session_summary headline', () => {
   });
 });
 
-describe('get_session_summary overview', () => {
+describe('get_session(view="summary") overview', () => {
   const deviceEndpoint = async (sessionFields: Record<string, unknown>) => {
     stubBackend({ status: 404 }, sessionFields);
     return (await summary()).overview as { deviceEndpoint?: unknown };

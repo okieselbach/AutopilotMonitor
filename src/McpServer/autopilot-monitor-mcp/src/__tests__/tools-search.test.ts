@@ -1,5 +1,5 @@
 /**
- * Unit tests for the cross-session paginated fan-out used by search_events.
+ * Unit tests for the cross-session paginated fan-out used by query_events(mode="search").
  * These are deterministic and run WITHOUT a backend token: fetchEventsViaIndex
  * takes an injectable page fetcher and clock, so we drive it with canned pages
  * instead of the live API.
@@ -723,7 +723,7 @@ describe('entityRecallHint', () => {
     const kws = ['bitlocker', 'failed'];
     const hint = entityRecallHint(kws, computeKeywordSpecificity(kws));
     expect(hint).toContain('bitlocker_status');
-    expect(hint).toContain('search_sessions_by_event');
+    expect(hint).toContain('find_sessions(by="event"');
   });
   it('returns undefined when no rare named entity is present', () => {
     const kws = ['enrollment', 'failed'];

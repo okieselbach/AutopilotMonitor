@@ -1,5 +1,5 @@
 /**
- * LLM-facing shaping of get_tenant_activity (GET /api/global/metrics/tenant-activity): how every signed-up customer
+ * LLM-facing shaping of get_metrics(metric="tenant_activity") (GET /api/global/metrics/tenant-activity): how every signed-up customer
  * tenant used the product in the last N full UTC days, against the N days before.
  *
  * The backend computes every figure (stages, trend and success percentages, totals) once for the GA page Tenant

@@ -28,7 +28,7 @@ describe('withToolTelemetry — overflow and cancellation', () => {
     const spy = vi.spyOn(console, 'error').mockImplementation(() => {});
     const page = { events: Array.from({ length: 50 }, (_, i) => ({ i, payload: 'x'.repeat(200) })) };
 
-    const result = await withToolTelemetry('query_raw_events', { eventType: 'x' }, () => toolResultText(page, 1_000));
+    const result = await withToolTelemetry('query_events.raw', { eventType: 'x' }, () => toolResultText(page, 1_000));
 
     expect(result.isError).toBe(true);
     const line = lastLoggedJson(spy);

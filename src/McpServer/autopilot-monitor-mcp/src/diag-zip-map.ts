@@ -1,7 +1,7 @@
 /**
  * Static "landkarte" of an agent diagnostics ZIP archive.
  *
- * Returned by `get_session_diagnostics` and the `get_resource(name="diag_zip_layout")`
+ * Returned by `get_session(view="diagnostics")` and the `get_resource(name="diag_zip_layout")`
  * catalog so an AI client knows what to expect inside the ZIP it downloads locally —
  * without the backend or MCP server ever unzipping/parsing the archive (that would burn
  * server CPU on multi-hundred-MB IME logs). The client downloads the raw ZIP, extracts
@@ -15,7 +15,7 @@ export const DIAG_ZIP_MAP = {
   description:
     'Expected layout of an Autopilot-Monitor agent diagnostics ZIP. Download the ZIP from the ' +
     'tool\'s downloadUrl, extract it locally, then read files in the priority order below. ' +
-    'Correlate findings with backend telemetry via get_session_events / query_raw_events / ' +
+    'Correlate findings with backend telemetry via query_events(mode="timeline") / query_events(mode="raw") / ' +
     'search_knowledge. The agent log is the source of truth for the CLIENT side; the Events ' +
     'table is what the backend actually received — gaps between them reveal upload/network issues.',
   agentLogFormat: '[yyyy-MM-dd HH:mm:ss.fff] [LEVEL] message — LEVEL ∈ INFO|WARN|ERROR|DEBUG|VERBOSE|TRACE',

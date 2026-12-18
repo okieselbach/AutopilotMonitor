@@ -1,5 +1,5 @@
 /**
- * Unit tests for the search_docs handler — specifically the keyword fallback.
+ * Unit tests for search_knowledge(source="docs") — specifically the keyword fallback.
  *
  * Semantic search misses exact proper nouns that embed poorly. Measured on the real
  * corpus, "RealmJoin" occurs in 3 chunks yet scores below the semantic threshold,
@@ -11,12 +11,9 @@
  * The provider is a stub: no model, no backend, no corpus on disk.
  */
 import { describe, it, expect } from 'vitest';
-import { McpServer } from '@modelcontextprotocol/server';
-import { registerTools } from '../tools.js';
 import { extractDistinctiveTerms } from '../tools/search.js';
 import type { SearchDocument, SearchProvider, SearchResult } from '../search-provider.js';
-
-type ToolHandler = (args: Record<string, unknown>) => Promise<{ content: Array<{ text: string }> }>;
+import { captureTools, ROLES, resultText, type ToolHandler } from './helpers/catalog-harness.js';
 
 const chunk = (id: string, section: string, text = 'body'): SearchResult => ({
   id,
@@ -40,16 +37,14 @@ function stubProvider(semantic: SearchResult[], lexical?: SearchResult[]): Searc
   };
 }
 
-function searchDocsHandler(provider: SearchProvider): ToolHandler {
-  const server = new McpServer({ name: 'test', version: '0.0.0' });
-  registerTools(server, undefined, undefined, { vector: provider, sections: ['trust', 'reference'] }, true, true, false);
-  const registry = (server as unknown as { _registeredTools: Record<string, { handler: ToolHandler }> })._registeredTools;
-  return registry.search_docs.handler;
+function searchDocs(provider: SearchProvider): ToolHandler {
+  const tools = captureTools({ ...ROLES.globalAdmin, docs: { vector: provider, sections: ['trust', 'reference'] } });
+  return (args) => tools.search_knowledge.handler({ source: 'docs', ...args });
 }
 
 async function run(handler: ToolHandler, args: Record<string, unknown>) {
   const res = await handler(args);
-  return JSON.parse(res.content[0].text) as {
+  return JSON.parse(resultText(res)) as {
     resultCount: number;
     keywordFallback?: { used: boolean; added: number };
     results: Array<{ id: string; matchType?: string; section: string }>;
@@ -78,9 +73,9 @@ describe('extractDistinctiveTerms', () => {
   });
 });
 
-describe('search_docs keyword fallback', () => {
+describe('search_knowledge(source="docs") keyword fallback', () => {
   it('does not fire when semantic search already fills topK', async () => {
-    const handler = searchDocsHandler(
+    const handler = searchDocs(
       stubProvider([chunk('sem-1', 'trust'), chunk('sem-2', 'trust')], [chunk('kw-1', 'trust')]),
     );
 
@@ -93,7 +88,7 @@ describe('search_docs keyword fallback', () => {
 
   it('tops up a short result set and flags the added hits', async () => {
     const both = 'the realmjoin watcher toggle';
-    const handler = searchDocsHandler(
+    const handler = searchDocs(
       stubProvider([chunk('sem-1', 'trust')], [chunk('kw-1', 'trust', both), chunk('kw-2', 'trust', both)]),
     );
 
@@ -107,7 +102,7 @@ describe('search_docs keyword fallback', () => {
   });
 
   it('ranks fallback hits by how many query terms they contain', async () => {
-    const handler = searchDocsHandler(
+    const handler = searchDocs(
       stubProvider([], [
         chunk('two-terms', 'trust', 'mentions realmjoin and the watcher'),
         chunk('three-terms', 'trust', 'mentions realmjoin, the watcher and its toggle'),
@@ -123,7 +118,7 @@ describe('search_docs keyword fallback', () => {
     // "bake" is a substring of "baked into the image" — matching ANY single term
     // would return a page about LLM providers for a sourdough question. Measured
     // on the real corpus before the corroboration rule was added.
-    const handler = searchDocsHandler(
+    const handler = searchDocs(
       stubProvider([], [chunk('incidental', 'trust', 'the corpus is baked into the image')]),
     );
 
@@ -134,7 +129,7 @@ describe('search_docs keyword fallback', () => {
 
   it('never duplicates a document already returned semantically', async () => {
     const shared = chunk('same-doc', 'trust', 'realmjoin');
-    const handler = searchDocsHandler(stubProvider([shared], [shared, chunk('kw-1', 'trust', 'realmjoin')]));
+    const handler = searchDocs(stubProvider([shared], [shared, chunk('kw-1', 'trust', 'realmjoin')]));
 
     const body = await run(handler, { query: 'realmjoin', topK: 3 });
 
@@ -143,7 +138,7 @@ describe('search_docs keyword fallback', () => {
   });
 
   it('honours the section filter for fallback hits too', async () => {
-    const handler = searchDocsHandler(
+    const handler = searchDocs(
       stubProvider([], [chunk('kw-other', 'reference', 'realmjoin'), chunk('kw-match', 'trust', 'realmjoin')]),
     );
 
@@ -158,7 +153,7 @@ describe('search_docs keyword fallback', () => {
     // not contain the term, while the one chunk that does never gets considered.
     // Measured over 2465 queries, acting on a weak head fixed 335 and broke 0.
     const weak = (id: string) => ({ ...chunk(id, 'trust'), score: 0.29 });
-    const handler = searchDocsHandler(
+    const handler = searchDocs(
       stubProvider(
         [weak('weak-1'), weak('weak-2'), weak('weak-3')],
         [chunk('exact', 'trust', 'mentions wow6432node verbatim')],
@@ -177,7 +172,7 @@ describe('search_docs keyword fallback', () => {
 
   it('leaves a confident semantic ranking untouched', async () => {
     const strong = (id: string) => ({ ...chunk(id, 'trust'), score: 0.72 });
-    const handler = searchDocsHandler(
+    const handler = searchDocs(
       stubProvider(
         [strong('sem-1'), strong('sem-2'), strong('sem-3')],
         [chunk('exact', 'trust', 'mentions wow6432node verbatim')],
@@ -191,7 +186,7 @@ describe('search_docs keyword fallback', () => {
   });
 
   it('returns nothing when neither pass matches — no invented results', async () => {
-    const handler = searchDocsHandler(stubProvider([], []));
+    const handler = searchDocs(stubProvider([], []));
 
     const body = await run(handler, { query: 'how do I bake sourdough bread', topK: 5 });
 
@@ -201,7 +196,7 @@ describe('search_docs keyword fallback', () => {
   });
 
   it('skips the fallback when the query has no distinctive terms', async () => {
-    const handler = searchDocsHandler(stubProvider([], [chunk('kw-1', 'trust')]));
+    const handler = searchDocs(stubProvider([], [chunk('kw-1', 'trust')]));
 
     const body = await run(handler, { query: 'who can do it', topK: 3 });
 
@@ -209,7 +204,7 @@ describe('search_docs keyword fallback', () => {
   });
 
   it('works with a provider that exposes no lexicalMatch at all', async () => {
-    const handler = searchDocsHandler(stubProvider([chunk('sem-1', 'trust')]));
+    const handler = searchDocs(stubProvider([chunk('sem-1', 'trust')]));
 
     const body = await run(handler, { query: 'realmjoin watcher', topK: 3 });
 

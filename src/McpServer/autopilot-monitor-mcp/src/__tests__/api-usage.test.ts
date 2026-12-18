@@ -1,5 +1,6 @@
 /**
- * get_api_usage: the shaping of the MCP usage views (api-usage-shape.ts) and the tool's routing.
+ * get_metrics(metric="mcp_usage"): the shaping of the MCP usage views (api-usage-shape.ts) and the
+ * operation's routing. Tool names in the usage rows are the `tool.operation` telemetry names.
  *  - the summary cuts every list to its head and states the full length; nothing is cut silently;
  *  - absent wire values become explicit nulls (calls without request telemetry, unreadable counters);
  *  - tenants are named on refusal and minute rows; an account's counter keys fold into tool and day sums;
@@ -16,7 +17,7 @@ vi.mock('../client.js', async (importOriginal) => {
   return { ...actual, apiFetch: apiFetchMock };
 });
 
-import { registerAdminTools } from '../tools/admin.js';
+import { captureTools, ROLES, type ToolCallResult } from './helpers/catalog-harness.js';
 import { ObjectIdSchema } from '../tools/shared.js';
 import { NO_TOOL, SUMMARY_HEAD, shapeAccount, shapeOrganization, shapeOverview, usageWindow } from '../api-usage-shape.js';
 import type {
@@ -44,7 +45,7 @@ function account(principal: string, over: Partial<McpUsageAccountItem> = {}): Mc
     calls: 5,
     requests: 12,
     quotaHits: 0,
-    topTools: [{ tool: 'get_session_summary', calls: 3 }],
+    topTools: [{ tool: 'get_session.summary', calls: 3 }],
     ...over,
   };
 }
@@ -82,7 +83,7 @@ function overview(over: Partial<GetGlobalMcpUsageOverviewResponse> = {}): GetGlo
     },
     daily: [{ date: '20261105', calls: 40, requests: 24, accounts: 2, callsByPlan: [{ plan: 'community', calls: 40 }] }],
     tenants: [tenant(TENANT_A, 'contoso.com', [account('alice@contoso.com')]), tenant(TENANT_B, undefined, [account('bob@fabrikam.com')])],
-    tools: [tool('get_session_summary', 36), tool('search_docs', 4, { accounts: undefined, tenants: undefined, requestsPerCall: 0, routes: [] })],
+    tools: [tool('get_session.summary', 36), tool('search_knowledge.docs', 4, { accounts: undefined, tenants: undefined, requestsPerCall: 0, routes: [] })],
     quotaHits: [hit(TENANT_A, 'alice@contoso.com')],
     minuteLimits: { mcpServerLimit: 60, accounts: [minute(TENANT_A, 'alice@contoso.com', 50), minute(TENANT_B, 'bob@fabrikam.com', 25)] },
     ...over,
@@ -109,8 +110,8 @@ describe('shapeOverview — summary', () => {
     expect(out).not.toHaveProperty('note'); // nothing was cut
 
     const [summaryTool, docs] = out.tools as Array<Record<string, unknown>>;
-    expect(summaryTool).toEqual({ tool: 'get_session_summary', calls: 36, requestsPerCall: 4.5, accounts: 2, tenants: 1, errorRate: 0.1, p95DurationMs: 900 });
-    expect(docs).toMatchObject({ tool: 'search_docs', accounts: null, tenants: null }); // runs in the MCP server alone
+    expect(summaryTool).toEqual({ tool: 'get_session.summary', calls: 36, requestsPerCall: 4.5, accounts: 2, tenants: 1, errorRate: 0.1, p95DurationMs: 900 });
+    expect(docs).toMatchObject({ tool: 'search_knowledge.docs', accounts: null, tenants: null }); // runs in the MCP server alone
 
     const [contoso, unnamed] = out.tenants as Array<Record<string, unknown>>;
     expect(contoso).toMatchObject({ domainName: 'contoso.com', plan: 'community', accounts: 1, today: { used: 30, limit: 100 }, month: { used: 90, limit: 250 } });
@@ -198,9 +199,9 @@ describe('shapeAccount', () => {
     const data: GetMcpUserUsageResponse = {
       userId: OID,
       records: [
-        row('20261104', 'get_session_summary:sessions/{id}', 6),
-        row('20261105', 'get_session_summary:sessions/{id}/events', 9),
-        row('20261105', 'get_session_summary:sessions/{id}', 3),
+        row('20261104', 'get_session.summary:sessions/{id}', 6),
+        row('20261105', 'get_session.summary:sessions/{id}/events', 9),
+        row('20261105', 'get_session.summary:sessions/{id}', 3),
         row('20261105', 'auth/me', 1),
       ],
     };
@@ -208,7 +209,7 @@ describe('shapeAccount', () => {
     const out = shapeAccount(data, { from: '20261101', to: '20261105' });
     expect(out).toMatchObject({ userId: OID, principal: 'alice@contoso.com', tenantId: TENANT_A, requests: 19 });
     expect(out.byTool).toEqual([
-      { tool: 'get_session_summary', requests: 18, paths: [{ path: 'sessions/{id}', requests: 9 }, { path: 'sessions/{id}/events', requests: 9 }] },
+      { tool: 'get_session.summary', requests: 18, paths: [{ path: 'sessions/{id}', requests: 9 }, { path: 'sessions/{id}/events', requests: 9 }] },
       { tool: NO_TOOL, requests: 1, paths: [{ path: 'auth/me', requests: 1 }] },
     ]);
     expect(out.byDay).toEqual([{ date: '20261104', requests: 6 }, { date: '20261105', requests: 13 }]);
@@ -220,23 +221,18 @@ describe('shapeAccount', () => {
   });
 });
 
-// ── The tool ──────────────────────────────────────────────────────────────────
+// ── The operation ─────────────────────────────────────────────────────────────
 
-type Handler = (args: Record<string, unknown>) => Promise<{ content: Array<{ text: string }>; isError?: boolean }>;
-
-function handler(): Handler {
-  const handlers: Record<string, Handler> = {};
-  const fake = { registerTool: (name: string, _def: unknown, h: Handler) => { handlers[name] = h; } };
-  registerAdminTools(fake as never, true, true, false);
-  return handlers.get_api_usage;
+function mcpUsage(args: Record<string, unknown>): Promise<ToolCallResult> {
+  return captureTools(ROLES.globalAdmin).get_metrics.handler({ metric: 'mcp_usage', ...args });
 }
 
-describe('get_api_usage — routing', () => {
+describe('get_metrics(metric="mcp_usage") — routing', () => {
   beforeEach(() => apiFetchMock.mockReset());
 
   it('reads the overview for the overview views, with the platform-admin switch and a long timeout', async () => {
     apiFetchMock.mockResolvedValueOnce(overview());
-    const result = await handler()({ view: 'summary', days: 7, includePlatformAdmins: true });
+    const result = await mcpUsage({ view: 'summary', days: 7, includePlatformAdmins: true });
 
     expect(result.isError).toBeUndefined();
     const [path, init] = apiFetchMock.mock.calls[0] as [string, { signal?: AbortSignal }];
@@ -247,17 +243,17 @@ describe('get_api_usage — routing', () => {
 
   it('reads one tenant and one account over the trailing window', async () => {
     apiFetchMock.mockResolvedValue({ tenantId: TENANT_A, dateFrom: '20261105', dateTo: '20261105', users: [], quota: { tenantPlan: 'pro', dailyLimit: 0, monthlyLimit: 0, dailyUsed: 0, monthlyUsed: 0 }, daily: [] });
-    await handler()({ view: 'organization', days: 1, tenantId: TENANT_A });
+    await mcpUsage({ view: 'organization', days: 1, tenantId: TENANT_A });
     expect(apiFetchMock.mock.calls[0][0]).toMatch(new RegExp(`^/api/global/metrics/mcp-usage/organization\\?tenantId=${TENANT_A}&dateFrom=\\d{8}&dateTo=\\d{8}$`));
 
     apiFetchMock.mockResolvedValue({ userId: OID, records: [] });
-    await handler()({ view: 'account', days: 1, userId: OID });
+    await mcpUsage({ view: 'account', days: 1, userId: OID });
     expect(apiFetchMock.mock.calls[1][0]).toMatch(new RegExp(`^/api/metrics/mcp-usage/user/${OID}\\?dateFrom=\\d{8}&dateTo=\\d{8}$`));
   });
 
   it('refuses organization without tenantId and account without userId, before any request', async () => {
-    const noTenant = await handler()({ view: 'organization', days: 30 });
-    const noUser = await handler()({ view: 'account', days: 30 });
+    const noTenant = await mcpUsage({ view: 'organization', days: 30 });
+    const noUser = await mcpUsage({ view: 'account', days: 30 });
 
     expect(noTenant.isError).toBe(true);
     expect(noTenant.content[0].text).toMatch(/tenantId is required for view=organization/);

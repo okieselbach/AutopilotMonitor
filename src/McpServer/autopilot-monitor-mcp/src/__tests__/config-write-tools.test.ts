@@ -1,15 +1,16 @@
 /**
- * Unit tests for the tenant-config write surface (get_tenant_config /
- * update_tenant_config / list_tenant_config_backups / revert_tenant_config):
- *  - the redacted-view pin: get_tenant_config must ALWAYS request ?view=redacted
+ * Unit tests for the tenant-config surface (get_tenants views config / config_schema /
+ * config_backups, manage_tenant_config actions update / revert):
+ *  - the redacted-view pin: get_tenants(view="config") must ALWAYS request ?view=redacted
  *    (this is the guard that keeps clear-text webhook/SAS secrets out of model
  *    context — the backend serves a GA the full secrets without it)
- *  - request shapes of the mutating tools (method, body, path encoding)
+ *  - request shapes of the mutating operations (method, body, path encoding)
  *  - GUID validation on tenantId (path-traversal guard)
  *
  * apiFetch is mocked so these run with no backend / token.
  */
 import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { z } from 'zod';
 
 const { apiFetchMock } = vi.hoisted(() => ({ apiFetchMock: vi.fn() }));
 
@@ -18,74 +19,75 @@ vi.mock('../client.js', async (importOriginal) => {
   return { ...actual, apiFetch: apiFetchMock };
 });
 
-import { registerAdminTools } from '../tools/admin.js';
+import { captureTools, ROLES } from './helpers/catalog-harness.js';
 import { TenantGuidSchema } from '../tools/shared.js';
-
-type Handler = (args: Record<string, unknown>) => Promise<{ content: Array<{ text: string }>; isError?: boolean }>;
-
-function captureToolHandlers(ga: boolean, strictGa: boolean, delegated = false): Record<string, Handler> {
-  const handlers: Record<string, Handler> = {};
-  const fake = { registerTool: (name: string, _def: unknown, handler: Handler) => { handlers[name] = handler; } };
-  registerAdminTools(fake as never, ga, strictGa, delegated);
-  return handlers;
-}
+import type { CatalogContext } from '../tools/catalog.js';
 
 const TENANT = 'a1b2c3d4-e5f6-7890-abcd-ef1234567890';
 
-describe('config-write tool registration', () => {
-  it('all four tools exist for a strict Global Admin only', () => {
-    const gaHandlers = captureToolHandlers(true, true);
-    const readerHandlers = captureToolHandlers(true, false);
-    const tenantHandlers = captureToolHandlers(false, false);
-    for (const name of [
-      'get_tenant_config', 'get_tenant_config_schema', 'update_tenant_config',
-      'list_tenant_config_backups', 'revert_tenant_config',
-    ]) {
-      expect(gaHandlers, `${name} missing for GA`).toHaveProperty(name);
-      expect(readerHandlers, `${name} must be hidden from a Global Reader`).not.toHaveProperty(name);
-      expect(tenantHandlers, `${name} must be hidden from a tenant user`).not.toHaveProperty(name);
+const getTenants = (args: Record<string, unknown>) => captureTools(ROLES.globalAdmin).get_tenants.handler(args);
+const manageConfig = (args: Record<string, unknown>) => captureTools(ROLES.globalAdmin).manage_tenant_config.handler(args);
+
+/** The role lists the tool and its discriminator offers the operation. */
+function offers(role: Partial<CatalogContext>, tool: string, discriminator: string, op: string): boolean {
+  const t = captureTools(role)[tool];
+  return t !== undefined && z.safeParse(t.inputSchema.shape[discriminator], op).success;
+}
+
+describe('tenant-config operation registration', () => {
+  it('every config operation exists for a strict Global Admin only', () => {
+    const operations: Array<[tool: string, discriminator: string, op: string]> = [
+      ['get_tenants', 'view', 'config'], ['get_tenants', 'view', 'config_schema'], ['get_tenants', 'view', 'config_backups'],
+      ['manage_tenant_config', 'action', 'update'], ['manage_tenant_config', 'action', 'revert'],
+    ];
+    for (const [tool, discriminator, op] of operations) {
+      const name = `${tool}(${discriminator}="${op}")`;
+      expect(offers(ROLES.globalAdmin, tool, discriminator, op), `${name} missing for GA`).toBe(true);
+      expect(offers(ROLES.globalReader, tool, discriminator, op), `${name} must be hidden from a Global Reader`).toBe(false);
+      expect(offers(ROLES.tenantUser, tool, discriminator, op), `${name} must be hidden from a tenant user`).toBe(false);
     }
   });
 });
 
-describe('get_tenant_config — forced redaction pin', () => {
+describe('get_tenants(view="config") — forced redaction pin', () => {
   beforeEach(() => apiFetchMock.mockReset());
 
   it('always requests ?view=redacted — secrets must never reach model context', async () => {
     apiFetchMock.mockResolvedValueOnce({ tenantId: TENANT, teamsWebhookUrl: '***REDACTED***' });
-    await captureToolHandlers(true, true).get_tenant_config({ tenantId: TENANT });
+    await getTenants({ view: 'config', tenantId: TENANT });
 
     expect(apiFetchMock).toHaveBeenCalledTimes(1);
     const path = apiFetchMock.mock.calls[0][0] as string;
     expect(path).toBe(`/api/config/${TENANT}?view=redacted`);
   });
 
-  it('asks for the stored row — the read that checks update_tenant_config must not come from an instance cache', async () => {
+  it('asks for the stored row — the read that checks manage_tenant_config(action="update") must not come from an instance cache', async () => {
     apiFetchMock.mockResolvedValueOnce({ tenantId: TENANT });
-    await captureToolHandlers(true, true).get_tenant_config({ tenantId: TENANT });
+    await getTenants({ view: 'config', tenantId: TENANT });
 
     expect(apiFetchMock.mock.calls[0][1]).toEqual({ headers: { 'X-Tenant-Config': 'stored' } });
   });
 });
 
-describe('get_tenant_config_schema — request shape', () => {
+describe('get_tenants(view="config_schema") — request shape', () => {
   beforeEach(() => apiFetchMock.mockReset());
 
   it('GETs the tenant-independent fields-schema endpoint', async () => {
     apiFetchMock.mockResolvedValueOnce({ count: 90, fields: [] });
-    await captureToolHandlers(true, true).get_tenant_config_schema({});
+    await getTenants({ view: 'config_schema' });
 
     expect(apiFetchMock).toHaveBeenCalledTimes(1);
     expect(apiFetchMock.mock.calls[0][0]).toBe('/api/config/fields-schema');
   });
 });
 
-describe('update_tenant_config — request shape', () => {
+describe('manage_tenant_config(action="update") — request shape', () => {
   beforeEach(() => apiFetchMock.mockReset());
 
   it('PATCHes the fields endpoint with { fields, reason }', async () => {
     apiFetchMock.mockResolvedValueOnce({ success: true, appliedFields: ['DataRetentionDays'], backupId: 'b1' });
-    await captureToolHandlers(true, true).update_tenant_config({
+    await manageConfig({
+      action: 'update',
       tenantId: TENANT,
       fields: { dataRetentionDays: 90 },
       reason: 'retention bump',
@@ -101,12 +103,13 @@ describe('update_tenant_config — request shape', () => {
   });
 });
 
-describe('revert_tenant_config — request shape', () => {
+describe('manage_tenant_config(action="revert") — request shape', () => {
   beforeEach(() => apiFetchMock.mockReset());
 
   it('POSTs the revert endpoint; includeProtectedFields defaults to false', async () => {
     apiFetchMock.mockResolvedValueOnce({ success: true });
-    await captureToolHandlers(true, true).revert_tenant_config({
+    await manageConfig({
+      action: 'revert',
       tenantId: TENANT,
       backupId: '20260910T000000Z_abcd1234',
       reason: 'undo bad change',
@@ -124,7 +127,8 @@ describe('revert_tenant_config — request shape', () => {
 
   it('passes backupId and an explicit includeProtectedFields through', async () => {
     apiFetchMock.mockResolvedValueOnce({ success: true });
-    await captureToolHandlers(true, true).revert_tenant_config({
+    await manageConfig({
+      action: 'revert',
       tenantId: TENANT,
       backupId: '0001_abcd1234',
       includeProtectedFields: true,
@@ -137,17 +141,16 @@ describe('revert_tenant_config — request shape', () => {
   });
 });
 
-describe('list_tenant_config_backups — request shape', () => {
+describe('get_tenants(view="config_backups") — request shape', () => {
   beforeEach(() => apiFetchMock.mockReset());
 
   it('GETs the backups endpoint, forwarding max when provided', async () => {
     apiFetchMock.mockResolvedValue({ tenantId: TENANT, backups: [] });
-    const handlers = captureToolHandlers(true, true);
 
-    await handlers.list_tenant_config_backups({ tenantId: TENANT });
+    await getTenants({ view: 'config_backups', tenantId: TENANT });
     expect(apiFetchMock.mock.calls[0][0]).toBe(`/api/config/${TENANT}/backups`);
 
-    await handlers.list_tenant_config_backups({ tenantId: TENANT, max: 5 });
+    await getTenants({ view: 'config_backups', tenantId: TENANT, max: 5 });
     expect(apiFetchMock.mock.calls[1][0]).toBe(`/api/config/${TENANT}/backups?max=5`);
   });
 });

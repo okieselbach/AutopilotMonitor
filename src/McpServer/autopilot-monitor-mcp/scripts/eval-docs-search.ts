@@ -1,5 +1,5 @@
 /**
- * Offline retrieval evaluation for search_docs.
+ * Offline retrieval evaluation for search_knowledge(source="docs").
  *
  * Exists because a single anecdote is not evidence. The WOW6432Node case showed
  * that the keyword fallback misses when semantic search returns weak-but-present

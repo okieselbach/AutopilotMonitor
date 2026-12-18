@@ -39,7 +39,7 @@ describe('summarizeArgs', () => {
     expect(out.q).toContain('…(+300)');
   });
 
-  it('stringifies and caps object values (validate_rule sends whole rule objects)', async () => {
+  it('stringifies and caps object values (test_rule sends whole rule objects)', async () => {
     const { summarizeArgs } = await loadTelemetry(false);
     const out = summarizeArgs({ rule: { name: 'r', conditions: 'z'.repeat(400) } })!;
     expect(out.rule.length).toBeLessThan(230);
@@ -104,10 +104,10 @@ describe('withToolTelemetry', () => {
       content: [{ type: 'text', text: '{"data":1}' }],
       _meta: { 'anthropic/maxResultSizeChars': 50_000 },
     };
-    await withToolTelemetry('search_sessions', { tenantId: 't1', days: 7 }, () => toolResult);
+    await withToolTelemetry('find_sessions.filters', { tenantId: 't1', days: 7 }, () => toolResult);
     const line = lastLoggedJson(spy);
     expect(line.type).toBe('tool_call');
-    expect(line.tool).toBe('search_sessions');
+    expect(line.tool).toBe('find_sessions.filters');
     // The per-call correlation id: the join key to the backend's request rows (X-Correlation-ID).
     expect(String(line.correlationId)).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
     expect(typeof line.durationMs).toBe('number');
@@ -122,7 +122,7 @@ describe('withToolTelemetry', () => {
     const spy = vi.spyOn(console, 'error').mockImplementation(() => {});
     const secret = 'https://example.invalid/webhook/AAAA-BBBB-SECRET?sig=abc';
     const args = { tenantId: 't1', fields: { teamsWebhookUrl: secret }, reason: 'rotate' };
-    await withToolTelemetry('update_tenant_config', args, () => ({ content: [{ type: 'text', text: 'ok' }] }), { fields: 'keys' });
+    await withToolTelemetry('manage_tenant_config.update', args, () => ({ content: [{ type: 'text', text: 'ok' }] }), { fields: 'keys' });
     const raw = String(spy.mock.calls.at(-1)?.[0]);
     expect(raw).toContain('teamsWebhookUrl');
     expect(raw).not.toContain('SECRET');
@@ -133,7 +133,7 @@ describe('withToolTelemetry', () => {
     const { withToolTelemetry } = await loadTelemetry(true);
     const spy = vi.spyOn(console, 'error').mockImplementation(() => {});
     const args = { tenantId: 't1', fields: { diagnosticsSasUrl: 'https://example.invalid/c?sv=SECRETSAS' }, reason: 'r' };
-    await withToolTelemetry('update_tenant_config', args, () => ({ isError: true, content: [{ type: 'text', text: 'Error: field not writable' }] }), { fields: 'keys' });
+    await withToolTelemetry('manage_tenant_config.update', args, () => ({ isError: true, content: [{ type: 'text', text: 'Error: field not writable' }] }), { fields: 'keys' });
     const raw = String(spy.mock.calls.at(-1)?.[0]);
     expect(raw).toContain('diagnosticsSasUrl');
     expect(raw).not.toContain('SECRETSAS');
@@ -194,17 +194,17 @@ describe('logSearchZeroHit', () => {
   it('is silent when disabled', async () => {
     const { logSearchZeroHit } = await loadTelemetry(false);
     const spy = vi.spyOn(console, 'error').mockImplementation(() => {});
-    logSearchZeroHit('search_docs', 'how do I frobnicate');
+    logSearchZeroHit('search_knowledge.docs', 'how do I frobnicate');
     expect(spy).not.toHaveBeenCalled();
   });
 
   it('logs the query (capped) with extra detail when enabled', async () => {
     const { logSearchZeroHit } = await loadTelemetry(true);
     const spy = vi.spyOn(console, 'error').mockImplementation(() => {});
-    logSearchZeroHit('search_events', 'q'.repeat(400), { eventsFetched: 12 });
+    logSearchZeroHit('query_events.search', 'q'.repeat(400), { eventsFetched: 12 });
     const line = lastLoggedJson(spy);
     expect(line.type).toBe('search_zero_hit');
-    expect(line.tool).toBe('search_events');
+    expect(line.tool).toBe('query_events.search');
     expect((line.query as string).length).toBeLessThan(330);
     expect(line.eventsFetched).toBe(12);
   });
@@ -311,7 +311,7 @@ describe('attachToolCallRejectionSniffer', () => {
     const { attachToolCallRejectionSniffer } = await loadTelemetry(true);
     const spy = vi.spyOn(console, 'error').mockImplementation(() => {});
     const res = fakeRes();
-    attachToolCallRejectionSniffer('search_sessions', res);
+    attachToolCallRejectionSniffer('find_sessions', res);
     // A large successful tool result (which even CONTAINS the word "error" in data).
     const big = JSON.stringify({ jsonrpc: '2.0', id: 1, result: { content: [{ type: 'text', text: '"error" '.repeat(3000) }] } });
     for (let i = 0; i < big.length; i += 1000) res.write(big.slice(i, i + 1000) as never);

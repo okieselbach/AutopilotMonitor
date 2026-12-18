@@ -3,7 +3,7 @@
  *  - inferGeoGroupBy / buildGeoLocationParams: the geographic drilldown was dead
  *    for country/region keys because groupBy was never forwarded on the
  *    raw-locationKey path (backend defaulted to "city" → 0 matches).
- *  - platformWindowEcho: get_platform_metrics silently capped at the newest 100
+ *  - platformWindowEcho: get_metrics(metric="agent_performance") silently capped at the newest 100
  *    sessions; the cap and a truncated flag are now surfaced.
  */
 import { describe, it, expect } from 'vitest';

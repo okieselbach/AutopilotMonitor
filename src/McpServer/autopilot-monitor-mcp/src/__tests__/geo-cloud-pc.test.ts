@@ -1,24 +1,17 @@
 /**
- * Windows 365 Cloud PCs on the geographic tools: get_geographic_metrics lists them in a list of their
- * own (cloudPcLocations), so the drilldown has to say which side of a location it wants — the
- * location key alone is the same for a city's physical devices and its Cloud PCs.
+ * Windows 365 Cloud PCs in the geographic operations: get_metrics(metric="geography") lists them in
+ * a list of their own (cloudPcLocations), so the drilldown find_sessions(by="location") has to say
+ * which side of a location it wants — the location key alone is the same for a city's physical
+ * devices and its Cloud PCs.
  *
- * Pure unit tests: fetch is stubbed. The arguments pass the registered input schema before the
+ * Pure unit tests: fetch is stubbed. The arguments pass the registered wire schema before the
  * registered handler runs, as in a real call.
  */
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { McpServer } from '@modelcontextprotocol/server';
-import { registerTools } from '../tools.js';
 import { runWithCaller } from '../client.js';
-
-type ToolResult = { content?: Array<{ text?: string }>; isError?: boolean };
-type RegisteredTool = {
-  handler: (args: Record<string, unknown>, extra: unknown) => Promise<ToolResult>;
-  inputSchema: { parse(value: unknown): Record<string, unknown> };
-};
+import { captureTools, ROLES } from './helpers/catalog-harness.js';
 
 const GA = { token: 'ga', isGlobalAdmin: true };
-const extra = { signal: new AbortController().signal };
 
 async function drilldownQuery(args: Record<string, unknown>): Promise<URLSearchParams> {
   const urls: string[] = [];
@@ -27,11 +20,9 @@ async function drilldownQuery(args: Record<string, unknown>): Promise<URLSearchP
     const body = { success: true, sessions: [], totalCount: 0 };
     return { ok: true, status: 200, json: async () => body, text: async () => JSON.stringify(body) } as unknown as Response;
   }));
-  const server = new McpServer({ name: 'test', version: '0.0.0' });
-  registerTools(server, undefined, undefined, undefined, true, true, false);
-  const tool = (server as unknown as { _registeredTools: Record<string, RegisteredTool> })._registeredTools.get_geographic_sessions;
+  const { handler, inputSchema } = captureTools(ROLES.globalAdmin).find_sessions;
 
-  const result = await runWithCaller(GA, () => tool.handler(tool.inputSchema.parse(args), extra));
+  const result = await runWithCaller(GA, () => handler(inputSchema.parse({ by: 'location', ...args })));
 
   expect(result.isError).toBeFalsy();
   expect(urls).toHaveLength(1);
@@ -42,7 +33,7 @@ async function drilldownQuery(args: Record<string, unknown>): Promise<URLSearchP
 
 afterEach(() => vi.unstubAllGlobals());
 
-describe('get_geographic_sessions cloudPc', () => {
+describe('find_sessions(by="location") cloudPc', () => {
   it.each([
     [true, '1'],
     [false, '0'],

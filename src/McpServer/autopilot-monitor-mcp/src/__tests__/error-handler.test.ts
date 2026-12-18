@@ -12,7 +12,7 @@ describe('toolError', () => {
 
   it('prefers the header id over the body id and reads the envelope `code`', () => {
     const err = new ApiError(403, JSON.stringify({ error: 'Access denied.', code: 'CrossTenantAccessDenied', correlationId: 'body-cid' }), 'hdr-cid');
-    const text = toolError('search_sessions', {}, err).content[0].text;
+    const text = toolError('find_sessions(by="filters")', {}, err).content[0].text;
     expect(text).toContain('Access denied.');
     expect(text).toContain('**Correlation ID**: hdr-cid');
     expect(text).not.toContain('body-cid');
@@ -33,7 +33,7 @@ describe('toolError', () => {
       error: "MCP daily request quota exceeded for plan 'community'. Resets at 2026-09-06T00:00:00Z.",
       code: 'QuotaExceeded', correlationId: 'cid-q', quotaExceeded: true, plan: 'community', scope: 'daily', level: 'user', limit: 200, used: 200, resetUtc: '2026-09-06T00:00:00Z',
     }));
-    const quotaText = toolError('search_sessions', {}, quota).content[0].text;
+    const quotaText = toolError('find_sessions(by="filters")', {}, quota).content[0].text;
     expect(quotaText).toContain("quota exceeded for plan 'community'");
     expect(quotaText).toContain('**Correlation ID**: cid-q');
 
@@ -41,7 +41,7 @@ describe('toolError', () => {
       error: "Query could not be parsed at 'takee'", code: 'BadRequest', correlationId: 'cid-k',
       upstreamCode: 'SyntaxError', statusCode: 400, source: 'web', hint: 'Fix the KQL.', upstream: '{"error":{"code":"BadArgumentError"}}',
     }));
-    const kqlText = toolError('query_backend_logs', { query: 'x' }, kql).content[0].text;
+    const kqlText = toolError('query_logs(source="telemetry")', { query: 'x' }, kql).content[0].text;
     expect(kqlText).toContain('**Error code**: BadRequest');
     expect(kqlText).toContain('**Upstream code**: SyntaxError');
     expect(kqlText).toContain('BadArgumentError');
@@ -71,7 +71,7 @@ describe('toolError', () => {
       correlationId: 'abc-123',
       errorCode: 'E42',
     }));
-    const res = toolError('search_sessions', {}, err);
+    const res = toolError('find_sessions(by="filters")', {}, err);
     const text = res.content[0].text;
     expect(text).toContain('Bad request');
     expect(text).toContain('abc-123');
@@ -90,7 +90,7 @@ describe('toolError', () => {
       hint: 'The KQL query has a syntax error.',
       upstream,
     }));
-    const text = toolError('query_backend_logs', { query: 'pageViews | takee 1' }, err).content[0].text;
+    const text = toolError('query_logs(source="telemetry")', { query: 'pageViews | takee 1' }, err).content[0].text;
     expect(text).toContain("Query could not be parsed at 'takee'");
     expect(text).toContain('SyntaxError');
     expect(text).toContain('**Upstream response**');
@@ -99,7 +99,7 @@ describe('toolError', () => {
 
   it('keeps sanitizing a 5xx even when it carries an upstream body', () => {
     const err = new ApiError(502, JSON.stringify({ error: 'store down', errorCode: 'InternalError', upstream: '{"secret":"x"}' }));
-    const text = toolError('query_backend_logs', {}, err).content[0].text;
+    const text = toolError('query_logs(source="telemetry")', {}, err).content[0].text;
     expect(text).toContain('InternalError');
     expect(text).not.toContain('Upstream response');
     expect(text).not.toContain('secret');
@@ -140,9 +140,9 @@ describe('toolError', () => {
       resetUtc: '2026-09-03T00:00:00Z',
       message: "MCP daily request quota exceeded for plan 'community'. Resets at 2026-09-03T00:00:00Z.",
     }));
-    const res = toolError('search_sessions', {}, err);
+    const res = toolError('find_sessions(by="filters")', {}, err);
     const text = res.content[0].text;
-    expect(text).toContain('Quota exceeded in search_sessions');
+    expect(text).toContain('Quota exceeded in find_sessions(by="filters")');
     expect(text).toContain("quota exceeded for plan 'community'");
     expect(text).toContain('100 of 100 requests used');
     expect(text).toContain('2026-09-03T00:00:00Z');
@@ -185,7 +185,7 @@ describe('toolError', () => {
       message: "MCP daily request quota of your organization exceeded (tenant plan 'pro', shared by all its members). Resets at 2026-09-03T00:00:00Z.",
       targetTenantId: '7aa20c11-0002-4b7c-a1d2-52f3aaaa0002',
     }));
-    const res = toolError('search_sessions', {}, err);
+    const res = toolError('find_sessions(by="filters")', {}, err);
     const text = res.content[0].text;
     expect(text).toContain('of your organization exceeded');
     expect(text).toContain('300 of 300 requests used');

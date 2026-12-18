@@ -1,7 +1,7 @@
 /**
  * The presentation block of analyze-rule findings in MCP output: the shared resolution cases
  * (tests/fixtures/rule-presentation, run by web and MCP), the in-place resolution of an analysis
- * payload, and the issue shape of get_session_summary (ruleId, role, summary, subject, facts).
+ * payload, and the issue shape of get_session(view="summary") (ruleId, role, summary, subject, facts).
  *
  * Pure unit tests: fetch is stubbed and the registered tool handler is invoked directly.
  */
@@ -9,11 +9,10 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { McpServer } from '@modelcontextprotocol/server';
-import { registerTools } from '../tools.js';
 import { runWithCaller } from '../client.js';
 import { interpolateAnalysisResults, interpolateRuleTemplate } from '../interpolate-rule-template.js';
 import { resolvePresentation, type PresentationTemplate } from '../generated/rule-presentation.generated.js';
+import { callTool, ROLES, resultText } from './helpers/catalog-harness.js';
 
 interface PresentationCase {
   name: string;
@@ -78,22 +77,12 @@ describe('interpolateAnalysisResults', () => {
   });
 });
 
-type ToolHandler = (args: Record<string, unknown>, extra: unknown) => Promise<{ content?: Array<{ type: string; text?: string }> }>;
-
 const SESSION = 'e259c121-1234-4abc-9def-0123456789ab';
 const GA = { token: 'ga', isGlobalAdmin: true };
-const extra = { signal: new AbortController().signal };
-
-function summaryHandler(): ToolHandler {
-  const server = new McpServer({ name: 'test', version: '0.0.0' });
-  registerTools(server, undefined, undefined, undefined, true, true, false);
-  const registry = (server as unknown as { _registeredTools: Record<string, { handler: ToolHandler }> })._registeredTools;
-  return registry['get_session_summary'].handler;
-}
 
 afterEach(() => vi.unstubAllGlobals());
 
-describe('get_session_summary issues', () => {
+describe('get_session(view="summary") issues', () => {
   it('carry ruleId and the resolved presentation; a finding without one keeps the old shape', async () => {
     const plain = { ruleId: 'ANALYZE-DEV-001', ruleTitle: 'Plain', severity: 'warning', explanation: 'Text.', remediation: [], matchedConditions: {} };
     const body = {
@@ -106,8 +95,8 @@ describe('get_session_summary issues', () => {
     };
     vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, status: 200, json: async () => body, text: async () => JSON.stringify(body) }) as unknown as Response));
 
-    const result = await runWithCaller(GA, () => summaryHandler()({ sessionId: SESSION }, extra));
-    const summary = JSON.parse((result.content ?? []).map((c) => c.text ?? '').join(''));
+    const result = await runWithCaller(GA, () => callTool(ROLES.globalAdmin, 'get_session', { view: 'summary', sessionId: SESSION }));
+    const summary = JSON.parse(resultText(result));
     const [retry, other] = summary.analysis.issues;
 
     expect(retry).toMatchObject({

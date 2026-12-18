@@ -1,6 +1,6 @@
 /**
  * Loads the published customer documentation bundle (autopilotmonitor-docs) and
- * chunks it into SearchDocuments for semantic search via the `search_docs` tool.
+ * chunks it into SearchDocuments for semantic search via the `search_knowledge(source="docs")` tool.
  *
  * This is the product-knowledge corpus — "how do I deploy the agent", "where is
  * my data stored", "which roles exist". It is deliberately SEPARATE from the
@@ -428,7 +428,7 @@ async function walkMarkdown(root: string, dir = root): Promise<string[]> {
  *
  * Returns an empty array when the directory is absent or holds no markdown —
  * a local checkout without the docs repo is a supported state, and the caller
- * then simply does not register `search_docs`. A missing corpus must never be
+ * then simply does not register `search_knowledge(source="docs")`. A missing corpus must never be
  * a boot failure.
  */
 export async function loadDocsCorpus(docsRoot: string): Promise<SearchDocument[]> {

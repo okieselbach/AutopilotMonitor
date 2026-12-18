@@ -322,10 +322,10 @@ describe('logparser parameter lint', () => {
       .some((m) => m.includes('does not compile'))).toBe(true);
   });
 
-  it('valid pattern yields the .NET/case-sensitivity info pointing to test_log_pattern', () => {
+  it('valid pattern yields the .NET/case-sensitivity info pointing to test_rule(mode="log_pattern")', () => {
     const r = validateRuleDraft(logparserRule({ pattern: '(?<level>ERROR)', format: 'text' }));
     expect(r.valid).toBe(true);
-    expect(r.findings.some((f) => f.level === 'info' && f.message.includes('test_log_pattern'))).toBe(true);
+    expect(r.findings.some((f) => f.level === 'info' && f.message.includes('test_rule(mode="log_pattern"'))).toBe(true);
   });
 
   it('unknown format value warns (agent silently treats it as cmtrace)', () => {

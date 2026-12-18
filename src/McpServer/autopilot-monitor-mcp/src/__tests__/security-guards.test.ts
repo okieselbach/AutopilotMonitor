@@ -642,7 +642,7 @@ describe('F4 — HMAC-signed OAuth state', () => {
 
 });
 
-describe('list_tenants — extractTenantList keep-list projection', () => {
+describe('get_tenants(view="list") — extractTenantList keep-list projection', () => {
   // /api/config/all returns full tenant configs incl. secrets. The tool must
   // surface only non-sensitive fields; these tests pin that boundary.
   const fullConfig = {
@@ -734,7 +734,7 @@ describe('list_tenants — extractTenantList keep-list projection', () => {
   });
 });
 
-describe('list_tenants — filterTenantList (query / tenantId resolution)', () => {
+describe('get_tenants(view="list") — filterTenantList (query / tenantId resolution)', () => {
   const tenants = [
     { tenantId: '11111111-1111-4111-8111-111111111111', domainName: 'fabrikam-group.com' },
     { tenantId: '22222222-2222-4222-8222-222222222222', domainName: 'NorthwindTraders.onmicrosoft.com' },

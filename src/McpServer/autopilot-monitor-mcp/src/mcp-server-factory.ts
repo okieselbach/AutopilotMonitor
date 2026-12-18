@@ -7,6 +7,7 @@
  */
 import { McpServer } from '@modelcontextprotocol/server';
 import { registerTools } from './tools.js';
+import { RETIRED_TOOL_NAMES } from './tools/retired-tools.js';
 import { registerResources } from './resources.js';
 import { registerPrompts } from './prompts.js';
 import type { DocsSearchBundle, SearchProvider } from './search-provider.js';
@@ -31,7 +32,7 @@ export interface ServerDeps {
   serverVersion: string;
   knowledgeBase: SearchProvider | undefined;
   eventTypeIndex: SearchProvider | undefined;
-  /** Documentation corpus; undefined ⇒ search_docs is not registered and the instructions omit it. */
+  /** Documentation corpus; undefined ⇒ search_knowledge has no docs source and the instructions omit it. */
   docs: DocsSearchBundle | undefined;
 }
 
@@ -51,56 +52,60 @@ export function buildInstructions(deps: ServerDeps, ga: boolean, strictGa: boole
   // also a member of their own home tenant may name it too (routed to the member path), so surface it.
   const scopeLine = ga
     ? 'Scope: omit tenantId for cross-tenant queries (platform scope); pass tenantId to scope to one tenant. ' +
-      'Platform scope omits tenants flagged detectionImprovementOptOut (list_tenants); support use only.'
+      'Platform scope omits tenants flagged detectionImprovementOptOut (get_tenants); support use only.'
     : delegated
-      ? 'Scope: delegated (MSP) administrator — every query MUST name a tenant via tenantId (only ' +
-        'get_fleet_overview aggregates over all your managed tenants). ' +
+      ? 'Scope: delegated (MSP) administrator — every call MUST name a tenantId (only ' +
+        'get_metrics(metric="fleet") spans all your managed tenants). ' +
         `Managed tenants: ${managedTenants.join(', ')}.` +
-        (homeTenantId ? ` Home tenant ${homeTenantId} may be named too if you are a member.` : '') +
-        ' list_tenants resolves IDs to domain names.'
+        (homeTenantId ? ` Your home tenant ${homeTenantId} too, if you are a member there.` : '') +
+        ' get_tenants maps IDs to domain names.'
       : 'Scope: all queries are automatically limited to your tenant.';
   // Role-aware headline: everyone below a real Global Admin keeps the exact READ-ONLY
   // contract (and wording) this server has always advertised. A strict GA additionally
-  // holds the tenant-config write tools — say so once, with the safety model, so the
-  // model reaches for update/revert instead of assuming writes are impossible.
+  // holds the write tools — say so once, with the safety model, so the model reaches for
+  // them instead of assuming writes are impossible.
   const headline = strictGa
-    ? 'Autopilot-Monitor is a telemetry server for Windows Autopilot enrollment sessions. All investigation ' +
-      'tools are read-only; as a Global Admin you additionally have tenant-configuration write tools ' +
-      '(update_tenant_config, revert_tenant_config): call get_tenant_config_schema before composing a patch; ' +
-      'every write is snapshotted first and verified after — list_tenant_config_backups + revert_tenant_config roll back.'
+    ? 'Autopilot-Monitor is a telemetry server for Windows Autopilot enrollment sessions. Every tool reads except ' +
+      'manage_* and run_maintenance (Global Admin). Configuration writes are snapshotted and verified: read ' +
+      'get_tenants(view="config_schema") before a patch; manage_tenant_config(action="revert") rolls back.'
     : 'Autopilot-Monitor is a READ-ONLY telemetry server for Windows Autopilot enrollment sessions.';
   // Hosts truncate this text (Claude Code: silently at 2048 characters), so the lines are ordered by
   // what the model must not lose: the role's scope first, then the workflow, then the mechanics.
   return [
     headline,
     scopeLine,
+    'Each tool picks its operation with one argument (view, mode, metric, by, source, action) listed in its ' +
+      'description; the first result page may add Notes.',
     '',
-    'One session: call get_session_summary FIRST (status, coverage, filtered timeline, stats, rule analysis), then drill in. Read coverage.gaps before treating a missing event as evidence — the agent watches only from its own start, and a degraded tracker or collector makes an absence unprovable.',
+    'One session: get_session (view="summary") FIRST, then drill in. Read coverage.gaps before treating a missing event as evidence: the agent watches only from its own start, and a degraded tracker or collector makes an absence unprovable.',
     ...(deps.docs
-      ? ['Product questions ("how do I…", "what does X mean"): search_docs = the published customer documentation. ' +
-         'search_knowledge is a DIFFERENT corpus (analysis rules, IME log patterns): why an enrollment failed, not how the product works.']
+      ? ['Product questions ("how do I…", "what does X mean"): search_knowledge(source="docs") = the published customer documentation. ' +
+         'source="rules" is a DIFFERENT corpus (analysis rules, IME log patterns): why an enrollment failed, not how the product works.']
       : []),
-    'Events: search_events for ranked hits (hybrid keyword+semantic; depth="fast", then "deep" for exhaustive recall); get_session_events / query_raw_events for the raw unranked stream.',
-    'Counting / aggregating: pass a lean `fields=` projection; sweep versions with `agentVersionPrefix=` / `imeAgentVersionPrefix=`.',
-    'Pagination: pass a response\'s whole `nextLink` back as `continuation`; stop when it is absent. Nothing is silently truncated: a page above a tool\'s response cap is refused with an overflow error naming the pageSize that fits — re-send with it. A follow-up call keeps the nextLink\'s pageSize and projection unless you pass new ones.',
+    'Events: query_events(mode="search") for ranked hits (depth="fast", then "deep" for exhaustive recall); mode="timeline" or "raw" for the unranked stream.',
+    'Counting: pass a lean `fields=` projection; sweep versions with `agentVersionPrefix=` / `imeAgentVersionPrefix=`.',
+    'Pagination: pass a response\'s whole `nextLink` back as `continuation`; stop when absent. Nothing is cut silently: a page above the response cap is refused with an error naming the pageSize that fits — re-send with it. A follow-up keeps the nextLink\'s pageSize and projection unless you pass new ones.',
     'Catalogs: get_resource(name="event_types"|"device_properties") lists valid eventType strings and deviceProperties keys.',
-    'Error codes: lookup_error_code explains one HRESULT / MSI exit code / symbol / IME enforcement state; search_knowledge finds the rules naming it.',
+    'Error codes: search_knowledge(source="error_code") explains one code, symbol or IME enforcement state; source="rules" finds the rules naming it.',
   ].join('\n');
 }
 
 /**
- * The SDK converts every zod inputSchema with a `$schema` draft URL on top (a few KB across the
- * catalog that no host needs; the draft is fixed by the protocol). Wrap the `tools/list` handler
- * the SDK registered and drop the key. Like sortToolCatalog this touches one SDK-internal field
- * (`_requestHandlers`, the plain method → handler map) and nothing else.
+ * Two corrections of the SDK's `tools/list` answer. The SDK converts every zod inputSchema with a
+ * `$schema` draft URL on top (a few KB across the catalog that no host needs; the draft is fixed
+ * by the protocol), and it lists every registered tool, the retired names included — those are
+ * registered only to answer a stale call with its replacement. Wrap the handler the SDK
+ * registered; like sortToolCatalog this touches one SDK-internal field (`_requestHandlers`, the
+ * plain method → handler map) and nothing else.
  */
-function stripSchemaUrls(s: McpServer): void {
-  type ListHandler = (...args: unknown[]) => Promise<{ tools?: Array<{ inputSchema?: Record<string, unknown> }> }>;
+function tidyToolList(s: McpServer): void {
+  type ListHandler = (...args: unknown[]) => Promise<{ tools?: Array<{ name?: string; inputSchema?: Record<string, unknown> }> }>;
   const internal = s.server as unknown as { _requestHandlers?: Map<string, ListHandler> };
   const prev = internal._requestHandlers?.get('tools/list');
   if (!prev) return;
   internal._requestHandlers!.set('tools/list', async (...args) => {
     const result = await prev(...args);
+    if (result.tools) result.tools = result.tools.filter((tool) => !RETIRED_TOOL_NAMES.has(tool.name ?? ''));
     for (const tool of result.tools ?? []) delete tool.inputSchema?.['$schema'];
     return result;
   });
@@ -150,7 +155,7 @@ export function createMcpServer(deps: ServerDeps, ga: boolean, strictGa: boolean
     },
   );
   registerTools(s, deps.knowledgeBase, deps.eventTypeIndex, deps.docs, ga, strictGa, delegated, ruleDryRun);
-  stripSchemaUrls(s);
+  tidyToolList(s);
   registerResources(s);
   // A delegated caller has no platform scope, so prompts get the tenant-user surface (ga=false) —
   // the cross-tenant prompt wording would be misleading for a tenant-bounded MSP user. strictGa

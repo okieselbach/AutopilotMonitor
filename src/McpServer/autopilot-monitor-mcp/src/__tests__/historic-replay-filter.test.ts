@@ -1,7 +1,7 @@
 /**
  * Historic-replay predicate (session eaf3d8c4): legacy agents replay IME log content from a
  * previous enrollment; the replayed events carry `data.rejectedSourceTimestamp` > 24 h older
- * than the event stamp. `get_session_summary` filters them out so appInstalls counts,
+ * than the event stamp. `get_session(view="summary")` filters them out so appInstalls counts,
  * errorCount (replayed app_install_failed are Error-severity) and the keyEvents triage
  * timeline reflect only this enrollment's activity.
  */

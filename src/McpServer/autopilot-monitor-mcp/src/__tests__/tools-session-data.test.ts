@@ -1,9 +1,10 @@
 /**
- * Unit tests for session_data (real Global Admin write): role placement, the request the copy sends (dry run and
- * token call share one body), the deadline, a 409 surfacing with the backend's hint, and the tool log keeping the
- * replacement values out. apiFetch is mocked so these run with no backend / token.
+ * Unit tests for manage_session(action="copy") (real Global Admin write): role placement, the request the copy sends
+ * (dry run and token call share one body), the deadline, a 409 surfacing with the backend's hint, and the tool log
+ * keeping the replacement values out. apiFetch is mocked so these run with no backend / token.
  */
 import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { z } from 'zod';
 
 const { apiFetchMock } = vi.hoisted(() => ({ apiFetchMock: vi.fn() }));
 
@@ -13,16 +14,10 @@ vi.mock('../client.js', async (importOriginal) => {
 });
 
 import { ApiError } from '../client.js';
-import { registerAdminTools } from '../tools/admin.js';
+import { callTool, captureTools, resultText, ROLES } from './helpers/catalog-harness.js';
 
-type Handler = (args: Record<string, unknown>) => Promise<{ content: Array<{ text: string }>; isError?: boolean }>;
-
-function captureToolHandlers(ga: boolean, strictGa: boolean): Record<string, Handler> {
-  const handlers: Record<string, Handler> = {};
-  const fake = { registerTool: (name: string, _def: unknown, handler: Handler) => { handlers[name] = handler; } };
-  registerAdminTools(fake as never, ga, strictGa, false);
-  return handlers;
-}
+/** manage_session(action="copy") as a real Global Admin. */
+const copy = (args: Record<string, unknown>) => callTool(ROLES.globalAdmin, 'manage_session', { action: 'copy', ...args });
 
 const SESSION = '0b6f7a37-2222-4d61-9c93-0aa222222222';
 const TARGET = '7b7b46b3-41c3-4a3a-8b2c-7e0a2b3c4d5e';
@@ -43,22 +38,23 @@ const PLANNED = {
   durationMs: 840,
 };
 
-describe('session_data registration', () => {
+describe('manage_session(action="copy") registration', () => {
   it('is listed for a real Global Admin only', () => {
-    expect(captureToolHandlers(true, true)).toHaveProperty('session_data');
-    expect(captureToolHandlers(true, false)).not.toHaveProperty('session_data');
-    expect(captureToolHandlers(false, false)).not.toHaveProperty('session_data');
+    const manageSession = captureTools(ROLES.globalAdmin).manage_session;
+    expect(manageSession).toBeDefined();
+    expect(z.safeParse(manageSession.inputSchema.shape.action, 'copy').success).toBe(true);
+    expect(captureTools(ROLES.globalReader)).not.toHaveProperty('manage_session');
+    expect(captureTools(ROLES.tenantUser)).not.toHaveProperty('manage_session');
   });
 });
 
-describe('session_data action=copy', () => {
+describe('manage_session(action="copy")', () => {
   beforeEach(() => apiFetchMock.mockReset());
 
   it('POSTs the dry run with the body the copy will get again, under the long deadline', async () => {
     apiFetchMock.mockResolvedValueOnce(PLANNED);
 
-    const result = await captureToolHandlers(true, true).session_data({
-      action: 'copy',
+    const result = await copy({
       sessionId: SESSION,
       targetTenantId: TARGET,
       replacements: [{ from: 'Contoso', to: 'Tatooine' }],
@@ -69,6 +65,7 @@ describe('session_data action=copy', () => {
     const [path, init] = apiFetchMock.mock.calls[0] as [string, RequestInit];
     expect(path).toBe(`/api/global/sessions/${SESSION}/copy`);
     expect(init.method).toBe('POST');
+    // The discriminator (action) selects the operation and never reaches the body.
     expect(JSON.parse(init.body as string)).toEqual({
       targetTenantId: TARGET,
       replacements: [{ from: 'Contoso', to: 'Tatooine' }],
@@ -77,13 +74,13 @@ describe('session_data action=copy', () => {
     });
     expect(init.signal).toBeInstanceOf(AbortSignal);
     expect(result.isError).toBeFalsy();
-    expect(result.content[0].text).toContain(TOKEN);
+    expect(resultText(result)).toContain(TOKEN);
   });
 
   it('sends the plan token with the same body', async () => {
     apiFetchMock.mockResolvedValueOnce({ ...PLANNED, outcome: 'copied', planToken: undefined, verification: { ok: true, rowsByTable: {}, problems: [] } });
 
-    await captureToolHandlers(true, true).session_data({ action: 'copy', sessionId: SESSION, targetTenantId: TARGET, planToken: TOKEN });
+    await copy({ sessionId: SESSION, targetTenantId: TARGET, planToken: TOKEN });
 
     expect(JSON.parse((apiFetchMock.mock.calls[0][1] as RequestInit).body as string)).toEqual({ targetTenantId: TARGET, planToken: TOKEN });
   });
@@ -96,8 +93,7 @@ describe('session_data action=copy', () => {
       hint: 'Run the dry run again with this body and use its new plan token.',
     }), 'corr-1'));
 
-    const result = await captureToolHandlers(true, true).session_data({
-      action: 'copy',
+    const result = await copy({
       sessionId: SESSION,
       targetTenantId: TARGET,
       replacements: [{ from: 'jdoe@contoso.com', to: 'leia.organa@tatooine.example' }],
@@ -106,7 +102,7 @@ describe('session_data action=copy', () => {
     });
 
     expect(result.isError).toBe(true);
-    const text = result.content[0].text;
+    const text = resultText(result);
     expect(text).toContain('The plan token does not match');
     expect(text).toContain('Run the dry run again');
     expect(text).not.toContain('jdoe@contoso.com');

@@ -1,5 +1,6 @@
 /**
- * get_tenant_activity: the shaping of the tenant activity views (tenant-activity-shape.ts) and the tool's routing.
+ * get_metrics(metric="tenant_activity"): the shaping of the tenant activity views (tenant-activity-shape.ts) and the
+ * operation's routing.
  *  - rows are slim: a ranking row carries the ranking columns, a lifecycle row the figures of its stage;
  *  - absent wire values become explicit nulls (no previous enrollments, no finished session, no sign-in history);
  *  - every lifecycle list has its own order, and equal keys keep the backend order;
@@ -17,11 +18,13 @@ vi.mock('../client.js', async (importOriginal) => {
   return { ...actual, apiFetch: apiFetchMock };
 });
 
-import { registerAdminTools } from '../tools/admin.js';
+import type { z } from 'zod';
+import type { CatalogContext } from '../tools/catalog.js';
 import { MAX_RESULT_SIZE_CHARS } from '../tools/shared.js';
 import { LIFECYCLE_LISTS, TENANT_ACTIVITY_CAPS, TENANT_ACTIVITY_VIEWS, shapeTenantActivity, type TenantActivityView } from '../tenant-activity-shape.js';
 import { TENANT_ACTIVITY_STAGES, type TenantActivityStage } from '../generated/wire-vocabularies.generated.js';
 import type { GetTenantActivityResponse, TenantActivityTenantItem } from '../generated/wire-types.generated.js';
+import { captureTools, ROLES, resultText, type ToolHandler } from './helpers/catalog-harness.js';
 
 type Row = Record<string, unknown>;
 interface List { total: number; truncated: boolean; rows: Row[] }
@@ -370,37 +373,48 @@ describe('shapeTenantActivity — size', () => {
 
 // ── The tool ──────────────────────────────────────────────────────────────────
 
-type Handler = (args: Record<string, unknown>) => Promise<{ content: Array<{ text: string }>; isError?: boolean }>;
-interface Registered { def: { inputSchema: Record<string, any> }; handler: Handler }
-
-function registered(ga: boolean, strictGa: boolean, delegated = false): Record<string, Registered> {
-  const tools: Record<string, Registered> = {};
-  const fake = { registerTool: (name: string, def: Registered['def'], handler: Handler) => { tools[name] = { def, handler }; } };
-  registerAdminTools(fake as never, ga, strictGa, delegated);
-  return tools;
+/** The metrics the role's get_metrics lists. */
+function metricsOf(role: CatalogContext): string[] {
+  return (captureTools(role).get_metrics.inputSchema.shape.metric as z.ZodEnum).options.map(String);
 }
 
-describe('get_tenant_activity — registration', () => {
+function tenantActivity(role: CatalogContext = ROLES.globalAdmin): ToolHandler {
+  const { get_metrics } = captureTools(role);
+  return (args) => get_metrics.handler({ metric: 'tenant_activity', ...args });
+}
+
+describe('get_metrics(metric="tenant_activity") — registration', () => {
   it('is listed for Global Admins and Global Readers only', () => {
-    expect(registered(true, true)).toHaveProperty('get_tenant_activity');
-    expect(registered(true, false)).toHaveProperty('get_tenant_activity');
-    expect(registered(false, false)).not.toHaveProperty('get_tenant_activity');
-    expect(registered(false, false, true)).not.toHaveProperty('get_tenant_activity');
+    expect(metricsOf(ROLES.globalAdmin)).toContain('tenant_activity');
+    expect(metricsOf(ROLES.globalReader)).toContain('tenant_activity');
+    expect(metricsOf(ROLES.tenantUser)).not.toContain('tenant_activity');
+    expect(metricsOf(ROLES.delegated)).not.toContain('tenant_activity');
   });
 
-  it('takes the stages from the generated vocabulary and the views from the shaper', () => {
-    const { inputSchema } = registered(true, false).get_tenant_activity.def;
+  it('takes the stages from the generated vocabulary and the views from the shaper', async () => {
+    const { shape } = captureTools(ROLES.globalReader).get_metrics.inputSchema;
+    expect((shape.stage as z.ZodOptional<z.ZodEnum>).unwrap().options).toEqual([...TENANT_ACTIVITY_STAGES]);
+    for (const view of TENANT_ACTIVITY_VIEWS) expect((shape.view as z.ZodType).safeParse(view).success).toBe(true);
 
-    expect(inputSchema.stage.unwrap().options).toEqual([...TENANT_ACTIVITY_STAGES]);
-    expect(inputSchema.view.parse(undefined)).toBe('summary');
-    for (const view of TENANT_ACTIVITY_VIEWS) expect(inputSchema.view.parse(view)).toBe(view);
-    expect(inputSchema.days.safeParse(91).success).toBe(false);
+    // The wire view and days also serve other metrics: the operation takes only the shaper's views,
+    // defaults to summary and keeps its own 90-day ceiling.
+    apiFetchMock.mockReset();
+    apiFetchMock.mockResolvedValue(response([]));
+    const handler = tenantActivity(ROLES.globalReader);
+    for (const view of TENANT_ACTIVITY_VIEWS) expect(JSON.parse(resultText(await handler({ view }))).view).toBe(view);
+    expect(JSON.parse(resultText(await handler({}))).view).toBe('summary');
+    for (const refused of [{ view: 'organization' }, { days: 91 }]) {
+      const result = await handler(refused);
+      expect(result.isError).toBe(true);
+      expect(resultText(result)).toContain('Invalid arguments for tool get_metrics(metric="tenant_activity")');
+    }
+    expect(apiFetchMock).toHaveBeenCalledTimes(TENANT_ACTIVITY_VIEWS.length + 1);
   });
 });
 
-describe('get_tenant_activity — request', () => {
+describe('get_metrics(metric="tenant_activity") — request', () => {
   beforeEach(() => apiFetchMock.mockReset());
-  const handler = () => registered(true, true).get_tenant_activity.handler;
+  const handler = () => tenantActivity();
 
   it('sends days to the route and keeps view and stage in the MCP server', async () => {
     apiFetchMock.mockResolvedValueOnce(response([tenant(1, { stage: 'dormant', lifetimeEnrollments: 12 })]));
@@ -409,7 +423,7 @@ describe('get_tenant_activity — request', () => {
 
     expect(result.isError).toBeUndefined();
     expect(apiFetchMock.mock.calls[0][0]).toBe('/api/global/metrics/tenant-activity?days=7');
-    const out = JSON.parse(result.content[0].text);
+    const out = JSON.parse(resultText(result));
     expect(out.view).toBe('lifecycle');
     expect(Object.keys(out.stages)).toEqual(['dormant']);
   });
@@ -420,14 +434,14 @@ describe('get_tenant_activity — request', () => {
     const result = await handler()({ view: 'summary' });
 
     expect(apiFetchMock.mock.calls[0][0]).toBe('/api/global/metrics/tenant-activity');
-    expect(JSON.parse(result.content[0].text).view).toBe('summary');
+    expect(JSON.parse(resultText(result)).view).toBe('summary');
   });
 
   it('refuses stage with another view than lifecycle, before any request', async () => {
     const result = await handler()({ view: 'ranking', stage: 'dormant' });
 
     expect(result.isError).toBe(true);
-    expect(result.content[0].text).toMatch(/stage applies to view=lifecycle only/);
+    expect(resultText(result)).toMatch(/stage applies to view=lifecycle only/);
     expect(apiFetchMock).not.toHaveBeenCalled();
   });
 });

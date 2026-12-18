@@ -13,8 +13,8 @@
  * factory is shared; the modern leg additionally carries the 2026 cache fields
  * and must NOT advertise listChanged (a stateless server can never send it).
  *
- * No backend token needed: validate_rule is MCP-local, and catalogs are built
- * without search providers.
+ * No backend token needed: test_rule(mode="validate") is MCP-local, and catalogs
+ * are built without search providers.
  */
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import express from 'express';
@@ -24,6 +24,7 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import { createMcpRequestHandler } from '../mcp-http.js';
 import { createServerForCaller, type ServerDeps } from '../mcp-server-factory.js';
 import { runWithCaller } from '../client.js';
+import { RETIRED_TOOL_NAMES } from '../tools/retired-tools.js';
 
 const DEPS: ServerDeps = { serverVersion: '0.0.0-test', knowledgeBase: undefined, eventTypeIndex: undefined, docs: undefined };
 
@@ -81,7 +82,7 @@ describe('2026-07-28 (modern) client', () => {
     callerIsGlobalAdmin = true;
     const { client } = await connect('auto');
     try {
-      expect(client.getInstructions()).toContain('as a Global Admin you additionally have tenant-configuration write tools');
+      expect(client.getInstructions()).toContain('Every tool reads except manage_* and run_maintenance (Global Admin)');
       expect(client.getInstructions()).toContain('omit tenantId for cross-tenant queries');
       // Detection-improvement opt-out: the model learns once that platform scope omits flagged tenants.
       expect(client.getInstructions()).toContain('detectionImprovementOptOut');
@@ -131,7 +132,7 @@ describe('2026-07-28 (modern) client', () => {
   it('executes a tool through the modern path (Mcp-Method / Mcp-Name routed)', async () => {
     const { client } = await connect('auto');
     try {
-      const result = await client.callTool({ name: 'validate_rule', arguments: { rule: { id: 'x' } } });
+      const result = await client.callTool({ name: 'test_rule', arguments: { mode: 'validate', rule: { id: 'x' } } });
       expect(result.isError).toBeFalsy();
       const text = (result.content as Array<{ type: string; text?: string }>)[0]?.text ?? '';
       expect(JSON.parse(text)).toMatchObject({ valid: false });
@@ -149,9 +150,9 @@ describe('2025-era (legacy initialize) client', () => {
     try {
       expect(transport.protocolVersion).not.toBe('2026-07-28');
       expect(transport.sessionId).toBeUndefined();
-      expect(client.getInstructions()).toContain('as a Global Admin you additionally have tenant-configuration write tools');
+      expect(client.getInstructions()).toContain('Every tool reads except manage_* and run_maintenance (Global Admin)');
       const tools = await client.listTools();
-      expect(tools.tools.map((t) => t.name)).toContain('get_session_summary');
+      expect(tools.tools.map((t) => t.name)).toContain('get_session');
     } finally {
       await client.close();
     }
@@ -187,15 +188,30 @@ describe('role tailoring is identical across eras (privilege-leak guard)', () =>
     }
   }
 
+  /** The values of one tool's discriminator enum, as the client receives it. */
+  async function operationEnum(tool: string, discriminator: string): Promise<unknown> {
+    const { client } = await connect('auto');
+    try {
+      const t = (await client.listTools()).tools.find((x) => x.name === tool);
+      const props = t?.inputSchema.properties as Record<string, { enum?: unknown }> | undefined;
+      return props?.[discriminator]?.enum;
+    } finally {
+      await client.close();
+    }
+  }
+
   it('a plain tenant user sees no platform tool and no cross-tenant wording on either path', async () => {
     callerIsGlobalAdmin = false;
     try {
       const modern = await toolNames('auto');
       const legacy = await toolNames('legacy');
       expect(modern).toEqual(legacy);
-      expect(modern).not.toContain('list_tenants');
+      expect(modern).not.toContain('get_tenants');
+      expect(modern).not.toContain('get_platform');
       expect(modern).not.toContain('query_table');
-      expect(modern).not.toContain('update_tenant_config');
+      expect(modern).not.toContain('manage_tenant_config');
+      // query_logs is listed for the audit log, without a single platform source in its enum.
+      expect(await operationEnum('query_logs', 'source')).toEqual(['audit']);
       const { client } = await connect('auto');
       try {
         expect(client.getInstructions()).toContain('READ-ONLY');
@@ -214,8 +230,38 @@ describe('role tailoring is identical across eras (privilege-leak guard)', () =>
     const modern = await toolNames('auto');
     const legacy = await toolNames('legacy');
     expect(modern).toEqual(legacy);
-    expect(modern).toContain('list_tenants');
-    expect(modern).toContain('update_tenant_config');
+    expect(modern).toContain('get_tenants');
+    expect(modern).toContain('manage_tenant_config');
+    expect(await operationEnum('query_logs', 'source')).toEqual(['audit', 'ops', 'telemetry']);
+  });
+
+  it('lists no retired tool name to any role, on either path', async () => {
+    for (const [admin, reader] of [[true, false], [false, true], [false, false]]) {
+      callerIsGlobalAdmin = admin;
+      callerIsGlobalReader = reader;
+      try {
+        for (const mode of ['auto', 'legacy'] as const) {
+          const listed = (await toolNames(mode)).filter((n) => RETIRED_TOOL_NAMES.has(n));
+          expect(listed, `retired names listed (admin=${admin}, reader=${reader}, ${mode})`).toEqual([]);
+        }
+      } finally {
+        callerIsGlobalAdmin = true;
+        callerIsGlobalReader = false;
+      }
+    }
+  });
+
+  it('answers a retired name with its replacement call instead of "not found"', async () => {
+    callerIsGlobalAdmin = true;
+    const { client } = await connect('auto');
+    try {
+      const result = await client.callTool({ name: 'get_session_summary', arguments: { sessionId: 'e259c121-1234-4abc-9def-0123456789ab' } });
+      expect(result.isError).toBe(true);
+      const text = (result.content as Array<{ text?: string }>)[0]?.text ?? '';
+      expect(text).toBe('MCP error -32602: Tool get_session_summary was replaced: call get_session(view="summary"); the other arguments stay the same.');
+    } finally {
+      await client.close();
+    }
   });
 
   it('a Global Reader sees the platform reads but none of the strictGa tools on either path', async () => {
@@ -225,17 +271,21 @@ describe('role tailoring is identical across eras (privilege-leak guard)', () =>
       const modern = await toolNames('auto');
       const legacy = await toolNames('legacy');
       expect(modern).toEqual(legacy);
-      expect(modern).toContain('list_tenants');
-      expect(modern).toContain('get_ops_events');
-      for (const name of ['query_backend_logs', 'query_table', 'list_tables', 'update_tenant_config', 'get_tenant_config', 'annotate_session']) {
+      expect(modern).toContain('get_tenants');
+      expect(modern).toContain('get_platform');
+      for (const name of ['query_table', 'manage_tenant_config', 'manage_session', 'manage_rules', 'run_maintenance']) {
         expect(modern, `${name} leaked to a Global Reader`).not.toContain(name);
       }
+      // The shared tools list only the Reader's operations: no telemetry source, no config views.
+      expect(await operationEnum('query_logs', 'source')).toEqual(['audit', 'ops']);
+      expect(await operationEnum('get_tenants', 'view')).toEqual(['list']);
       const { client } = await connect('auto');
       try {
-        // The debug prompt must not point a Reader at tools it cannot see.
+        // The debug prompt must not point a Reader at operations it cannot run.
         const prompt = await client.getPrompt({ name: 'debug-session', arguments: { sessionId: 'e259c121-1234-4abc-9def-0123456789ab' } });
         const text = prompt.messages.map((m) => (m.content as { text?: string }).text ?? '').join(' ');
-        expect(text).not.toContain('query_backend_logs');
+        expect(text).not.toContain('source="telemetry"');
+        expect(text).not.toContain('query_table');
       } finally {
         await client.close();
       }
@@ -245,25 +295,28 @@ describe('role tailoring is identical across eras (privilege-leak guard)', () =>
     }
   });
 
-  it('a Global Admin is pointed at the raw tools by the debug prompt', async () => {
+  it('a Global Admin is pointed at the raw telemetry by the debug prompt', async () => {
     callerIsGlobalAdmin = true;
     const { client } = await connect('auto');
     try {
       const prompt = await client.getPrompt({ name: 'debug-session', arguments: { sessionId: 'e259c121-1234-4abc-9def-0123456789ab' } });
       const text = prompt.messages.map((m) => (m.content as { text?: string }).text ?? '').join(' ');
-      expect(text).toContain('query_backend_logs');
+      expect(text).toContain('query_logs(source="telemetry")');
     } finally {
       await client.close();
     }
   });
 });
 
-describe('assume-breach: a non-GA call to a GA-only tool', () => {
-  it('is refused as not-found AND fires the backend access probe with the tool name', async () => {
+describe('assume-breach: a non-GA call to a GA-only tool or operation', () => {
+  /**
+   * Run `act` as a tenant user with the backend probe captured. The MCP client transport and the
+   * server-side probe share globalThis.fetch: the client's own POSTs to the loopback server pass
+   * through untouched and only the backend probe is answered (403, like the real backend).
+   */
+  async function asTenantWithProbe(act: (client: Client) => Promise<void>): Promise<{ toolHeader?: string; authorization?: string; securityLine?: string }> {
     callerIsGlobalAdmin = false;
     const realFetch = globalThis.fetch;
-    // The MCP client transport and the server-side probe share globalThis.fetch: pass the client's
-    // own POSTs to the loopback server through untouched and answer only the backend probe.
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       if (String(input).endsWith('/api/global/raw/access-probe')) {
         return new Response('{"error":"Forbidden"}', { status: 403 });
@@ -275,26 +328,53 @@ describe('assume-breach: a non-GA call to a GA-only tool', () => {
       const { client } = await connect('auto');
       globalThis.fetch = fetchMock as unknown as typeof fetch;
       try {
-        // The SDK refuses before any handler: the 2026 client surfaces that as a thrown protocol error.
-        await expect(client.callTool({ name: 'query_backend_logs', arguments: { query: 'traces | take 1' } }))
-          .rejects.toThrow(/query_backend_logs not found/);
+        await act(client);
       } finally {
         globalThis.fetch = realFetch;
         await client.close();
       }
       await new Promise((r) => setTimeout(r, 20));
       const probe = fetchMock.mock.calls.find(([u]) => String(u).endsWith('/api/global/raw/access-probe'));
-      expect(probe, 'access probe was not fired').toBeDefined();
-      const headers = (probe![1] as RequestInit).headers as Record<string, string>;
-      expect(headers['X-MCP-Tool-Name']).toBe('query_backend_logs');
-      expect(headers['Authorization']).toBe('Bearer test-token');
-      const line = errorSpy.mock.calls.map((c) => String(c[0])).find((l) => l.startsWith('[mcp-security] ga-tool-denied'));
-      expect(line).toContain('tool=query_backend_logs');
-      expect(line).toContain('upn=caller@contoso.com');
+      const headers = (probe?.[1] as RequestInit | undefined)?.headers as Record<string, string> | undefined;
+      return {
+        toolHeader: headers?.['X-MCP-Tool-Name'],
+        authorization: headers?.['Authorization'],
+        securityLine: errorSpy.mock.calls.map((c) => String(c[0])).find((l) => l.startsWith('[mcp-security] ga-tool-denied')),
+      };
     } finally {
       errorSpy.mockRestore();
       callerIsGlobalAdmin = true;
     }
+  }
+
+  it('a GA-only tool is refused as not-found AND fires the backend access probe with the tool name', async () => {
+    const seen = await asTenantWithProbe(async (client) => {
+      // The SDK refuses before any handler: the 2026 client surfaces that as a thrown protocol error.
+      await expect(client.callTool({ name: 'query_table', arguments: { tableName: 'Sessions' } }))
+        .rejects.toThrow(/query_table not found/);
+    });
+    expect(seen.toolHeader).toBe('query_table');
+    expect(seen.authorization).toBe('Bearer test-token');
+    expect(seen.securityLine).toContain('tool=query_table');
+    expect(seen.securityLine).toContain('upn=caller@contoso.com');
+  });
+
+  it('a GA-only operation of a listed tool is refused by its enum AND fires the probe with tool.operation', async () => {
+    const seen = await asTenantWithProbe(async (client) => {
+      const result = await client.callTool({ name: 'query_logs', arguments: { source: 'telemetry', query: 'traces | take 1' } });
+      expect(result.isError).toBe(true);
+      expect((result.content as Array<{ text?: string }>)[0]?.text).toMatch(/Input validation error/);
+    });
+    expect(seen.toolHeader).toBe('query_logs.telemetry');
+    expect(seen.securityLine).toContain('tool=query_logs.telemetry');
+  });
+
+  it('a retired name whose replacement is GA-only is not found AND fires the probe', async () => {
+    const seen = await asTenantWithProbe(async (client) => {
+      await expect(client.callTool({ name: 'query_backend_logs', arguments: { query: 'traces | take 1' } }))
+        .rejects.toThrow(/query_backend_logs not found/);
+    });
+    expect(seen.toolHeader).toBe('query_backend_logs');
   });
 });
 

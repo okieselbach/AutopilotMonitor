@@ -5,14 +5,14 @@ import { isPrettyJsonRequested } from '../client.js';
 import { COVERAGE_EVENT_FIELDS } from '../session-coverage.js';
 
 /**
- * Projection sent by get_session_events when the caller omits `fields`: everything an event
+ * Projection sent by query_events(mode="timeline") when the caller omits `fields`: everything an event
  * carries EXCEPT the `data` payload (a single app_install_failed event can be tens of KB).
  * Callers that need the payload list `data` (whole) or `data.<key>` entries (a slice).
  */
 export const LEAN_EVENT_FIELDS = 'eventType,severity,source,phase,phaseName,timestamp,message,sequence';
 
 /**
- * Raw-events counterpart (query_raw_events): every stored column except DataJson. The raw
+ * Raw-events counterpart (query_events(mode="raw")): every stored column except DataJson. The raw
  * projection is a keep-list over literal column names, so "all but one" has to be spelled out;
  * a column added to the Events row later must be added here to appear by default.
  */
@@ -66,7 +66,7 @@ export function leanFieldSelection(
 }
 
 /**
- * What get_session_summary reads per event, and nothing more: the triage fields plus the
+ * What get_session(view="summary") reads per event, and nothing more: the triage fields plus the
  * handful of payload keys its two guards inspect (isBenignHealthDetectionReport,
  * isHistoricImeReplay) and the error-code keys with their backend-enriched `*Info`
  * siblings (errorCode/errorText on the key events), requested as `data.<key>` slices so the
@@ -118,7 +118,7 @@ export const SessionIdSchema = z
  * *compliance report*, not a crash: its authoritative outcome is the compliance verdict,
  * and detection PowerShell routinely leaks benign probe errors to stderr while still
  * reporting compliant. The agent historically routed those to `script_failed` / Error,
- * which inflated `errorCount` and ranked them #1 in `search_events` on green sessions.
+ * which inflated `errorCount` and ranked them #1 in `query_events(mode="search")` on green sessions.
  *
  * Returns true when an event is one of those benign detection/post-detection reports and
  * should therefore NOT be treated as an error for ranking or counting. Mirrors the agent's
@@ -191,7 +191,7 @@ export function tenantIdDescription(
     // pages behave differently — backend-nextLink pagers re-send tenantId inside the continuation, but
     // offset-based client-side pagers (geo-offset:/inv-offset:) still need it re-passed every page. The
     // per-tool `continuation` arg description owns those mechanics; here we only state the invariant.
-    // Short on purpose: the instructions carry the managed-tenant list, list_tenants and get_fleet_overview.
+    // Short on purpose: the instructions carry the managed-tenant list, get_tenants(view="list") and get_metrics(metric="fleet").
     return 'REQUIRED: one of your managed tenants (or your own home tenant if you are a member); there is no default.';
   }
   return ga ? gaText : tenantText;
@@ -217,6 +217,14 @@ export const ObjectIdSchema = z
   .regex(GUID_PATTERN, 'userId must be an Entra object id (a GUID such as "e259c121-1234-4abc-9def-0123456789ab"), not a UPN');
 
 /** Read-only query tool — no side effects, idempotent, closed-world (our backend only). */
+/**
+ * Thrown by an operation for arguments its zod shape cannot express (two arguments that exclude
+ * each other, a value that depends on another argument). The operation tool answers it like a
+ * schema refusal (-32602), and withToolTelemetry writes no tool_call line for it: the transport
+ * sniffer logs it as tool_call_rejected, a confused model rather than a failed call.
+ */
+export class InvalidArgumentsError extends Error {}
+
 export const READ_ONLY: ToolAnnotations = {
   readOnlyHint: true,
   destructiveHint: false,

@@ -1,47 +1,45 @@
 /**
- * lookup_error_code: registered for every role, result shape, structured miss; plus the
- * search_knowledge literal fallback returning the catalog entry (type "error-code") and
- * get_session_summary's errorCode/errorText on key events. No backend call anywhere.
+ * search_knowledge(source="error_code"): listed for every role, result shape, structured miss;
+ * plus the source="rules" literal fallback returning the catalog entry (type "error-code") and
+ * get_session(view="summary")'s errorCode/errorText on key events. No backend call anywhere.
  */
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { McpServer } from '@modelcontextprotocol/server';
-import { registerTools } from '../tools.js';
+import type { z } from 'zod';
 import { runWithCaller } from '../client.js';
 import { keyEventErrorCode } from '../tools/sessions.js';
 import { scanLexical } from '../search-provider.js';
 import type { SearchProvider, SearchDocument } from '../search-provider.js';
+import type { CatalogContext } from '../tools/catalog.js';
+import { captureTools, ROLES, resultText, type ToolCallResult } from './helpers/catalog-harness.js';
 
-type ToolHandler = (args: Record<string, unknown>, extra: unknown) => Promise<{
-  content?: Array<{ type: string; text?: string }>;
-  isError?: boolean;
-}>;
-
-const extra = { signal: new AbortController().signal };
 const GA = { token: 'ga', isGlobalAdmin: true };
 
-function registry(ga: boolean, strictGa = ga, delegated = false, knowledgeBase?: SearchProvider) {
-  const server = new McpServer({ name: 'test', version: '0.0.0' });
-  registerTools(server, knowledgeBase, undefined, undefined, ga, strictGa, delegated);
-  return (server as unknown as { _registeredTools: Record<string, { handler: ToolHandler }> })._registeredTools;
+/** The sources the role's search_knowledge lists. */
+function sources(role: CatalogContext): string[] {
+  return (captureTools(role).search_knowledge.inputSchema.shape.source as z.ZodEnum).options.map(String);
 }
 
-function json(r: { content?: Array<{ text?: string }> }): Record<string, unknown> {
-  return JSON.parse(r.content?.[0]?.text ?? '{}') as Record<string, unknown>;
+/** One error-code lookup as a tenant user (the catalog is the same for every role). */
+function lookup(query: string): Promise<ToolCallResult> {
+  return captureTools(ROLES.tenantUser).search_knowledge.handler({ source: 'error_code', query });
+}
+
+function json(r: ToolCallResult): Record<string, unknown> {
+  return JSON.parse(resultText(r) || '{}') as Record<string, unknown>;
 }
 
 afterEach(() => vi.unstubAllGlobals());
 
-describe('lookup_error_code', () => {
-  it('is registered for GA, Global Reader, tenant user and delegated callers', () => {
-    expect(registry(true, true)).toHaveProperty('lookup_error_code');
-    expect(registry(true, false)).toHaveProperty('lookup_error_code');
-    expect(registry(false)).toHaveProperty('lookup_error_code');
-    expect(registry(false, false, true)).toHaveProperty('lookup_error_code');
+describe('search_knowledge(source="error_code")', () => {
+  it('is listed for GA, Global Reader, tenant user and delegated callers', () => {
+    expect(sources(ROLES.globalAdmin)).toContain('error_code');
+    expect(sources(ROLES.globalReader)).toContain('error_code');
+    expect(sources(ROLES.tenantUser)).toContain('error_code');
+    expect(sources(ROLES.delegated)).toContain('error_code');
   });
 
   it('returns the documented shape for a hit', async () => {
-    const handler = registry(false).lookup_error_code.handler;
-    const body = json(await handler({ code: '-2016214937' }, extra));
+    const body = json(await lookup('-2016214937'));
     expect(body).toMatchObject({
       found: true,
       input: '-2016214937',
@@ -57,27 +55,24 @@ describe('lookup_error_code', () => {
   });
 
   it('reports the HRESULT_FROM_WIN32 derivation and the enforcement-state form', async () => {
-    const handler = registry(false).lookup_error_code.handler;
-    expect(json(await handler({ code: '0x80070643' }, extra))).toMatchObject({ found: true, key: '1603', derivedFromWin32: 1603 });
-    const state = json(await handler({ code: 'NotAttemptedDependencyWithFailure' }, extra));
+    expect(json(await lookup('0x80070643'))).toMatchObject({ found: true, key: '1603', derivedFromWin32: 1603 });
+    const state = json(await lookup('NotAttemptedDependencyWithFailure'));
     expect(state).toMatchObject({ found: true, enforcementState: { value: '6001', name: 'NotAttemptedDependencyWithFailure' } });
   });
 
   it('explains an app failure type of the agent as found (no zero hit)', async () => {
-    const handler = registry(false).lookup_error_code.handler;
-    const r = json(await handler({ code: 'esp_apps_timeout' }, extra));
+    const r = json(await lookup('esp_apps_timeout'));
     expect(r).toMatchObject({ found: true, appFailureType: { name: 'esp_apps_timeout' } });
   });
 
   it('answers a structured miss rather than an error', async () => {
-    const handler = registry(false).lookup_error_code.handler;
-    const r = await handler({ code: '0xDEADBEEF' }, extra);
+    const r = await lookup('0xDEADBEEF');
     expect(r.isError).toBeFalsy();
     expect(json(r)).toMatchObject({ found: false, input: '0xDEADBEEF', normalizedHex: '0xdeadbeef' });
   });
 });
 
-describe('search_knowledge error-code fallback', () => {
+describe('search_knowledge(source="rules") error-code fallback', () => {
   /** A stub knowledge base whose semantic search finds nothing and whose lexical scan sees one rule. */
   function stubKnowledgeBase(rules: SearchDocument[]): SearchProvider {
     return {
@@ -97,9 +92,8 @@ describe('search_knowledge error-code fallback', () => {
   };
 
   it('merges the catalog entry next to the rules that name the code', async () => {
-    const handler = registry(true, true, false, stubKnowledgeBase([rule])).search_knowledge.handler;
-    // Zod defaults are applied by the SDK, not by a direct handler call: pass them explicitly.
-    const body = json(await runWithCaller(GA, () => handler({ query: 'what is 0x87D30067', topK: 5, type: 'all', minScore: 0.25 }, extra)));
+    const handler = captureTools({ ...ROLES.globalAdmin, knowledgeBase: stubKnowledgeBase([rule]) }).search_knowledge.handler;
+    const body = json(await runWithCaller(GA, () => handler({ source: 'rules', query: 'what is 0x87D30067' })));
     const results = body.results as Array<Record<string, unknown>>;
     const ids = results.map((r) => r.id);
     expect(ids).toContain('ANALYZE-APP-999');
@@ -113,15 +107,15 @@ describe('search_knowledge error-code fallback', () => {
   });
 
   it('honours the error-code type filter', async () => {
-    const handler = registry(true, true, false, stubKnowledgeBase([rule])).search_knowledge.handler;
-    const body = json(await runWithCaller(GA, () => handler({ query: '0x87D30067', topK: 5, type: 'error-code', minScore: 0.25 }, extra)));
+    const handler = captureTools({ ...ROLES.globalAdmin, knowledgeBase: stubKnowledgeBase([rule]) }).search_knowledge.handler;
+    const body = json(await runWithCaller(GA, () => handler({ source: 'rules', query: '0x87D30067', type: 'error-code' })));
     const results = body.results as Array<Record<string, unknown>>;
     expect(results).toHaveLength(1);
     expect(results[0].id).toBe('error-code:0x87d30067');
   });
 });
 
-describe('keyEventErrorCode (get_session_summary)', () => {
+describe('keyEventErrorCode (get_session(view="summary"))', () => {
   it('prefers the backend-enriched sibling and joins symbol with meaning', () => {
     expect(keyEventErrorCode({
       exitCode: '1603',

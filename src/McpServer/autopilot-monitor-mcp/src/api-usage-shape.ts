@@ -1,5 +1,5 @@
 /**
- * LLM-facing shaping of the MCP usage views of get_api_usage:
+ * LLM-facing shaping of the MCP usage views of get_metrics(metric="mcp_usage"):
  *  - the all-tenant overview (GET /api/global/metrics/mcp-usage/overview, D-416) — one list per view, or the summary;
  *  - one tenant's organization budget (GET /api/global/metrics/mcp-usage/organization?tenantId=);
  *  - one account's quota counters (GET /api/metrics/mcp-usage/user/{userId}).
@@ -22,8 +22,10 @@ import type {
   McpUsageToolItem,
 } from './generated/wire-types.generated.js';
 
-export const OVERVIEW_VIEWS = ['summary', 'tools', 'tenants', 'quotaHits', 'minuteLimits', 'daily'] as const;
+const OVERVIEW_VIEWS = ['summary', 'tools', 'tenants', 'quotaHits', 'minuteLimits', 'daily'] as const;
 export type OverviewView = (typeof OVERVIEW_VIEWS)[number];
+/** Every view of get_metrics(metric="mcp_usage"): the overview views plus one organization and one account. */
+export const MCP_USAGE_VIEWS = [...OVERVIEW_VIEWS, 'organization', 'account'] as const;
 
 /** How many rows of each list the summary shows; the full list is one view away. */
 export const SUMMARY_HEAD = { tools: 10, tenants: 10, quotaHits: 10, minuteLimits: 5 } as const;

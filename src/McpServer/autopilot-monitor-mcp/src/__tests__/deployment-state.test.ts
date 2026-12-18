@@ -1,18 +1,17 @@
 /**
- * get_deployment_state: the drift arithmetic and the fetch fan-out. fetch is stubbed per URL so
- * every branch is reachable without the network: in-sync, drifted (live ≠ manifest), a manifest
- * 404 (unknown + partialErrors, never a silent in-sync), the backend's `commitHash` spelling,
- * the three backend apps held against one manifest, the device app's build read through the
- * backend as the caller, the agent's not-applicable verdict and the MCP's in-process live stamp.
+ * get_platform(view="deployment"): the drift arithmetic and the fetch fan-out. fetch is stubbed per
+ * URL so every branch is reachable without the network: in-sync, drifted (live ≠ manifest), a
+ * manifest 404 (unknown + partialErrors, never a silent in-sync), the backend's `commitHash`
+ * spelling, the three backend apps held against one manifest, the device app's build read through
+ * the backend as the caller, the agent's not-applicable verdict and the MCP's in-process live stamp.
  */
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { McpServer } from '@modelcontextprotocol/server';
 import { assessDrift, collectDeploymentState, toStamp, DEPLOYMENT_SOURCES, mcpLiveStamp } from '../deployment-state.js';
 import type { DeploymentState } from '../deployment-state.js';
 import { SERVER_VERSION } from '../build-info.js';
 import { API_BASE_URL } from '../config.js';
 import { ApiError, runWithCaller } from '../client.js';
-import { registerTools } from '../tools.js';
+import { callTool, resultText, ROLES } from './helpers/catalog-harness.js';
 import type { IngestEndpointBuild, IngestHealthCheckResponse } from '../generated/wire-types.generated.js';
 
 type Body = object;
@@ -210,24 +209,19 @@ describe('collectDeploymentState', () => {
   });
 });
 
-describe('get_deployment_state', () => {
-  type ToolResult = { content?: Array<{ text?: string }>; isError?: boolean };
-  type RegisteredTool = { handler: (args: Record<string, unknown>, extra: unknown) => Promise<ToolResult> };
-
+describe('get_platform(view="deployment")', () => {
   afterEach(() => vi.unstubAllGlobals());
 
   it('reads the device build from the backend as the caller and sends the token to no other source', async () => {
     const ingestUrl = `${API_BASE_URL}/api/health/ingest`;
     const fetchMock = stubFetch(ALL_IN_SYNC, { [ingestUrl]: ingestHealth([PREVIOUS_BUILD, DEVICE_BUILD]) });
     vi.stubGlobal('fetch', fetchMock);
-    const server = new McpServer({ name: 'test', version: '0.0.0' });
-    registerTools(server, undefined, undefined, undefined, true);
-    const tool = (server as unknown as { _registeredTools: Record<string, RegisteredTool> })._registeredTools.get_deployment_state;
 
-    const result = await runWithCaller({ token: 'ga', isGlobalAdmin: true }, () => tool.handler({}, { signal: new AbortController().signal }));
+    const result = await runWithCaller({ token: 'ga', isGlobalAdmin: true }, () =>
+      callTool(ROLES.globalAdmin, 'get_platform', { view: 'deployment' }));
 
     expect(result.isError).toBeFalsy();
-    const state = JSON.parse(result.content?.[0]?.text ?? '') as DeploymentState;
+    const state = JSON.parse(resultText(result)) as DeploymentState;
     expect(state.backendDeviceApi).toMatchObject({ drift: 'in-sync', live: { version: '1.5.1200', commit: 'abc1234' } });
     expect(state.partialErrors).toBeUndefined();
     const signedIn = fetchMock.mock.calls

@@ -101,7 +101,7 @@ export function toolError(
     if (code) parts.push(`**Error code**: ${code}`);
     const retryAfter = retryAfterLine(error);
     if (retryAfter) parts.push(retryAfter);
-    // The operator log proxy (query_backend_logs) forwards the telemetry store's own error code and
+    // The operator log proxy (query_logs(source="telemetry")) forwards the telemetry store's own error code and
     // JSON: that is what `az monitor … query` prints, and the parity promise is that nothing of it is lost.
     if (typeof p.upstreamCode === 'string' && p.upstreamCode.length > 0) parts.push(`**Upstream code**: ${p.upstreamCode}`);
     if (typeof p.upstream === 'string' && p.upstream.length > 0) {

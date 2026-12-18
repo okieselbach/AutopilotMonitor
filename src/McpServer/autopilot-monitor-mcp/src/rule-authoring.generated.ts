@@ -3,7 +3,7 @@
  * Run: node rules/scripts/combine.js
  *
  * Consumed by the MCP server's rule-authoring surface (get_resource +
- * validate_rule): the JSON Schemas are the validation contract, the guardrails
+ * test_rule mode="validate"): the JSON Schemas are the validation contract, the guardrails
  * are the agent-side collection allowlists. Single source of truth is rules/;
  * the CI guardrails-in-sync job guards this file against drift.
  */

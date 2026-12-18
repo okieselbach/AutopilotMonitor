@@ -1,6 +1,6 @@
 /**
  * Build identity of THIS server process — one place for /health, the boot line, the MCP
- * handshake and the get_deployment_state tool (which reports the MCP's live state from
+ * handshake and the get_platform(view="deployment") tool (which reports the MCP's live state from
  * in-process values: the process answering the call IS the live deployment).
  */
 import { resolve, dirname } from 'node:path';

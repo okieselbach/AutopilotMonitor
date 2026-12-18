@@ -15,7 +15,7 @@ beforeAll(() => {
   if (RUN_INTEGRATION) getToken();
 });
 
-suite('get_metrics', () => {
+suite('get_metrics(metric="outcomes")', () => {
   it('should return global enrollment metrics', async () => {
     const data = await apiFetch<any>(`/api/global/metrics/summary?days=30`);
     expect(data.success).toBe(true);
@@ -26,7 +26,9 @@ suite('get_metrics', () => {
       expect(data.summary[0]).toHaveProperty('failureRate');
     }
   });
+});
 
+suite('get_metrics(metric="apps")', () => {
   it('should return app metrics', async () => {
     const data = await apiFetch<any>(`/api/global/metrics/app?days=30`);
     expect(data.success).toBe(true);
@@ -36,7 +38,7 @@ suite('get_metrics', () => {
   });
 });
 
-suite('get_usage_metrics', () => {
+suite('get_metrics(metric="enrollments")', () => {
   it('should return platform usage overview', async () => {
     const data = await apiFetch<any>(`/api/global/metrics/usage`);
     expect(data).toHaveProperty('sessions');
@@ -47,7 +49,7 @@ suite('get_usage_metrics', () => {
   });
 });
 
-suite('get_geographic_metrics', () => {
+suite('get_metrics(metric="geography")', () => {
   it('should return geographic distribution (by country)', async () => {
     const data = await apiFetch<any>(`/api/global/metrics/geographic?groupBy=country&days=30`);
     expect(data.success).toBe(true);
@@ -61,7 +63,7 @@ suite('get_geographic_metrics', () => {
   });
 });
 
-suite('get_geographic_sessions', () => {
+suite('find_sessions(by="location")', () => {
   it('should return sessions for a country', async () => {
     const data = await apiFetch<any>(`/api/global/metrics/geographic/sessions?country=DE&days=7`);
     expect(data.success).toBe(true);
@@ -69,7 +71,7 @@ suite('get_geographic_sessions', () => {
   });
 });
 
-suite('get_platform_metrics', () => {
+suite('get_metrics(metric="agent_performance")', () => {
   it('should return per-session agent metrics with the honest scan count', async () => {
     const data = await apiFetch<any>(`/api/global/metrics/platform`);
     expect(Array.isArray(data.sessions)).toBe(true);
@@ -85,7 +87,7 @@ suite('get_platform_metrics', () => {
   });
 });
 
-suite('get_agent_efficiency_metrics', () => {
+suite('get_metrics(metric="agent_efficiency")', () => {
   it('should return per-version efficiency buckets with percentiles', async () => {
     const data = await apiFetch<any>(`/api/global/metrics/agent-efficiency?days=30&limit=100`);
     expect(data).toHaveProperty('sessionsScanned');
@@ -104,7 +106,7 @@ suite('get_agent_efficiency_metrics', () => {
   });
 });
 
-suite('get_api_usage', () => {
+suite('get_metrics(metric="mcp_usage")', () => {
   it('should return the all-tenant overview with its totals', async () => {
     const data = await apiFetch<any>(`/api/global/metrics/mcp-usage/overview?days=7`);
     expect(data).toHaveProperty('totals');
@@ -115,7 +117,7 @@ suite('get_api_usage', () => {
   });
 });
 
-suite('get_audit_logs', () => {
+suite('query_logs(source="audit")', () => {
   it('should return audit log entries (cross-tenant)', async () => {
     const data = await apiFetch<any>(`/api/global/audit/logs`);
     expect(data.success).toBe(true);
@@ -130,7 +132,7 @@ suite('get_audit_logs', () => {
   });
 });
 
-suite('get_ops_events', () => {
+suite('query_logs(source="ops")', () => {
   it('should return ops events', async () => {
     const data = await apiFetch<any>(`/api/global/ops-events?maxResults=5`);
     expect(data.success).toBe(true);
@@ -146,7 +148,7 @@ suite('get_ops_events', () => {
   });
 });
 
-suite('list_session_reports', () => {
+suite('get_platform(view="session_reports")', () => {
   it('should return session reports', async () => {
     const data = await apiFetch<any>(`/api/global/session-reports`);
     expect(data.success).toBe(true);

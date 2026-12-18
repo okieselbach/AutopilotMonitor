@@ -189,7 +189,7 @@ describe('event-type filter', () => {
     expect(withEventTypeNote({ count: 0, events: [] }, 'HPiA-UpdateStatus', false).eventTypeNote).toBeUndefined();
   });
 
-  it('recognises the sessions[] shape of search_sessions_by_event', () => {
+  it('recognises the sessions[] shape of find_sessions(by="event")', () => {
     expect(withEventTypeNote({ success: true, count: 0, sessions: [] }, 'HPiA-UpdateStatus', true).eventTypeNote)
       .toMatch(/not a built-in event type/);
   });

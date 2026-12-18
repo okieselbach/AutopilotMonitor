@@ -16,7 +16,7 @@ export function registerResources(server: McpServer): void {
     {
       title: 'Event Types Catalog',
       mimeType: 'application/json',
-      description: 'Catalog of all known enrollment event type strings. Consult this before calling search_sessions_by_event to know valid eventType values.',
+      description: 'Catalog of all known enrollment event type strings. Consult this before calling find_sessions(by="event") to know valid eventType values.',
     },
     async () => ({
       contents: [
@@ -36,7 +36,7 @@ export function registerResources(server: McpServer): void {
       title: 'Device Properties Catalog',
       mimeType: 'application/json',
       description:
-        'Catalog of known device property keys for the deviceProperties filter in search_sessions. ' +
+        'Catalog of known device property keys for the deviceProperties filter in find_sessions(by="filters"). ' +
         'Keys use "eventType.propertyName" dot notation. New agent properties are searchable immediately ' +
         'even before being added to this catalog — this list aids discoverability.',
     },
@@ -58,7 +58,7 @@ export function registerResources(server: McpServer): void {
       title: 'Diagnostics ZIP Layout',
       mimeType: 'application/json',
       description:
-        'Expected file layout of an agent diagnostics ZIP. get_session_diagnostics returns a download ' +
+        'Expected file layout of an agent diagnostics ZIP. get_session(view="diagnostics") returns a download ' +
         'URL for the archive plus this map so the client can extract + analyze it locally (the backend ' +
         'never unzips it). Read files in priority order; AppWorkload*.log can be hundreds of MB → grep only.',
     },
@@ -83,7 +83,7 @@ export function registerResources(server: McpServer): void {
         'Complete guide for authoring gather and analyze rules: collector types, triggers, ' +
         'condition sources, operators, confidence model, {{token}} interpolation, guardrail ' +
         'semantics and common pitfalls. Read together with rule_schemas and rule_guardrails; ' +
-        'validate drafts with validate_rule and dry-run analyze rules with test_analyze_rule (Tenant Admin).',
+        'validate drafts with test_rule(mode="validate") and dry-run analyze rules with test_rule(mode="session") (Tenant Admin).',
     },
     async () => ({
       contents: [
@@ -125,7 +125,7 @@ export function registerResources(server: McpServer): void {
       title: 'Ops Event Vocabularies',
       mimeType: 'application/json',
       description:
-        'The three vocabularies get_ops_events filters by: OpsEvents categories (partition keys), ' +
+        'The three vocabularies query_logs(source="ops") filters by: OpsEvents categories (partition keys), ' +
         'severities in ladder order, and every ops event type the backend can write. Generated from ' +
         'the C# constants, so it never advertises a phantom type nor omits a real one.',
     },

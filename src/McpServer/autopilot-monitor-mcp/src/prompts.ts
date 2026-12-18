@@ -16,13 +16,13 @@ import { z } from 'zod';
  */
 /**
  * The closing step of the two investigation prompts: a cause that can recur becomes an analyze rule. The
- * dry-run sentence names test_analyze_rule only for a caller it is registered for (ruleDryRun).
+ * dry-run sentence names test_rule(mode="session") only for a caller it is registered for (ruleDryRun).
  */
 function ruleFromFindingStep(n: number, ruleDryRun: boolean): string {
   return `${n}. If the root cause could happen again and no existing rule names it, draft an analyze rule that would ` +
-    'flag it next time: read get_resource(name="rule_authoring_guide") and check the draft with validate_rule. ' +
+    'flag it next time: read get_resource(name="rule_authoring_guide") and check the draft with test_rule(mode="validate"). ' +
     (ruleDryRun
-      ? 'Then dry-run it with test_analyze_rule against this session (it should fire) and against a successful ' +
+      ? 'Then dry-run it with test_rule(mode="session") against this session (it should fire) and against a successful ' +
         'session (it should stay silent), and hand over the final JSON.\n'
       : 'Hand the validated JSON to a Tenant Admin, who can dry-run it and create it under Rules → Analyze Rules.\n');
 }
@@ -46,12 +46,12 @@ export function registerPrompts(server: McpServer, ga: boolean, strictGa: boolea
             text:
               `Investigate enrollment session ${sessionId} and explain why it ended the way it did.\n\n` +
               'Follow this order:\n' +
-              `1. Call get_session_summary(sessionId="${sessionId}") first — it gives status, the ` +
+              `1. Call get_session(view="summary", sessionId="${sessionId}") first — it gives status, the ` +
               'observation coverage (coverage.gaps: what the agent could not see), the noise-filtered ' +
               'key-event timeline, aggregate stats, and any rule analysis in one shot. Never treat a ' +
               'missing event as proof while coverage.gaps names a relevant blind spot.\n' +
-              '2. If the summary shows errors or a failure, escalate: use search_events ' +
-              '(hybrid; depth="deep" if the fast pass is thin) for the failing area, then get_session_events for the full ' +
+              '2. If the summary shows errors or a failure, escalate: use query_events(mode="search") ' +
+              '(hybrid; depth="deep" if the fast pass is thin) for the failing area, then query_events(mode="timeline") for the full ' +
               'chronological stream around the first error. Follow nextLink until the relevant window is covered.\n' +
               '3. Cross-check the rule analysis (it carries probable cause + remediation). If the summary ' +
               'reported keyEventsTruncated, pull the raw events rather than trusting the capped list.\n\n' +
@@ -93,23 +93,23 @@ export function registerPrompts(server: McpServer, ga: boolean, strictGa: boolea
               (question ? `. Focus: ${question}` : '') +
               '.\n\n' +
               'Do a correlated client↔backend analysis:\n' +
-              `1. Call get_session_summary(sessionId="${sessionId}"${tenantId ? `, tenantId="${tenantId}"` : ''}) ` +
+              `1. Call get_session(view="summary", sessionId="${sessionId}"${tenantId ? `, tenantId="${tenantId}"` : ''}) ` +
               'first — status, observation coverage (coverage.gaps), noise-filtered timeline, stats, rule analysis in one shot.\n' +
-              `2. Call get_session_diagnostics(sessionId="${sessionId}"${tenantId ? `, tenantId="${tenantId}"` : ''}). ` +
+              `2. Call get_session(view="diagnostics", sessionId="${sessionId}"${tenantId ? `, tenantId="${tenantId}"` : ''}). ` +
               'If available=true, DOWNLOAD the ZIP from downloadUrl using your local tools (no auth header — ' +
               'it is a short-lived signed ticket), unzip it locally, and read files in the priority order of the diag_zip_layout resource (get_resource(name="diag_zip_layout")): ' +
               'start with AgentState/final-status.json and the agent log (grep [ERROR]/[WARN] first), then ' +
               'journal/signal logs. AppWorkload*.log can be hundreds of MB → grep only, never read whole. ' +
               'If available=false, note it and continue with backend data only.\n' +
               '3. Build a correlated timeline merging the agent log (client truth) with the backend Events. ' +
-              'Use get_session_events / query_raw_events for the raw stream around the first error; gaps ' +
-              'between agent log and Events reveal upload/network issues. Use lookup_error_code for every error code ' +
+              'Use query_events(mode="timeline") / query_events(mode="raw") for the raw stream around the first error; gaps ' +
+              'between agent log and Events reveal upload/network issues. Use search_knowledge(source="error_code") for every error code ' +
               'you encounter (meaning, symbol, family) and search_knowledge for the rules / IME patterns that name it.\n' +
-              // strictGa, not ga: query_backend_logs / query_table are registered for a real Global
+              // strictGa, not ga: query_logs(source="telemetry") / query_table are registered for a real Global
               // Admin only — a Global Reader must not be pointed at tools it cannot see.
               (strictGa
                 ? '4. If the problem looks like a backend ingest/upload issue (events the agent logged as sent ' +
-                  'are missing, or status disagrees with events), use query_backend_logs (App Insights KQL) and ' +
+                  'are missing, or status disagrees with events), use query_logs(source="telemetry") (App Insights KQL) and ' +
                   'query_table (e.g. RuleResults, AppInstallSummaries) to trace it.\n'
                 : '') +
               '\nThen report: (a) final outcome + phase reached, (b) the single most likely root cause with ' +
@@ -147,11 +147,11 @@ export function registerPrompts(server: McpServer, ga: boolean, strictGa: boolea
               `Audit fleet exposure to ${cveId}` +
               (tenantId ? ` within tenant ${tenantId}` : (ga ? ' across all tenants' : ' in your tenant')) +
               '.\n\n' +
-              '1. Call search_sessions_by_cve with the cveId' +
+              '1. Call find_sessions(by="cve") with the cveId' +
               (tenantId ? ' and tenantId' : '') +
               '. Use pageSize=1000 and follow nextLink until it is absent — exposure audits must be complete, not sampled.\n' +
               '2. Tally affected sessions/devices, and break them down by overallRisk and CVSS score. ' +
-              'Call get_vulnerability_summary to pick up the CVE\'s epssScore (FIRST EPSS exploitation probability) and ' +
+              'Call get_metrics(metric="vulnerabilities") to pick up the CVE\'s epssScore (FIRST EPSS exploitation probability) and ' +
               'priority (act = CISA KEV, attend = EPSS >= 0.1 or CVSS >= 9.0, track) — state both; a low-CVSS CVE with a high EPSS is still urgent.\n' +
               '3. Use search_knowledge to look up remediation guidance for the affected software if a relevant rule exists.\n\n' +
               'Report: total affected devices, severity breakdown, the most-exposed manufacturers/models if a pattern ' +
@@ -188,14 +188,14 @@ export function registerPrompts(server: McpServer, ga: boolean, strictGa: boolea
               '2. Decide: does this need a gather rule (new data from the device), an analyze rule ' +
               '(evaluate existing events), or both? If both, draft the gather rule first and reference ' +
               'its outputEventType from the analyze rule.\n' +
-              '3. Draft the rule JSON and call validate_rule with it. Fix every error; explain warnings you keep.\n' +
+              '3. Draft the rule JSON and call test_rule(mode="validate") with it. Fix every error; explain warnings you keep.\n' +
               (!ruleDryRun
-                ? '4. The dry-run (test_analyze_rule) needs the Tenant Admin role and is not available to me. Point out the ' +
+                ? '4. The dry-run (test_rule(mode="session")) needs the Tenant Admin role and is not available to me. Point out the ' +
                   'session where the rule should fire, so a Tenant Admin can dry-run the draft before creating it.\n'
                 : sessionId
-                  ? `4. Dry-run the analyze rule: test_analyze_rule(sessionId="${sessionId}", rule=<draft>). ` +
+                  ? `4. Dry-run the analyze rule: test_rule(mode="session", sessionId="${sessionId}", rule=<draft>). ` +
                     'Walk through the per-condition trace; iterate until the verdict matches the expectation, and check the interpolated explanation reads well.\n'
-                  : '4. Ask me for a recent sessionId (one where the rule SHOULD fire and ideally one where it should not) and dry-run the analyze rule with test_analyze_rule.\n') +
+                  : '4. Ask me for a recent sessionId (one where the rule SHOULD fire and ideally one where it should not) and dry-run the analyze rule with test_rule(mode="session").\n') +
               '5. Present the final rule JSON with a short explanation of when it fires, its confidence ' +
               'model, and how to create it in the portal (Rules → Gather Rules / Analyze Rules, Create Custom Rule ' +
               'in JSON mode).',
@@ -205,7 +205,7 @@ export function registerPrompts(server: McpServer, ga: boolean, strictGa: boolea
     }),
   );
 
-  // Global Admin only — relies on get_platform_metrics (a GA-only tool that is
+  // Global Admin only — relies on get_metrics(metric="agent_performance") (a GA-only tool that is
   // not registered for normal users). Hidden from non-GA so it never references
   // a tool they cannot see.
   if (ga) server.registerPrompt(
@@ -227,8 +227,8 @@ export function registerPrompts(server: McpServer, ga: boolean, strictGa: boolea
               type: 'text',
               text:
                 `Compare Monitor Agent versions over the last ${window} days and tell me whether the newest build is healthy.\n\n` +
-                `1. Call get_platform_metrics(days=${window}) for the per-agent-version CPU/memory/network breakdown.\n` +
-                '2. For success-rate-by-version, use query_raw_sessions with a lean projection ' +
+                `1. Call get_metrics(metric="agent_performance", days=${window}) for the per-agent-version CPU/memory/network breakdown.\n` +
+                '2. For success-rate-by-version, use find_sessions(by="filters", format="raw") with a lean projection ' +
                 '(fields="Status,AgentVersion,StartedAt" — raw rows use the literal PascalCase column names). ' +
                 'Sweep each version line with agentVersionPrefix ' +
                 '(e.g. "2.0.") rather than one call per build, and follow nextLink for full counts.\n' +

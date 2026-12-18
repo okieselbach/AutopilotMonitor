@@ -40,54 +40,23 @@ interface Role {
   maxCatalogChars: number;
 }
 const ROLES: Role[] = [
-  // Raised 2026-12-02 by +2,914 (GA) and +1,053 (Reader): get_maintenance_tasks (platform scope) and run_maintenance
-  // (real GA only, its task enum is the generated catalog of 27 names) — the maintenance catalog of D-460 (measured
-  // 97,767 and 81,053 chars). Before: +1,761 each on 2026-11-06 for get_tenant_activity.
-  // Raised 2026-12-07 by +15 (GA only): run_maintenance's generated enum gained its 28th task, emailUpdates
-  // (measured 97,781 chars).
-  // Raised 2026-12-13 by +282 (GA, Reader and tenant-admin): search_sessions and query_raw_sessions gained the
-  // deviceEndpoint filter, search_sessions the projection keys deviceEndpoint and endpointFallbackReason — the
-  // address a device reported to is read through MCP only (measured 98,068, 81,340 and 53,675 chars).
-  // Raised 2026-12-15 by +334 (GA and Reader) and +330 (tenant-admin): get_geographic_metrics names cloudPcLocations,
-  // get_geographic_sessions gained the cloudPc filter and search_sessions the projection keys geoAsn and geoAsOrg —
-  // Cloud PCs are listed apart from the physical devices, and the network operator is read through MCP
-  // (measured 98,402, 81,674 and 54,005 chars).
-  // Raised 2026-12-17 by +1,110 (GA), +1,094 (Reader), +1,082 (tenant-admin, tenant-user) and +1,153 (delegated):
-  // get_peer_benchmark for every role, the organization next to the other organizations of its comparison groups,
-  // and +16 (GA only) for peerBenchmark in run_maintenance's generated task enum (measured 99,512, 82,768, 55,087,
-  // 51,896 and 56,261 chars).
-  // Raised 2026-12-17 by +92 (GA, Reader and tenant-admin): get_peer_benchmark says the number of compared
-  // organizations is never reported and explains smallGroup (measured 99,604, 82,860 and 55,179 chars).
-  // Raised 2026-12-17 by +243 (GA, Reader, tenant-admin and tenant-user): get_time_attribution names the two
-  // RealmJoin segments, the realmJoin outcome and the fleet's RealmJoin counts (measured 99,847, 83,103, 55,422
-  // and 52,231 chars).
-  // Raised 2026-12-17 by +117 (every role): get_peer_benchmark explains viewOnly, an organization whose own figures
-  // include its virtual machines and count in no other organization's comparison (measured 99,964, 83,220, 55,539,
-  // 52,348 and 56,713 chars).
-  // Raised 2026-12-17 by +41 (GA and tenant-admin; the other roles stayed under their ceilings): get_peer_benchmark
-  // says its durations leave out the wait for RealmJoin to begin (measured 100,005 and 55,580 chars).
-  // Raised 2026-12-18 by +2,899 (GA only): session_data, the copy of a session into a tenant for demos (13 arguments,
-  // a dry run and a token call; measured 102,904 chars).
-  { label: 'global-admin', isGlobalAdmin: true, isGlobalReader: false, maxCatalogChars: 102_908 },
-  { label: 'global-reader', isGlobalAdmin: false, isGlobalReader: true, maxCatalogChars: 83_276 },
-  // Raised 2026-11-04 by +400: search_sessions gained the groupTag filter and five Autopilot
-  // projection keys (measured 53,318 chars; the other roles stayed under their ceilings).
-  { label: 'tenant-admin', isGlobalAdmin: false, isGlobalReader: false, tenantRole: 'Admin', maxCatalogChars: 55_587 },
-  // Lowered 2026-10-11: Operators/Viewers and delegated callers without the home Admin role no longer
-  // list the two rule dry-runs (measured 49,385 and 53,645 chars).
-  { label: 'tenant-user', isGlobalAdmin: false, isGlobalReader: false, maxCatalogChars: 52_442 },
-  { label: 'delegated', isGlobalAdmin: false, isGlobalReader: false, delegatedTenantIds: ['11111111-1111-4111-8111-111111111111'], maxCatalogChars: 56_770 },
+  // Lowered 2026-12-19 by the consolidation into operation tools (Global Admin 61 → 15 tools, tenant user 28 → 8):
+  // one description per domain with one line per operation, reading guidance moved into the first result page
+  // (measured 43,534, 31,445, 22,685, 21,774 and 23,654 chars; before 102,904, 83,220, 55,580, 52,348 and 56,713).
+  { label: 'global-admin', isGlobalAdmin: true, isGlobalReader: false, maxCatalogChars: 43_534 },
+  { label: 'global-reader', isGlobalAdmin: false, isGlobalReader: true, maxCatalogChars: 31_445 },
+  { label: 'tenant-admin', isGlobalAdmin: false, isGlobalReader: false, tenantRole: 'Admin', maxCatalogChars: 22_685 },
+  { label: 'tenant-user', isGlobalAdmin: false, isGlobalReader: false, maxCatalogChars: 21_774 },
+  { label: 'delegated', isGlobalAdmin: false, isGlobalReader: false, delegatedTenantIds: ['11111111-1111-4111-8111-111111111111'], maxCatalogChars: 23_654 },
 ];
 
 /**
  * Shared-mechanics arguments should read the same everywhere (shared.ts helpers); each distinct
  * wording is one more contract the model has to reconcile. Ratchet on the variant count in the
- * Global Admin catalog (2026-09-22 post-diet baseline; pre-diet: tenantId 28, pageSize 14, continuation 10).
- * days 10 since 2026-11-05: get_api_usage's window is bounded by the 90 days the request telemetry keeps.
- * tenantId 14 since 2026-12-17: get_peer_benchmark reads one tenant and defaults to the caller's own; it has no
- * cross-tenant view.
+ * Global Admin catalog. Since the operation tools (2026-12-19) an argument has one wire description
+ * per tool, so the count is at most the number of tools that take it.
  */
-const MAX_ARG_DESCRIPTION_VARIANTS: Record<string, number> = { tenantId: 14, pageSize: 8, continuation: 3, days: 10 };
+const MAX_ARG_DESCRIPTION_VARIANTS: Record<string, number> = { tenantId: 6, pageSize: 6, continuation: 3, days: 3 };
 
 /**
  * Domains a description may name. Anything else that looks like a domain is treated as a

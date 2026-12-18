@@ -21,7 +21,7 @@ beforeAll(async () => {
   knownTenantId = data.sessions[0]?.tenantId ?? '';
 });
 
-suite('list_tables', () => {
+suite('query_table without tableName (the table list)', () => {
   it('should return list of Azure Table Storage tables', async () => {
     const data = await apiFetch<any>(`/api/global/raw/tables`);
     expect(data).toHaveProperty('tables');
@@ -65,7 +65,7 @@ suite('query_table', () => {
   });
 });
 
-suite('query_raw_sessions', () => {
+suite('find_sessions(by="filters", format="raw")', () => {
   // Raw = literal SessionsIndex rows: PascalCase columns incl. PartitionKey/RowKey/Timestamp.
   it('should return raw rows with literal stored columns (cross-tenant)', async () => {
     const data = await apiFetch<any>(`/api/global/raw/sessions?pageSize=3`);
@@ -120,7 +120,7 @@ suite('query_raw_sessions', () => {
   });
 });
 
-suite('query_raw_events', () => {
+suite('query_events(mode="raw")', () => {
   it('should return literal raw event rows (unenriched)', async () => {
     if (!knownTenantId) return;
     const data = await apiFetch<any>(
@@ -139,7 +139,7 @@ suite('query_raw_events', () => {
   });
 });
 
-suite('query_backend_logs', () => {
+suite('query_logs(source="telemetry")', () => {
   it('should execute KQL query (POST)', async () => {
     const data = await apiFetch<any>(`/api/global/raw/logs`, {
       method: 'POST',

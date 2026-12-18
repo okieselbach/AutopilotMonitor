@@ -5,7 +5,7 @@
  *
  * Deliberately NOT part of the vector index: ~600 one-line documents would crowd the rules out
  * of `search_knowledge` for queries like "access denied during install", and every catalog
- * change would force a re-embed. The catalog answers point lookups (`lookup_error_code`) and
+ * change would force a re-embed. The catalog answers point lookups (`search_knowledge(source="error_code")`) and
  * joins the literal error-code fallback of `search_knowledge` as lexical documents.
  *
  * Resolution mirrors the C# `ErrorCodeCatalog`: direct key, hex normalisation, signed-decimal

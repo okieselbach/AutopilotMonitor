@@ -1,7 +1,7 @@
 /**
- * Unit tests for delegated (MSP) per-tool tenant enforcement + routing (Phase 6, PR3).
+ * Unit tests for delegated (MSP) per-operation tenant enforcement + routing (Phase 6, PR3).
  *
- * A delegated caller has NO platform scope but a managed tenant set. Every tenant-boundable tool must:
+ * A delegated caller has NO platform scope but a managed tenant set. Every tenant-boundable operation must:
  *   - route to the cross-tenant /api/global/* path (so the backend delegated-rescue can authorize it),
  *   - REQUIRE a tenantId that is in the managed set (no aggregate; out-of-scope rejected),
  * all enforced client-side by enforceDelegatedTenant before any backend call. GA/Reader behavior
@@ -11,27 +11,27 @@
  * tool handler directly inside a runWithCaller scope and inspect the URL it would have fetched.
  */
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { McpServer } from '@modelcontextprotocol/server';
-import { registerTools } from '../tools.js';
+import { z } from 'zod';
 import { runWithCaller } from '../client.js';
 import { tenantIdDescription } from '../tools/shared.js';
 import { delegatedTenantListView } from '../tools/admin.js';
+import type { CatalogContext } from '../tools/catalog.js';
+import { callTool, captureTools, resultText, ROLES, type ToolCallResult } from './helpers/catalog-harness.js';
 
-type ToolHandler = (args: Record<string, unknown>, extra: unknown) => Promise<{
-  content?: Array<{ type: string; text?: string }>;
-  isError?: boolean;
-}>;
+type Caller = Parameters<typeof runWithCaller>[0];
 
 const MANAGED = 'aaaa-1111-managed';
+const MSP: Caller = { token: 'msp', isGlobalAdmin: false, delegatedTenantIds: [MANAGED] };
 
-/** Build a server for the given caller shape and return a tool's raw handler by name. */
-function handlerFor(name: string, opts: { ga?: boolean; strictGa?: boolean; delegated?: boolean }): ToolHandler {
-  const server = new McpServer({ name: 'test', version: '0.0.0' });
-  registerTools(server, undefined, undefined, undefined, opts.ga ?? false, opts.strictGa ?? (opts.ga ?? false), opts.delegated ?? false);
-  const registry = (server as unknown as { _registeredTools: Record<string, { handler: ToolHandler }> })._registeredTools;
-  const tool = registry[name];
-  if (!tool) throw new Error(`tool ${name} not registered for this caller shape`);
-  return tool.handler;
+/** One call of a tool from the role's catalog, made as the given caller. */
+function call(role: Partial<CatalogContext>, caller: Caller, tool: string, args: Record<string, unknown>): Promise<ToolCallResult> {
+  return runWithCaller(caller, () => callTool(role, tool, args));
+}
+
+/** The role lists the tool and its discriminator offers the operation. */
+function offers(role: Partial<CatalogContext>, tool: string, discriminator: string, op: string): boolean {
+  const t = captureTools(role)[tool];
+  return t !== undefined && z.safeParse(t.inputSchema.shape[discriminator], op).success;
 }
 
 /** Stub global fetch; capture every requested URL and return an empty-OK JSON body. */
@@ -46,22 +46,16 @@ function stubFetchCapture(): { urls: string[] } {
   return { urls };
 }
 
-/** Extract the concatenated text of a tool result (for error-message assertions). */
-function resultText(r: { content?: Array<{ text?: string }> }): string {
-  return (r.content ?? []).map((c) => c.text ?? '').join('\n');
-}
-
-const extra = { signal: new AbortController().signal };
-
 afterEach(() => vi.unstubAllGlobals());
 
-describe('delegated tenant enforcement — query_raw_sessions (single-fetch, representative)', () => {
+describe('delegated tenant enforcement — find_sessions(by="filters", format="raw") (single-fetch, representative)', () => {
+  const rawSessions = (args: Record<string, unknown>) =>
+    call(ROLES.delegated, MSP, 'find_sessions', { by: 'filters', format: 'raw', ...args });
+
   it('routes to /api/global/* and forwards a managed tenantId', async () => {
-    const handler = handlerFor('query_raw_sessions', { delegated: true });
     const { urls } = stubFetchCapture();
 
-    await runWithCaller({ token: 'msp', isGlobalAdmin: false, delegatedTenantIds: [MANAGED] }, () =>
-      handler({ tenantId: MANAGED }, extra));
+    await rawSessions({ tenantId: MANAGED });
 
     expect(urls).toHaveLength(1);
     expect(urls[0]).toContain('/api/global/raw/sessions');
@@ -69,11 +63,9 @@ describe('delegated tenant enforcement — query_raw_sessions (single-fetch, rep
   });
 
   it('rejects a call with no tenantId (no aggregate) before any backend call', async () => {
-    const handler = handlerFor('query_raw_sessions', { delegated: true });
     const { urls } = stubFetchCapture();
 
-    const r = await runWithCaller({ token: 'msp', isGlobalAdmin: false, delegatedTenantIds: [MANAGED] }, () =>
-      handler({}, extra));
+    const r = await rawSessions({});
 
     expect(urls).toHaveLength(0);
     expect(r.isError).toBe(true);
@@ -81,11 +73,9 @@ describe('delegated tenant enforcement — query_raw_sessions (single-fetch, rep
   });
 
   it('rejects an out-of-scope tenantId before any backend call', async () => {
-    const handler = handlerFor('query_raw_sessions', { delegated: true });
     const { urls } = stubFetchCapture();
 
-    const r = await runWithCaller({ token: 'msp', isGlobalAdmin: false, delegatedTenantIds: [MANAGED] }, () =>
-      handler({ tenantId: 'zzzz-not-mine' }, extra));
+    const r = await rawSessions({ tenantId: 'zzzz-not-mine' });
 
     expect(urls).toHaveLength(0);
     expect(r.isError).toBe(true);
@@ -93,12 +83,10 @@ describe('delegated tenant enforcement — query_raw_sessions (single-fetch, rep
   });
 
   it('accepts the documented page-2 call carrying the tenant in the continuation nextLink only', async () => {
-    const handler = handlerFor('query_raw_sessions', { delegated: true });
     const { urls } = stubFetchCapture();
     const nextLink = `/api/global/raw/sessions?pageSize=200&continuation=opaque-cursor&tenantId=${MANAGED}`;
 
-    const r = await runWithCaller({ token: 'msp', isGlobalAdmin: false, delegatedTenantIds: [MANAGED] }, () =>
-      handler({ continuation: nextLink }, extra));
+    const r = await rawSessions({ continuation: nextLink });
 
     // Must NOT be rejected as "tenantId is required" — and the verbatim nextLink is what gets fetched.
     expect(r.isError).toBeFalsy();
@@ -107,12 +95,10 @@ describe('delegated tenant enforcement — query_raw_sessions (single-fetch, rep
   });
 
   it('rejects a page-2 continuation that points at an unmanaged tenant', async () => {
-    const handler = handlerFor('query_raw_sessions', { delegated: true });
     const { urls } = stubFetchCapture();
     const nextLink = `/api/global/raw/sessions?continuation=opaque&tenantId=zzzz-not-mine`;
 
-    const r = await runWithCaller({ token: 'msp', isGlobalAdmin: false, delegatedTenantIds: [MANAGED] }, () =>
-      handler({ continuation: nextLink }, extra));
+    const r = await rawSessions({ continuation: nextLink });
 
     expect(urls).toHaveLength(0);
     expect(r.isError).toBe(true);
@@ -120,28 +106,28 @@ describe('delegated tenant enforcement — query_raw_sessions (single-fetch, rep
   });
 });
 
-describe('delegated tenant enforcement — session-id tool (get_session_summary)', () => {
+describe('delegated tenant enforcement — session-id operation (get_session(view="summary"))', () => {
+  const SESSION = '11111111-1111-1111-1111-111111111111';
+
   it('requires a managed tenantId on the /api/sessions/{id} path', async () => {
-    const handler = handlerFor('get_session_summary', { delegated: true });
     const { urls } = stubFetchCapture();
 
-    await runWithCaller({ token: 'msp', isGlobalAdmin: false, delegatedTenantIds: [MANAGED] }, () =>
-      handler({ sessionId: '11111111-1111-1111-1111-111111111111' }, extra).catch(() => undefined));
+    const r = await call(ROLES.delegated, MSP, 'get_session', { view: 'summary', sessionId: SESSION });
 
     // Reject path: tenantId omitted ⇒ enforce throws ⇒ no backend call.
     expect(urls).toHaveLength(0);
+    expect(r.isError).toBe(true);
+    expect(resultText(r)).toMatch(/tenantId is required/i);
   });
 
   it('forwards the managed tenantId to every backend sub-call', async () => {
-    const handler = handlerFor('get_session_summary', { delegated: true });
     const { urls } = stubFetchCapture();
 
-    await runWithCaller({ token: 'msp', isGlobalAdmin: false, delegatedTenantIds: [MANAGED] }, () =>
-      handler({ sessionId: '11111111-1111-1111-1111-111111111111', tenantId: MANAGED }, extra));
+    await call(ROLES.delegated, MSP, 'get_session', { view: 'summary', sessionId: SESSION, tenantId: MANAGED });
 
     expect(urls.length).toBeGreaterThan(0);
     for (const u of urls) {
-      expect(u).toContain('/api/sessions/11111111-1111-1111-1111-111111111111');
+      expect(u).toContain(`/api/sessions/${SESSION}`);
       expect(u).toContain(`tenantId=${MANAGED}`);
     }
   });
@@ -149,10 +135,9 @@ describe('delegated tenant enforcement — session-id tool (get_session_summary)
 
 describe('GA routing is unchanged by the delegated enforcement (regression)', () => {
   it('a Global Admin still routes to /api/global/* and may omit tenantId', async () => {
-    const handler = handlerFor('query_raw_sessions', { ga: true });
     const { urls } = stubFetchCapture();
 
-    await runWithCaller({ token: 'ga', isGlobalAdmin: true }, () => handler({}, extra));
+    await call(ROLES.globalAdmin, { token: 'ga', isGlobalAdmin: true }, 'find_sessions', { by: 'filters', format: 'raw' });
 
     expect(urls).toHaveLength(1);
     expect(urls[0]).toContain('/api/global/raw/sessions');
@@ -179,7 +164,7 @@ describe('tenantId arg description is role-aware (delegated = required, not opti
   });
 });
 
-describe('list_tenants is available to delegated callers (display-name resolution)', () => {
+describe('get_tenants(view="list") is available to delegated callers (display-name resolution)', () => {
   const HOME = 'bbbb-2222-home';
 
   /** Stub fetch with a config/all-shaped envelope (paginated { tenants } shape). */
@@ -194,21 +179,21 @@ describe('list_tenants is available to delegated callers (display-name resolutio
   }
 
   it('is registered for a delegated caller and NOT for a plain tenant user', () => {
-    expect(() => handlerFor('list_tenants', { delegated: true })).not.toThrow();
-    expect(() => handlerFor('list_tenants', {})).toThrow(/not registered/);
+    expect(offers(ROLES.delegated, 'get_tenants', 'view', 'list')).toBe(true);
+    expect(offers(ROLES.tenantUser, 'get_tenants', 'view', 'list')).toBe(false);
   });
 
   it('returns the managed subset with domain names, plus a synthesized isHome entry labeled with the UPN domain', async () => {
-    const handler = handlerFor('list_tenants', { delegated: true });
     const { urls } = stubTenantsFetch([
       { tenantId: MANAGED, domainName: 'fabrikam.com', planTier: 'Enterprise' },
       // Backend must already bound the response; an out-of-scope row here must still be dropped (defense-in-depth).
       { tenantId: 'zzzz-not-mine', domainName: 'other-customer.com' },
     ]);
 
-    const r = await runWithCaller(
+    const r = await call(
+      ROLES.delegated,
       { token: 'msp', isGlobalAdmin: false, delegatedTenantIds: [MANAGED], homeTenantId: HOME, upn: 'alice@contoso.com' },
-      () => handler({}, extra));
+      'get_tenants', { view: 'list' });
 
     expect(urls).toHaveLength(1);
     expect(urls[0]).toContain('/api/config/all');
@@ -225,12 +210,12 @@ describe('list_tenants is available to delegated callers (display-name resolutio
   });
 
   it('keeps the real config row (flagged isHome) when the home tenant is itself managed', async () => {
-    const handler = handlerFor('list_tenants', { delegated: true });
     stubTenantsFetch([{ tenantId: HOME, domainName: 'contoso-real.com' }]);
 
-    const r = await runWithCaller(
+    const r = await call(
+      ROLES.delegated,
       { token: 'msp', isGlobalAdmin: false, delegatedTenantIds: [MANAGED, HOME], homeTenantId: HOME, upn: 'alice@contoso.com' },
-      () => handler({}, extra));
+      'get_tenants', { view: 'list' });
 
     const body = JSON.parse(resultText(r)) as { tenants: Array<Record<string, unknown>> };
     const homes = body.tenants.filter((t) => t.isHome === true);
@@ -239,26 +224,26 @@ describe('list_tenants is available to delegated callers (display-name resolutio
   });
 
   it('does not duplicate the home entry on a paginated follow-up call', async () => {
-    const handler = handlerFor('list_tenants', { delegated: true });
     stubTenantsFetch([{ tenantId: MANAGED, domainName: 'fabrikam.com' }]);
 
-    const r = await runWithCaller(
+    const r = await call(
+      ROLES.delegated,
       { token: 'msp', isGlobalAdmin: false, delegatedTenantIds: [MANAGED], homeTenantId: HOME, upn: 'alice@contoso.com' },
-      () => handler({ continuation: '/api/config/all?pageSize=100&continuation=opaque' }, extra));
+      'get_tenants', { view: 'list', continuation: '/api/config/all?pageSize=100&continuation=opaque' });
 
     const body = JSON.parse(resultText(r)) as { tenants: Array<Record<string, unknown>> };
     expect(body.tenants.map((t) => t.tenantId)).toEqual([MANAGED]);
   });
 
   it('GA behavior is unchanged: no isHome synthesis, out-of-managed rows kept', async () => {
-    const handler = handlerFor('list_tenants', { ga: true });
     stubTenantsFetch([
       { tenantId: 'any-tenant', domainName: 'any.com', teamsWebhookUrl: 'https://secret' },
     ]);
 
-    const r = await runWithCaller(
+    const r = await call(
+      ROLES.globalAdmin,
       { token: 'ga', isGlobalAdmin: true, homeTenantId: HOME, upn: 'admin@contoso.com' },
-      () => handler({}, extra));
+      'get_tenants', { view: 'list' });
 
     const body = JSON.parse(resultText(r)) as { tenants: Array<Record<string, unknown>> };
     expect(body.tenants).toHaveLength(1);
@@ -296,25 +281,22 @@ describe('delegatedTenantListView — pure projection of the delegated tenant li
   });
 });
 
-describe('get_software_inventory exposes a required tenantId selector to delegated callers', () => {
+describe('get_metrics(metric="software") exposes a required tenantId selector to delegated callers', () => {
   it('is registered for a delegated caller and requires a managed tenantId', async () => {
-    const handler = handlerFor('get_software_inventory', { delegated: true });
     const { urls } = stubFetchCapture();
 
-    const denied = await runWithCaller({ token: 'msp', isGlobalAdmin: false, delegatedTenantIds: [MANAGED] }, () =>
-      handler({}, extra));
+    const denied = await call(ROLES.delegated, MSP, 'get_metrics', { metric: 'software' });
     expect(urls).toHaveLength(0);
     expect(denied.isError).toBe(true);
 
-    const ok = await runWithCaller({ token: 'msp', isGlobalAdmin: false, delegatedTenantIds: [MANAGED] }, () =>
-      handler({ tenantId: MANAGED }, extra).then((r) => r).catch(() => undefined));
+    const ok = await call(ROLES.delegated, MSP, 'get_metrics', { metric: 'software', tenantId: MANAGED });
     // With a managed tenantId the call proceeds to the per-tenant inventory endpoint.
     expect(urls.some((u) => u.includes('software-inventory') && u.includes(`tenantId=${MANAGED}`))).toBe(true);
-    expect(ok).toBeDefined();
+    expect(ok.isError).toBeFalsy();
   });
 });
 
-describe('get_fleet_overview — the ONE delegated tool without a tenantId (bounded server-side)', () => {
+describe('get_metrics(metric="fleet") — the ONE delegated operation without a tenantId (bounded server-side)', () => {
   /** Stub fetch with per-path bodies; capture every URL. */
   function stubFleetFetch(bodies: Record<string, unknown>): { urls: string[] } {
     const urls: string[] = [];
@@ -329,13 +311,12 @@ describe('get_fleet_overview — the ONE delegated tool without a tenantId (boun
   }
 
   it('is registered for a delegated caller and a platform caller, never for a plain tenant user', () => {
-    expect(() => handlerFor('get_fleet_overview', { delegated: true })).not.toThrow();
-    expect(() => handlerFor('get_fleet_overview', { ga: true })).not.toThrow();
-    expect(() => handlerFor('get_fleet_overview', {})).toThrow(/not registered/);
+    expect(offers(ROLES.delegated, 'get_metrics', 'metric', 'fleet')).toBe(true);
+    expect(offers(ROLES.globalAdmin, 'get_metrics', 'metric', 'fleet')).toBe(true);
+    expect(offers(ROLES.tenantUser, 'get_metrics', 'metric', 'fleet')).toBe(false);
   });
 
   it('calls the two subset-tier routes WITHOUT a tenantId and merges them; a stray quotaExcludedTenants echo is never forwarded', async () => {
-    const handler = handlerFor('get_fleet_overview', { delegated: true });
     // The call is charged to the caller's own organization ("the budget follows the delegating tenant"), so no
     // managed tenant is ever skipped for its budget. A body that still carries the retired quotaExcludedTenants
     // key (an older backend) must not resurrect the exclusion keys in the overview.
@@ -344,8 +325,10 @@ describe('get_fleet_overview — the ONE delegated tool without a tenantId (boun
       '/api/global/sessions': { success: true, count: 1, sessions: [{ sessionId: 's1' }], nextLink: '/api/global/sessions?days=7&pageSize=25&continuation=x', quotaExcludedTenants: ['cccc-3333', 'dddd-4444'] },
     });
 
-    const r = await runWithCaller({ token: 'msp', isGlobalAdmin: false, delegatedTenantIds: [MANAGED, 'cccc-3333', 'dddd-4444'] }, () =>
-      handler({ days: 7 }, extra));
+    const r = await call(
+      ROLES.delegated,
+      { token: 'msp', isGlobalAdmin: false, delegatedTenantIds: [MANAGED, 'cccc-3333', 'dddd-4444'] },
+      'get_metrics', { metric: 'fleet', days: 7 });
 
     expect(r.isError).toBeFalsy();
     expect(urls).toHaveLength(2);
@@ -362,13 +345,12 @@ describe('get_fleet_overview — the ONE delegated tool without a tenantId (boun
   });
 
   it('a follow-up page fetches only the session list (stats are first-page only) and never carries quota-exclusion keys', async () => {
-    const handler = handlerFor('get_fleet_overview', { delegated: true });
     const { urls } = stubFleetFetch({
       '/api/global/sessions': { success: true, count: 0, sessions: [] },
     });
 
-    const r = await runWithCaller({ token: 'msp', isGlobalAdmin: false, delegatedTenantIds: [MANAGED] }, () =>
-      handler({ continuation: '/api/global/sessions?days=7&pageSize=25&continuation=abc' }, extra));
+    const r = await call(ROLES.delegated, MSP, 'get_metrics',
+      { metric: 'fleet', continuation: '/api/global/sessions?days=7&pageSize=25&continuation=abc' });
 
     expect(urls).toHaveLength(1);
     expect(urls[0]).toContain('/api/global/sessions?days=7&pageSize=25&continuation=abc');
@@ -379,13 +361,11 @@ describe('get_fleet_overview — the ONE delegated tool without a tenantId (boun
   });
 
   it('every OTHER delegated tool still requires a tenantId (the invariant is unchanged)', async () => {
-    const handler = handlerFor('search_sessions', { delegated: true });
     const { urls } = stubFleetFetch({});
-    const r = await runWithCaller({ token: 'msp', isGlobalAdmin: false, delegatedTenantIds: [MANAGED] }, () =>
-      handler({}, extra));
+    const r = await call(ROLES.delegated, MSP, 'find_sessions', { by: 'filters' });
     expect(urls).toHaveLength(0);
     expect(r.isError).toBe(true);
     expect(resultText(r)).toMatch(/tenantId is required/i);
-    expect(resultText(r)).toMatch(/get_fleet_overview/);
+    expect(resultText(r)).toMatch(/get_metrics\(metric="fleet"\)/);
   });
 });

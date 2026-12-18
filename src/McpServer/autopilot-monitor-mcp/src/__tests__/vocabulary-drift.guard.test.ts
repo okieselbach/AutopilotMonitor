@@ -5,7 +5,7 @@
  * something lives in C# — session statuses, event severities, ops categories — the copy
  * drifts the moment the backend gains or loses a member, and NOTHING notices: the tool
  * simply stops offering a filter value that exists (or offers one that no longer does),
- * and a model troubleshooting with it silently sees a subset. That is how get_ops_events
+ * and a model troubleshooting with it silently sees a subset. That is how the ops-events tool
  * spent months advertising six ops categories while the backend wrote seven.
  *
  * The fix is `z.enum(SOME_GENERATED_CONST)` from wire-vocabularies.generated.ts, which is
@@ -24,21 +24,21 @@ const TOOLS_DIR = join(dirname(fileURLToPath(import.meta.url)), '..', 'tools');
 /**
  * Inline `z.enum([...])` vocabularies that legitimately have no C# owner: they are MCP-local
  * (a knob on the tool itself) or a documented free-string column with no constants class.
- * Key = the exact literal array source as it appears in the schema.
+ * Key = the literal array source as it appears in the schema, up to its first `]`.
  */
 const ALLOWED_INLINE_ENUMS: Record<string, string> = {
   "'country', 'region', 'city'":
-    'get_geographic_metrics grouping level — an MCP-side knob, not a backend vocabulary.',
+    'get_metrics(metric="geography") grouping level — an MCP-side knob, not a backend vocabulary.',
   "'fast', 'deep'":
-    'search_events search depth — an MCP-side ranking knob.',
+    'query_events(mode="search") depth — an MCP-side ranking knob.',
   "'all', 'analyze-rule', 'gather-rule', 'ime-log-pattern', 'error-code'":
-    'search_knowledge corpus selector — MCP-side, spans two backend catalogs plus the error-code catalog.',
+    'search_knowledge(source="rules") document-type filter — MCP-side, spans two backend catalogs plus the error-code catalog.',
   "'inventory', 'unmatched'":
-    'get_software_inventory scope selector — an MCP-side view switch.',
-  "...OVERVIEW_VIEWS, 'organization', 'account'":
-    'get_api_usage view selector — an MCP-side view switch over three backend routes (api-usage-shape.ts).',
+    'get_metrics(metric="software") scope selector — an MCP-side view switch.',
+  "'summary', 'raw'":
+    'find_sessions(by="filters") output format — an MCP-side switch between the curated rows and the stored index rows.',
   "'cmtrace', 'text'":
-    'test_log_pattern input format — an MCP-side parser switch.',
+    'test_rule(mode="log_pattern") input format — an MCP-side parser switch.',
   "'analyze', 'gather'":
     'Rule type. Backend-owned in spirit but only documented as a comment on RuleStatsEntry.RuleType — ' +
     'no constants class to reflect. Canonicalise in C# first, then derive here.',

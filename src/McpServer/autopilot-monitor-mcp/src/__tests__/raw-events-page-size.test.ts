@@ -1,5 +1,5 @@
 /**
- * query_raw_events pageSize follows the effective projection: a page that carries DataJson is
+ * query_events(mode="raw") pageSize follows the effective projection: a page that carries DataJson is
  * bounded by rows × payload (measured p90 3.3 KB, outliers 21-29 KB per row), so it gets a
  * smaller default and a ceiling of 100, refused BEFORE the backend does the work; a lean page
  * keeps the schema's 1000. A nextLink is judged by its echoed fields.
@@ -16,16 +16,13 @@ vi.mock('../client.js', async (importOriginal) => {
   return { ...actual, scanWithTimeoutFallback: scanMock };
 });
 
-import { registerAdminTools, rawEventsPayloadIncluded, RAW_EVENTS_PAYLOAD_PAGE_DEFAULT, RAW_EVENTS_PAYLOAD_PAGE_MAX } from '../tools/admin.js';
+import { rawEventsPayloadIncluded, RAW_EVENTS_PAYLOAD_PAGE_DEFAULT, RAW_EVENTS_PAYLOAD_PAGE_MAX } from '../tools/admin.js';
 import { DEFAULT_FIRST_PAGE_SIZE } from '../client.js';
+import { captureTools, ROLES, resultText, type ToolHandler } from './helpers/catalog-harness.js';
 
-type Handler = (args: Record<string, unknown>) => Promise<{ content: Array<{ text: string }>; isError?: boolean }>;
-
-function queryRawEvents(): Handler {
-  const handlers: Record<string, Handler> = {};
-  const fake = { registerTool: (name: string, _def: unknown, handler: Handler) => { handlers[name] = handler; } };
-  registerAdminTools(fake as never, true, true, false);
-  return handlers.query_raw_events;
+function queryRawEvents(): ToolHandler {
+  const { query_events } = captureTools(ROLES.globalAdmin);
+  return (args) => query_events.handler({ mode: 'raw', ...args });
 }
 
 const PAGE = { count: 1, events: [{ EventType: 'app_install_failed' }] };
@@ -61,7 +58,7 @@ describe('rawEventsPayloadIncluded', () => {
   });
 });
 
-describe('query_raw_events — pageSize follows the payload projection', () => {
+describe('query_events(mode="raw") — pageSize follows the payload projection', () => {
   beforeEach(() => {
     scanMock.mockReset();
     scanMock.mockResolvedValue(PAGE);
@@ -70,7 +67,7 @@ describe('query_raw_events — pageSize follows the payload projection', () => {
   it('refuses pageSize 1000 on a filtered read (full rows) before any backend call', async () => {
     const result = await queryRawEvents()({ eventType: 'app_install_failed', pageSize: 1000 });
     expect(result.isError).toBe(true);
-    expect(result.content[0].text).toContain(`exceeds the maximum of ${RAW_EVENTS_PAYLOAD_PAGE_MAX}`);
+    expect(resultText(result)).toContain(`exceeds the maximum of ${RAW_EVENTS_PAYLOAD_PAGE_MAX}`);
     expect(scanMock).not.toHaveBeenCalled();
   });
 
@@ -104,7 +101,7 @@ describe('query_raw_events — pageSize follows the payload projection', () => {
   it('refuses a nextLink whose embedded pageSize exceeds the ceiling for full rows', async () => {
     const result = await queryRawEvents()({ continuation: FULL_ROWS_NEXTLINK });
     expect(result.isError).toBe(true);
-    expect(result.content[0].text).toContain('overrides the value embedded in a nextLink');
+    expect(resultText(result)).toContain('overrides the value embedded in a nextLink');
     expect(scanMock).not.toHaveBeenCalled();
   });
 

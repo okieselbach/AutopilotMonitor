@@ -1,8 +1,8 @@
 /**
- * search_sessions_by_event reads the EventTypeIndex, and the backend drops index rows whose
+ * find_sessions(by="event") reads the EventTypeIndex, and the backend drops index rows whose
  * session no longer exists (deleted, or not yet removed by the orphan sweep). A page can therefore
- * be empty and still carry a nextLink, so the tool must go through the same auto-exhausting
- * scan as search_sessions instead of a single fetch. The scan seam is the observable here.
+ * be empty and still carry a nextLink, so the operation must go through the same auto-exhausting
+ * scan as find_sessions(by="filters") instead of a single fetch. The scan seam is the observable here.
  */
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 
@@ -13,27 +13,23 @@ vi.mock('../client.js', async (importOriginal) => {
   return { ...actual, scanWithTimeoutFallback: scanMock };
 });
 
-import { registerSessionTools } from '../tools/sessions.js';
+import { captureTools, ROLES, resultText, type ToolHandler } from './helpers/catalog-harness.js';
 
-type Handler = (args: Record<string, unknown>) => Promise<{ content: Array<{ text: string }>; isError?: boolean }>;
-
-function searchSessionsByEvent(): Handler {
-  const handlers: Record<string, Handler> = {};
-  const fake = { registerTool: (name: string, _def: unknown, handler: Handler) => { handlers[name] = handler; } };
-  registerSessionTools(fake as never, true);
-  return handlers.search_sessions_by_event;
+function sessionsByEvent(): ToolHandler {
+  const { find_sessions } = captureTools(ROLES.globalAdmin);
+  return (args) => find_sessions.handler({ by: 'event', ...args });
 }
 
 const PAGE = { count: 1, sessions: [{ sessionId: 's1', tenantId: 't1' }], scannedPages: 3 };
 
-describe('search_sessions_by_event — auto-exhausts empty-but-continuable pages', () => {
+describe('find_sessions(by="event") — auto-exhausts empty-but-continuable pages', () => {
   beforeEach(() => {
     scanMock.mockReset();
     scanMock.mockResolvedValue(PAGE);
   });
 
   it('reaches the backend through the scanning fetch, not a single apiFetch', async () => {
-    const result = await searchSessionsByEvent()({ eventType: 'app_install_failed' });
+    const result = await sessionsByEvent()({ eventType: 'app_install_failed' });
 
     expect(result.isError).toBeFalsy();
     expect(scanMock).toHaveBeenCalledTimes(1);
@@ -42,12 +38,12 @@ describe('search_sessions_by_event — auto-exhausts empty-but-continuable pages
     expect(basePath).toMatch(/^\/api\/(global\/)?search\/sessions-by-event$/);
     expect(path.startsWith(`${basePath}?`)).toBe(true);
     expect(path).toContain('eventType=app_install_failed');
-    expect(result.content[0].text).toContain('"scannedPages":3');
+    expect(resultText(result)).toContain('"scannedPages":3');
   });
 
   it('keeps the nextLink cursor when continuing', async () => {
     const next = '/api/search/sessions-by-event?eventType=app_install_failed&pageSize=50&continuation=c1';
-    await searchSessionsByEvent()({ eventType: 'app_install_failed', tenantId: 't1', continuation: next });
+    await sessionsByEvent()({ eventType: 'app_install_failed', tenantId: 't1', continuation: next });
 
     const [path] = scanMock.mock.calls[0] as [string, string];
     expect(path).toContain('continuation=c1');

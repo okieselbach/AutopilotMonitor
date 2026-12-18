@@ -8,8 +8,7 @@
  * Pure unit tests: fetch is stubbed and the registered tool handlers are invoked directly.
  */
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { McpServer } from '@modelcontextprotocol/server';
-import { registerTools } from '../tools.js';
+import type { z } from 'zod';
 import { buildQuery, runWithCaller } from '../client.js';
 import {
   compileConcepts,
@@ -27,6 +26,7 @@ import {
   scoreEvents,
 } from '../tools/search.js';
 import type { SearchProvider } from '../search-provider.js';
+import { captureTools, ROLES, resultText } from './helpers/catalog-harness.js';
 
 // ── Deterministic inputs ────────────────────────────────────────────────
 
@@ -143,21 +143,15 @@ function randomKeywords(rnd: () => number): string[] {
 
 // ── Registered tools ────────────────────────────────────────────────────
 
-type ToolHandler = (args: Record<string, unknown>, extra: unknown) => Promise<{ content: Array<{ text: string }> }>;
-type ParseableSchema = { safeParse(value: unknown): { success: boolean } };
-type RegisteredTool = { handler: ToolHandler; inputSchema: ParseableSchema & { shape: Record<string, ParseableSchema> } };
+/** Answers every search with nothing: the knowledge base and the docs corpus of the tests below. */
+const stubCorpus: SearchProvider = { name: 'stub', semanticCapable: true, size: 1, index: async () => {}, search: async () => [] };
 
-const stubDocs: SearchProvider = { name: 'stub', semanticCapable: true, size: 1, index: async () => {}, search: async () => [] };
-
-function registeredTools(): Record<string, RegisteredTool> {
-  const server = new McpServer({ name: 'test', version: '0.0.0' });
-  registerTools(server, undefined, undefined, { vector: stubDocs, sections: ['trust'] }, true, true, false);
-  return (server as unknown as { _registeredTools: Record<string, RegisteredTool> })._registeredTools;
+function registeredTools() {
+  return captureTools({ ...ROLES.globalAdmin, knowledgeBase: stubCorpus, docs: { vector: stubCorpus, sections: ['trust'] } });
 }
 
 const SESSION = 'e259c121-1234-4abc-9def-0123456789ab';
 const GA = { token: 'ga', isGlobalAdmin: true };
-const extra = { signal: new AbortController().signal };
 
 function stubSessionEvents(events: Ev[]): void {
   vi.stubGlobal('fetch', vi.fn(async () => {
@@ -253,13 +247,12 @@ describe('scoreEvents', () => {
   });
 });
 
-describe('search_events keyword cap', () => {
+describe('query_events(mode="search") keyword cap', () => {
   const tools = registeredTools();
   const run = async (args: Record<string, unknown>): Promise<Record<string, unknown>> => {
     stubSessionEvents(makeEvents(5));
-    const res = await runWithCaller(GA, () => tools.search_events.handler(
-      { sessionId: SESSION, depth: 'fast', guaranteedTopRanked: 3, ...args }, extra));
-    return JSON.parse(res.content[0].text) as Record<string, unknown>;
+    const res = await runWithCaller(GA, () => tools.query_events.handler({ mode: 'search', sessionId: SESSION, ...args }));
+    return JSON.parse(resultText(res)) as Record<string, unknown>;
   };
 
   it(`scores the first ${MAX_SCORED_KEYWORDS} keywords, caller keywords first, and reports the rest`, async () => {
@@ -290,35 +283,60 @@ describe('error-code needles', () => {
 
 describe('schema bounds', () => {
   const tools = registeredTools();
+  /** The wire schema, which the SDK parses before the handler runs. */
   const accepts = (tool: string, args: Record<string, unknown>): boolean => tools[tool].inputSchema.safeParse(args).success;
+  /** The operation's own validation inside the handler: true unless it refuses the arguments. */
+  const opAccepts = async (tool: string, args: Record<string, unknown>): Promise<boolean> => {
+    stubSessionEvents(makeEvents(1));
+    const res = await runWithCaller(GA, () => tools[tool].handler(args));
+    return !resultText(res).includes('Input validation error');
+  };
+  const SEARCHES: Array<[string, Record<string, unknown>]> = [
+    ['query_events', { mode: 'search', sessionId: SESSION }],
+    ['search_knowledge', { source: 'rules' }],
+    ['search_knowledge', { source: 'docs' }],
+  ];
 
-  it('bounds the query of all three search tools', () => {
-    for (const tool of ['search_events', 'search_knowledge', 'search_docs']) {
-      expect(accepts(tool, { query: 'x'.repeat(MAX_SEARCH_QUERY_CHARS) }), tool).toBe(true);
-      expect(accepts(tool, { query: 'x'.repeat(MAX_SEARCH_QUERY_CHARS + 1) }), tool).toBe(false);
+  it('bounds the query of every search operation, at the wire and in the operation', async () => {
+    for (const [tool, op] of SEARCHES) {
+      const label = `${tool} ${JSON.stringify(op)}`;
+      expect(accepts(tool, { ...op, query: 'x'.repeat(MAX_SEARCH_QUERY_CHARS) }), label).toBe(true);
+      expect(accepts(tool, { ...op, query: 'x'.repeat(MAX_SEARCH_QUERY_CHARS + 1) }), label).toBe(false);
+      expect(await opAccepts(tool, { ...op, query: 'x'.repeat(MAX_SEARCH_QUERY_CHARS) }), label).toBe(true);
+      expect(await opAccepts(tool, { ...op, query: 'x'.repeat(MAX_SEARCH_QUERY_CHARS + 1) }), label).toBe(false);
     }
   });
 
-  it('bounds the caller keywords of search_events in number and length', () => {
-    const atLimit = Array.from({ length: MAX_SEARCH_KEYWORDS }, () => 'k'.repeat(MAX_SEARCH_KEYWORD_CHARS));
-    expect(accepts('search_events', { query: 'q', keywords: atLimit })).toBe(true);
-    expect(accepts('search_events', { query: 'q', keywords: [...atLimit, 'k'] })).toBe(false);
-    expect(accepts('search_events', { query: 'q', keywords: ['k'.repeat(MAX_SEARCH_KEYWORD_CHARS + 1)] })).toBe(false);
+  it('narrows the query of an error-code lookup to 80 characters', async () => {
+    // The wire shares the search bound; the operation narrows it.
+    expect(accepts('search_knowledge', { source: 'error_code', query: 'x'.repeat(81) })).toBe(true);
+    expect(await opAccepts('search_knowledge', { source: 'error_code', query: 'x'.repeat(80) })).toBe(true);
+    const refused = await tools.search_knowledge.handler({ source: 'error_code', query: 'x'.repeat(81) });
+    expect(refused.isError).toBe(true);
+    expect(resultText(refused)).toContain('Invalid arguments for tool search_knowledge(source="error_code"): query:');
   });
 
-  it('bounds the search_docs section', () => {
-    expect(accepts('search_docs', { query: 'q', section: 'trust' })).toBe(true);
-    expect(accepts('search_docs', { query: 'q', section: 's'.repeat(101) })).toBe(false);
+  it('bounds the caller keywords of query_events(mode="search") in number and length', () => {
+    const atLimit = Array.from({ length: MAX_SEARCH_KEYWORDS }, () => 'k'.repeat(MAX_SEARCH_KEYWORD_CHARS));
+    expect(accepts('query_events', { mode: 'search', query: 'q', keywords: atLimit })).toBe(true);
+    expect(accepts('query_events', { mode: 'search', query: 'q', keywords: [...atLimit, 'k'] })).toBe(false);
+    expect(accepts('query_events', { mode: 'search', query: 'q', keywords: ['k'.repeat(MAX_SEARCH_KEYWORD_CHARS + 1)] })).toBe(false);
+  });
+
+  it('bounds the search_knowledge(source="docs") section', () => {
+    expect(accepts('search_knowledge', { source: 'docs', query: 'q', section: 'trust' })).toBe(true);
+    expect(accepts('search_knowledge', { source: 'docs', query: 'q', section: 's'.repeat(101) })).toBe(false);
   });
 
   it('accepts a real nextLink on every paginated tool and refuses a forged one', () => {
     const nextLink = `/api/search/sessions?pageSize=50&tenantId=11111111-1111-4111-8111-111111111111&continuation=${'A'.repeat(800)}`;
     const forged = `/api/search/sessions?${'fields=&'.repeat(36_000)}`;
     const paginated = Object.entries(tools).filter(([, tool]) => 'continuation' in tool.inputSchema.shape);
-    expect(paginated.map(([name]) => name)).toEqual(expect.arrayContaining(['search_sessions', 'get_session_events', 'get_audit_logs']));
+    expect(paginated.map(([name]) => name)).toEqual(expect.arrayContaining(['find_sessions', 'query_events', 'query_logs']));
     for (const [name, tool] of paginated) {
-      expect(tool.inputSchema.shape.continuation.safeParse(nextLink).success, name).toBe(true);
-      expect(tool.inputSchema.shape.continuation.safeParse(forged).success, name).toBe(false);
+      const continuation = tool.inputSchema.shape.continuation as z.ZodType;
+      expect(continuation.safeParse(nextLink).success, name).toBe(true);
+      expect(continuation.safeParse(forged).success, name).toBe(false);
     }
   });
 });

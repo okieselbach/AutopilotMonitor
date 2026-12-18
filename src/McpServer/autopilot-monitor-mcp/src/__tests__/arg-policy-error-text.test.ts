@@ -19,8 +19,8 @@ describe('toolError — parameter echo honours the call\'s ArgPolicy', () => {
   it("renders only the field NAMES of a 'keys' argument, so no config value enters the error text", () => {
     const args = { tenantId: TENANT, fields: { teamsWebhookUrl: SECRET, dataRetentionDays: 4242 }, reason: 'rotate' };
     const result = runWithToolCallContext(
-      createToolCallContext('update_tenant_config', 'cid', { fields: 'keys' }),
-      () => toolError('update_tenant_config', args, new Error('boom')),
+      createToolCallContext('manage_tenant_config.update', 'cid', { fields: 'keys' }),
+      () => toolError('manage_tenant_config(action="update")', args, new Error('boom')),
     );
     const text = errorText(result);
     expect(text).toContain('**Parameters used**');
@@ -41,7 +41,7 @@ describe('toolError — parameter echo honours the call\'s ArgPolicy', () => {
   });
 
   it('renders values verbatim (size-capped) without a policy — the pre-existing behaviour', () => {
-    const text = errorText(toolError('search_sessions', { status: 'failed', pageSize: 50, days: null }, new Error('boom')));
+    const text = errorText(toolError('find_sessions(by="filters")', { status: 'failed', pageSize: 50, days: null }, new Error('boom')));
     expect(text).toContain('status: failed');
     expect(text).toContain('pageSize: 50');
     expect(text).not.toContain('days');

@@ -44,7 +44,7 @@ const RULES_DIR = process.env.RULES_DIR ?? resolve(__dirname, '..', '..', '..', 
 
 // Published customer documentation bundle (autopilotmonitor-docs), baked into the
 // image by the deploy workflow. Unset in a plain local checkout — the docs live in
-// a separate repo — in which case the corpus is empty and search_docs is simply not
+// a separate repo — in which case the corpus is empty and search_knowledge(source="docs") is simply not
 // registered. Point DOCS_DIR at a local clone to develop against it.
 const DOCS_DIR = process.env.DOCS_DIR ?? '';
 
@@ -73,11 +73,11 @@ const docs = await loadKnowledgeDocs(RULES_DIR);
 const eventTypeDocs = buildEventTypeSearchDocs();
 const docsDocs = DOCS_DIR ? await loadDocsCorpus(DOCS_DIR) : [];
 // Error-code catalog: read once here so a missing/incompatible file fails the boot loudly
-// (lookup_error_code and the search_knowledge fallback would otherwise degrade silently).
+// (search_knowledge(source="error_code") and the search_knowledge fallback would otherwise degrade silently).
 const errorCodeCatalog = getErrorCodeCatalog();
 console.error(`[startup] Error-code catalog: ${errorCodeCatalog.size} entries, ${errorCodeCatalog.enforcementStates.size} enforcement states (${DEFAULT_ERROR_CODES_PATH}).`);
 if (DOCS_DIR && docsDocs.length === 0) {
-  console.error(`[startup] DOCS_DIR=${DOCS_DIR} yielded no documents — search_docs will NOT be registered.`);
+  console.error(`[startup] DOCS_DIR=${DOCS_DIR} yielded no documents — search_knowledge(source="docs") will NOT be registered.`);
 }
 
 async function buildSearchIndexes(backend?: SearchBackend): Promise<{
@@ -188,7 +188,7 @@ if (docsIndex) {
       `(docs commit ${DOCS_COMMIT}).`,
   );
 } else {
-  console.error('Docs index: not available — search_docs is not registered.');
+  console.error('Docs index: not available — search_knowledge(source="docs") is not registered.');
 }
 
 const SERVER_DEPS: ServerDeps = {

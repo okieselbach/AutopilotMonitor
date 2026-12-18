@@ -13,7 +13,7 @@ import type { Request } from 'express';
 
 /**
  * The backend runs as three Function Apps from one build. The agent API serves devices and runs
- * every timer and queue trigger; get_deployment_state reads its live build. The app for devices
+ * every timer and queue trigger; get_platform(view="deployment") reads its live build. The app for devices
  * has no URL here: it takes no request without a client certificate.
  */
 export const AGENT_API_BASE_URL = 'https://autopilotmonitor-api-eu.azurewebsites.net';
@@ -47,7 +47,7 @@ export const ENTRA_LOGIN_BASE_URL = 'https://login.microsoftonline.com';
 /** The product homepage — advertised as serverInfo.websiteUrl. */
 export const WEBSITE_BASE_URL = 'https://www.autopilotmonitor.com';
 
-/** Published customer documentation — base for citable search_docs links. */
+/** Published customer documentation — base for citable search_knowledge(source="docs") links. */
 export const DOCS_BASE_URL = 'https://docs.autopilotmonitor.com';
 
 /** The customer portal (SWA); serves /version.json with the deployed commit. */

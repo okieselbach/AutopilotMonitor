@@ -283,7 +283,7 @@ export function buildEventTypeSearchDocs(): Array<{ id: string; text: string; me
 
 export const DEVICE_PROPERTIES_CATALOG = {
   _usage: {
-    note: 'Use these keys in the deviceProperties parameter of search_sessions.',
+    note: 'Use these keys in the deviceProperties parameter of find_sessions(by="filters").',
     booleanFormat: 'Use "True" or "False" (case-insensitive)',
     numericOperators: 'Prefix value with >=, <=, >, or < for range filters (e.g. ">=8")',
     arraySearch: 'For array properties, value is matched as substring in any array element',
@@ -456,7 +456,7 @@ export function assertKnownDevicePropertyKeys(keys: string[]): void {
 }
 
 /**
- * The three ops vocabularies in one resource: what get_ops_events can filter by.
+ * The three ops vocabularies in one resource: what query_logs(source="ops") can filter by.
  *
  * GENERATED upstream (C# OpsEventCategory / OpsEventSeverity / OpsEventTypes → shared manifest
  * → wire-vocabularies.generated.ts), so unlike the hand-maintained catalogs above this one

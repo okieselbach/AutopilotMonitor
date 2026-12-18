@@ -1,35 +1,31 @@
 import { McpServer } from '@modelcontextprotocol/server';
 import type { SearchProvider } from './search-provider.js';
-import { registerSessionTools } from './tools/sessions.js';
-import { registerSearchTools } from './tools/search.js';
-import { registerAdminTools } from './tools/admin.js';
-import { registerRuleTools } from './tools/rules.js';
 import type { DocsSearchBundle } from './search-provider.js';
+import { registerCatalog } from './tools/catalog.js';
+import { registerRetiredTools } from './tools/retired-tools.js';
 
 /**
  * Registers the tool catalog for a single request, tailored to the caller's role.
  *
  * `ga` here means platform SCOPE (Global Admin OR read-only Global Reader) — the broad gate for
- * cross-tenant read tools. `strictGa` is true ONLY for a real Global Admin and gates two groups whose
- * backend endpoints stay GlobalAdminOnly: the raw tools (list_tables / query_table /
- * query_backend_logs — they can dump secret-bearing tables that the GlobalReader config redaction
- * would otherwise hide, and the KQL proxy reaches three telemetry stores incl. portal user
- * telemetry and the MCP container logs) and the tenant-config write surface (get_tenant_config /
- * get_tenant_config_schema / update_tenant_config / list_tenant_config_backups /
- * revert_tenant_config — the server's only mutating tools; every write is snapshot-backed
- * and verified server-side). When `ga` is false
- * (normal tenant user) no platform tool is registered at all — they never appear in tools/list —
- * and the remaining tools' descriptions carry no cross-tenant wording.
+ * cross-tenant reads (get_platform, the platform metrics, get_tenants list, query_logs ops).
+ * `strictGa` is true ONLY for a real Global Admin and gates what stays GlobalAdminOnly in the
+ * backend: query_table and query_logs(source="telemetry") — they can dump secret-bearing tables
+ * that the GlobalReader config redaction would otherwise hide, and the KQL proxy reaches three
+ * telemetry stores incl. portal user telemetry and the MCP container logs — the tenant
+ * configuration reads (get_tenants config views) and every write tool (manage_tenant_config,
+ * manage_rules, manage_session, run_maintenance). When `ga` is false (normal tenant user) no
+ * platform operation is registered at all — it never appears in tools/list, not even as an
+ * enum value — and the descriptions carry no cross-tenant wording.
  *
  * `delegated` marks a delegated (scoped-global / MSP) caller — one with NO platform role (so `ga` is
  * false) but a non-empty managed tenant set. Such a caller routes cross-tenant (to /api/global/*) but is
  * bounded to its managed tenants and must name one via `tenantId` on every tool (enforced per-handler by
- * enforceDelegatedTenant). It is used here only for the few catalog decisions that the `ga` gate cannot
- * express on its own: hiding the one ungated platform-only tool (get_ime_version_history) and exposing a
- * required `tenantId` selector on get_software_inventory. A caller that is BOTH platform AND delegated is
- * treated as platform (ga=true ⇒ delegated=false at the call site), so this never strips a GA's tools.
+ * enforceDelegatedTenant); only get_metrics(metric="fleet") aggregates over the managed tenants. A caller
+ * that is BOTH platform AND delegated is treated as platform (ga=true ⇒ delegated=false at the call
+ * site), so this never strips a GA's tools.
  *
- * `ruleDryRun` gates the two rule dry-runs (test_analyze_rule / test_log_pattern): their backend routes are
+ * `ruleDryRun` gates the rule dry-runs (test_rule session / log_pattern): their backend routes are
  * TenantAdminOrGlobalReader, so they are listed only for a platform role or a Tenant Admin of the token's
  * tenant (client.ts canRunRuleDryRun) — an Operator or Viewer would only collect a 403.
  */
@@ -43,23 +39,20 @@ export function registerTools(
   delegated: boolean = false,
   ruleDryRun: boolean = ga,
 ): void {
-  registerSessionTools(server, ga, delegated);
-  registerSearchTools(server, knowledgeBase, eventTypeIndex, docs, ga, delegated);
-  registerAdminTools(server, ga, strictGa, delegated);
-  registerRuleTools(server, ga, ruleDryRun);
+  const registered = registerCatalog(server, { ga, strictGa, delegated, ruleDryRun, knowledgeBase, eventTypeIndex, docs });
+  registerRetiredTools(server, registered);
   sortToolCatalog(server);
 }
 
 /**
  * MCP clients render the tool catalog in the exact order the server lists it,
  * and the SDK lists tools in registration order (it iterates `Object.entries`
- * over its internal registry). Because our tools are registered across three
- * thematic modules, that raw order is effectively random to the user — `get_*`,
- * `search_*` and `query_*` end up interleaved.
+ * over its internal registry). Because the catalog spec lists tools by topic,
+ * that raw order would interleave `get_*`, `find_*`, `query_*` and `manage_*`.
  *
  * Re-key the internal registry alphabetically once, after all modules have
  * registered. A plain name sort groups the catalog by verb prefix
- * (`get_*` → `list_*` → `query_*` → `search_*`), and any tool added to any
+ * (`find_*` → `get_*` → `manage_*` → `query_*` → …), and any tool added to any
  * module in the future is sorted in automatically — no per-module ordering to
  * keep in sync. Sorting only reorders the keys; handler lookup is still by name,
  * so behaviour is unchanged.

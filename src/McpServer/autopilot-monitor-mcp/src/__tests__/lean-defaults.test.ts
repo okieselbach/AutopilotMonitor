@@ -7,8 +7,6 @@
  * Pure unit tests: fetch is stubbed and the registered tool handlers are invoked directly.
  */
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { McpServer } from '@modelcontextprotocol/server';
-import { registerTools } from '../tools.js';
 import {
   runWithCaller,
   wantsPrettyJson,
@@ -25,24 +23,18 @@ import {
   stringifyResult,
   toolResultText,
 } from '../tools/shared.js';
-
-type ToolHandler = (args: Record<string, unknown>, extra: unknown) => Promise<{
-  content?: Array<{ type: string; text?: string }>;
-  isError?: boolean;
-}>;
+import { callTool, resultText, ROLES, type ToolCallResult } from './helpers/catalog-harness.js';
 
 const SESSION = 'e259c121-1234-4abc-9def-0123456789ab';
 const GA = { token: 'ga', isGlobalAdmin: true };
-const extra = { signal: new AbortController().signal };
 
-function handlerFor(name: string): ToolHandler {
-  const server = new McpServer({ name: 'test', version: '0.0.0' });
-  registerTools(server, undefined, undefined, undefined, true, true, false);
-  const registry = (server as unknown as { _registeredTools: Record<string, { handler: ToolHandler }> })._registeredTools;
-  const tool = registry[name];
-  if (!tool) throw new Error(`tool ${name} not registered`);
-  return tool.handler;
+/** One call of a Global Admin's tool, as that caller. */
+function call(tool: string, args: Record<string, unknown>): Promise<ToolCallResult> {
+  return runWithCaller(GA, () => callTool(ROLES.globalAdmin, tool, args));
 }
+const timeline = (args: Record<string, unknown>) => call('query_events', { mode: 'timeline', ...args });
+const rawEvents = (args: Record<string, unknown>) => call('query_events', { mode: 'raw', ...args });
+const sessionSummary = (args: Record<string, unknown>) => call('get_session', { view: 'summary', ...args });
 
 /** Stub fetch; capture every URL (decoded, so `fields=` lists read as written) and answer with an empty page. */
 function stubFetchCapture(body: Record<string, unknown> = { success: true, events: [], count: 0 }): { urls: string[] } {
@@ -56,17 +48,16 @@ function stubFetchCapture(body: Record<string, unknown> = { success: true, event
 
 afterEach(() => vi.unstubAllGlobals());
 
-/** Parsed JSON body of a tool result. */
-function resultJson(r: { content?: Array<{ text?: string }> }): Record<string, unknown> {
-  return JSON.parse((r.content ?? []).map((c) => c.text ?? '').join('')) as Record<string, unknown>;
+/** Parsed JSON body of a tool result: its first content block (a first page carries the notes as a second block). */
+function resultJson(r: ToolCallResult): Record<string, unknown> {
+  return JSON.parse(resultText(r)) as Record<string, unknown>;
 }
 
 describe('first-page defaults', () => {
-  it('get_session_events sends the lean projection and the 50-row page on a first-page call, and says so in-band', async () => {
-    const handler = handlerFor('get_session_events');
+  it('query_events(mode="timeline") sends the lean projection and the 50-row page on a first-page call, and says so in-band', async () => {
     const { urls } = stubFetchCapture();
 
-    const result = await runWithCaller(GA, () => handler({ sessionId: SESSION }, extra));
+    const result = await timeline({ sessionId: SESSION });
 
     expect(urls).toHaveLength(1);
     expect(urls[0]).toContain(`fields=${LEAN_EVENT_FIELDS}`);
@@ -79,13 +70,12 @@ describe('first-page defaults', () => {
     expect(String(body.omittedNote)).toContain('data.<key>');
   });
 
-  it('a FILTERED get_session_events read stays complete: no projection, no omission marker', async () => {
+  it('a FILTERED query_events(mode="timeline") read stays complete: no projection, no omission marker', async () => {
     // Usage telemetry: filtered reads target specific events and want their payload about half the
     // time (and operator tooling reads data.msiDownloadUrl after an eventType filter).
-    const handler = handlerFor('get_session_events');
     const { urls } = stubFetchCapture();
 
-    const result = await runWithCaller(GA, () => handler({ sessionId: SESSION, eventType: 'ime_agent_version' }, extra));
+    const result = await timeline({ sessionId: SESSION, eventType: 'ime_agent_version' });
 
     expect(urls).toHaveLength(1);
     expect(urls[0]).not.toContain('fields=');
@@ -94,22 +84,20 @@ describe('first-page defaults', () => {
     expect(resultJson(result)).not.toHaveProperty('omittedFields');
   });
 
-  it('a FILTERED query_raw_events read stays complete: no projection, no omission marker', async () => {
-    const handler = handlerFor('query_raw_events');
+  it('a FILTERED query_events(mode="raw") read stays complete: no projection, no omission marker', async () => {
     const { urls } = stubFetchCapture();
 
-    const result = await runWithCaller(GA, () => handler({ sessionId: SESSION, source: 'RealmJoin' }, extra));
+    const result = await rawEvents({ sessionId: SESSION, source: 'RealmJoin' });
 
     expect(urls).toHaveLength(1);
     expect(urls[0]).not.toContain('fields=');
     expect(resultJson(result)).not.toHaveProperty('omittedFields');
   });
 
-  it('get_session_events forwards an explicit projection verbatim (payload on request) without the omission marker', async () => {
-    const handler = handlerFor('get_session_events');
+  it('query_events(mode="timeline") forwards an explicit projection verbatim (payload on request) without the omission marker', async () => {
     const { urls } = stubFetchCapture();
 
-    const result = await runWithCaller(GA, () => handler({ sessionId: SESSION, fields: 'eventType,data.errorCode' }, extra));
+    const result = await timeline({ sessionId: SESSION, fields: 'eventType,data.errorCode' });
 
     expect(urls[0]).toContain('fields=eventType,data.errorCode');
     expect(urls[0]).not.toContain(LEAN_EVENT_FIELDS);
@@ -117,11 +105,10 @@ describe('first-page defaults', () => {
   });
 
   it('a continuation without fields keeps the projection and page size the nextLink carries', async () => {
-    const handler = handlerFor('get_session_events');
     const { urls } = stubFetchCapture();
     const nextLink = `/api/sessions/${SESSION}/events?pageSize=200&continuation=abc&fields=eventType`;
 
-    const result = await runWithCaller(GA, () => handler({ sessionId: SESSION, continuation: nextLink }, extra));
+    const result = await timeline({ sessionId: SESSION, continuation: nextLink });
 
     expect(urls[0]).toContain('pageSize=200');
     expect(urls[0]).toContain('fields=eventType');
@@ -129,11 +116,10 @@ describe('first-page defaults', () => {
     expect(resultJson(result)).not.toHaveProperty('omittedFields');
   });
 
-  it('query_raw_events sends every column but DataJson and the 50-row page by default, and says so in-band', async () => {
-    const handler = handlerFor('query_raw_events');
+  it('query_events(mode="raw") sends every column but DataJson and the 50-row page by default, and says so in-band', async () => {
     const { urls } = stubFetchCapture();
 
-    const result = await runWithCaller(GA, () => handler({ sessionId: SESSION }, extra));
+    const result = await rawEvents({ sessionId: SESSION });
 
     expect(urls).toHaveLength(1);
     expect(urls[0]).toContain(`fields=${LEAN_RAW_EVENT_FIELDS}`);
@@ -144,8 +130,7 @@ describe('first-page defaults', () => {
     expect(String(body.omittedNote)).toContain(',DataJson"');
   });
 
-  it('get_session_summary fetches the timeline with the data.<key> slice projection', async () => {
-    const handler = handlerFor('get_session_summary');
+  it('get_session(view="summary") fetches the timeline with the data.<key> slice projection', async () => {
     const { urls } = stubFetchCapture({
       success: true,
       session: { sessionId: SESSION, tenantId: 't', status: 'Succeeded', startedAt: '2026-09-01T00:00:00Z' },
@@ -155,7 +140,7 @@ describe('first-page defaults', () => {
       count: 0,
     });
 
-    await runWithCaller(GA, () => handler({ sessionId: SESSION }, extra));
+    await sessionSummary({ sessionId: SESSION });
 
     const eventsUrl = urls.find((u) => u.includes(`/api/sessions/${SESSION}/events`));
     expect(eventsUrl).toBeDefined();
@@ -170,8 +155,7 @@ describe('first-page defaults', () => {
     expect(SUMMARY_EVENT_FIELDS.split(',')).toEqual(expect.arrayContaining(['data.firstSkippedPattern', 'data.bootToAgentStartSeconds', 'data.collector', 'data.skippedByReason']));
   });
 
-  it('get_session_summary places coverage right after overview, then the headline, and reports gaps', async () => {
-    const handler = handlerFor('get_session_summary');
+  it('get_session(view="summary") places coverage right after overview, then the headline, and reports gaps', async () => {
     stubFetchCapture({
       success: true,
       session: { sessionId: SESSION, tenantId: 't', status: 'Succeeded', startedAt: '2026-09-01T00:00:00Z' },
@@ -184,7 +168,7 @@ describe('first-page defaults', () => {
       count: 0,
     });
 
-    const result = await runWithCaller(GA, () => handler({ sessionId: SESSION }, extra));
+    const result = await sessionSummary({ sessionId: SESSION });
     const body = resultJson(result);
     expect(Object.keys(body).slice(0, 4)).toEqual(['overview', 'coverage', 'headline', 'keyEvents']);
     const coverage = body.coverage as { imeTracker: { degraded: boolean }; gaps: string[]; window: { observedFrom: string } };

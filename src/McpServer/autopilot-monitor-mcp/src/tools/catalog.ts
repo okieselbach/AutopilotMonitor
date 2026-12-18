@@ -1,0 +1,594 @@
+/**
+ * The tool catalog: every tool the server lists, the text the model reads about it, and the
+ * role context the operations are collected for.
+ *
+ * Text placement (D-269 budget: the catalog is re-sent on every turn, hosts cut each
+ * description at 2048 characters):
+ *  - a tool's summary and one line per operation say WHICH call answers a question;
+ *  - argument descriptions say how to fill an argument;
+ *  - an operation's notes say how to READ its result. They travel with the first page of a
+ *    successful result, so they cost context only when the operation runs.
+ */
+import { z } from 'zod';
+import type { McpServer } from '@modelcontextprotocol/server';
+import type { SearchProvider, DocsSearchBundle } from '../search-provider.js';
+import { MCP_USAGE_VIEWS } from '../api-usage-shape.js';
+import { TENANT_ACTIVITY_VIEWS } from '../tenant-activity-shape.js';
+import { MAX_SEARCH_QUERY_CHARS } from './search.js';
+import { ContinuationSchema, CONTINUATION_DESCRIPTION, SessionIdSchema, TenantGuidSchema, pageSizeDescription, tenantIdDescription } from './shared.js';
+import { DEFAULT_FIRST_PAGE_SIZE } from '../client.js';
+import { OperationRegistry, registerOperationTool, SOLE_OPERATION, type RegisteredOperationTool, type ToolSpec } from './operation-tool.js';
+import { addSessionOperations } from './sessions.js';
+import { addSearchOperations } from './search.js';
+import { addAdminOperations } from './admin.js';
+import { addRuleOperations } from './rules.js';
+
+/** Who is calling, as far as the catalog is concerned (see tools.ts for the role model). */
+export interface CatalogContext {
+  /** Platform scope: Global Admin or Global Reader. */
+  ga: boolean;
+  /** A real Global Admin: raw tools, tenant configuration, every write. */
+  strictGa: boolean;
+  /** Delegated (MSP) caller: tenantId required, bounded to the managed tenants. */
+  delegated: boolean;
+  /** Platform role or Tenant Admin: the rule dry-runs. */
+  ruleDryRun: boolean;
+  knowledgeBase?: SearchProvider;
+  eventTypeIndex?: SearchProvider;
+  docs?: DocsSearchBundle;
+}
+
+const SESSION_TENANT = 'Optional; resolved from the session when omitted.';
+
+/** Wire `view` of get_metrics: the views of mcp_usage and tenant_activity; each operation validates its own. */
+const METRIC_VIEWS = [...new Set<string>([...MCP_USAGE_VIEWS, ...TENANT_ACTIVITY_VIEWS])] as [string, ...string[]];
+
+/** Collect every operation the caller may run. */
+export function collectOperations(ctx: CatalogContext): OperationRegistry {
+  const reg = new OperationRegistry();
+  addSessionOperations(reg, ctx);
+  addSearchOperations(reg, ctx);
+  addAdminOperations(reg, ctx);
+  addRuleOperations(reg, ctx);
+  return reg;
+}
+
+/** The catalog text, tailored to the caller (a tenant user reads no platform wording). */
+export function catalogSpecs(ctx: CatalogContext): ToolSpec[] {
+  const { ga, delegated } = ctx;
+  const tenantId = z.string().optional().describe(tenantIdDescription(ga, delegated));
+  const pageSize = z.coerce.number().int().min(1).max(1000).optional()
+    .describe('Rows per page (default 50 on the first page; bounds per operation).');
+  const continuation = ContinuationSchema.optional().describe(CONTINUATION_DESCRIPTION);
+
+  return [
+    {
+      name: 'get_session',
+      title: 'Session',
+      summary: 'One enrollment session. Start every session investigation with view=summary, then drill in.',
+      discriminator: { name: 'view', default: 'summary' },
+      args: {
+        tenantId: z.string().optional().describe(tenantIdDescription(ga, delegated, SESSION_TENANT, SESSION_TENANT)),
+      },
+      operations: {
+        summary: {
+          line: 'status, observation coverage, backend verdict (headline), key-event timeline, rule analysis, stats.',
+          notes:
+            'headline is the backend verdict (outcome, cause, failed ESP step, culprit apps, what an unfinished session ' +
+            'waited for; null when unavailable). coverage says from when the agent actually watched and how healthy its ' +
+            'IME log tracker, collectors, upload and diagnostics package were; coverage.gaps lists one line per known ' +
+            'blind spot — read it before treating a missing event as proof that something did not happen. The timeline ' +
+            'keeps the 50 most relevant key events (errors, warnings, phase transitions, app installs; noise filtered; ' +
+            'stats.keyEventsTruncated says whether more were dropped); a key event with an error code shows errorCode ' +
+            'and errorText. Event payloads (data) are not included: query_events(mode="timeline") returns them, ' +
+            'view=record the full metadata.',
+        },
+        record: { line: 'the full stored record with all device metadata; includeAnalysis=true adds the rule analysis.' },
+        timing: {
+          line: 'where the enrollment time went: wall-clock spans, ESP-blocking app installs on the critical path, reboot outages.',
+          notes:
+            'The spans (device_prep, esp_apps, os_update, awaiting_sign_in, identity_hello, user_esp, ' +
+            'waiting_for_realmjoin, realmjoin, desktop_handoff) plus an explicit unattributed remainder partition the ' +
+            'session\'s authoritative duration exactly; the WhiteGlove pause is excluded by design. os_update is the OOBE ' +
+            'quality update (outcome, installed and missing KBs, restarts in osUpdates); awaiting_sign_in runs from its ' +
+            'restart until the user is back; waiting_for_realmjoin = only RealmJoin was left and had not begun, realmjoin ' +
+            '= its deployment from then on. An app\'s seconds are its ACTIVE install time across all IME passes and ' +
+            'attempts (broader than get_metrics(metric="apps"), which measures the final attempt). breakdown=null means ' +
+            'no computable attribution (pre-feature, non-terminal or Incomplete): unknown, never zero.',
+        },
+        diagnostics: {
+          line: 'a ~10-minute download URL for the agent diagnostics ZIP (agent and IME logs, DecisionCore journal); needs a client that can download and unzip.',
+          notes:
+            'Download without an auth header and unzip locally; the backend never parses the archive. Read the files in ' +
+            'the order of get_resource(name="diag_zip_layout"); AppWorkload*.log can be hundreds of MB — grep it, never ' +
+            'read it whole. Correlating the agent log with query_events is the strongest root-cause path. ' +
+            'available=false: no package was uploaded (upload mode Off, or OnFailure on a successful session) — ' +
+            'continue with the backend telemetry.',
+        },
+      },
+    },
+    {
+      name: 'query_events',
+      title: 'Events',
+      summary: 'Enrollment events. mode=search ranks events by relevance (try it first); timeline and raw return the unranked stream.',
+      discriminator: { name: 'mode' },
+      args: {
+        query: z.string().max(MAX_SEARCH_QUERY_CHARS)
+          .describe('search: what to find, in natural language (e.g. "machine restarted unexpectedly", "app download stuck").'),
+        sessionId: SessionIdSchema.optional()
+          .describe('timeline: required. search: scan this one session completely (every field). raw: filter to it.'),
+        tenantId: z.string().optional().describe(tenantIdDescription(ga, delegated,
+          'Scope to one tenant; omit for cross-tenant, or to resolve it from sessionId.', 'Optional; defaults to your tenant.')),
+        eventType: z.string().optional()
+          .describe('A value from get_resource(name="event_types") or a gather rule\'s own outputEventType.'),
+        source: z.string().optional().describe('Event source / app name (e.g. "MicrosoftTeams"); raw matches a substring.'),
+        fields: z.string().optional().describe(
+          'Projection. timeline: camelCase keys; an unfiltered read omits the multi-KB "data" payload unless fields lists ' +
+          '"data" or "data.<key>" (e.g. "data.errorCode"). raw: PascalCase column names (PartitionKey and RowKey always ' +
+          'kept; DataJson is the raw payload string, by default only on a filtered read).'),
+        pageSize: z.coerce.number().int().min(1).max(1000).optional()
+          .describe('Rows per page (default 50 on the first page). raw with DataJson in the projection: at most 100.'),
+      },
+      operations: {
+        search: {
+          line: 'ranked hybrid keyword + semantic search, across sessions or inside one (sessionId); depth="deep" for exhaustive recall.',
+          notes:
+            'Candidate event types are chosen semantically and lexically, then each event is scored by prefix- and ' +
+            'synonym-aware keyword matching blended with its type\'s relevance, so intent-only queries hit without ' +
+            'literal overlap. semanticOnly flags hits without a keyword match. Problem wording (error, fail, stuck, ' +
+            'timeout) lifts failure and Warning events. Only the top topK return: compare resultCount with ' +
+            'eventsMatched; matchedSessionIds are the sessions to drill into. Without sessionId, recall is driven by ' +
+            'event TYPES: a concept with no related type does not surface even inside another event\'s data — pass a ' +
+            'sessionId for a complete scan. truncated=true means incomplete recall: narrow per recallNote or use depth="deep".',
+        },
+        timeline: {
+          line: 'every event of one session in sequence, filterable by eventType, severity and source.',
+          notes:
+            'Filters apply after the partition read, so the tool scans forward past empty pages: count 0 without ' +
+            'nextLink means no matching events; moreToScan=true means the per-call scan budget was hit — continue with ' +
+            'the nextLink. An empty first page for an eventType outside the catalog carries eventTypeNote with the ' +
+            'closest built-in types.',
+        },
+        raw: {
+          line: 'the literal stored Events rows across sessions (PascalCase, DataJson unparsed, Severity and Phase as ints), filtered by type, session, source or time.',
+          notes:
+            'Deliberately unenriched: no decoded error meanings (timeline and search have them). With a filter the tool ' +
+            'scans past empty pages: count 0 without nextLink = no matches; moreToScan=true = the scan budget was hit, ' +
+            'continue with the nextLink. pageSize is the index-scan cadence (one indexed session can contribute several ' +
+            'events); partial=true marks a page that ended early — nothing is missing up to its nextLink. After a ' +
+            'timeout the tool retries once with half the pageSize on the same cursor (retriedWithPageSize). from/to ' +
+            'filter on the event time, not on the storage write time.',
+        },
+      },
+    },
+    {
+      name: 'find_sessions',
+      title: 'Find Sessions',
+      summary: 'Find enrollment sessions.',
+      discriminator: { name: 'by', default: 'filters' },
+      args: {
+        tenantId,
+        pageSize: z.coerce.number().int().min(1).max(1000).optional()
+          .describe(pageSizeDescription(DEFAULT_FIRST_PAGE_SIZE, 1000, 'Raise it for full sweeps.')),
+        continuation: ContinuationSchema.optional()
+          .describe(CONTINUATION_DESCRIPTION + ' by=location: re-send the same filters with it.'),
+      },
+      operations: {
+        filters: {
+          line: 'by status, device, versions, dates, network, Autopilot profile or deviceProperties; format="raw" returns the literal stored rows.',
+          notes:
+            'deviceProperties, serial, geo and time filters apply after the index read, so the tool scans forward past ' +
+            'empty pages: count 0 without nextLink means no matches; moreToScan=true means the per-call scan budget was ' +
+            'hit — continue with the nextLink. A full session summary is ~1.5 KB: for counting pass a lean fields= projection.',
+        },
+        event: { line: 'sessions that contain an event type (e.g. app_install_failed), from the event-type index.' },
+        cve: { line: 'sessions whose software inventory reported a CVE, narrowed by minCvssScore / overallRisk (needs vulnerability scanning).' },
+        location: { line: 'sessions of one location from get_metrics(metric="geography"): country, region, city or locationKey.' },
+      },
+    },
+    metricsSpec(ctx, tenantId, continuation),
+    {
+      name: 'search_knowledge',
+      title: 'Search Knowledge',
+      summary:
+        'Search a knowledge corpus. Query in ENGLISH: the corpora and the embedding model are English-only, so translate ' +
+        'the user\'s question and answer in their language.',
+      discriminator: { name: 'source' },
+      args: {
+        query: z.string().min(1).max(MAX_SEARCH_QUERY_CHARS)
+          .describe('What to find, in natural language; source="error_code": the one code, symbol or state to explain.'),
+        minScore: z.coerce.number().min(0).max(1).optional()
+          .describe('Minimum similarity (0-1, default 0.25); short keyword queries score low, so the default keeps the marginal band.'),
+      },
+      operations: {
+        rules: { line: 'analysis rules, gather rules and IME log patterns: why an enrollment failed and how to fix it; an error code in the query also matches literally.' },
+        ...(ctx.docs ? { docs: { line: 'the published customer documentation: how the product works (setup, features, roles, settings, security); quote the result url.' } } : {}),
+        error_code: { line: 'explain one Windows / MSI / Intune error code (hex, decimal, symbol or IME enforcement state).' },
+      },
+    },
+    {
+      name: 'get_resource',
+      title: 'Get Resource',
+      summary:
+        'A static catalog for hosts that cannot read MCP resources: event_types (valid eventType values), ' +
+        'device_properties (deviceProperties filter keys), ops_event_types, diag_zip_layout, rule_authoring_guide ' +
+        '(read first when writing a rule), rule_schemas, rule_guardrails. The rule trio is tens of KB: pass section ' +
+        'to read one top-level key.',
+      operations: { [SOLE_OPERATION]: { line: '' } },
+    },
+    {
+      name: 'test_rule',
+      title: 'Test Rule',
+      summary: 'Check and dry-run a draft gather or analyze rule; nothing is deployed or stored.',
+      discriminator: { name: 'mode' },
+      args: {
+        rule: z.record(z.string(), z.unknown())
+          .describe('The draft rule JSON object (validate: gather or analyze, detected automatically; session: an analyze rule).'),
+      },
+      operations: {
+        validate: { line: 'local check: JSON schema, guardrail pre-flight for gather targets, semantic lint. Fix every error before a dry-run.' },
+        session: {
+          line: 'dry-run a draft analyze rule against one real session: verdict, per-condition evidence, confidence, rendered text.',
+          notes:
+            'matchingEventCount is how many session events have the condition\'s eventType at all — check it first when a ' +
+            'condition misses. Use a recent session (older ones predate new gather rules) and test both directions: a ' +
+            'session where the rule should fire and one where it should stay silent.',
+        },
+        log_pattern: { line: 'test a logparser regex against pasted log lines with the agent\'s .NET semantics (case-sensitive).' },
+      },
+    },
+    {
+      name: 'query_logs',
+      title: 'Logs',
+      summary: ga ? 'Audit, operations and telemetry logs.' : 'The audit trail of administrative actions.',
+      discriminator: { name: 'source' },
+      args: {
+        tenantId,
+        from: z.string().optional().describe('ISO 8601 UTC timestamp, inclusive lower bound (default: 30 days ago).'),
+        to: z.string().optional().describe('ISO 8601 UTC timestamp, inclusive upper bound.'),
+        pageSize,
+        continuation,
+      },
+      operations: {
+        audit: { line: 'administrative actions (config changes, device blocks, user management, report submissions); filters are exact matches.' },
+        ops: {
+          line: 'operational events (consent, maintenance runs, security blocks, agent timeouts, storage health); filter first by eventType, severity, category and window.',
+          notes: 'eventType is an exact, case-sensitive match: get_resource(name="ops_event_types") lists them; an unknown type is an empty result, not an error.',
+        },
+        telemetry: {
+          line: 'KQL against a telemetry store (store=backend|web|mcp); summarize and take instead of retrying a timeout.',
+          notes:
+            'Stores: backend = the API\'s Application Insights (requests with customDimensions.Source == ' +
+            '\'WorkerMiddleware\' is one row per HTTP call; traces, exceptions, customEvents, dependencies); web = the ' +
+            'portal\'s Application Insights (pageViews, browser customEvents, browserTimings); mcp = the MCP container\'s ' +
+            'Log Analytics (ContainerAppConsoleLogs_CL, Log_s is the raw JSON line). partial=true: the store cut the ' +
+            'result (partialReason). There is no continuation: narrow the timespan, summarize, cap with take.',
+        },
+      },
+    },
+    {
+      name: 'get_tenants',
+      title: 'Tenants',
+      summary: delegated
+        ? 'The tenants you can query: your managed tenants plus your home tenant (isHome). Resolve a name to its tenantId here.'
+        : 'Onboarded tenants and their configuration.',
+      discriminator: { name: 'view', default: 'list' },
+      args: {
+        tenantId: z.string().optional().describe('list: fetch exactly this tenant. config, config_backups: required, the tenant (GUID).'),
+      },
+      operations: {
+        list: {
+          line: 'identity, plan, region and lifecycle per tenant; query= resolves a name to its tenantId in one call.',
+          notes: 'Secrets are stripped server-side. With query or tenantId the tool pages internally and returns every match without a continuation.',
+        },
+        config: { line: 'one tenant\'s full configuration; secrets read "***REDACTED***" — never copy that placeholder into a write.' },
+        config_schema: { line: 'every configuration field\'s name, JSON type, nullability and writability; read it once before manage_tenant_config.' },
+        config_backups: { line: 'a tenant\'s pre-write configuration snapshots, newest first (masked diffs; backupId for a revert).' },
+      },
+    },
+    {
+      name: 'get_platform',
+      title: 'Platform',
+      summary: 'Platform operations and support queues.',
+      discriminator: { name: 'view' },
+      args: {
+        tenantId: z.string().optional().describe(tenantIdDescription(ga, delegated)),
+        from: z.string().optional().describe('annotations: ISO 8601 UTC, inclusive lower bound on the last update.'),
+        to: z.string().optional().describe('annotations: ISO 8601 UTC, exclusive upper bound on the last update.'),
+      },
+      operations: {
+        deployment: {
+          line: 'live vs CI-verified deploy state of backend, web, MCP and agent, with drift.',
+          notes:
+            'A deploy writes its manifest only after the live endpoint answered with that version and commit, so ' +
+            'drift="drifted" means the running instance changed after a verified deploy (rollback, stale revision, failed ' +
+            'restart). drift="unknown" carries a note naming the missing half; a manifest 404 means never deployed since ' +
+            'manifests exist. Commits are 7-character SHAs: compare them with your git HEAD (git merge-base --is-ancestor).',
+        },
+        maintenance: {
+          line: 'the maintenance task catalog: cadence, next due, last run and failures per task; the active run.',
+          notes:
+            'periodHours 2 = every run of the 2-hour timer, 24 = daily at anchorHourUtc, null = on request only. Only ' +
+            'succeeded settles a period; partial = some elements failed (the summary names them). A task row shows its ' +
+            'latest run; the record of one run is its MaintenanceCompleted ops event.',
+        },
+        blocked_devices: { line: 'devices currently blocked from enrolling (platform-wide list).' },
+        session_reports: { line: 'session reports submitted by tenant admins (comment, screenshots, logs).' },
+        report_download: {
+          line: 'a ~10-minute download URL for one session-report blob (blobName from session_reports); needs a client that can download and unzip.',
+          notes:
+            'Download without an auth header and unzip locally. Read report-metadata.json first, then session.csv, ' +
+            'events.csv, ruleresults.csv and timeline.txt (what the reporter saw), screenshots and attached logs; unzip ' +
+            'nested ZIPs too. A preserved diagnostics copy has the layout of get_resource(name="diag_zip_layout").',
+        },
+        annotations: {
+          line: 'human session annotations across tenants (verdict, note, fired rule ids): the rule-quality stream.',
+          notes: 'Rule quality: filter by verdict and ruleId for confirmed vs. false-positive rates; lane=globaladmin is the platform team\'s own labels.',
+        },
+        rule_submissions: {
+          line: 'community rule submissions with effective status; with submissionId one submission in full (frozen rule, findings, fire stats, repo file).',
+          notes:
+            'Publishing an approved rule: commit repoFile under rules/, push, then manage_rules(action="reseed"); the ' +
+            'status turns "published" once the id is in the global catalog.',
+        },
+      },
+    },
+    {
+      name: 'query_table',
+      title: 'Query Table',
+      summary:
+        'Query any Azure Table Storage table with OData filters; omit tableName to list the tables (a guessed name is a ' +
+        'NotFound, not an empty result). Rows can be 1 KB+ each: pass a lean fields= keep-list for counting.',
+      operations: { [SOLE_OPERATION]: { line: '' } },
+    },
+    {
+      name: 'manage_tenant_config',
+      title: 'Manage Tenant Configuration',
+      summary:
+        'Change a tenant\'s configuration, transactionally and verified: the backend snapshots the row first ' +
+        '(fail-closed), writes, re-reads and rolls back on any drift. Read get_tenants(view="config_schema") once ' +
+        'before a patch. Never send a "***REDACTED***" value.',
+      discriminator: { name: 'action' },
+      args: {
+        tenantId: TenantGuidSchema.describe('The tenant (GUID) whose configuration to change.'),
+        reason: z.string().min(1).describe('Required: why. Stored with the backup snapshot and the audit entry.'),
+      },
+      operations: {
+        update: {
+          line:
+            'set ONLY the given fields (omitted ones stay; JSON null clears a nullable field). Not writable: identity, ' +
+            'plan and trial, system-owned and stamped fields. The answer carries the backupId of the snapshot.',
+        },
+        revert: {
+          line:
+            'restore a named snapshot (backupId required: a revert snapshots the current state first, so a repeated ' +
+            '"latest" revert would undo itself). Protected fields keep their current values unless includeProtectedFields=true.',
+        },
+      },
+    },
+    {
+      name: 'manage_rules',
+      title: 'Manage Rules',
+      summary: 'Decide community rule submissions and publish the rule catalog.',
+      discriminator: { name: 'action' },
+      operations: {
+        review: {
+          line:
+            'approve (publishedRuleId = the reserved id, usually suggestedPublishedRuleId) or decline (reviewComment ' +
+            'required; the submitter sees it). pending → approved | declined; approved → declined until published. ' +
+            'Approving does not publish: commit the repo file, push, then reseed.',
+        },
+        delete_submission: { line: 'hard-delete a test or demo submission, or one a tenant asked to remove; a published rule stays.' },
+        reseed: {
+          line:
+            'pull one catalog kind from the public repository\'s main branch into the global rule partition (makes a ' +
+            'pushed rule live; also sunsets rules the repository dropped, so run it only after the push landed).',
+        },
+      },
+    },
+    {
+      name: 'manage_session',
+      title: 'Manage Session',
+      summary: 'Write to one enrollment session.',
+      discriminator: { name: 'action' },
+      args: {
+        sessionId: SessionIdSchema.describe('The session to annotate or to copy.'),
+        note: z.string().max(4096).nullable().optional()
+          .describe('annotate: free-text note, or null. copy: operator note of the copy (the receiving tenant sees it).'),
+      },
+      operations: {
+        annotate: {
+          line:
+            'set the platform team\'s annotation (globaladmin lane, invisible to tenants): verdict and/or note; both ' +
+            'null clears it. The backend stamps the author and snapshots the fired rule ids.',
+        },
+        copy: {
+          line:
+            'copy one finished session into a tenant under a new session id, for demos. Without planToken a dry run ' +
+            'reports identities found (replacements), unresolved values, leaks, blockers, freeStrings (read them for ' +
+            'names) and time changes; a clean plan carries planToken. The SAME arguments plus planToken write the copy ' +
+            '(a changed body answers 409, the same token again alreadyCopied). Across tenants identities are always ' +
+            'replaced, within one only with scrub=true. Check targetDomain: it names the receiving tenant.',
+        },
+      },
+    },
+    {
+      name: 'run_maintenance',
+      title: 'Run Maintenance',
+      summary:
+        'Queue a maintenance run of the named tasks (catalog order) or of every task (all=true; includes on-request ' +
+        'repairs and full scans). Answers at once with the runId; the run takes seconds to minutes. date (yyyy-MM-dd, at ' +
+        'most yesterday UTC) points the date-taking tasks at that day. Outcome: query_logs(source="ops", ' +
+        'eventType="MaintenanceCompleted"), the event whose details.runId is this run; progress: ' +
+        'get_platform(view="maintenance"). 409: another run holds the lease. The 2-hour timer runs what is due by ' +
+        'itself; run a task when it failed, runs on request only, or a day needs redoing.',
+      operations: { [SOLE_OPERATION]: { line: '' } },
+    },
+  ];
+}
+
+function metricsSpec(ctx: CatalogContext, tenantId: z.ZodType, continuation: z.ZodType): ToolSpec {
+  const { ga, delegated } = ctx;
+  return {
+    name: 'get_metrics',
+    title: 'Metrics',
+    summary: 'Aggregated enrollment and platform metrics over a trailing window (days).',
+    discriminator: { name: 'metric' },
+    args: {
+      tenantId,
+      days: z.coerce.number().int().min(1).max(365).optional()
+        .describe('Trailing window in days (default 30, fleet 7; maximum per metric).'),
+      view: z.enum(METRIC_VIEWS)
+        .optional().describe('mcp_usage, tenant_activity: which view (default summary).'),
+      pageSize: z.coerce.number().int().min(1).max(500).optional()
+        .describe('Rows per page: fleet sessions (default 25, max 200), software (default 100, max 500).'),
+      continuation,
+      maxSessions: z.coerce.number().int().min(1).max(2000).optional()
+        .describe('Newest N sessions in the window to analyze (default 100 for agent_performance, 500 for agent_efficiency).'),
+    },
+    operations: {
+      enrollments: {
+        line: 'session volumes, success rate, durations, hardware, active users.',
+        notes: 'Tenant scope adds sessions.totalAllTime (since signup, unaffected by days); every other count is window-bound. Hardware lists rank by sessions; deviceCount = the distinct devices behind them.',
+      },
+      outcomes: { line: 'status counts and failure rate per tenant.' },
+      apps: {
+        line: 'failing and slowest app installs, Delivery Optimization peer/cache share.',
+        notes:
+          'Durations measure the FINAL install attempt (evaluation passes and time queued behind other apps are not ' +
+          'counted; rows before 2026-08 span first observation to last terminal state). source is "ime" for Intune apps, ' +
+          '"realmjoin" for RealmJoin packages. peerOffloadPercent = bandwidth served by peers or Connected Cache instead of the CDN.',
+      },
+      time: {
+        line: 'where fleet enrollment time goes: median/p75/p90 per segment and enrollment class, top time-consuming apps.',
+        notes: 'Rolling 30 days; enrollment classes are never mixed. The app what-if savings are upper bounds ("up to").',
+      },
+      devices: {
+        line: 'first-time-right rollup and repeat devices; serialNumber = one device\'s attempt history.',
+        notes:
+          'A journey is the attempts until the first success; a gap over 30 days starts a new one. Open journeys (not ' +
+          'enrolled yet, WhiteGlove awaiting its user) never count toward first-time-right. Daily counts are additive: a ' +
+          'window rate is the ratio of sums. history=null: no recorded history (unknown device, placeholder serial).',
+      },
+      geography: {
+        line: 'enrollments per location: success, duration, API latency, outliers; find_sessions(by="location") drills in.',
+        notes:
+          'medianApiLatencyMs is the robust distance measure (apiLatencyVsGlobalPct compares it with the global ' +
+          'median); avgApiLatencyMs is request-weighted and one corrupt session can inflate it. Cloud PCs come apart in ' +
+          'cloudPcLocations (location = Azure region); locations, globalAverages and outliers are physical devices only.',
+      },
+      rules: {
+        line: 'rule fire counts and hit rates per rule; tenant scope adds frequency regressions.',
+        notes:
+          'regressions: analyze rules whose 7-day hit rate rose at least 2x over their 28-day baseline (disjoint Wilson ' +
+          'intervals) — correlation, never cause. includeTrends=true adds one row per rule per day: keep the window short.',
+      },
+      vulnerabilities: {
+        line: 'CVE exposure: affected devices, KEV, priority, top CVEs and most exposed products.',
+        notes:
+          'priority: "act" = in CISA KEV, "attend" = EPSS >= 0.1 or CVSS >= 9.0, "track" = the rest; rank remediation by ' +
+          'priority, then EPSS, not by CVSS alone. The index keeps per product and device every KEV CVE and the five ' +
+          'most urgent others. truncated: counts are a lower bound. Empty = no findings (scanning may be off), not "not affected".',
+      },
+      software: {
+        line: ga
+          ? 'installed software per tenant (normalized, CPE-mapped); scope="unmatched": software without a CPE mapping, cross-tenant.'
+          : 'installed software on the enrolled devices, deduplicated.',
+      },
+      peers: {
+        line: 'this organization against others: enrollment duration, success and first-time-right rates per group.',
+        notes:
+          'betterThanPct = share of organizations it beats (lower is better for durations, higher for rates). Groups ' +
+          'never mix join types; Cloud PCs apart; virtual machines in no group. Each figure combines at least 10 other ' +
+          'organizations; smallGroup = the typical value can still shift. notCompared says why a group has no ' +
+          'comparison; viewOnly figures include virtual machines and count for no one else. Recomputed daily.',
+      },
+      ...(delegated ? {} : {
+        ime_versions: { line: 'every IME agent version seen, first and last seen (platform-wide archive, no tenantId).' },
+      }),
+      ...(ga || delegated ? {
+        fleet: {
+          line: delegated
+            ? 'enrollment stats plus the newest sessions across ALL your managed tenants (the one call without tenantId).'
+            : 'enrollment stats plus the newest sessions across every tenant.',
+          notes: 'Stats come with the first page only.',
+        },
+      } : {}),
+      ...(ga ? {
+        agent_performance: {
+          line: 'agent CPU, memory, network, spool and crash rates over the newest maxSessions sessions.',
+          notes: 'totalBytesDown is the agent\'s own traffic to the backend, not app downloads. Compare sessionsScanned with sessionLimit.',
+        },
+        agent_efficiency: { line: 'agent resource percentiles per agent version (server-side) and top offender sessions.' },
+        verdicts: {
+          line: 'which verdict path decided sessions and whether one looks wrong (re-enrollment rate, overrides, trend).',
+          notes:
+            'reEnrolled7d = the same device registered another terminal session within 7 days (reEnrollRatePct null below ' +
+            '20 eligible). Overrides count against the PRIOR path. A Succeeded path with a Failed-level re-enrollment rate ' +
+            'reconciles too boldly; a rising sweep:* or maxlife:* share is an agent-liveness signal. lift and ' +
+            'reEnrollRatePct null = withheld. Rows come from the 4-hourly maintenance sweep (computedAt).',
+        },
+        ime_patterns: {
+          line: 'IME log-pattern drift per IME version and the open drift alerts.',
+          notes:
+            'An alert is an expected pattern that matched in none of minCandidateSessions sessions on a newer version — ' +
+            'Microsoft probably changed the log wording. Next: find_sessions with imeAgentVersion, ' +
+            'get_session(view="diagnostics"), validate the pattern against the real IME log, fix rules/ime-log-patterns.',
+        },
+        growth: { line: 'signups per day and whether they started enrolling; segments and plans.' },
+        tenant_activity: { line: 'usage and lifecycle stage per customer tenant (view summary | ranking | lifecycle, stage).' },
+        mcp_usage: { line: 'MCP calls and quota per tool, tenant and account (view; organization + tenantId, account + userId).' },
+      } : {}),
+    },
+  };
+}
+
+/** Register the caller's catalog; returns what was registered (tests and the catalog audit read it). */
+export function registerCatalog(server: McpServer, ctx: CatalogContext): RegisteredOperationTool[] {
+  const reg = collectOperations(ctx);
+  const registered: RegisteredOperationTool[] = [];
+  const specs = catalogSpecs(ctx);
+  const specNames = new Set(specs.map((s) => s.name));
+  for (const tool of reg.toolNames()) {
+    if (!specNames.has(tool)) throw new Error(`Operations registered for ${tool}, which has no tool spec`);
+  }
+  for (const spec of specs) {
+    const r = registerOperationTool(server, spec, reg);
+    if (r) registered.push(r);
+  }
+  return registered;
+}
+
+/** What only a real Global Admin may run: whole tools, and operations of tools a Global Reader also sees. */
+export interface StrictGaSurface {
+  tools: ReadonlySet<string>;
+  operations: ReadonlyMap<string, { discriminator: string; keys: ReadonlySet<string> }>;
+}
+
+let strictSurface: StrictGaSurface | undefined;
+
+/**
+ * Derived, never listed by hand: the Global Admin catalog minus the Global Reader catalog. The
+ * probe in ga-tool-probe.ts reports a non-admin caller who names anything in it.
+ */
+export function strictGaSurface(): StrictGaSurface {
+  if (strictSurface) return strictSurface;
+  const admin: CatalogContext = { ga: true, strictGa: true, delegated: false, ruleDryRun: true };
+  const full = collectOperations(admin);
+  const reader = collectOperations({ ...admin, strictGa: false });
+  const discriminators = new Map(catalogSpecs(admin).map((s) => [s.name, s.discriminator?.name]));
+  const tools = new Set<string>();
+  const operations = new Map<string, { discriminator: string; keys: ReadonlySet<string> }>();
+  for (const tool of full.toolNames()) {
+    const readerOps = reader.operations(tool);
+    if (readerOps.size === 0) {
+      tools.add(tool);
+      continue;
+    }
+    const extra = [...full.operations(tool).keys()].filter((k) => !readerOps.has(k));
+    const discriminator = discriminators.get(tool);
+    if (extra.length > 0 && discriminator) operations.set(tool, { discriminator, keys: new Set(extra) });
+  }
+  strictSurface = { tools, operations };
+  return strictSurface;
+}

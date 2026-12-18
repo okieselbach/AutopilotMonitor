@@ -1,5 +1,5 @@
 /**
- * Observation-coverage block of get_session_summary: a pure fold over the health/lifecycle
+ * Observation-coverage block of get_session(view="summary"): a pure fold over the health/lifecycle
  * events the agent already emits. Every branch here mirrors one agent emit site — the payload
  * keys are the ones the agent writes (see session-coverage.ts), typed loosely because half of
  * them arrive as strings (Dictionary<string,string> posts) and half as numbers.

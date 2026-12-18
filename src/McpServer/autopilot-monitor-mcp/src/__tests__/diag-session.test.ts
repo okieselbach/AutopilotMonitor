@@ -1,12 +1,13 @@
 /**
  * Unit tests for the session-diagnostics feature:
- *  - get_session_diagnostics tool (no-blob branch, ticket→downloadUrl assembly, role-scoped POST)
+ *  - get_session(view="diagnostics") (no-blob branch, ticket→downloadUrl assembly, role-scoped POST)
  *  - the static diag_zip_layout catalog (zipMap)
  *  - debug-session prompt registration
  *
  * apiFetch is mocked so these run with no backend / token.
  */
 import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { z } from 'zod';
 
 const { apiFetchMock } = vi.hoisted(() => ({ apiFetchMock: vi.fn() }));
 
@@ -15,19 +16,15 @@ vi.mock('../client.js', async (importOriginal) => {
   return { ...actual, apiFetch: apiFetchMock };
 });
 
-import { registerSessionTools } from '../tools/sessions.js';
+import { captureTools, ROLES, type ToolCallResult } from './helpers/catalog-harness.js';
 import { registerPrompts } from '../prompts.js';
 import { getResourceContent } from '../resource-catalog.js';
 import { DIAG_ZIP_MAP } from '../diag-zip-map.js';
 import { API_BASE_URL } from '../config.js';
 
-type Handler = (args: Record<string, unknown>) => Promise<{ content: Array<{ text: string }>; isError?: boolean }>;
-
-function captureToolHandlers(ga: boolean): Record<string, Handler> {
-  const handlers: Record<string, Handler> = {};
-  const fake = { registerTool: (name: string, _def: unknown, handler: Handler) => { handlers[name] = handler; } };
-  registerSessionTools(fake as never, ga);
-  return handlers;
+/** get_session(view="diagnostics") as a tenant user (ga=false) or a Global Admin (ga=true). */
+function diagnostics(ga: boolean, args: Record<string, unknown>): Promise<ToolCallResult> {
+  return captureTools(ga ? ROLES.globalAdmin : ROLES.tenantUser).get_session.handler({ view: 'diagnostics', ...args });
 }
 
 function capturePromptNames(ga: boolean): string[] {
@@ -44,12 +41,13 @@ function parse(res: { content: Array<{ text: string }> }): any {
   return JSON.parse(res.content[0].text);
 }
 
-describe('get_session_diagnostics tool', () => {
+describe('get_session(view="diagnostics")', () => {
   beforeEach(() => apiFetchMock.mockReset());
 
   it('is registered for both tenant users and Global Admins', () => {
-    expect(captureToolHandlers(false)).toHaveProperty('get_session_diagnostics');
-    expect(captureToolHandlers(true)).toHaveProperty('get_session_diagnostics');
+    for (const role of [ROLES.tenantUser, ROLES.globalAdmin]) {
+      expect(z.safeParse(captureTools(role).get_session.inputSchema.shape.view, 'diagnostics').success).toBe(true);
+    }
   });
 
   // Backend wraps the session in a { success, session } envelope (GetSessionFunction).
@@ -58,7 +56,7 @@ describe('get_session_diagnostics tool', () => {
 
   it('returns available:false when the session has no diagnostics blob', async () => {
     apiFetchMock.mockResolvedValueOnce(sessionEnvelope(''));
-    const res = await captureToolHandlers(false).get_session_diagnostics({ sessionId: SID });
+    const res = await diagnostics(false, { sessionId: SID });
     const payload = parse(res);
     expect(payload.available).toBe(false);
     expect(payload.reason).toMatch(/no diagnostics package/i);
@@ -70,7 +68,7 @@ describe('get_session_diagnostics tool', () => {
     apiFetchMock
       .mockResolvedValueOnce(sessionEnvelope('AgentDiagnostics-x.zip'))
       .mockResolvedValueOnce({ url: '/api/diagnostics/download?t=ABC' });
-    const res = await captureToolHandlers(false).get_session_diagnostics({ sessionId: SID });
+    const res = await diagnostics(false, { sessionId: SID });
     expect(parse(res).available).toBe(true);
     expect(apiFetchMock).toHaveBeenCalledTimes(2); // session lookup + ticket mint
   });
@@ -82,7 +80,7 @@ describe('get_session_diagnostics tool', () => {
     apiFetchMock
       .mockResolvedValueOnce({ tenantId: TENANT, diagnosticsBlobName: 'AgentDiagnostics-x.zip' })
       .mockResolvedValueOnce({ url: '/api/diagnostics/download?t=ABC' });
-    const res = await captureToolHandlers(false).get_session_diagnostics({ sessionId: SID });
+    const res = await diagnostics(false, { sessionId: SID });
     expect(res.isError).toBe(true);
     expect(apiFetchMock).toHaveBeenCalledTimes(1); // fails before minting a ticket
   });
@@ -99,7 +97,7 @@ describe('get_session_diagnostics tool', () => {
         sizeBytes: 12345,
       });
 
-    const res = await captureToolHandlers(false).get_session_diagnostics({ sessionId: SID });
+    const res = await diagnostics(false, { sessionId: SID });
     const payload = parse(res);
 
     expect(payload.available).toBe(true);
@@ -117,7 +115,7 @@ describe('get_session_diagnostics tool', () => {
       .mockResolvedValueOnce(sessionEnvelope('AgentDiagnostics-x.zip'))
       .mockResolvedValueOnce({ url: '/api/diagnostics/download?t=ABC' });
 
-    await captureToolHandlers(true).get_session_diagnostics({ sessionId: SID, tenantId: TENANT });
+    await diagnostics(true, { sessionId: SID, tenantId: TENANT });
 
     const ticketCall = apiFetchMock.mock.calls[1];
     expect(ticketCall[0]).toContain('/api/diagnostics/download-ticket');
@@ -131,7 +129,7 @@ describe('get_session_diagnostics tool', () => {
       .mockResolvedValueOnce(sessionEnvelope('AgentDiagnostics-x.zip'))
       .mockResolvedValueOnce({ success: true /* no url */ });
 
-    const res = await captureToolHandlers(false).get_session_diagnostics({ sessionId: SID });
+    const res = await diagnostics(false, { sessionId: SID });
     expect(res.isError).toBe(true);
   });
 });

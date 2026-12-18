@@ -8,7 +8,7 @@
  * ordinary warnings — first to fall off the 50-entry cap on a noisy session, and the Info-severity
  * ones (`agent_late_start` on a successful session, `diagnostics_uploaded`) never make it at all.
  *
- * `buildSessionCoverage` folds them into one block that `get_session_summary` places BEFORE the
+ * `buildSessionCoverage` folds them into one block that `get_session(view="summary")` places BEFORE the
  * key events, so a reader knows what was and was not observable before interpreting findings —
  * in particular before trusting the absence of an event. No backend field, no new event type:
  * the block is computed from the same event list the summary already fetches.

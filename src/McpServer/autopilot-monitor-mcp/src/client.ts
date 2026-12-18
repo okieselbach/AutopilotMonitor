@@ -108,7 +108,7 @@ interface CallerContext {
   homeTenantId?: string;
   /**
    * The caller's UPN (lowercase). Used only to derive a display label for the SYNTHESIZED home-tenant
-   * entry in list_tenants for a delegated caller: the home tenant is never in the backend-bounded
+   * entry in get_tenants(view="list") for a delegated caller: the home tenant is never in the backend-bounded
    * config/all subset, and the backend derives a tenant's DomainName from a member's UPN suffix at
    * onboarding anyway — so the UPN domain matches what the real row would say (web analog: upnDomain
    * in utils/homeTenantScope.ts).
@@ -185,7 +185,7 @@ export function hasGlobalScope(): boolean {
 }
 
 /**
- * True when the current caller may run the rule dry-runs (test_analyze_rule / test_log_pattern): their
+ * True when the current caller may run the rule dry-runs (test_rule(mode="session") / test_rule(mode="log_pattern")): their
  * backend routes are TenantAdminOrGlobalReader, so a platform role or the Tenant Admin role in the token's
  * tenant. Everyone else would only collect a 403, so those tools are not registered for them.
  */
@@ -223,7 +223,7 @@ export function getHomeTenantId(): string | undefined {
 /**
  * The current caller's UPN domain suffix (e.g. "contoso.com" from "alice@contoso.com"), or undefined
  * when no context is active / no UPN was captured. Display label for the synthesized home-tenant entry
- * in list_tenants — see CallerContext.upn.
+ * in get_tenants(view="list") — see CallerContext.upn.
  */
 /** The current caller's UPN (lowercase) as the access check recorded it, or undefined without a context. */
 export function getCallerUpn(): string | undefined {
@@ -278,7 +278,7 @@ export function pickGlobalOrTenantPath(globalPath: string, tenantPath: string, e
  *
  * This makes the "delegated must name a managed tenant; no aggregate" invariant explicit at the tool
  * boundary, on top of the backend middleware bound (which authorizes but cannot guess a tenantId). The ONE
- * deliberate exception is get_fleet_overview (admin.ts), which never goes through this guard: it calls the
+ * deliberate exception is get_metrics(metric="fleet") (admin.ts), which never goes through this guard: it calls the
  * two GlobalReadOrDelegatedSubset routes (global/sessions, global/stats/sessions) whose handlers the backend
  * bounds to the caller's managed set server-side — the same bounded aggregate the delegated web dashboard uses.
  */
@@ -296,7 +296,7 @@ export function enforceDelegatedTenant(tenantId?: string): string | undefined {
       'tenantId is required: as a delegated (MSP) user you must name the tenant to query. ' +
       `Managed tenants: ${allowed.join(', ')}` +
       (home ? `; or your own home tenant: ${home}.` : '.') +
-      ' Call list_tenants to see them with display names, or get_fleet_overview for a bounded aggregate across all of them.',
+      ' Call get_tenants(view="list") to see them with display names, or get_metrics(metric="fleet") for a bounded aggregate across all of them.',
     );
   }
   if (!allowed.includes(t) && t !== home) {
@@ -367,7 +367,7 @@ export interface ToolCallContext {
 
 /**
  * Per-argument echo policy: 'keys' renders only the property NAMES of an object-valued argument
- * (update_tenant_config.fields — which fields changed, never their values), 'drop' omits the
+ * (manage_tenant_config(action="update").fields — which fields changed, never their values), 'drop' omits the
  * argument entirely. Arguments without a policy are rendered verbatim, size-capped.
  */
 export type ArgPolicy = Record<string, 'keys' | 'drop'>;
@@ -524,7 +524,7 @@ async function apiFetch<T>(path: string, options: ApiFetchOptions = {}): Promise
 function buildQuery(params: Record<string, string | number | boolean | undefined | null>): string {
   const p = new URLSearchParams();
   // append, not set: object keys are unique, and set() searches the whole list on every call —
-  // quadratic for a caller-sized key set such as search_sessions' deviceProperties.
+  // quadratic for a caller-sized key set such as find_sessions(by="filters")' deviceProperties.
   for (const [k, v] of Object.entries(params)) {
     if (v != null && v !== '') p.append(k, String(v));
   }
@@ -710,7 +710,7 @@ export function extractItems(page: Record<string, unknown>): unknown[] | undefin
  * matches, drains, or hits a bounded budget — then returns an honest envelope.
  *
  * Why: endpoints whose filters are applied AFTER a single backend page fetch
- * (search_sessions deviceProperties, get_session_events / query_raw_events
+ * (find_sessions(by="filters") deviceProperties, query_events(mode="timeline") / query_events(mode="raw")
  * eventType/severity/source) can return a page with `count: 0` that still carries
  * a `nextLink`, because the matches live on a later page. A caller that stops at
  * the empty first page wrongly concludes "no results". This helper scans forward

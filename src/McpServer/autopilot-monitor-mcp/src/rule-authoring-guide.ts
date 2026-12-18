@@ -2,7 +2,7 @@
  * The rule-authoring guide served via get_resource(name="rule_authoring_guide").
  *
  * This is the complete, deterministic knowledge an AI needs to author gather
- * and analyze rules — the counterpart to retrieval via search_docs, which only
+ * and analyze rules — the counterpart to retrieval via search_knowledge(source="docs"), which only
  * returns fragments. Everything here mirrors verified engine behaviour:
  * - condition/factor semantics: Backend RuleEngine.ConditionEvaluators.cs
  * - guardrail matching: Agent GatherRuleGuards.cs
@@ -29,15 +29,15 @@ export const RULE_AUTHORING_GUIDE = {
       'get_resource(name="event_types") (which event types exist).',
     '2. Draft the rule as JSON. If the analysis needs data no existing event carries, draft the ' +
       'gather rule FIRST, then reference its outputEventType in the analyze rule.',
-    '3. Call validate_rule with the draft — fix every error, take warnings seriously.',
-    '4. For analyze rules: call test_analyze_rule with the draft plus a sessionId of a real ' +
+    '3. Call test_rule(mode="validate") with the draft — fix every error, take warnings seriously.',
+    '4. For analyze rules: call test_rule(mode="session") with the draft plus a sessionId of a real ' +
       'session from your tenant (ideally one where the rule SHOULD fire and one where it should ' +
       'NOT). The dry-run returns a per-condition trace with evidence — iterate until the verdict ' +
-      'matches your expectation. Nothing is persisted by a dry-run. test_analyze_rule and ' +
-      'test_log_pattern are listed for Tenant Admins and platform roles only; other roles hand the ' +
+      'matches your expectation. Nothing is persisted by a dry-run. test_rule(mode="session") and ' +
+      'test_rule(mode="log_pattern") are listed for Tenant Admins and platform roles only; other roles hand the ' +
       'validated draft to a Tenant Admin.',
     '5. Gather rules cannot be dry-run against a session (they execute on devices). For logparser ' +
-      'rules, test the regex with test_log_pattern against sample lines pasted from the real log ' +
+      'rules, test the regex with test_rule(mode="log_pattern") against sample lines pasted from the real log ' +
       'file — it uses the agent\'s exact .NET matching semantics. Then deploy to a test device/VM; ' +
       'the agent debug log setting for gather rules shows per-rule execution detail on-device.',
     '6. Create the finished rule in the portal (Rules → Gather Rules / Analyze Rules; Create Custom ' +
@@ -55,7 +55,7 @@ export const RULE_AUTHORING_GUIDE = {
       'such IDs (HTTP 409), including currently unused numbers: gaps are usually retired built-ins ' +
       'that may return. Use the CUSTOM category: it is the one scheme that passes both the schema ' +
       'pattern and the reservation. (The portal also accepts free-form IDs like an organization ' +
-      'prefix, but those fail the strict schema check in validate_rule — prefer CUSTOM.)',
+      'prefix, but those fail the strict schema check in test_rule(mode="validate") — prefer CUSTOM.)',
   },
 
   gatherRules: {
@@ -92,7 +92,7 @@ export const RULE_AUTHORING_GUIDE = {
         'runs against the parsed MESSAGE only; "text" = regex against the raw line), maxLines, ' +
         'trackPosition ("true" = only new lines on re-runs). Matching semantics: .NET regex engine, ' +
         'case-SENSITIVE (unlike analyze-rule regex conditions), first match per line. ALWAYS verify ' +
-        'the pattern with test_log_pattern against real lines from the log file — engines like ' +
+        'the pattern with test_rule(mode="log_pattern") against real lines from the log file — engines like ' +
         'JS/PHP/Python behave subtly differently from the agent\'s .NET engine.',
     },
     triggers: {
@@ -210,7 +210,7 @@ export const RULE_AUTHORING_GUIDE = {
       'dataField test whether ANY event of the type carries a non-empty value there — not_exists ' +
       'matches when none does, also when the event type is absent (e.g. "the ESP failure carried no ' +
       'errorCode"); without a dataField they test only the presence of the event type. An operator ' +
-      'the engine does not know silently evaluates to FALSE in production — validate_rule catches this.',
+      'the engine does not know silently evaluates to FALSE in production — test_rule(mode="validate") catches this.',
     required:
       'required=true conditions are the firing core: ALL of them must match or the rule produces ' +
       'nothing. required=false conditions are optional reinforcers whose evidence feeds ' +
@@ -228,10 +228,10 @@ export const RULE_AUTHORING_GUIDE = {
       'exists"), rarely as a required condition. A required not_exists on an IME-log-derived event ' +
       '(guardrails imeLogDerivedEventTypes: app_install_*, script_*, ime_*, …) is only as good as the log ' +
       'tracker: add a precondition { eventType: "ime_tracker_degraded", operator: "not_exists" } so the rule ' +
-      'stays silent when the tracker skipped work, or accept the risk knowingly — validate_rule warns. ' +
+      'stays silent when the tracker skipped work, or accept the risk knowingly — test_rule(mode="validate") warns. ' +
       'collector_degraded is the same gate for kernel/event-log watchers (precondition on ' +
       'collector_degraded not_exists, or dataField collector not_equals <name>). When reading a session, ' +
-      'get_session_summary → coverage.gaps lists the blind spots before the findings.',
+      'get_session(view="summary") → coverage.gaps lists the blind spots before the findings.',
     suppressByEvent:
       'On a condition, suppressByEvent {eventType, joinField} drops matches that a resolving event ' +
       'shares the joinField value with — e.g. app_install_failed suppressed by a later ' +
@@ -258,7 +258,7 @@ export const RULE_AUTHORING_GUIDE = {
       'exitCode / status / timeoutHours from the matched events, then a condition SIGNAL name. Unresolved tokens ' +
       'stay visible as {{token}} so typos are noticeable. A qualified token {{signal.key}} reads one key of one ' +
       'condition\'s evidence (counts, durations, thresholds, correlation fields such as {{pair.eventA_appName}}); ' +
-      'which keys a condition records depends on its source — validate_rule checks them. test_analyze_rule ' +
+      'which keys a condition records depends on its source — test_rule(mode="validate") checks them. test_rule(mode="session") ' +
       'returns the interpolated preview for a real session.',
     presentation:
       'Optional block that tells the portal and the AI how to show a finding: role (outcome = restates the session ' +
@@ -285,7 +285,7 @@ export const RULE_AUTHORING_GUIDE = {
       'the enrollment-end pass finalizes or resolves them. CRITICAL: interim-enabled rules need ' +
       'MONOTONIC conditions — a not_exists precondition on enrollment_complete / enrollment_failed ' +
       '/ session_timeout passes trivially mid-run, so gate on repetition (count factors + a ' +
-      'threshold above baseConfidence) instead. validate_rule lints all of this.',
+      'threshold above baseConfidence) instead. test_rule(mode="validate") lints all of this.',
     template: {
       ruleId: 'ANALYZE-CUSTOM-101',
       title: 'Repeated install failures of the same app',
@@ -341,13 +341,13 @@ export const RULE_AUTHORING_GUIDE = {
   },
 
   commonPitfalls: [
-    'Referencing an event type that never occurs in real sessions — check get_resource(name="event_types") and use test_analyze_rule\'s per-condition matchingEventCount to verify.',
+    'Referencing an event type that never occurs in real sessions — check get_resource(name="event_types") and use test_rule(mode="session")\'s per-condition matchingEventCount to verify.',
     'confidenceThreshold higher than baseConfidence plus all factor weights — the rule can mathematically never fire.',
     'Unanchored allow-list regex with not_regex — anchors (^, \\b) are mandatory or impostor values pass.',
     'A confidenceFactor condition like "count > 3" or "Count >= 3" — only the exact shapes "exists", "count >= N", "phase_duration > N" evaluate.',
-    'Gather targets outside the guardrail allowlists — the agent blocks them at run time; validate_rule checks this up front.',
-    'Testing a logparser regex in a JS/PHP/Python tester and assuming it behaves the same on the device — the agent uses the .NET engine and matches case-SENSITIVELY. Use test_log_pattern, which runs the exact agent semantics.',
-    'Running a plain-text log through the default cmtrace format — every line fails CMTrace parsing and nothing ever matches. Set parameters.format="text" (test_log_pattern reports this explicitly).',
+    'Gather targets outside the guardrail allowlists — the agent blocks them at run time; test_rule(mode="validate") checks this up front.',
+    'Testing a logparser regex in a JS/PHP/Python tester and assuming it behaves the same on the device — the agent uses the .NET engine and matches case-SENSITIVELY. Use test_rule(mode="log_pattern"), which runs the exact agent semantics.',
+    'Running a plain-text log through the default cmtrace format — every line fails CMTrace parsing and nothing ever matches. Set parameters.format="text" (test_rule(mode="log_pattern") reports this explicitly).',
     'Duplicate condition signals — evidence is keyed by signal, the second overwrites the first.',
     'Expecting gather events in sessions that ran BEFORE the gather rule was deployed — dry-run against a recent session.',
     'Adding an interim evaluateOn trigger to a rule whose only suppression is a not_exists precondition on enrollment_complete — mid-run that gate passes trivially and the rule fires on healthy in-flight sessions.',

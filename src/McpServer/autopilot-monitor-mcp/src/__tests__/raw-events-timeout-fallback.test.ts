@@ -1,5 +1,5 @@
 /**
- * Unit tests for the query_raw_events timeout path: an explicit pageSize now overrides the
+ * Unit tests for the query_events(mode="raw") timeout path: an explicit pageSize now overrides the
  * value a server nextLink carries (it used to be silently ignored, so "narrow the query"
  * after a timeout could not work), and a timed-out scan is retried once with a halved
  * pageSize on the SAME cursor instead of failing identically twice.
@@ -150,15 +150,15 @@ describe('scanWithTimeoutFallback', () => {
 
 describe('toolError timeout advice', () => {
   it('tells a continuation caller to pass an explicit smaller pageSize with the SAME continuation', () => {
-    const res = toolError('query_raw_events', { continuation: '/api/global/raw/events?pageSize=1000&continuation=tok' }, timeout());
+    const res = toolError('query_events(mode="raw")', { continuation: '/api/global/raw/events?pageSize=1000&continuation=tok' }, timeout());
     expect(res.isError).toBe(true);
-    expect(res.content[0].text).toContain('Timeout in query_raw_events');
+    expect(res.content[0].text).toContain('Timeout in query_events(mode="raw")');
     expect(res.content[0].text).toContain('SAME continuation');
     expect(res.content[0].text).toContain('pageSize');
   });
 
   it('keeps the generic narrowing advice for a first-page call', () => {
-    const res = toolError('query_raw_events', { eventType: 'x' }, timeout());
+    const res = toolError('query_events(mode="raw")', { eventType: 'x' }, timeout());
     expect(res.content[0].text).toContain('narrowing the query');
   });
 });
