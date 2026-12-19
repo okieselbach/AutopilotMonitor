@@ -1,8 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
-using System.IO;
-using System.IO.Compression;
 using System.Linq;
 using System.Net;
 using System.Text.Json;
@@ -228,26 +226,11 @@ namespace AutopilotMonitor.Functions.Functions.Sessions
             return response;
         }
 
-        private async Task<HttpResponseData> BuildDownloadResponse(
+        private static Task<HttpResponseData> BuildDownloadResponse(
             HttpRequestData req, DeletionManifest manifest, string tenantId, string sessionId)
         {
             var json = JsonSerializer.SerializeToUtf8Bytes(manifest, DeletionManifestJson.SerializerOptions);
-            byte[] gzipped;
-            using (var output = new MemoryStream())
-            {
-                using (var gzip = new GZipStream(output, CompressionLevel.Optimal, leaveOpen: true))
-                {
-                    await gzip.WriteAsync(json, 0, json.Length);
-                }
-                gzipped = output.ToArray();
-            }
-
-            var fileName = $"{tenantId}_{sessionId}_dryrun_{DateTime.UtcNow:yyyyMMddTHHmmssZ}.snapshot.json.gz";
-            var response = req.CreateResponse(HttpStatusCode.OK);
-            response.Headers.Add("Content-Type", "application/gzip");
-            response.Headers.Add("Content-Disposition", $"attachment; filename=\"{fileName}\"");
-            await response.Body.WriteAsync(gzipped, 0, gzipped.Length);
-            return response;
+            return req.GzipAttachmentAsync(json, $"{tenantId}_{sessionId}_dryrun_{DateTime.UtcNow:yyyyMMddTHHmmssZ}.snapshot.json.gz");
         }
 
         private static long EstimateSnapshotSizeBytes(DeletionManifest manifest)

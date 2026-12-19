@@ -44,12 +44,17 @@ namespace AutopilotMonitor.Shared.Diagnostics
 
         /// <summary>
         /// Domain-separation tag baked into the signed payload — a ticket minted for one download
-        /// surface never opens another. Diagnostics packages (default) and session-report ZIPs
-        /// share the codec, the signing key and the TTL, but not the purpose.
+        /// surface never opens another. Diagnostics packages (default), session-report ZIPs and
+        /// session exports share the codec, the signing key and the TTL, but not the purpose.
         /// </summary>
         public const string DiagnosticsPurpose = "diag-dl-v1";
         /// <summary>Purpose of a ticket for the operator <c>session-reports</c> container (report ZIPs, preserved diag copies).</summary>
         public const string SessionReportPurpose = "report-dl-v1";
+        /// <summary>
+        /// Purpose of a ticket for one session export: every stored row of one session of the minting
+        /// Global Admin's own tenant. The blob slot carries the session id; nothing is read from a blob.
+        /// </summary>
+        public const string SessionExportPurpose = "session-export-v1";
 
         private static readonly JsonSerializerOptions JsonOpts = new JsonSerializerOptions
         {

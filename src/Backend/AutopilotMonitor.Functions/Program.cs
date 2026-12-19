@@ -201,6 +201,9 @@ builder.Services.AddSingleton<AutopilotMonitor.Functions.Services.Deletion.Sessi
 builder.Services.AddSingleton<AutopilotMonitor.Functions.Services.SessionCopy.ISessionCopyStore>(
     sp => sp.GetRequiredService<TableStorageService>());
 builder.Services.AddSingleton<AutopilotMonitor.Functions.Services.SessionCopy.SessionCopyService>();
+// Session export (GA, via MCP get_session(view="export")): every row of one session of the caller's own tenant, built
+// from the same manifest at download time.
+builder.Services.AddSingleton<AutopilotMonitor.Functions.Services.SessionExport.SessionExportService>();
 // PR4: cascade-delete worker pipeline. Verifier + Handler are pure DI plumbing; Worker is the
 // queue poll-loop. Registered as HostedService in PR5 (the producer-wiring PR) so the queue
 // drains as soon as the flag-gated DeleteSessionFunction starts producing envelopes; without

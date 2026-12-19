@@ -1,3 +1,4 @@
+using System.IO.Compression;
 using System.Net;
 using AutopilotMonitor.Shared;
 using AutopilotMonitor.Shared.Models;
@@ -38,6 +39,29 @@ public static class ResponseHelper
     {
         var response = req.CreateResponse(status);
         await response.WriteAsJsonAsync(data);
+        return response;
+    }
+
+    /// <summary>
+    /// 200 OK with <paramref name="content"/> gzip-compressed as a file attachment (<c>application/gzip</c>): a
+    /// download an operator saves, never an API body a client parses.
+    /// </summary>
+    public static async Task<HttpResponseData> GzipAttachmentAsync(this HttpRequestData req, byte[] content, string fileName)
+    {
+        byte[] gzipped;
+        using (var output = new MemoryStream())
+        {
+            using (var gzip = new GZipStream(output, CompressionLevel.Optimal, leaveOpen: true))
+            {
+                await gzip.WriteAsync(content, 0, content.Length);
+            }
+            gzipped = output.ToArray();
+        }
+
+        var response = req.CreateResponse(HttpStatusCode.OK);
+        response.Headers.Add("Content-Type", "application/gzip");
+        response.Headers.Add("Content-Disposition", $"attachment; filename=\"{fileName}\"");
+        await response.Body.WriteAsync(gzipped, 0, gzipped.Length);
         return response;
     }
 

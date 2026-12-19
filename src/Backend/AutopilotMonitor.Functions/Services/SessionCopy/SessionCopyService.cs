@@ -55,7 +55,6 @@ namespace AutopilotMonitor.Functions.Services.SessionCopy
         internal const int MinReplacementFromChars = 3;
         internal const int MaxNamePool = 500;
         internal const int MaxShiftDays = 3650;
-        private const int InventoryReadParallelism = 16;
 
         // Statuses whose session still moves: a sweep would reclassify the copy (Stalled → Failed,
         // AwaitingUser → Incomplete) and could notify in the target tenant.
@@ -233,7 +232,8 @@ namespace AutopilotMonitor.Functions.Services.SessionCopy
             var manifest = await _manifests.BuildAsync(source, sourceSession, "session copy", actorRecord, new DeletionRetentionContext(), ct)
                 .ConfigureAwait(false);
             var copySource = SessionCopySource.FromManifest(manifest);
-            await LoadInventoryRowsAsync(copySource, ct).ConfigureAwait(false);
+            foreach (var (rowKey, row) in await SoftwareInventoryRows.ReadAsync(_store, copySource.TenantId, copySource.InventoryKeys, ct).ConfigureAwait(false))
+                copySource.InventoryRows[rowKey] = row;
 
             int days;
             if (body.StartDate != null)
@@ -422,30 +422,6 @@ namespace AutopilotMonitor.Functions.Services.SessionCopy
         }
 
         private static string Shorten(string value) => value.Length > 40 ? value.Substring(0, 40) + "…" : value;
-
-        private async Task LoadInventoryRowsAsync(SessionCopySource source, CancellationToken ct)
-        {
-            using var slots = new SemaphoreSlim(InventoryReadParallelism);
-            var rows = await Task.WhenAll(source.InventoryKeys.Select(async key =>
-            {
-                await slots.WaitAsync(ct).ConfigureAwait(false);
-                try
-                {
-                    var row = await _store.GetSoftwareInventoryRowAsync(source.TenantId, key.Vendor ?? string.Empty, key.Name ?? string.Empty, key.Version ?? string.Empty, ct)
-                        .ConfigureAwait(false);
-                    return (Key: TableStorageService.BuildSoftwareInventoryRowKey(key.Vendor ?? string.Empty, key.Name ?? string.Empty, key.Version ?? string.Empty), Row: row);
-                }
-                finally
-                {
-                    slots.Release();
-                }
-            })).ConfigureAwait(false);
-            foreach (var (key, row) in rows)
-            {
-                if (row != null)
-                    source.InventoryRows[key] = row;
-            }
-        }
 
         private static List<TableEntity> Annotations(
             SessionCopyPlan plan, string source, string sourceSession, string target, bool scrub, int days, DateTime now)

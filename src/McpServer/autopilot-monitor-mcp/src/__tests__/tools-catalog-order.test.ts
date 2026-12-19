@@ -147,6 +147,8 @@ describe('role catalog snapshot — privilege-leak guard', () => {
     'get_platform.session_reports',
     'get_resource',
     'get_session.diagnostics',
+    // Session export (strictGa): every row of one session of the caller's own tenant.
+    'get_session.export',
     'get_session.record',
     'get_session.summary',
     'get_session.timing',
@@ -219,6 +221,10 @@ describe('role catalog snapshot — privilege-leak guard', () => {
   // (POST global/sessions/{sessionId}/copy is GlobalAdminOnly).
   const SESSION_COPY_GA_STRICT = ['manage_session.copy'];
 
+  // Session export: strictGa only, like the copy that feeds it with sessions of other tenants
+  // (POST global/sessions/{sessionId}/export-ticket is GlobalAdminOnly and reads the caller's own tenant only).
+  const SESSION_EXPORT_GA_STRICT = ['get_session.export'];
+
   const GA_STRICT = [
     ...RAW_GA_STRICT,
     ...CONFIG_GA_STRICT,
@@ -226,6 +232,7 @@ describe('role catalog snapshot — privilege-leak guard', () => {
     ...RULE_SUBMISSION_WRITE_GA_STRICT,
     ...MAINTENANCE_WRITE_GA_STRICT,
     ...SESSION_COPY_GA_STRICT,
+    ...SESSION_EXPORT_GA_STRICT,
   ];
 
   // Platform-only operations: a non-platform caller (tenant or delegated) gets no

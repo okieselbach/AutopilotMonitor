@@ -1,5 +1,3 @@
-using AutopilotMonitor.Functions.Functions.Sessions;
-using AutopilotMonitor.Functions.Security;
 using AutopilotMonitor.Functions.Services;
 using AutopilotMonitor.Functions.Services.Deletion;
 using AutopilotMonitor.Functions.Services.SessionCopy;
@@ -23,30 +21,20 @@ namespace AutopilotMonitor.Functions.Tests.SessionCopy;
 [Trait("Category", Azurite.Category)]
 public class SessionCopyStorageTests
 {
-    private const string SourceTenant = "aaaaaaaa-0000-4000-8000-000000000001";
+    private const string SourceTenant = SessionStorageSeed.Tenant;
     private const string TargetTenant = "bbbbbbbb-0000-4000-8000-000000000002";
-    private const string SourceSession = "cccccccc-0000-4000-8000-000000000003";
+    private const string SourceSession = SessionStorageSeed.Session;
     private const string Actor = "ga@example.test";
 
-    private static readonly DateTime Started = new(2026, 11, 2, 8, 0, 0, DateTimeKind.Utc);
-
-    private static readonly SoftwareInventoryItem VpnClient = new()
-    {
-        NormalizedVendor = "contoso", NormalizedName = "contoso vpn client", NormalizedVersion = "1.0",
-        DisplayName = "Contoso VPN Client", Publisher = "Contoso Ltd", RegistrySource = "HKLM", NormalizationConfidence = "high",
-    };
-
-    private static readonly string[] Tables = SessionCopyTables.Known
-        .Concat(new[] { Constants.TableNames.SoftwareInventory, Constants.TableNames.SessionTombstones })
-        .ToArray();
+    private static readonly string[] Tables = SessionStorageSeed.Tables;
 
     [Theory, AzuriteStore]
     public async Task A_copy_writes_every_row_once_and_its_token_writes_nothing_twice(string store)
     {
         _ = store;
         await using var tables = await AzuriteTables.CreateAsync(Tables);
-        var storage = Storage(tables);
-        await SeedSourceAsync(storage);
+        var storage = SessionStorageSeed.Storage(tables);
+        await SessionStorageSeed.SeedAsync(storage);
         var service = Service(storage, storage);
 
         var dryRun = (await service.CopyAsync(SourceSession, Body(), Actor, CancellationToken.None)).Response!;
@@ -96,8 +84,8 @@ public class SessionCopyStorageTests
     {
         _ = store;
         await using var tables = await AzuriteTables.CreateAsync(Tables);
-        var storage = Storage(tables);
-        await SeedSourceAsync(storage);
+        var storage = SessionStorageSeed.Storage(tables);
+        await SessionStorageSeed.SeedAsync(storage);
         var dryRun = (await Service(storage, storage).CopyAsync(SourceSession, Body(), Actor, CancellationToken.None)).Response!;
         Assert.True(dryRun.Outcome == SessionCopyOutcomes.Planned, Describe(dryRun));
 
@@ -132,14 +120,6 @@ public class SessionCopyStorageTests
         PlanToken = planToken,
     };
 
-    private static TableStorageService Storage(AzuriteTables tables)
-    {
-        var service = new Mock<TableServiceClient>();
-        foreach (var table in Tables)
-            service.Setup(s => s.GetTableClient(table)).Returns(tables[table]);
-        return new TableStorageService(service.Object, NullLogger<TableStorageService>.Instance);
-    }
-
     private static SessionCopyService Service(TableStorageService storage, ISessionCopyStore store)
     {
         var configs = new Mock<IConfigRepository>();
@@ -150,49 +130,6 @@ public class SessionCopyStorageTests
         return new SessionCopyService(new DeletionManifestBuilder(storage), storage, store, configs.Object,
             new Mock<ISessionRepository>().Object, new Mock<IMaintenanceRepository>().Object, NullLogger<SessionCopyService>.Instance);
     }
-
-    private static async Task SeedSourceAsync(TableStorageService storage)
-    {
-        var facts = RegisterSessionFunction.BuildServerFacts(
-            RegisterSessionServerFactsTests.Request(new Uri("https://devices.example.net/api/agent/register-session")),
-            new SecurityValidationResult());
-        Assert.True(await storage.StoreSessionAsync(new SessionRegistration
-        {
-            TenantId = SourceTenant,
-            SessionId = SourceSession,
-            SerialNumber = "5CG1234XYZ",
-            DeviceName = "CX-LAPTOP-0042",
-            Manufacturer = "HP",
-            Model = "EliteBook 840",
-            StartedAt = Started,
-        }, facts));
-
-        await storage.StoreEventsBatchAsync(new List<EnrollmentEvent>
-        {
-            Event(1, "autopilot_profile", "Autopilot profile received",
-                new() { ["CloudAssignedTenantDomain"] = "contoso.com", ["CloudAssignedDeviceName"] = "CX-%SERIAL%" }),
-            Event(2, "user_signed_in", "Signed in as jdoe@contoso.com", new() { ["upn"] = "jdoe@contoso.com" }),
-        });
-
-        await storage.UpsertSessionInventoryContributionsAsync(SourceTenant, SourceSession, new[] { VpnClient });
-        await storage.IncrementSoftwareInventoryEntryAsync(SourceTenant, VpnClient, SourceSession);
-        Assert.True(await storage.UpdateSessionStatusAsync(SourceTenant, SourceSession, SessionStatus.Succeeded, "test",
-            completedAt: Started.AddHours(1)));
-    }
-
-    private static EnrollmentEvent Event(int sequence, string type, string message, Dictionary<string, object> data) => new()
-    {
-        EventId = Guid.NewGuid().ToString("D"),
-        TenantId = SourceTenant,
-        SessionId = SourceSession,
-        Timestamp = Started.AddMinutes(sequence),
-        EventType = type,
-        Severity = EventSeverity.Info,
-        Source = "Agent",
-        Message = message,
-        Data = data,
-        Sequence = sequence,
-    };
 
     private static async Task<List<TableEntity>> RowsAsync(TableClient table, string partitionKey)
     {

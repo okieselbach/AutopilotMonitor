@@ -23,6 +23,7 @@ import type {
   ImeVersionHistoryEntry,
   ImeVersionHistoryLeanEntry,
   MetricsSummaryResponse,
+  SessionExportTicketResponse,
   SessionListResponse,
 } from '../generated/wire-types.generated.js';
 // Generated vocabularies (values, not just types) — see wire-vocabularies.generated.ts.
@@ -106,7 +107,7 @@ const phaseName = (phase: unknown, enrollmentType: unknown): string => {
 // ── Registration ────────────────────────────────────────────────────────
 
 export function addSessionOperations(reg: OperationRegistry, ctx: CatalogContext): void {
-  const { ga, delegated } = ctx;
+  const { ga, strictGa, delegated } = ctx;
   // Session-bound reads (get_session, events, summary, diagnostics) resolve the tenant from the
   // session itself; the standard scope / default-tenant wording would be wrong for them.
   const SESSION_TENANT_TEXT = 'Optional; resolved from the session when omitted.';
@@ -343,6 +344,35 @@ export function addSessionOperations(reg: OperationRegistry, ctx: CatalogContext
         // The layout is static per deployment: one resource read per conversation instead of
         // ~5k characters repeated on every ticket.
         zipLayoutResource: 'get_resource(name="diag_zip_layout")',
+      }, MAX_RESULT_SIZE_CHARS.small);
+    },
+  }));
+
+  // get_session(view="export"): Global Admin, own tenant only. No tenantId argument: the backend
+  // takes the tenant from the caller's token and never reads another tenant's partition.
+  if (strictGa) reg.add('get_session', 'export', defineOp({
+    annotations: READ_ONLY,
+    input: {
+      sessionId: SessionIdSchema.describe('Session UUID'),
+    },
+    run: async (args) => {
+      const { sessionId } = args;
+      const ticket = await apiFetch<SessionExportTicketResponse>(
+        `/api/global/sessions/${encodeURIComponent(sessionId)}/export-ticket`, { method: 'POST' });
+      if (!ticket?.url) {
+        throw new Error('Backend did not return a download URL for the session export.');
+      }
+      const downloadUrl = ticket.url.startsWith('http') ? ticket.url : `${API_BASE_URL}${ticket.url}`;
+      return toolResultText({
+        sessionId: ticket.sessionId,
+        tenantId: ticket.tenantId,
+        fileName: ticket.fileName,
+        downloadUrl,
+        expiresAt: ticket.expiresAt,
+        instructions:
+          'Download from downloadUrl with NO auth header (it carries a short-lived signed ticket) and save it as ' +
+          'fileName: gzip-compressed JSON with every stored row of the session, each column with its storage type, ' +
+          'built when you download it. The URL expires at expiresAt; call this view again for a fresh one.',
       }, MAX_RESULT_SIZE_CHARS.small);
     },
   }));
@@ -650,7 +680,7 @@ export function addSessionOperations(reg: OperationRegistry, ctx: CatalogContext
       const tenantId = enforceDelegatedTenant(rawTenantId);
       const prefix = pickGlobalOrTenantPath('/api/global/metrics', '/api/metrics', tenantId);
       const data = await apiFetch<MetricsSummaryResponse>(`${prefix}/summary${buildQuery({ tenantId, days })}`);
-      return toolResultText(data, MAX_RESULT_SIZE_CHARS.small);
+      return toolResultText(data, MAX_RESULT_SIZE_CHARS.fleetAggregate);
     },
   }));
 

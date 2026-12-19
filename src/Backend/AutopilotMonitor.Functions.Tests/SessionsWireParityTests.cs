@@ -1181,6 +1181,33 @@ public class SessionsWireParityTests
             });
     }
 
+    // ---- SessionExportTicket (POST global/sessions/{sessionId}/export-ticket) ------------------
+
+    [Fact]
+    public void SessionExportTicketResponse_pins_the_ticket_shape()
+    {
+        var expiresAt = new DateTime(2026, 12, 19, 12, 40, 0, DateTimeKind.Utc);
+        AssertParity(
+            new
+            {
+                success = true,
+                url = "/api/global/session-exports/download?t=dGVzdC10aWNrZXQ%3D",
+                expiresAt,
+                tenantId = "6a6a35a2-30b2-4f2f-9a1b-6d9f1a2b3c4d",
+                sessionId = "0b6f7a37-1111-4d61-9c93-0aa111111111",
+                fileName = "session-export_0b6f7a37-1111-4d61-9c93-0aa111111111.json.gz",
+            },
+            new SessionExportTicketResponse
+            {
+                Success = true,
+                Url = "/api/global/session-exports/download?t=dGVzdC10aWNrZXQ%3D",
+                ExpiresAt = expiresAt,
+                TenantId = "6a6a35a2-30b2-4f2f-9a1b-6d9f1a2b3c4d",
+                SessionId = "0b6f7a37-1111-4d61-9c93-0aa111111111",
+                FileName = "session-export_0b6f7a37-1111-4d61-9c93-0aa111111111.json.gz",
+            });
+    }
+
     private static void AssertParity(object anonymousLiteral, IApiResponse typed)
         => ApiResponseWireParityTests.AssertWireIdentical(anonymousLiteral, typed);
 }

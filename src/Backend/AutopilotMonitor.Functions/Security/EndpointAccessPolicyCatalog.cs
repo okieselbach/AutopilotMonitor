@@ -252,6 +252,9 @@ public static class EndpointAccessPolicyCatalog
         // Ticket-gated session-report download (MCP/AI clients with no JWT) — same model, its
         // own ticket purpose; minted at global/session-reports/download-ticket (GlobalReadOrAdmin).
         new("GET",    "global/session-reports/download", EndpointPolicy.PublicAnonymous),
+        // Ticket-gated session export (operator scripts with no JWT): own ticket purpose; minted at
+        // global/sessions/{sessionId}/export-ticket (GlobalAdminOnly, caller's own tenant only).
+        new("GET",    "global/session-exports/download", EndpointPolicy.PublicAnonymous),
         // Azure Monitor action-group webhook (Common Alert Schema → ops event). Action groups
         // cannot send custom headers, so the shared secret travels as ?secret= and is compared
         // in constant time against the OpsAlertWebhookSecret app setting (fail-closed while
@@ -540,6 +543,7 @@ public static class EndpointAccessPolicyCatalog
         new("GET",    "global/sessions/{sessionId}/delete/preview",   EndpointPolicy.GlobalReadOrAdmin),
         new("POST",   "global/sessions/{sessionId}/restore",          EndpointPolicy.GlobalAdminOnly),
         new("POST",   "global/sessions/{sessionId}/copy",             EndpointPolicy.GlobalAdminOnly),
+        new("POST",   "global/sessions/{sessionId}/export-ticket",    EndpointPolicy.GlobalAdminOnly),
         new("GET",    "global/sessions/{sessionId}/deletion-manifest", EndpointPolicy.GlobalReadOrAdmin),
         // Platform-operational (cascade-delete restore prep) — GA + read-only Reader only, NOT delegated.
         new("GET",    "global/tenants/{tenantId}/deletion-manifests",  EndpointPolicy.GlobalReadOrAdmin, TenantScoping.RouteParam, excludeDelegated: true),

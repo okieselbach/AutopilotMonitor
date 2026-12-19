@@ -279,6 +279,8 @@ export const MAX_RESULT_SIZE_CHARS = {
   indexSessions: 200_000,
   /** Generic raw table — TableEntity columns are unbounded; paranoid headroom. */
   rawTable: 500_000,
+  /** Unpaged cross-tenant aggregates with one row per tenant or per location: they grow with the fleet. */
+  fleetAggregate: 150_000,
   /** Compact metadata responses (single objects, summaries, lists < 50 items). */
   small: 50_000,
 } as const;

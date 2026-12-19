@@ -70,6 +70,8 @@ public class NoStoreCacheMiddleware : IFunctionsWorkerMiddleware
         "/api/global/raw/",          // GA cross-tenant raw event/session/table surfaces
         "/api/global/search/",       // GA cross-tenant search results
         "/api/global/session-reports/", // /download-url (SAS) + /{reportId}/note
+        "/api/global/sessions/",        // /{sessionId}/delete/preview, /deletion-manifest, /copy, /restore: whole sessions; /export-ticket: a ticket
+        "/api/global/session-exports/", // /download?t=… — every row of one session
         "/api/global/feedback/",        // /{feedbackId} — the triaged entry with its note
         "/api/global/backups/",         // covers /{backupId}, /jobs/{jobId} — same secret-bearing rationale
     };

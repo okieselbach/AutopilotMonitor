@@ -386,6 +386,8 @@ public class EndpointPolicyCatalogCompletenessTests
     [InlineData("POST", "/api/diagnostics/download-ticket", false)]// MemberRead (JWT) — mints the ticket
     [InlineData("GET",  "/api/global/session-reports/download", true)]         // PublicAnonymous (ticket-gated report stream)
     [InlineData("POST", "/api/global/session-reports/download-ticket", false)] // GlobalReadOrAdmin (JWT) — mints the ticket
+    [InlineData("GET",  "/api/global/session-exports/download", true)]         // PublicAnonymous (ticket-gated session export)
+    [InlineData("POST", "/api/global/sessions/00000000-0000-0000-0000-000000000001/export-ticket", false)] // GlobalAdminOnly (JWT) — mints the ticket
     [InlineData("GET",  "/api/health",                   true)]   // PublicAnonymous
     [InlineData("POST", "/api/agent/telemetry",          true)]   // DeviceOrBootstrapAuth
     [InlineData("GET",  "/api/bootstrap/validate/ABC123", true)]  // PublicAnonymous (param route)

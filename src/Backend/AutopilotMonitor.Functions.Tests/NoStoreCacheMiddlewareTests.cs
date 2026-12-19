@@ -24,6 +24,11 @@ public class NoStoreCacheMiddlewareTests
     [InlineData("/api/diagnostics/download")]          // ticket-gated anonymous ZIP stream
     [InlineData("/api/global/session-reports/download-ticket")] // short-lived signed report download credential
     [InlineData("/api/global/session-reports/download")]        // ticket-gated anonymous report ZIP stream
+    [InlineData("/api/global/sessions/session-guid-here/export-ticket")]   // short-lived signed session export credential
+    [InlineData("/api/global/session-exports/download")]                   // ticket-gated anonymous session export
+    [InlineData("/api/global/sessions/session-guid-here/delete/preview")]  // mode=full|download: every row of a session
+    [InlineData("/api/global/sessions/session-guid-here/deletion-manifest")]
+    [InlineData("/api/global/sessions/session-guid-here/copy")]
     // /api/search/* — quick, sessions, sessions-by-event, sessions-by-cve (all return session PII)
     [InlineData("/api/search/quick")]
     [InlineData("/api/search/sessions")]

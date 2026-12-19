@@ -43,7 +43,8 @@ const ROLES: Role[] = [
   // Lowered 2026-12-19 by the consolidation into operation tools (Global Admin 61 → 15 tools, tenant user 28 → 8):
   // one description per domain with one line per operation, reading guidance moved into the first result page
   // (measured 43,534, 31,445, 22,685, 21,774 and 23,654 chars; before 102,904, 83,220, 55,580, 52,348 and 56,713).
-  { label: 'global-admin', isGlobalAdmin: true, isGlobalReader: false, maxCatalogChars: 43_534 },
+  // Global Admin raised 2026-12-19 by 164 chars for get_session(view="export"): one operation line and one enum value.
+  { label: 'global-admin', isGlobalAdmin: true, isGlobalReader: false, maxCatalogChars: 43_698 },
   { label: 'global-reader', isGlobalAdmin: false, isGlobalReader: true, maxCatalogChars: 31_445 },
   { label: 'tenant-admin', isGlobalAdmin: false, isGlobalReader: false, tenantRole: 'Admin', maxCatalogChars: 22_685 },
   { label: 'tenant-user', isGlobalAdmin: false, isGlobalReader: false, maxCatalogChars: 21_774 },

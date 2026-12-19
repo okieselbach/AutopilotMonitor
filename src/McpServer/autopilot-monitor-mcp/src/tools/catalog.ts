@@ -105,6 +105,13 @@ export function catalogSpecs(ctx: CatalogContext): ToolSpec[] {
             'available=false: no package was uploaded (upload mode Off, or OnFailure on a successful session) — ' +
             'continue with the backend telemetry.',
         },
+        export: {
+          line: 'a ~10-minute download URL for every stored row of a session of your own tenant, to fill a local emulator; sessions of other tenants are refused.',
+          notes:
+            'Takes no tenantId: the session must belong to your own tenant. For a session of another tenant, copy it ' +
+            'into your own tenant with manage_session(action="copy") first, which replaces its identities, then export ' +
+            'the copy.',
+        },
       },
     },
     {

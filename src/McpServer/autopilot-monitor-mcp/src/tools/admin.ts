@@ -446,7 +446,7 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
       if (tenantId) params.tenantId = tenantId;
       const prefix = pickGlobalOrTenantPath('/api/global/metrics', '/api/metrics', tenantId);
       const data = await apiFetch<GeographicMetricsResponse>(`${prefix}/geographic${buildQuery(params)}`);
-      return toolResultText(data, MAX_RESULT_SIZE_CHARS.small);
+      return toolResultText(data, MAX_RESULT_SIZE_CHARS.fleetAggregate);
     },
   }));
 

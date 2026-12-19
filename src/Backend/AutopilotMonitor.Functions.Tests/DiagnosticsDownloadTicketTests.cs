@@ -55,6 +55,30 @@ public class DiagnosticsDownloadTicketTests
     }
 
     [Fact]
+    public void Session_export_ticket_opens_only_the_export_surface()
+    {
+        const string Session = "0b6f7a37-1111-4d61-9c93-0aa111111111";
+        var export = DiagnosticsDownloadTicket.Encode(TenantA, Session, "SessionExport",
+            purpose: DiagnosticsDownloadTicket.SessionExportPurpose);
+        var diag = DiagnosticsDownloadTicket.Encode(TenantA, Session, "Hosted");
+        var report = DiagnosticsDownloadTicket.Encode(TenantA, Session, "SessionReports",
+            purpose: DiagnosticsDownloadTicket.SessionReportPurpose);
+
+        Assert.True(DiagnosticsDownloadTicket.TryDecode(export, out var tid, out var sid, out _, out _,
+            purpose: DiagnosticsDownloadTicket.SessionExportPurpose));
+        Assert.Equal((TenantA, Session), (tid, sid));
+
+        Assert.False(DiagnosticsDownloadTicket.TryDecode(export, out _, out _, out _, out var asDiag));
+        Assert.False(DiagnosticsDownloadTicket.TryDecode(export, out _, out _, out _, out var asReport,
+            purpose: DiagnosticsDownloadTicket.SessionReportPurpose));
+        Assert.False(DiagnosticsDownloadTicket.TryDecode(diag, out _, out _, out _, out var fromDiag,
+            purpose: DiagnosticsDownloadTicket.SessionExportPurpose));
+        Assert.False(DiagnosticsDownloadTicket.TryDecode(report, out _, out _, out _, out var fromReport,
+            purpose: DiagnosticsDownloadTicket.SessionExportPurpose));
+        Assert.All(new[] { asDiag, asReport, fromDiag, fromReport }, reason => Assert.Equal("wrong_purpose", reason));
+    }
+
+    [Fact]
     public void Default_purpose_is_diagnostics()
     {
         var token = DiagnosticsDownloadTicket.Encode(TenantA, BlobA, "Hosted");

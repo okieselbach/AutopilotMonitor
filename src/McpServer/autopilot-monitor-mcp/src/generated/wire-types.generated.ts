@@ -5442,6 +5442,18 @@ export interface SessionDeletionRejectedResponse {
   manifestId?: string;
 }
 
+/** Response of POST global/sessions/{sessionId}/export-ticket: a short-lived, self-authenticating download URL for every stored row of one session of the caller's own tenant (HMAC ticket in the query string). */
+export interface SessionExportTicketResponse {
+  success: boolean;
+  /** Relative download URL ("/api/global/session-exports/download?t=..."). */
+  url: string;
+  expiresAt: string;
+  tenantId: string;
+  sessionId: string;
+  /** Name of the gzip-compressed JSON file the URL returns. */
+  fileName: string;
+}
+
 /** Paged session listing envelope shared by GetSessions, GetAllSessions, SearchSessionsByCve and SearchSessionsByEvent (identical wire shape). */
 export interface SessionListResponse {
   success: boolean;
