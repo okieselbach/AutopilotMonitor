@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { ApiError, apiFetch, buildQuery, jsonBody, DEFAULT_FIRST_PAGE_SIZE, effectivePageSize, enforceDelegatedTenant, enforceDelegatedTenantForPage, followNextLink, pageSizeForCall, pickGlobalOrTenantPath, scanWithTimeoutFallback } from '../client.js';
 import { defineOp, type OperationRegistry } from './operation-tool.js';
 import type { CatalogContext } from './catalog.js';
-import { InvalidArgumentsError, READ_ONLY, MAX_RESULT_SIZE_CHARS, LEAN_EVENT_FIELDS, LEAN_EVENT_OMISSION, leanFieldSelection, SUMMARY_EVENT_FIELDS, toolResultText, SessionIdSchema, isBenignHealthDetectionReport, foreignSuccessRunIds, isCorrectedForeignFailure, tenantIdDescription, pageSizeDescription, CONTINUATION_DESCRIPTION, ContinuationSchema, daysDescription, supportOnlyNotice } from './shared.js';
+import { InvalidArgumentsError, READ_ONLY, MAX_RESULT_SIZE_CHARS, LEAN_EVENT_FIELDS, LEAN_EVENT_OMISSION, leanFieldSelection, SUMMARY_EVENT_FIELDS, toolResultText, SessionIdSchema, isBenignHealthDetectionReport, foreignSuccessRunIds, isCorrectedForeignFailure, tenantIdDescription, pageSizeDescription, CONTINUATION_DESCRIPTION, ContinuationSchema, supportOnlyNotice, boundedWindowInput, trailingWindow, windowBounds } from './shared.js';
 import { lookupErrorCode } from '../error-code-catalog.js';
 import { withEventTypeNote, assertKnownDevicePropertyKeys } from '../resource-catalog.js';
 import { interpolateAnalysisResults, resolvedPresentationOf } from '../interpolate-rule-template.js';
@@ -81,13 +81,6 @@ export function isHistoricImeReplay(e: Record<string, unknown>): boolean {
   const ts = Date.parse(String(e.timestamp ?? ''));
   return Number.isFinite(rej) && Number.isFinite(ts) && ts - rej > HISTORIC_REPLAY_THRESHOLD_MS;
 }
-// Permissive ISO-8601 guard: rejects unparseable junk (which the backend would
-// silently treat as no filter) while still accepting the date-only and
-// timezone-offset forms the backend honors.
-const IsoDateString = z.string().refine(
-  (s) => !Number.isNaN(Date.parse(s)),
-  { message: 'Must be a parseable ISO 8601 date/datetime, e.g. "2024-01-15" or "2024-01-15T00:00:00Z".' },
-);
 const SEVERITY_RANK: Record<string, number> = { Trace: -1, Debug: 0, Info: 1, Warning: 2, Error: 3, Critical: 4 };
 // Phase labels MUST mirror the backend EnrollmentPhase enum and the web's
 // phaseConstants.ts (the product's source of truth). The only per-enrollment
@@ -135,8 +128,7 @@ export function addSessionOperations(reg: OperationRegistry, ctx: CatalogContext
         'Windows 365 Cloud PC as detected by the agent (Windows365 registry key AND CloudManagedDesktopExtension service; sticky-true). ' +
         'Independent of validatedBy="CloudPc" (server-side Graph check). False on sessions from agents predating the field.'),
       geoCountry: z.string().optional().describe('Country of enrollment (2-letter ISO code, e.g. "DE", "US")'),
-      from: IsoDateString.optional().describe('ISO 8601 datetime — only sessions started after this'),
-      to: IsoDateString.optional().describe('ISO 8601 datetime — only sessions started before this'),
+      ...boundedWindowInput(),
       agentVersion: z.string().optional().describe('Monitor Agent version (exact match, e.g. "2.0.626")'),
       agentVersionPrefix: z.string().optional()
         .describe('Monitor Agent version prefix (e.g. "2.0." matches every 2.0.x build). Mutually exclusive with agentVersion (exact wins).'),
@@ -173,7 +165,8 @@ export function addSessionOperations(reg: OperationRegistry, ctx: CatalogContext
       continuation: ContinuationSchema.optional().describe(CONTINUATION_DESCRIPTION),
     },
     run: async (args) => {
-      const { format, deviceProperties, tenantId: rawTenantId, pageSize: explicitPageSize, continuation, from: startedAfter, to: startedBefore, ...filters } = args;
+      const { format, deviceProperties, tenantId: rawTenantId, pageSize: explicitPageSize, continuation, days, from, to, ...filters } = args;
+      const { from: startedAfter, to: startedBefore } = windowBounds({ days, from, to });
       const rest = { ...filters, startedAfter, startedBefore };
       const pageSize = pageSizeForCall(explicitPageSize, continuation, DEFAULT_FIRST_PAGE_SIZE);
       // Delegated (MSP): require a managed tenantId (no aggregate); a page-2 call carries it inside the
@@ -668,16 +661,16 @@ export function addSessionOperations(reg: OperationRegistry, ctx: CatalogContext
   }));
 
   // get_metrics
+  const outcomesWindow = trailingWindow(365, 30);
   reg.add('get_metrics', 'outcomes', defineOp({
     annotations: READ_ONLY,
     input: {
       tenantId: z.string().optional().describe(tenantIdDescription(ga, delegated)),
-      days: z.coerce.number().int().min(1).max(365).optional().default(30)
-        .describe(daysDescription(30, 365)),
+      ...outcomesWindow.input,
     },
     run: async (args) => {
-      const { tenantId: rawTenantId, days } = args;
-      const tenantId = enforceDelegatedTenant(rawTenantId);
+      const tenantId = enforceDelegatedTenant(args.tenantId);
+      const days = outcomesWindow.days(args);
       const prefix = pickGlobalOrTenantPath('/api/global/metrics', '/api/metrics', tenantId);
       const data = await apiFetch<MetricsSummaryResponse>(`${prefix}/summary${buildQuery({ tenantId, days })}`);
       return toolResultText(data, MAX_RESULT_SIZE_CHARS.fleetAggregate);

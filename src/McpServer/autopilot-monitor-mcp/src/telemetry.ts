@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { ProtocolErrorCode } from '@modelcontextprotocol/server';
 import {
   createToolCallContext, runWithToolCallContext, hasGlobalScope, isDelegated, getCallerUpn, getCallerSignal,
-  type ArgPolicy,
+  type ArgPolicy, type OperationCall,
 } from './client.js';
 import { InvalidArgumentsError, OVERFLOW_META_KEY } from './tools/shared.js';
 
@@ -109,11 +109,12 @@ export async function withToolTelemetry<T>(
   args: Record<string, unknown>,
   fn: () => T | Promise<T>,
   argPolicy?: ArgPolicy,
+  operation?: OperationCall,
 ): Promise<T> {
   // One correlation id per tool call — sent on every backend request the call makes and written
   // into the tool_call line below, so an MCP log line and the backend request rows join on it.
   const correlationId = randomUUID();
-  const context = createToolCallContext(toolName, correlationId, argPolicy);
+  const context = createToolCallContext(toolName, correlationId, argPolicy, operation);
   if (!toolLoggingEnabled) {
     return runWithToolCallContext(context, fn) as Promise<T>;
   }

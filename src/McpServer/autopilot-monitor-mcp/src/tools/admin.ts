@@ -3,7 +3,7 @@ import { ApiError, apiFetch, buildQuery, DEFAULT_FIRST_PAGE_SIZE, effectivePageS
 import { defineOp, type OperationRegistry } from './operation-tool.js';
 import type { CatalogContext } from './catalog.js';
 import { getResourceContent, withEventTypeNote, RESOURCE_NAMES } from '../resource-catalog.js';
-import { InvalidArgumentsError, READ_ONLY, READ_ONLY_OPEN, MUTATING, MAX_RESULT_SIZE_CHARS, LEAN_RAW_EVENT_FIELDS, LEAN_RAW_EVENT_OMISSION, leanFieldSelection, toolResultText, SessionIdSchema, TenantGuidSchema, ObjectIdSchema, tenantIdDescription, pageSizeDescription, CONTINUATION_DESCRIPTION, ContinuationSchema, daysDescription } from './shared.js';
+import { InvalidArgumentsError, READ_ONLY, READ_ONLY_OPEN, MUTATING, MAX_RESULT_SIZE_CHARS, LEAN_RAW_EVENT_FIELDS, LEAN_RAW_EVENT_OMISSION, leanFieldSelection, toolResultText, SessionIdSchema, TenantGuidSchema, ObjectIdSchema, tenantIdDescription, pageSizeDescription, CONTINUATION_DESCRIPTION, ContinuationSchema, trailingWindow, boundedWindowInput, windowBounds, windowDates, windowTimespan } from './shared.js';
 import { API_BASE_URL } from '../config.js';
 import { collectDeploymentState } from '../deployment-state.js';
 
@@ -15,6 +15,20 @@ const SESSION_DATA_TIMEOUT_MS = 120_000;
 
 /** Default first-page size of get_metrics(metric="fleet")'s session list (a fleet snapshot, not a sweep). */
 const FLEET_OVERVIEW_PAGE_SIZE = 25;
+
+/**
+ * Pages of get_metrics(metric="geography"). A location row is about 870 characters; 120 rows plus the
+ * Cloud PC rows of the first page stay under the 150,000-character cap, 150 rows are its edge.
+ */
+const GEO_FIRST_PAGE_SIZE = 120;
+const GEO_PAGE_SIZE_MAX = 150;
+
+/**
+ * Backend deadline of the geography reads (the metrics and find_sessions(by="location")). Both aggregate
+ * every session of the window in memory on each call, page by page: across all tenants that took 27 to
+ * 28 s in 2026-12, against the 30 s default.
+ */
+const GEO_TIMEOUT_MS = 60_000;
 
 /**
  * query_events(mode="raw") rows per page when the projection carries DataJson. Measured over 30 days of
@@ -387,13 +401,13 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
   // get_metrics(metric="mcp_usage") — platform scope only (GA and Global Reader); not registered for tenant users
   // (the `if (ga)` keeps the operation out of the registry). The shaping lives in
   // api-usage-shape.ts; every figure is computed by the backend.
+  const mcpUsageWindow = trailingWindow(90, 30);
   if (ga) reg.add('get_metrics', 'mcp_usage', defineOp({
     annotations: READ_ONLY,
     input: {
       view: z.enum(MCP_USAGE_VIEWS).optional().default('summary')
         .describe('Default summary. organization needs tenantId, account needs userId.'),
-      days: z.coerce.number().int().min(1).max(90).optional().default(30)
-        .describe(daysDescription(30, 90)),
+      ...mcpUsageWindow.input,
       includePlatformAdmins: z.boolean().optional().default(false)
         .describe('Overview views only: count Global Admins and Global Readers too.'),
       tenantId: TenantGuidSchema.optional().describe('The tenant of view=organization.'),
@@ -401,7 +415,8 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
     },
     run: async (args) => {
       const view = args.view;
-      const window = usageWindow(args.days);
+      const days = mcpUsageWindow.days(args);
+      const window = usageWindow(days);
       if (view === 'organization') {
         if (!args.tenantId) {
           throw new InvalidArgumentsError(
@@ -422,35 +437,44 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
       }
       // Seven telemetry queries with a 60-s budget each run behind this route: outlast them.
       const data = await apiFetch<GetGlobalMcpUsageOverviewResponse>(
-        `/api/global/metrics/mcp-usage/overview${buildQuery({ days: args.days, platformAdmins: args.includePlatformAdmins ? 'include' : 'exclude' })}`,
+        `/api/global/metrics/mcp-usage/overview${buildQuery({ days, platformAdmins: args.includePlatformAdmins ? 'include' : 'exclude' })}`,
         { signal: AbortSignal.timeout(90_000) });
       return toolResultText(shapeOverview(data, view), MAX_RESULT_SIZE_CHARS.adminStream);
     },
   }));
 
   // get_metrics(metric="geography")
+  const geoWindow = trailingWindow(365, 30);
   reg.add('get_metrics', 'geography', defineOp({
     annotations: READ_ONLY,
     input: {
       tenantId: z.string().optional().describe(tenantIdDescription(ga, delegated)),
-      days: z.coerce.number().int().min(1).max(365).optional().default(30)
-        .describe(daysDescription(30, 365)),
-      groupBy: z.enum(['country', 'region', 'city']).optional().default('city')
-        .describe('Geographic grouping level (default: "city")'),
+      ...geoWindow.input,
+      groupBy: z.enum(['country', 'region', 'city']).optional()
+        .describe(ga ? 'Grouping level (default country without tenantId, city with one).' : 'Grouping level (default city).'),
+      pageSize: z.coerce.number().int().min(1).max(GEO_PAGE_SIZE_MAX).optional()
+        .describe(pageSizeDescription(GEO_FIRST_PAGE_SIZE, GEO_PAGE_SIZE_MAX)),
+      continuation: ContinuationSchema.optional()
+        .describe(CONTINUATION_DESCRIPTION),
     },
     run: async (args) => {
-      const { tenantId: rawTenantId, ...rest } = args;
-      // Delegated (MSP): require a managed tenantId (no aggregate); no-op for GA/Reader/tenant users.
-      const tenantId = enforceDelegatedTenant(rawTenantId);
-      const params: Record<string, string | number | undefined> = { ...rest };
-      if (tenantId) params.tenantId = tenantId;
-      const prefix = pickGlobalOrTenantPath('/api/global/metrics', '/api/metrics', tenantId);
-      const data = await apiFetch<GeographicMetricsResponse>(`${prefix}/geographic${buildQuery(params)}`);
+      const { tenantId: rawTenantId, continuation } = args;
+      // Delegated (MSP): require a managed tenantId (no aggregate); a follow-up page carries it in its
+      // nextLink. No-op for GA/Reader/tenant users.
+      const tenantId = enforceDelegatedTenantForPage(rawTenantId, continuation);
+      const days = geoWindow.days(args);
+      const pageSize = pageSizeForCall(args.pageSize, continuation, GEO_FIRST_PAGE_SIZE);
+      // Across all tenants the city level runs to hundreds of locations; the countries fit one page.
+      const groupBy = args.groupBy ?? (ga && !tenantId ? 'country' : 'city');
+      const basePath = `${pickGlobalOrTenantPath('/api/global/metrics', '/api/metrics', tenantId)}/geographic`;
+      const path = followNextLink(basePath, { tenantId, days, groupBy, pageSize }, continuation, { pageSize });
+      const data = await apiFetch<GeographicMetricsResponse>(path, { signal: AbortSignal.timeout(GEO_TIMEOUT_MS) });
       return toolResultText(data, MAX_RESULT_SIZE_CHARS.fleetAggregate);
     },
   }));
 
   // find_sessions(by="location")
+  const locationWindow = trailingWindow(365, 30);
   reg.add('find_sessions', 'location', defineOp({
     annotations: READ_ONLY,
     input: {
@@ -461,27 +485,27 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
       cloudPc: z.boolean().optional()
         .describe('true = only Cloud PCs (a cloudPcLocations row), false = only physical devices; omit for both.'),
       tenantId: z.string().optional().describe(tenantIdDescription(ga, delegated)),
-      days: z.coerce.number().int().min(1).max(365).optional().default(30)
-        .describe(daysDescription(30, 365)),
+      ...locationWindow.input,
       pageSize: z.coerce.number().int().min(1).max(1000).optional().default(50)
         .describe(pageSizeDescription(50)),
       continuation: ContinuationSchema.optional()
         .describe(CONTINUATION_DESCRIPTION + ' Offset cursor: re-send the same filters with it.'),
     },
     run: async (args) => {
-      const { tenantId: rawTenantId, locationKey, country, region, city, cloudPc, pageSize, continuation, ...rest } = args;
+      const { tenantId: rawTenantId, locationKey, country, region, city, cloudPc, pageSize, continuation } = args;
       // Offset-based client-side pager (geo-offset:N carries no tenantId), so the explicit tenantId is
       // re-sent every page; the Page variant falls back to it. Uniform with the nextLink pagers.
       const tenantId = enforceDelegatedTenantForPage(rawTenantId, continuation);
       const params: Record<string, string | number | undefined> = {
-        ...rest,
+        days: locationWindow.days(args),
         ...buildGeoLocationParams({ locationKey, country, region, city }),
         cloudPc: cloudPc === undefined ? undefined : cloudPc ? '1' : '0',
       };
       if (tenantId) params.tenantId = tenantId;
       const prefix = pickGlobalOrTenantPath('/api/global/metrics', '/api/metrics', tenantId);
       // Lean rows (the tool never passes ?full=1) — pinned by the wire contract.
-      const data = await apiFetch<GeographicLocationSessionsLeanResponse>(`${prefix}/geographic/sessions${buildQuery(params)}`);
+      const data = await apiFetch<GeographicLocationSessionsLeanResponse>(`${prefix}/geographic/sessions${buildQuery(params)}`,
+        { signal: AbortSignal.timeout(GEO_TIMEOUT_MS) });
 
       // The location-sessions endpoint filters in-memory and returns the full
       // set in one shot (no server-side cursor). A single busy location can
@@ -509,11 +533,11 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
   }));
 
   // get_metrics(metric="agent_performance") — platform scope only (GA and Global Reader); not registered for tenant users.
+  const agentPerformanceWindow = trailingWindow(365, 30);
   if (ga) reg.add('get_metrics', 'agent_performance', defineOp({
     annotations: READ_ONLY,
     input: {
-      days: z.coerce.number().int().min(1).max(365).optional().default(30)
-        .describe(daysDescription(30, 365)),
+      ...agentPerformanceWindow.input,
       maxSessions: z.coerce.number().int().min(1).max(2000).optional().default(100)
         .describe('Newest N sessions in the window to analyze (1-2000, default 100). Raise for a wider sample on busy installs.'),
     },
@@ -521,11 +545,12 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
       // Backend fans out one storage query per session (bounded to 32 concurrent), so
       // 2000-session windows take longer than the default 30s client timeout — same
       // override precedent as get_session(view="summary"). Warm (cached) calls return instantly.
+      const days = agentPerformanceWindow.days(args);
       const raw = await apiFetch<PlatformAgentMetricsResponse>(
-        `/api/global/metrics/platform${buildQuery({ days: args.days, limit: args.maxSessions })}`,
+        `/api/global/metrics/platform${buildQuery({ days, limit: args.maxSessions })}`,
         { signal: AbortSignal.timeout(90_000) });
       const sessions = raw?.sessions ?? [];
-      const requested = { days: args.days, limit: args.maxSessions };
+      const requested = { days, limit: args.maxSessions };
       // Backend-computed blocks that exist independently of snapshot availability
       // (crash rate comes from agent_started events, latency from all sampled events).
       const backendAggregates = {
@@ -607,11 +632,11 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
   }));
 
   // get_metrics(metric="agent_efficiency") — Global Admin/Reader only; server-side per-version aggregation.
+  const agentEfficiencyWindow = trailingWindow(365, 30);
   if (ga) reg.add('get_metrics', 'agent_efficiency', defineOp({
     annotations: READ_ONLY,
     input: {
-      days: z.coerce.number().int().min(1).max(365).optional().default(30)
-        .describe(daysDescription(30, 365)),
+      ...agentEfficiencyWindow.input,
       maxSessions: z.coerce.number().int().min(1).max(2000).optional().default(500)
         .describe('Newest N sessions in the window to analyze (1-2000, default 500).'),
       tenantId: z.string().optional()
@@ -622,22 +647,23 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
       // Cold 2000-session windows fan out one filtered storage query per session backend-side,
       // so give it more headroom than the 30s default; warm (cached) calls return instantly.
       const data = await apiFetch<AgentEfficiencyMetricsResponse>(
-        `/api/global/metrics/agent-efficiency${buildQuery({ days: args.days, limit: args.maxSessions, tenantId: args.tenantId })}`,
+        `/api/global/metrics/agent-efficiency${buildQuery({ days: agentEfficiencyWindow.days(args), limit: args.maxSessions, tenantId: args.tenantId })}`,
         { signal: AbortSignal.timeout(120_000) });
       return toolResultText(data, MAX_RESULT_SIZE_CHARS.small);
     },
   }));
 
   // get_metrics(metric="enrollments")
+  const enrollmentsWindow = trailingWindow(365, 30);
   reg.add('get_metrics', 'enrollments', defineOp({
     annotations: READ_ONLY,
     input: {
       tenantId: z.string().optional().describe(tenantIdDescription(ga, delegated, undefined, 'Ignored — usage is scoped to your tenant.')),
-      days: z.coerce.number().int().min(1).max(365).optional().default(30)
-        .describe(daysDescription(30, 365, 'Sessions.Total / Tenants.Total reflect this window.')),
+      ...enrollmentsWindow.input,
     },
     run: async (args) => {
-      const { tenantId: rawTenantId, days } = args;
+      const { tenantId: rawTenantId } = args;
+      const days = enrollmentsWindow.days(args);
       const tenantId = enforceDelegatedTenant(rawTenantId);
       // GA → /api/global/metrics/usage (tenantId is a filter); Tenant-Admin → /api/metrics/usage
       // (JWT-scoped; tenantId ignored). Routing by role unlocks the MemberRead tenant endpoint
@@ -654,18 +680,19 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
   // dashboard uses. Quota: the call is charged to the caller's own organization (the budget follows the
   // delegating tenant), so every managed tenant is always included. For a Global Admin / Reader the same
   // routes return the unbounded platform-wide view. Not registered for normal (single-tenant) users.
+  const fleetWindow = trailingWindow(365, 7);
   if (ga || delegated) reg.add('get_metrics', 'fleet', defineOp({
     annotations: READ_ONLY,
     input: {
-      days: z.coerce.number().int().min(1).max(365).optional().default(7)
-        .describe(daysDescription(7, 365, 'Applies to the stats and the session list.')),
+      ...fleetWindow.input,
       pageSize: z.coerce.number().int().min(1).max(200).optional()
         .describe(pageSizeDescription(FLEET_OVERVIEW_PAGE_SIZE, 200)),
       continuation: ContinuationSchema.optional()
         .describe(CONTINUATION_DESCRIPTION),
     },
     run: async (args) => {
-      const { days, pageSize: explicitPageSize, continuation } = args;
+      const { pageSize: explicitPageSize, continuation } = args;
+      const days = fleetWindow.days(args);
       const pageSize = pageSizeForCall(explicitPageSize, continuation, FLEET_OVERVIEW_PAGE_SIZE);
       const sessionsPath = followNextLink('/api/global/sessions', { days, pageSize }, continuation, { pageSize });
       const firstPage = !continuation;
@@ -787,8 +814,7 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
     annotations: READ_ONLY,
     input: {
       tenantId: z.string().optional().describe(tenantIdDescription(ga, delegated)),
-      from: z.string().optional().describe('ISO 8601 UTC timestamp — inclusive lower bound of the audit window.'),
-      to: z.string().optional().describe('ISO 8601 UTC timestamp — inclusive upper bound of the audit window.'),
+      ...boundedWindowInput(),
       action: z.string().optional().describe('Exact-match filter on the action (e.g. "config_updated", "device_blocked", "deletion_started").'),
       performedBy: z.string().optional().describe('Exact-match filter on the actor UPN that performed the action (e.g. "alice@contoso.com").'),
       entityType: z.string().optional().describe('Exact-match filter on the affected entity type (e.g. "TenantConfiguration", "Device", "User").'),
@@ -799,9 +825,10 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
         .describe(CONTINUATION_DESCRIPTION),
     },
     run: async (args) => {
-      const { tenantId: rawTenantId, from: dateFrom, to: dateTo, action, performedBy, entityType, entityId, continuation } = args;
+      const { tenantId: rawTenantId, action, performedBy, entityType, entityId, continuation } = args;
       const pageSize = pageSizeForCall(args.pageSize, continuation, DEFAULT_FIRST_PAGE_SIZE);
       const tenantId = enforceDelegatedTenantForPage(rawTenantId, continuation);
+      const { from: dateFrom, to: dateTo } = windowBounds(args);
       const basePath = pickGlobalOrTenantPath('/api/global/audit/logs', '/api/audit/logs', tenantId);
       const path = followNextLink(
         basePath,
@@ -826,29 +853,19 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
       minSeverity: z.enum(OPS_EVENT_SEVERITIES).optional()
         .describe('Threshold: this severity and everything above it (Info < Warning < Error < Critical) — the ladder the ops alert rules use.'),
       tenantId: z.string().optional().describe(tenantIdDescription(ga, delegated)),
-      days: z.coerce.number().int().min(1).max(90).optional()
-        .describe('Shorthand window: only events from the last N days (1-90; 1 = last 24h). Ignored when from or to is given.'),
-      from: z.string().optional().describe('ISO 8601 UTC timestamp — inclusive lower bound of the window.'),
-      to: z.string().optional().describe('ISO 8601 UTC timestamp — inclusive upper bound of the window.'),
+      ...boundedWindowInput(90),
       pageSize: z.coerce.number().int().min(1).max(1000).optional()
         .describe(pageSizeDescription(DEFAULT_FIRST_PAGE_SIZE)),
       continuation: ContinuationSchema.optional()
         .describe(CONTINUATION_DESCRIPTION),
     },
     run: async (args) => {
-      const { category, eventType, severity, minSeverity, tenantId, days, from: dateFrom, to: dateTo, continuation } = args;
+      const { category, eventType, severity, minSeverity, tenantId, continuation } = args;
       const pageSize = pageSizeForCall(args.pageSize, continuation, DEFAULT_FIRST_PAGE_SIZE);
-      // "days" is client-side sugar for dateFrom: the backend contract is the ISO window, and
-      // resolving here keeps the resolved bound on the wire so it round-trips through nextLink
-      // (a backend-side "days" would re-resolve "now" on every page and blow the fingerprint).
-      // An explicit bound always wins — silently overriding one the caller named would be worse
-      // than ignoring the shorthand.
-      const resolvedDateFrom = dateFrom ?? (days && !dateTo
-        ? new Date(Date.now() - days * 86_400_000).toISOString()
-        : undefined);
+      const { from: dateFrom, to: dateTo } = windowBounds(args);
       const path = followNextLink(
         '/api/global/ops-events',
-        { category, eventType, severity, minSeverity, tenantId, dateFrom: resolvedDateFrom, dateTo, pageSize },
+        { category, eventType, severity, minSeverity, tenantId, dateFrom, dateTo, pageSize },
         continuation,
         { pageSize },
       );
@@ -859,19 +876,20 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
 
   // Tool: get_metrics(metric="verdicts") — platform scope (GA + Global Reader). Operator diagnostics for
   // the session-verdict classifier (internal/docs/backend/verdict-calibration.md) — never a customer surface.
+  const verdictsWindow = trailingWindow(180);
   if (ga) reg.add('get_metrics', 'verdicts', defineOp({
     annotations: READ_ONLY,
     input: {
       tenantId: z.string().optional().describe(tenantIdDescription(ga, delegated)),
-      days: z.coerce.number().int().min(1).max(180).optional()
-        .describe(daysDescription(30, 180, 'The 7d/28d trend is always today-anchored.')),
+      ...verdictsWindow.input,
       minSharePct: z.coerce.number().min(0).max(100).optional()
         .describe('Drop paths whose share of the window is below this percentage (e.g. 1). Paths with overrides are always kept.'),
       top: z.coerce.number().int().min(1).max(100).optional()
         .describe('Keep only the N largest paths by session count. Paths with overrides are always kept.'),
     },
     run: async (args) => {
-      const { tenantId, days, minSharePct, top } = args;
+      const { tenantId, minSharePct, top } = args;
+      const days = verdictsWindow.days(args);
       const data = await apiFetch<VerdictCalibrationResponse>(`/api/global/metrics/verdict-calibration${buildQuery({ tenantId, days })}`);
       return toolResultText(shapeVerdictCalibration(data, { minSharePct, top }), MAX_RESULT_SIZE_CHARS.adminStream);
     },
@@ -879,11 +897,11 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
 
   // Tool: get_metrics(metric="growth") — platform scope (GA + Global Reader). Operator growth figures: signups,
   // their activation and the activity of every tenant — never a customer surface.
+  const growthWindow = trailingWindow(365);
   if (ga) reg.add('get_metrics', 'growth', defineOp({
     annotations: READ_ONLY,
     input: {
-      days: z.coerce.number().int().min(1).max(365).optional()
-        .describe(daysDescription(30, 365)),
+      ...growthWindow.input,
       timeZone: z.string().max(64).optional()
         .describe('IANA zone of the hour/weekday counts, e.g. "Europe/Berlin"; default UTC.'),
       includeTenants: z.boolean().optional()
@@ -892,8 +910,8 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
         .describe('Own and test tenants to leave out of every figure; `excludedTenants` counts the matches.'),
     },
     run: async (args) => {
-      const { days, timeZone, includeTenants, excludeTenantIds } = args;
-      const query = buildQuery({ days, timeZone, includeTenants, excludeTenantIds: excludeTenantIds?.join(',') });
+      const { timeZone, includeTenants, excludeTenantIds } = args;
+      const query = buildQuery({ days: growthWindow.days(args), timeZone, includeTenants, excludeTenantIds: excludeTenantIds?.join(',') });
       const data = await apiFetch<GrowthMetricsResponse>(`/api/global/metrics/growth${query}`);
       return toolResultText(data, MAX_RESULT_SIZE_CHARS.adminStream);
     },
@@ -901,22 +919,23 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
 
   // Tool: get_metrics(metric="tenant_activity") — platform scope (GA + Global Reader). Usage per signed-up customer tenant, as on
   // the GA page Tenant Activity. The shaping lives in tenant-activity-shape.ts; every figure is computed by the backend.
+  const tenantActivityWindow = trailingWindow(90);
   if (ga) reg.add('get_metrics', 'tenant_activity', defineOp({
     annotations: READ_ONLY,
     input: {
-      days: z.coerce.number().int().min(1).max(90).optional()
-        .describe(daysDescription(30, 90)),
+      ...tenantActivityWindow.input,
       view: z.enum(TENANT_ACTIVITY_VIEWS).optional().default('summary')
         .describe('Default summary.'),
       stage: z.enum(TENANT_ACTIVITY_STAGES).optional()
         .describe(`view=lifecycle only: that one stage, up to ${TENANT_ACTIVITY_CAPS.oneStage} rows (active and quiet too).`),
     },
     run: async (args) => {
-      const { days, view, stage } = args;
+      const { view, stage } = args;
       if (stage && view !== 'lifecycle') {
         throw new InvalidArgumentsError(
           `stage applies to view=lifecycle only; re-send with view=lifecycle and stage=${stage}.`);
       }
+      const days = tenantActivityWindow.days(args);
       const data = await apiFetch<GetTenantActivityResponse>(`/api/global/metrics/tenant-activity${buildQuery({ days })}`);
       return toolResultText(shapeTenantActivity(data, view, stage), MAX_RESULT_SIZE_CHARS.adminStream);
     },
@@ -1183,16 +1202,16 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
       query: z.string().trim().min(1).max(200).optional()
         .describe('Optional — free-text search: case-insensitive substring over the note and the verdict ' +
           '(e.g. "wifi switch" finds every session someone described that way). Not matched against lane, author or rule ids.'),
-      from: z.string().optional().describe('ISO 8601 UTC timestamp — inclusive lower bound on the last-updated time.'),
-      to: z.string().optional().describe('ISO 8601 UTC timestamp — exclusive upper bound on the last-updated time.'),
+      ...boundedWindowInput(),
       pageSize: z.coerce.number().int().min(1).max(1000).optional()
         .describe(pageSizeDescription(DEFAULT_FIRST_PAGE_SIZE)),
       continuation: ContinuationSchema.optional()
         .describe(CONTINUATION_DESCRIPTION),
     },
     run: async (args) => {
-      const { tenantId, lane, verdict, ruleId, query, from: dateFrom, to: dateTo, continuation } = args;
+      const { tenantId, lane, verdict, ruleId, query, continuation } = args;
       const pageSize = pageSizeForCall(args.pageSize, continuation, DEFAULT_FIRST_PAGE_SIZE);
+      const { from: dateFrom, to: dateTo } = windowBounds(args);
       const path = followNextLink(
         '/api/global/session-annotations',
         { tenantId, lane, verdict, ruleId, q: query, dateFrom, dateTo, pageSize },
@@ -1238,8 +1257,7 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
       eventType: z.string().optional().describe('Event type filter (e.g. "app_install_failed", "error_detected")'),
       severity: z.enum(EVENT_SEVERITIES).optional(),
       source: z.string().optional().describe('Filter by event source/app name (substring match)'),
-      from: z.string().optional().describe('ISO 8601 datetime — only events after this (event time)'),
-      to: z.string().optional().describe('ISO 8601 datetime — only events before this (event time)'),
+      ...boundedWindowInput(),
       fields: z.string().optional()
         .describe('Keep-list of column names; PartitionKey + RowKey always kept. Columns: PartitionKey, RowKey, Timestamp (storage write time), OccurredUtc (event time), EventId, SessionId, TenantId, EventType, Severity (int), Source, Phase (int), Message, Sequence, DataJson (raw string), ReceivedAt, SentAt, OriginalTimestamp, TimestampClamped, CausedByTransitionStepIndex, CausedBySignalOrdinal. Default: all but DataJson on an unfiltered read; the full row on a filtered read (eventType/severity/source).'),
       pageSize: z.coerce.number().int().min(1).max(1000).optional()
@@ -1248,7 +1266,8 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
         .describe(CONTINUATION_DESCRIPTION),
     },
     run: async (args) => {
-      const { tenantId: rawTenantId, sessionId, eventType, severity, source, from: startedAfter, to: startedBefore, fields: explicitFields, continuation } = args;
+      const { tenantId: rawTenantId, sessionId, eventType, severity, source, fields: explicitFields, continuation } = args;
+      const { from: startedAfter, to: startedBefore } = windowBounds(args);
       const targeted = Boolean(eventType || severity || source);
       // A page that carries DataJson is bounded by rows × payload, not rows (measured over 30 d:
       // p90 3.3 KB, outliers 21-29 KB per row), so 1000 such rows exceed the cap many times over
@@ -1334,10 +1353,18 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
   if (strictGa) reg.add('query_logs', 'telemetry', defineOp({
     annotations: READ_ONLY_OPEN,
     input: {
-      query: z.string().describe('KQL query (e.g. "traces | where message contains \'error\' | take 50")'),
-      timespan: z.string().optional().default('PT1H').describe('ISO 8601 duration (default: PT1H = last 1 hour). Examples: PT30M, PT6H, P1D, P7D'),
+      query: z.string().describe(
+        'KQL, e.g. "traces | where message contains \'error\' | take 50" (single-quoted strings). The window (from, ' +
+        'days or timespan) bounds the scan; ago() only filters inside it.'),
+      ...boundedWindowInput(),
+      timespan: z.string().optional()
+        .describe('ISO 8601 duration ending at to or now (default PT1H; e.g. PT30M, P1D). from and days win over it.'),
       store: z.enum(LOG_SOURCES).optional().default('backend')
-        .describe('Telemetry store: backend (API App Insights, default), web (portal App Insights), mcp (MCP Container App Log Analytics).'),
+        .describe(
+          'backend (default): API App Insights: requests (customDimensions.Source == \'WorkerMiddleware\' = one row ' +
+          'per HTTP call), traces, exceptions, customEvents, dependencies. web: portal App Insights: pageViews, browser ' +
+          'customEvents, browserTimings. mcp: MCP Log Analytics: ContainerAppConsoleLogs_CL (log lines; ' +
+          'parse_json(Log_s)), ContainerAppSystemLogs_CL (replica starts, scaling, revisions; Reason_s).'),
       budgetSeconds: z.coerce.number().int().min(5).max(180).optional().default(30)
         .describe('Server-side wall-clock budget for the query (5-180, default 30). Raise it for multi-day summarize scans instead of retrying a timeout.'),
     },
@@ -1345,7 +1372,7 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
       const budget = args.budgetSeconds ?? 30;
       const data = await apiFetch<QueryBackendLogsResponse>('/api/global/raw/logs', {
         method: 'POST',
-        body: jsonBody<LogQueryRequest>({ query: args.query, timespan: args.timespan, source: args.store, budgetSeconds: budget }),
+        body: jsonBody<LogQueryRequest>({ query: args.query, timespan: windowTimespan(args), source: args.store, budgetSeconds: budget }),
         // The backend enforces the budget; the client only needs to outlast it (token mint + transfer margin).
         signal: AbortSignal.timeout((budget + 15) * 1000),
       });
@@ -1463,19 +1490,16 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
     input: {
       tenantId: z.string().optional().describe(tenantIdDescription(ga, delegated)),
       ruleType: z.enum(['analyze', 'gather']).optional().describe('Filter by rule type'),
-      from: z.string().optional().describe('Start date (YYYY-MM-DD). Defaults to 30 days ago.'),
-      to: z.string().optional().describe('End date (YYYY-MM-DD). Defaults to today.'),
+      ...boundedWindowInput(),
       includeTrends: z.boolean().optional().describe(
         'Default false: include per-rule daily trend rows (date/fireCount/evaluationCount). ' +
         'Combine with a narrow date window to stay under the response cap.'),
     },
     run: async (args) => {
       const tenantId = enforceDelegatedTenant(args.tenantId);
-      const params: Record<string, string | undefined> = {
-        startDate: args.from,
-        endDate: args.to,
-        ruleType: args.ruleType,
-      };
+      // The rows are keyed by UTC day: the backend compares these dates with the key, so only the date goes out.
+      const { from: startDate, to: endDate } = windowDates(args);
+      const params: Record<string, string | undefined> = { startDate, endDate, ruleType: args.ruleType };
       if (tenantId) params.tenantId = tenantId;
       const prefix = pickGlobalOrTenantPath('/api/global/metrics', '/api/metrics', tenantId);
       const data = await apiFetch<RuleStatsResponse & { trendsNote?: string }>(`${prefix}/rule-stats${buildQuery(params)}`);
@@ -1493,20 +1517,21 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
   }));
 
   // Tool: get_metrics(metric="vulnerabilities")
+  const vulnerabilityWindow = trailingWindow(365, 30);
   reg.add('get_metrics', 'vulnerabilities', defineOp({
     annotations: READ_ONLY,
     input: {
       tenantId: z.string().optional().describe(tenantIdDescription(ga, delegated)),
-      days: z.coerce.number().int().min(1).max(365).optional().default(30)
-        .describe(daysDescription(30, 365, 'Filters CVEs by detection time.')),
+      ...vulnerabilityWindow.input,
       topN: z.coerce.number().int().min(1).max(100).optional().default(20)
         .describe('How many top CVEs to return, ranked by affected device count (1-100, default 20); also sizes topSoftware (at most 20).'),
       includeSelfUpdating: z.boolean().optional().default(false)
         .describe('Count self-updating software too.'),
     },
     run: async (args) => {
-      const { tenantId: rawTenantId, days, topN, includeSelfUpdating } = args;
+      const { tenantId: rawTenantId, topN, includeSelfUpdating } = args;
       const tenantId = enforceDelegatedTenant(rawTenantId);
+      const days = vulnerabilityWindow.days(args);
       const prefix = pickGlobalOrTenantPath('/api/global/metrics/vulnerability', '/api/metrics/vulnerability', tenantId);
       const data = await apiFetch<CveExposureSummary>(
         `${prefix}${buildQuery({ tenantId, days, topN, includeSelfUpdating: includeSelfUpdating || undefined })}`);
@@ -1517,16 +1542,16 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
   // Tool: get_metrics(metric="apps") — per-app install health over a time window.
   // Registered for ALL callers; role-aware routing (mirrors get_metrics(metric="enrollments")) unlocks the
   // MemberRead tenant endpoint for non-GA instead of a blanket 403.
+  const appsWindow = trailingWindow(365, 30);
   reg.add('get_metrics', 'apps', defineOp({
     annotations: READ_ONLY,
     input: {
       tenantId: z.string().optional().describe(tenantIdDescription(ga, delegated, undefined, 'Ignored — metrics are scoped to your tenant.')),
-      days: z.coerce.number().int().min(1).max(365).optional().default(30)
-        .describe(daysDescription(30, 365, 'Filters apps by install StartedAt.')),
+      ...appsWindow.input,
     },
     run: async (args) => {
-      const { tenantId: rawTenantId, days } = args;
-      const tenantId = enforceDelegatedTenant(rawTenantId);
+      const tenantId = enforceDelegatedTenant(args.tenantId);
+      const days = appsWindow.days(args);
       // GA → /api/global/metrics/app (tenantId is a filter); Tenant-Admin → /api/metrics/app
       // (JWT-scoped; tenantId ignored).
       const path = pickGlobalOrTenantPath('/api/global/metrics/app', '/api/metrics/app', tenantId);
@@ -1571,19 +1596,19 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
   // server-side; nothing is re-derived here): a per-device terminal-enrollment chain by serial
   // number, or the fleet FTR rollup. Registered for ALL callers with role-aware routing —
   // same placement as get_session(view="timing").
+  const devicesWindow = trailingWindow(365);
   reg.add('get_metrics', 'devices', defineOp({
     annotations: READ_ONLY,
     input: {
       serialNumber: z.string().min(1).max(128).optional()
         .describe('Device serial number (trimmed, case-insensitive). Omit for the fleet FTR rollup.'),
-      days: z.coerce.number().int().min(1).max(365).optional()
-        .describe(daysDescription(30, 365, 'Fleet mode only.')),
+      ...devicesWindow.input,
       tenantId: z.string().optional().describe(tenantIdDescription(ga, delegated,
         'Device mode: the device\'s tenant. Fleet mode: scope to one tenant; omit for cross-tenant.',
         'Ignored — data is scoped to your tenant.')),
     },
     run: async (args) => {
-      const { serialNumber, days, tenantId: rawTenantId } = args;
+      const { serialNumber, tenantId: rawTenantId } = args;
       const tenantId = enforceDelegatedTenant(rawTenantId);
       if (serialNumber) {
         // Member route with TenantScoping.QueryParam — the same route serves every role;
@@ -1591,6 +1616,7 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
         const data = await apiFetch<GetDeviceHistoryResponse>(`/api/metrics/device-history${buildQuery({ serialNumber, tenantId })}`);
         return toolResultText(data, MAX_RESULT_SIZE_CHARS.small);
       }
+      const days = devicesWindow.days(args);
       const path = pickGlobalOrTenantPath('/api/global/metrics/device-journeys', '/api/metrics/device-journeys', tenantId);
       const data = await apiFetch<DeviceJourneyMetricsResponse>(`${path}${buildQuery({ tenantId, days })}`);
       return toolResultText(data, MAX_RESULT_SIZE_CHARS.adminStream);

@@ -268,6 +268,7 @@ export function registerOperationTool(server: McpServer, spec: ToolSpec, registr
   }
   const visibleKeys = visible.map(([k]) => k);
   const opsByKey = new Map(visible);
+  const declaredArgs = new Map(visible.map(([k, o]) => [k, new Set(Object.keys(o.input)) as ReadonlySet<string>]));
   const discName = spec.discriminator?.name;
 
   const handler = async (rawArgs: Record<string, unknown>): Promise<OperationResult> => {
@@ -307,7 +308,7 @@ export function registerOperationTool(server: McpServer, spec: ToolSpec, registr
           if (error instanceof InvalidArgumentsError) throw error;
           return toolError(label, args, error);
         }
-      }, op.argPolicy);
+      }, op.argPolicy, { declared: declaredArgs.get(opKey)!, args });
     } catch (error: unknown) {
       if (error instanceof InvalidArgumentsError) return invalidArguments(label, error.message);
       throw error;

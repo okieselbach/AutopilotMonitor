@@ -15,7 +15,7 @@ import type { SearchProvider, DocsSearchBundle } from '../search-provider.js';
 import { MCP_USAGE_VIEWS } from '../api-usage-shape.js';
 import { TENANT_ACTIVITY_VIEWS } from '../tenant-activity-shape.js';
 import { MAX_SEARCH_QUERY_CHARS } from './search.js';
-import { ContinuationSchema, CONTINUATION_DESCRIPTION, SessionIdSchema, TenantGuidSchema, pageSizeDescription, tenantIdDescription } from './shared.js';
+import { ContinuationSchema, CONTINUATION_DESCRIPTION, SessionIdSchema, TenantGuidSchema, pageSizeDescription, tenantIdDescription, windowWireArgs } from './shared.js';
 import { DEFAULT_FIRST_PAGE_SIZE } from '../client.js';
 import { OperationRegistry, registerOperationTool, SOLE_OPERATION, type RegisteredOperationTool, type ToolSpec } from './operation-tool.js';
 import { addSessionOperations } from './sessions.js';
@@ -135,6 +135,11 @@ export function catalogSpecs(ctx: CatalogContext): ToolSpec[] {
           'kept; DataJson is the raw payload string, by default only on a filtered read).'),
         pageSize: z.coerce.number().int().min(1).max(1000).optional()
           .describe('Rows per page (default 50 on the first page). raw with DataJson in the projection: at most 100.'),
+        ...windowWireArgs({
+          scope: 'raw',
+          days: 'window on the event time, days before to or now.',
+          to: 'window end (default now).',
+        }),
       },
       operations: {
         search: {
@@ -179,6 +184,10 @@ export function catalogSpecs(ctx: CatalogContext): ToolSpec[] {
           .describe(pageSizeDescription(DEFAULT_FIRST_PAGE_SIZE, 1000, 'Raise it for full sweeps.')),
         continuation: ContinuationSchema.optional()
           .describe(CONTINUATION_DESCRIPTION + ' by=location: re-send the same filters with it.'),
+        ...windowWireArgs({
+          days: 'window: days before to or now (by=location: default 30).',
+          to: 'window end (default now); by=location always ends now.',
+        }),
       },
       operations: {
         filters: {
@@ -251,8 +260,12 @@ export function catalogSpecs(ctx: CatalogContext): ToolSpec[] {
       discriminator: { name: 'source' },
       args: {
         tenantId,
-        from: z.string().optional().describe('ISO 8601 UTC timestamp, inclusive lower bound (default: 30 days ago).'),
-        to: z.string().optional().describe('ISO 8601 UTC timestamp, inclusive upper bound.'),
+        ...windowWireArgs({
+          days: ga
+            ? 'window: days before to or now (default 30 days, telemetry 1 hour; ops at most 90).'
+            : 'window: days before to or now (default 30).',
+          to: 'window end (default now).',
+        }),
         pageSize,
         continuation,
       },
@@ -265,11 +278,8 @@ export function catalogSpecs(ctx: CatalogContext): ToolSpec[] {
         telemetry: {
           line: 'KQL against a telemetry store (store=backend|web|mcp); summarize and take instead of retrying a timeout.',
           notes:
-            'Stores: backend = the API\'s Application Insights (requests with customDimensions.Source == ' +
-            '\'WorkerMiddleware\' is one row per HTTP call; traces, exceptions, customEvents, dependencies); web = the ' +
-            'portal\'s Application Insights (pageViews, browser customEvents, browserTimings); mcp = the MCP container\'s ' +
-            'Log Analytics (ContainerAppConsoleLogs_CL, Log_s is the raw JSON line). partial=true: the store cut the ' +
-            'result (partialReason). There is no continuation: narrow the timespan, summarize, cap with take.',
+            'partial=true: the store cut the result (partialReason). There is no continuation: narrow the window, ' +
+            'summarize, cap with take.',
         },
       },
     },
@@ -300,17 +310,19 @@ export function catalogSpecs(ctx: CatalogContext): ToolSpec[] {
       discriminator: { name: 'view' },
       args: {
         tenantId: z.string().optional().describe(tenantIdDescription(ga, delegated)),
-        from: z.string().optional().describe('annotations: ISO 8601 UTC, inclusive lower bound on the last update.'),
-        to: z.string().optional().describe('annotations: ISO 8601 UTC, exclusive upper bound on the last update.'),
+        ...windowWireArgs({
+          scope: 'annotations',
+          days: 'window on the last update, days before to or now.',
+          to: 'window end (default now).',
+        }),
       },
       operations: {
         deployment: {
           line: 'live vs CI-verified deploy state of backend, web, MCP and agent, with drift.',
           notes:
-            'A deploy writes its manifest only after the live endpoint answered with that version and commit, so ' +
-            'drift="drifted" means the running instance changed after a verified deploy (rollback, stale revision, failed ' +
-            'restart). drift="unknown" carries a note naming the missing half; a manifest 404 means never deployed since ' +
-            'manifests exist. Commits are 7-character SHAs: compare them with your git HEAD (git merge-base --is-ancestor).',
+            'drift="drifted": the running instance changed after a verified deploy (rollback, stale revision, failed ' +
+            'restart); "unknown" carries a note naming the missing half. Commits are 7-character SHAs: compare them ' +
+            'with git merge-base --is-ancestor.',
         },
         maintenance: {
           line: 'the maintenance task catalog: cadence, next due, last run and failures per task; the active run.',
@@ -439,16 +451,18 @@ function metricsSpec(ctx: CatalogContext, tenantId: z.ZodType, continuation: z.Z
   return {
     name: 'get_metrics',
     title: 'Metrics',
-    summary: 'Aggregated enrollment and platform metrics over a trailing window (days).',
+    summary: 'Aggregated enrollment and platform metrics over a trailing window (days or from).',
     discriminator: { name: 'metric' },
     args: {
       tenantId,
-      days: z.coerce.number().int().min(1).max(365).optional()
-        .describe('Trailing window in days (default 30, fleet 7; maximum per metric).'),
+      ...windowWireArgs({
+        days: 'window: days before to or now (default 30, fleet 7; maximum per metric).',
+        to: 'window end; only metric=rules takes a past one, the others end now.',
+      }),
       view: z.enum(METRIC_VIEWS)
         .optional().describe('mcp_usage, tenant_activity: which view (default summary).'),
       pageSize: z.coerce.number().int().min(1).max(500).optional()
-        .describe('Rows per page: fleet sessions (default 25, max 200), software (default 100, max 500).'),
+        .describe('Rows per page: fleet sessions (default 25, max 200), software (100, max 500), geography (120, max 150).'),
       continuation,
       maxSessions: z.coerce.number().int().min(1).max(2000).optional()
         .describe('Newest N sessions in the window to analyze (default 100 for agent_performance, 500 for agent_efficiency).'),
@@ -482,7 +496,8 @@ function metricsSpec(ctx: CatalogContext, tenantId: z.ZodType, continuation: z.Z
         notes:
           'medianApiLatencyMs is the robust distance measure (apiLatencyVsGlobalPct compares it with the global ' +
           'median); avgApiLatencyMs is request-weighted and one corrupt session can inflate it. Cloud PCs come apart in ' +
-          'cloudPcLocations (location = Azure region); locations, globalAverages and outliers are physical devices only.',
+          'cloudPcLocations (location = Azure region; first page only); locations, globalAverages and outliers are ' +
+          'physical devices only.',
       },
       rules: {
         line: 'rule fire counts and hit rates per rule; tenant scope adds frequency regressions.',

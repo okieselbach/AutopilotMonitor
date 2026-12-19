@@ -31,6 +31,15 @@ namespace AutopilotMonitor.Shared.Models
         public int CloudPcSessionsWithData { get; set; }
         /// <summary>Whether geo-location collection is enabled for this tenant</summary>
         public bool GeoLocationEnabled { get; set; } = true;
+
+        /// <summary>
+        /// Paged requests only (<c>pageSize</c>): every location in the window, of which
+        /// <see cref="Locations"/> is one page. Null, and the key omitted, on an unpaged request.
+        /// </summary>
+        public int? TotalLocations { get; set; }
+
+        /// <summary>Absolute-path link to the next page, or null on the last page / non-paged variant — the key is omitted when null.</summary>
+        public string? NextLink { get; set; }
     }
 
     /// <summary>

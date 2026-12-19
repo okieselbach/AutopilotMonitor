@@ -44,11 +44,15 @@ const ROLES: Role[] = [
   // one description per domain with one line per operation, reading guidance moved into the first result page
   // (measured 43,534, 31,445, 22,685, 21,774 and 23,654 chars; before 102,904, 83,220, 55,580, 52,348 and 56,713).
   // Global Admin raised 2026-12-19 by 164 chars for get_session(view="export"): one operation line and one enum value.
-  { label: 'global-admin', isGlobalAdmin: true, isGlobalReader: false, maxCatalogChars: 43_698 },
-  { label: 'global-reader', isGlobalAdmin: false, isGlobalReader: true, maxCatalogChars: 31_445 },
-  { label: 'tenant-admin', isGlobalAdmin: false, isGlobalReader: false, tenantRole: 'Admin', maxCatalogChars: 22_685 },
-  { label: 'tenant-user', isGlobalAdmin: false, isGlobalReader: false, maxCatalogChars: 21_774 },
-  { label: 'delegated', isGlobalAdmin: false, isGlobalReader: false, delegatedTenantIds: ['11111111-1111-4111-8111-111111111111'], maxCatalogChars: 23_654 },
+  // Raised 2026-12-19 for both window forms on every operation with a window: one days/from/to text per tool, and
+  // days on query_events (raw) and query_logs (164 to 173 chars per role). Global Admin another 380 chars: the
+  // telemetry stores and tables moved from every telemetry result's notes (509 → 125 chars) into the store and query
+  // descriptions, where they help before the first call.
+  { label: 'global-admin', isGlobalAdmin: true, isGlobalReader: false, maxCatalogChars: 44_242 },
+  { label: 'global-reader', isGlobalAdmin: false, isGlobalReader: true, maxCatalogChars: 31_609 },
+  { label: 'tenant-admin', isGlobalAdmin: false, isGlobalReader: false, tenantRole: 'Admin', maxCatalogChars: 22_858 },
+  { label: 'tenant-user', isGlobalAdmin: false, isGlobalReader: false, maxCatalogChars: 21_947 },
+  { label: 'delegated', isGlobalAdmin: false, isGlobalReader: false, delegatedTenantIds: ['11111111-1111-4111-8111-111111111111'], maxCatalogChars: 23_827 },
 ];
 
 /**
@@ -57,7 +61,7 @@ const ROLES: Role[] = [
  * Global Admin catalog. Since the operation tools (2026-12-19) an argument has one wire description
  * per tool, so the count is at most the number of tools that take it.
  */
-const MAX_ARG_DESCRIPTION_VARIANTS: Record<string, number> = { tenantId: 6, pageSize: 6, continuation: 3, days: 3 };
+const MAX_ARG_DESCRIPTION_VARIANTS: Record<string, number> = { tenantId: 6, pageSize: 6, continuation: 3, days: 5 };
 
 /**
  * Domains a description may name. Anything else that looks like a domain is treated as a

@@ -2336,6 +2336,10 @@ export interface GeographicMetricsResponse {
   cloudPcSessionsWithData: number;
   /** Whether geo-location collection is enabled for this tenant */
   geoLocationEnabled: boolean;
+  /** Paged requests only (pageSize): every location in the window, of which Locations is one page. Null, and the key omitted, on an unpaged request. */
+  totalLocations?: number;
+  /** Absolute-path link to the next page, or null on the last page / non-paged variant — the key is omitted when null. */
+  nextLink?: string;
 }
 
 /** Response of GET global/presence: users active within the requested window. */

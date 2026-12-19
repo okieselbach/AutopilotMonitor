@@ -113,10 +113,10 @@ describe('query_logs(source="ops") — days shorthand', () => {
     expect(q.has('from')).toBe(false);
   });
 
-  it('ignores the shorthand when only to is given — the caller owns the window', async () => {
+  it('counts the shorthand back from to when to is given', async () => {
     const q = params(await fetchedPath({ days: 7, to: '2026-08-15T00:00:00Z', pageSize: 200 }));
 
-    expect(q.has('dateFrom')).toBe(false);
+    expect(q.get('dateFrom')).toBe('2026-08-08T00:00:00.000Z');
     expect(q.get('dateTo')).toBe('2026-08-15T00:00:00Z');
     expect(q.has('to')).toBe(false);
   });

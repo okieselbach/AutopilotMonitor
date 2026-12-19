@@ -1,5 +1,6 @@
 using System.Net;
 using AutopilotMonitor.Functions.Helpers;
+using AutopilotMonitor.Functions.Pagination;
 using AutopilotMonitor.Shared.DataAccess;
 using Microsoft.Azure.Functions.Worker;
 using Microsoft.Azure.Functions.Worker.Http;
@@ -35,19 +36,23 @@ namespace AutopilotMonitor.Functions.Functions.Metrics
 
                 _logger.LogInformation("Fetching global geographic metrics (User: {UserEmail})", userEmail);
 
-                var query = req.Query;
-                var days = QueryParams.Int(query["days"], @default: 30, min: 1, max: 365);
+                var paging = GeographicMetricsPagination.ParseQuery(req.Query, global: true);
+                if (paging.Error != null)
+                    return await req.BadRequestAsync(paging.Error);
 
-                var groupBy = query["groupBy"] ?? "city";
-                var tenantIdFilter = query["tenantId"];
+                var callerTenantId = TenantHelper.GetTenantId(req);
+                if (!GeographicMetricsPagination.TryResolveCursor(paging, callerTenantId, global: true, DateTime.UtcNow, out var cursor, out var rejectReason))
+                {
+                    _logger.LogWarning("GetGlobalGeographicMetrics: continuation rejected ({Reason})", rejectReason);
+                    return await req.BadRequestAsync($"Invalid continuation token ({rejectReason}). Restart pagination from the first page.");
+                }
 
                 // Both scans are independent — run them concurrently, and column-projected: the
                 // aggregation reads only Geo*/status/duration from sessions and join-key/throughput/
                 // DO counters from apps (see GeoMetricsSessionProjection / GeoAppInstallProjection).
-                var now = DateTime.UtcNow;
-                var cutoff = now.AddDays(-days);
-                var tenantFilter = string.IsNullOrWhiteSpace(tenantIdFilter) ? null : tenantIdFilter;
-                var sessionsTask = _maintenanceRepo.GetGeoWindowSessionsAsync(cutoff, now.AddDays(1), tenantFilter, cancellationToken);
+                var (cutoff, windowEnd) = GeographicMetricsPagination.Window(paging, cursor);
+                var tenantFilter = paging.FilterTenantId;
+                var sessionsTask = _maintenanceRepo.GetGeoWindowSessionsAsync(cutoff, windowEnd, tenantFilter, cancellationToken);
                 var summariesTask = _metricsRepo.GetGeoAppInstallSummariesAsync(cutoff, tenantFilter);
                 await Task.WhenAll(sessionsTask, summariesTask);
 
@@ -56,7 +61,8 @@ namespace AutopilotMonitor.Functions.Functions.Metrics
                 // (the OData StartedAt filter is second-granular).
                 var summaries = (await summariesTask).Where(s => s.StartedAt >= cutoff).ToList();
 
-                var result = GetGeographicMetricsFunction.ComputeGeographicMetrics(sessions, summaries, groupBy);
+                var result = GetGeographicMetricsFunction.ComputeGeographicMetrics(sessions, summaries, paging.GroupBy);
+                GeographicMetricsPagination.ApplyPage(result, paging, callerTenantId, global: true, cursor);
 
                 var response = req.CreateResponse(HttpStatusCode.OK);
                 await response.WriteAsJsonAsync(result);

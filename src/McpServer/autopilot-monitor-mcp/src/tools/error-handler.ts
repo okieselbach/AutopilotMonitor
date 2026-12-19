@@ -1,6 +1,7 @@
-import { ApiError, getCurrentArgPolicy, isTimeoutError, type ParsedErrorBody } from '../client.js';
+import { ApiError, getCurrentArgPolicy, getCurrentOperation, isTimeoutError, type ParsedErrorBody } from '../client.js';
 import type { McpQuotaExceededResponse } from '../generated/wire-types.generated.js';
 import { summarizeArgs } from '../telemetry.js';
+import { narrowingHint } from './shared.js';
 
 interface ToolErrorResult {
   [x: string]: unknown;
@@ -20,6 +21,26 @@ function correlationLine(error: ApiError): string | null {
 /** The server's Retry-After (429/503) — apiFetch already waited it out once when it was short enough. */
 function retryAfterLine(error: ApiError): string | null {
   return error.retryAfterSeconds !== null ? `**Retry after**: ${error.retryAfterSeconds} s` : null;
+}
+
+/**
+ * What to do after a timeout. Inside an operation tool the advice names only what the running
+ * operation takes: a smaller page where it pages, otherwise the arguments that narrow it.
+ */
+function timeoutAdvice(args: Record<string, unknown>): string {
+  const operation = getCurrentOperation();
+  const paged = operation === undefined || operation.declared.has('pageSize');
+  if (paged && typeof args.continuation === 'string' && args.continuation.startsWith('/api/')) {
+    // A nextLink carries the page-1 pageSize; only an EXPLICIT pageSize on the follow-up call
+    // overrides it (the cursor stays valid). "Narrow the query" alone would re-send the identical
+    // request and fail identically.
+    return 'Re-send the SAME continuation together with an explicitly smaller pageSize ' +
+      '(it overrides the value embedded in the nextLink; the cursor stays valid), or narrow the date window.';
+  }
+  if (operation === undefined) return 'Try narrowing the query (smaller date range, smaller pageSize, more specific filters).';
+  return paged
+    ? `Narrow the query (${narrowingHint(operation)}) or retry with a smaller pageSize.`
+    : `Narrow the query: ${narrowingHint(operation)}.`;
 }
 
 /** Machine-readable code of the error envelope (`code`); `errorCode` is the pre-envelope spelling. */
@@ -134,17 +155,7 @@ export function toolError(
       parts.push('**Suggestion**: The MCP session may have expired. Re-authenticate.');
     } else if (isTimeoutError(error)) {
       parts.push(`**Timeout in ${toolName}**: The backend did not respond in time.`);
-      if (typeof args.continuation === 'string' && args.continuation.startsWith('/api/')) {
-        // A nextLink carries the page-1 pageSize; only an EXPLICIT pageSize on the follow-up
-        // call overrides it (the cursor stays valid). "Narrow the query" alone would re-send
-        // the identical request and fail identically.
-        parts.push(
-          '**Suggestion**: Re-send the SAME continuation together with an explicitly smaller pageSize ' +
-          '(it overrides the value embedded in the nextLink; the cursor stays valid), or narrow the date window.',
-        );
-      } else {
-        parts.push('**Suggestion**: Try narrowing the query (smaller date range, smaller pageSize, more specific filters).');
-      }
+      parts.push(`**Suggestion**: ${timeoutAdvice(args)}`);
     } else {
       parts.push(`**Error in ${toolName}**: ${message}`);
     }

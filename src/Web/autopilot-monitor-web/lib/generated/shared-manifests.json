@@ -11402,6 +11402,24 @@
             "name": "boolean"
           },
           "doc": "Whether geo-location collection is enabled for this tenant"
+        },
+        {
+          "name": "totalLocations",
+          "type": {
+            "kind": "primitive",
+            "name": "number"
+          },
+          "optional": true,
+          "doc": "Paged requests only (pageSize): every location in the window, of which Locations is one page. Null, and the key omitted, on an unpaged request."
+        },
+        {
+          "name": "nextLink",
+          "type": {
+            "kind": "primitive",
+            "name": "string"
+          },
+          "optional": true,
+          "doc": "Absolute-path link to the next page, or null on the last page / non-paged variant — the key is omitted when null."
         }
       ]
     },

@@ -363,6 +363,14 @@ export interface ToolCallContext {
    * the args summary would still reach the log through the error text.
    */
   argPolicy?: ArgPolicy;
+  /** The running operation, so an overflow or timeout advice names only arguments it takes. */
+  operation?: OperationCall;
+}
+
+/** One call of an operation tool: the arguments the operation declares and the ones this call passed. */
+export interface OperationCall {
+  declared: ReadonlySet<string>;
+  args: Readonly<Record<string, unknown>>;
 }
 
 /**
@@ -374,12 +382,16 @@ export type ArgPolicy = Record<string, 'keys' | 'drop'>;
 
 const toolCallStore = new AsyncLocalStorage<ToolCallContext>();
 
-export function createToolCallContext(toolName: string, correlationId: string, argPolicy?: ArgPolicy): ToolCallContext {
-  return { toolName, correlationId, retries: 0, argPolicy };
+export function createToolCallContext(toolName: string, correlationId: string, argPolicy?: ArgPolicy, operation?: OperationCall): ToolCallContext {
+  return { toolName, correlationId, retries: 0, argPolicy, operation };
 }
 
 export function getCurrentArgPolicy(): ArgPolicy | undefined {
   return toolCallStore.getStore()?.argPolicy;
+}
+
+export function getCurrentOperation(): OperationCall | undefined {
+  return toolCallStore.getStore()?.operation;
 }
 
 /** Run `fn` inside a tool-call context the caller keeps a reference to (withToolTelemetry reads `retries` afterwards). */

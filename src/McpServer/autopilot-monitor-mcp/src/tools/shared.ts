@@ -1,7 +1,7 @@
 import type { ToolAnnotations } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import { PRETTY_JSON } from '../config.js';
-import { isPrettyJsonRequested } from '../client.js';
+import { getCurrentOperation, isPrettyJsonRequested, type OperationCall } from '../client.js';
 import { COVERAGE_EVENT_FIELDS } from '../session-coverage.js';
 
 /**
@@ -279,7 +279,7 @@ export const MAX_RESULT_SIZE_CHARS = {
   indexSessions: 200_000,
   /** Generic raw table — TableEntity columns are unbounded; paranoid headroom. */
   rawTable: 500_000,
-  /** Unpaged cross-tenant aggregates with one row per tenant or per location: they grow with the fleet. */
+  /** Cross-tenant aggregates with one row per tenant or per location: they grow with the fleet. */
   fleetAggregate: 150_000,
   /** Compact metadata responses (single objects, summaries, lists < 50 items). */
   small: 50_000,
@@ -357,9 +357,33 @@ function largestTopLevelList(data: unknown): { field: string; rows: number } | u
 function overflowResult(data: unknown, responseChars: number, maxResultSizeChars: number): ToolResult {
   const list = largestTopLevelList(data);
   const rowAdvice = list !== undefined && list.rows >= OVERFLOW_MIN_ROWS_FOR_ADVICE;
-  const rowsThatFit = rowAdvice
+  // Inside an operation tool the advice names only what the running operation takes; a page
+  // count is no help to an operation without pageSize, so it gets the arguments that narrow it.
+  const operation = getCurrentOperation();
+  const paged = operation === undefined || operation.declared.has('pageSize');
+  const rowsThatFit = rowAdvice && paged
     ? Math.max(1, Math.floor((maxResultSizeChars * OVERFLOW_TARGET_RATIO) / (responseChars / list.rows)))
     : undefined;
+  const held = rowAdvice
+    ? `This page held ${list.rows} rows in "${list.field}" at about ${Math.round(responseChars / list.rows)} characters each; `
+    : '';
+  let advice: string;
+  if (operation === undefined) {
+    advice = rowAdvice
+      ? `${held}${rowsThatFit} rows fit the cap. If this tool takes pageSize, re-send the SAME call (same filters, same ` +
+        `continuation if any) with pageSize=${rowsThatFit} and follow its nextLink for the rest — nothing is skipped. ` +
+        'Otherwise narrow the query: tighter filters, a fields= projection without the payload column, a smaller date window.'
+      : 'Narrow the query: tighter filters, a fields= projection without the payload column, a smaller date window, ' +
+        'or a smaller pageSize if this tool takes one.';
+  } else if (rowsThatFit !== undefined) {
+    advice =
+      `${held}${rowsThatFit} rows fit the cap. Re-send the SAME call (same filters, same continuation if any) with ` +
+      `pageSize=${rowsThatFit} and follow its nextLink for the rest — nothing is skipped.`;
+  } else if (paged) {
+    advice = `Narrow the query (${narrowingHint(operation)}) or send a smaller pageSize.`;
+  } else {
+    advice = `${held}${held ? 'this' : 'This'} operation has no pageSize: narrow it with ${narrowingHint(operation)}.`;
+  }
   const body = {
     overflow: true,
     error:
@@ -367,14 +391,8 @@ function overflowResult(data: unknown, responseChars: number, maxResultSizeChars
       'The page was NOT sent — a cut page would have lost rows without telling you which.',
     responseChars,
     maxResultSizeChars,
-    ...(rowAdvice ? { rowsField: list.field, rowsFetched: list.rows, rowsThatFit } : {}),
-    advice: rowAdvice
-      ? `This page held ${list.rows} rows in "${list.field}" at about ${Math.round(responseChars / list.rows)} characters each; ` +
-        `${rowsThatFit} rows fit the cap. If this tool takes pageSize, re-send the SAME call (same filters, same ` +
-        `continuation if any) with pageSize=${rowsThatFit} and follow its nextLink for the rest — nothing is skipped. ` +
-        'Otherwise narrow the query: tighter filters, a fields= projection without the payload column, a smaller date window.'
-      : 'Narrow the query: tighter filters, a fields= projection without the payload column, a smaller date window, ' +
-        'or a smaller pageSize if this tool takes one.',
+    ...(rowAdvice ? { rowsField: list.field, rowsFetched: list.rows, ...(rowsThatFit !== undefined ? { rowsThatFit } : {}) } : {}),
+    advice,
   };
   return {
     isError: true,
@@ -408,7 +426,160 @@ export const CONTINUATION_DESCRIPTION =
  */
 export const ContinuationSchema = z.string().max(4096);
 
-/** days: a trailing window ending now. */
-export function daysDescription(defaultDays: number, max: number, note?: string): string {
-  return `Trailing window in days (1-${max}; default ${defaultDays}).${note ? ` ${note}` : ''}`;
+// ---------------------------------------------------------------------------
+// Advice that fits the running operation (overflow and timeout answers).
+// ---------------------------------------------------------------------------
+
+/**
+ * Arguments that shrink a result, in the order an advice names them. tenantId, sessionId and
+ * section help only while the call has not set them; the include flags only once it has.
+ */
+const NARROWING_ARGS: ReadonlyArray<readonly [arg: string, advice: string, when: 'unset' | 'set' | 'always']> = [
+  ['tenantId', 'tenantId (one tenant)', 'unset'],
+  ['sessionId', 'sessionId (one session)', 'unset'],
+  ['groupBy', 'a coarser groupBy', 'always'],
+  ['days', 'a shorter window (days or from)', 'always'],
+  ['fields', 'a leaner fields projection', 'always'],
+  ['section', 'one section', 'unset'],
+  ['includeTrends', 'no includeTrends', 'set'],
+  ['includeTenants', 'no includeTenants', 'set'],
+  ['top', 'a smaller top', 'always'],
+  ['topN', 'a smaller topN', 'always'],
+  ['topK', 'a smaller topK', 'always'],
+  ['maxSessions', 'a smaller maxSessions', 'always'],
+];
+
+/** The arguments that would narrow this call of the operation, as advice text. */
+export function narrowingHint(operation: OperationCall): string {
+  const isSet = (v: unknown) => v !== undefined && v !== false;
+  const named = NARROWING_ARGS
+    .filter(([arg, , when]) => operation.declared.has(arg)
+      && (when === 'always' || (when === 'set') === isSet(operation.args[arg])))
+    .map(([, advice]) => advice);
+  return named.length > 0 ? named.join(', ') : 'tighter filters';
+}
+
+// ---------------------------------------------------------------------------
+// Time windows. Every operation with a window takes both forms, days or from/to, under one rule:
+// from wins over days; days counts back from to, or from now. The backends differ (a start and
+// an end; only days back from now; a telemetry timespan), so each class has its helper.
+// ---------------------------------------------------------------------------
+
+const DAY_MS = 86_400_000;
+
+/** How far before now a `to` may lie on an operation that counts back from now (clock skew, rounding). */
+const TO_NOW_TOLERANCE_MS = 3_600_000;
+
+/** Milliseconds of an ISO 8601 date or date-time (NaN when unparseable); a date-time without a zone is UTC, as the backend reads it. */
+export function parseInstant(value: string): number {
+  const zoneless = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?$/.test(value);
+  return Date.parse(zoneless ? `${value}Z` : value);
+}
+
+/**
+ * A window bound: an ISO 8601 date or date-time. Unparseable text is refused here: a backend
+ * would read it as no bound at all.
+ */
+export const IsoInstantSchema = z.string().refine(
+  (s) => !Number.isNaN(parseInstant(s)),
+  { message: 'Must be a parseable ISO 8601 date/datetime, e.g. "2024-01-15" or "2024-01-15T00:00:00Z".' },
+);
+
+export interface WindowArgs {
+  days?: number;
+  from?: string;
+  to?: string;
+}
+
+function instant(name: string, value: string): number {
+  const ms = parseInstant(value);
+  if (Number.isNaN(ms)) throw new InvalidArgumentsError(`${name} must be an ISO 8601 date or date-time.`);
+  return ms;
+}
+
+/**
+ * For a backend that takes a start and an end: the bounds to send (undefined leaves the backend's
+ * default). days resolves here, not in the backend: the resolved bound goes into the nextLink, while
+ * a backend-side "days" would re-resolve now on every page and break the continuation fingerprint.
+ */
+export function windowBounds(args: WindowArgs, now = Date.now()): { from?: string; to?: string } {
+  if (args.from !== undefined || args.days === undefined) return { from: args.from, to: args.to };
+  const end = args.to !== undefined ? instant('to', args.to) : now;
+  return { from: new Date(end - args.days * DAY_MS).toISOString(), to: args.to };
+}
+
+/** windowBounds as UTC calendar days (yyyy-MM-dd), for a backend that keys its rows by day. */
+export function windowDates(args: WindowArgs, now = Date.now()): { from?: string; to?: string } {
+  const bounds = windowBounds(args, now);
+  const day = (name: string, v: string | undefined) =>
+    (v === undefined ? undefined : new Date(instant(name, v)).toISOString().slice(0, 10));
+  return { from: day('from', bounds.from), to: day('to', bounds.to) };
+}
+
+/**
+ * For a backend that only counts back from now: the days to send. from becomes the whole days
+ * back to it (rounded up). A `to` in the past is refused: the backend cannot end a window there.
+ */
+export function windowDays(args: WindowArgs, maxDays: number, now = Date.now()): number | undefined {
+  if (args.to !== undefined && instant('to', args.to) < now - TO_NOW_TOLERANCE_MS) {
+    throw new InvalidArgumentsError('this operation counts back from now: drop to, or use days.');
+  }
+  if (args.from === undefined) return args.days;
+  const start = instant('from', args.from);
+  if (start > now + TO_NOW_TOLERANCE_MS) throw new InvalidArgumentsError('from lies in the future.');
+  const days = Math.max(1, Math.ceil((now - start) / DAY_MS));
+  if (days > maxDays) throw new InvalidArgumentsError(`from lies ${days} days back; this operation covers at most ${maxDays}.`);
+  return days;
+}
+
+/**
+ * For a telemetry query: from/to become an ISO 8601 interval; days a duration that ends at to or
+ * now; without either, the caller's timespan (default PT1H), ending at to when given. The query
+ * API takes start/end, start/duration and duration/end alike.
+ */
+export function windowTimespan(args: WindowArgs & { timespan?: string }, now = Date.now()): string {
+  const end = args.to === undefined ? undefined : new Date(instant('to', args.to)).toISOString();
+  if (args.from !== undefined) return `${new Date(instant('from', args.from)).toISOString()}/${end ?? new Date(now).toISOString()}`;
+  const length = args.days !== undefined ? `P${args.days}D` : (args.timespan ?? 'PT1H');
+  return end === undefined ? length : `${length}/${end}`;
+}
+
+/**
+ * The window arguments of an operation whose backend counts back from now: `days` with the
+ * operation's bounds, plus from/to resolved onto it by `days(args)` (never undefined when the
+ * operation has a default).
+ */
+export function trailingWindow<D extends number | undefined = undefined>(maxDays: number, defaultDays?: D) {
+  const days = z.coerce.number().int().min(1).max(maxDays).optional();
+  return {
+    input: {
+      days: defaultDays === undefined ? days : days.default(defaultDays),
+      from: IsoInstantSchema.optional(),
+      to: IsoInstantSchema.optional(),
+    },
+    days: (args: WindowArgs) => (windowDays(args, maxDays) ?? defaultDays) as D extends number ? number : number | undefined,
+  };
+}
+
+/** The window arguments of an operation whose backend takes a start and an end. */
+export function boundedWindowInput(maxDays = 365) {
+  return {
+    days: z.coerce.number().int().min(1).max(maxDays).optional(),
+    from: IsoInstantSchema.optional(),
+    to: IsoInstantSchema.optional(),
+  };
+}
+
+/**
+ * The wire form of days/from/to, one per tool. A client sees only these texts; the bounds each
+ * operation declares (maximum, default) apply when it runs. scope prefixes all three when only one
+ * operation of the tool has a window.
+ */
+export function windowWireArgs(text: { days: string; to: string; scope?: string }) {
+  const lead = (s: string) => (text.scope ? `${text.scope}: ${s}` : s.charAt(0).toUpperCase() + s.slice(1));
+  return {
+    days: z.coerce.number().int().min(1).max(365).optional().describe(lead(text.days)),
+    from: z.string().optional().describe(lead('window start instead of days (ISO 8601, UTC).')),
+    to: z.string().optional().describe(lead(text.to)),
+  };
 }

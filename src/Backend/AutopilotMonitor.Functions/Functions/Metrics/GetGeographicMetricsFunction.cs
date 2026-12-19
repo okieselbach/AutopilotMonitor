@@ -1,5 +1,6 @@
 using System.Net;
 using AutopilotMonitor.Functions.Helpers;
+using AutopilotMonitor.Functions.Pagination;
 using AutopilotMonitor.Functions.Services;
 using AutopilotMonitor.Shared.DataAccess;
 using AutopilotMonitor.Shared.Models;
@@ -35,19 +36,23 @@ namespace AutopilotMonitor.Functions.Functions.Metrics
                 var tenantId = TenantHelper.GetTenantId(req);
                 _logger.LogInformation("Fetching geographic metrics for tenant {TenantId}", tenantId);
 
-                var query = req.Query;
-                var days = QueryParams.Int(query["days"], @default: 30, min: 1, max: 365);
+                var paging = GeographicMetricsPagination.ParseQuery(req.Query, global: false);
+                if (paging.Error != null)
+                    return await req.BadRequestAsync(paging.Error);
 
-                var groupBy = query["groupBy"] ?? "city";
+                if (!GeographicMetricsPagination.TryResolveCursor(paging, tenantId, global: false, DateTime.UtcNow, out var cursor, out var rejectReason))
+                {
+                    _logger.LogWarning("GetGeographicMetrics: continuation rejected ({Reason})", rejectReason);
+                    return await req.BadRequestAsync($"Invalid continuation token ({rejectReason}). Restart pagination from the first page.");
+                }
 
                 // The three sources are independent — run them concurrently so wall-clock cost is
                 // the slowest scan, not the sum. Both scans are column-projected: the aggregation
                 // reads only Geo*/status/duration from sessions and join-key/throughput/DO counters
                 // from apps (see GeoMetricsSessionProjection / GeoAppInstallProjection).
-                var now = DateTime.UtcNow;
-                var cutoff = now.AddDays(-days);
+                var (cutoff, windowEnd) = GeographicMetricsPagination.Window(paging, cursor);
                 var configTask = _configService.GetConfigurationAsync(tenantId);
-                var sessionsTask = _maintenanceRepo.GetGeoWindowSessionsAsync(cutoff, now.AddDays(1), tenantId, cancellationToken);
+                var sessionsTask = _maintenanceRepo.GetGeoWindowSessionsAsync(cutoff, windowEnd, tenantId, cancellationToken);
                 var summariesTask = _metricsRepo.GetGeoAppInstallSummariesAsync(cutoff, tenantId);
                 await Task.WhenAll(configTask, sessionsTask, summariesTask);
 
@@ -57,8 +62,9 @@ namespace AutopilotMonitor.Functions.Functions.Metrics
                 // (the OData StartedAt filter is second-granular).
                 var summaries = (await summariesTask).Where(s => s.StartedAt >= cutoff).ToList();
 
-                var result = ComputeGeographicMetrics(sessions, summaries, groupBy);
+                var result = ComputeGeographicMetrics(sessions, summaries, paging.GroupBy);
                 result.GeoLocationEnabled = geoEnabled;
+                GeographicMetricsPagination.ApplyPage(result, paging, tenantId, global: false, cursor);
 
                 var response = req.CreateResponse(HttpStatusCode.OK);
                 await response.WriteAsJsonAsync(result);
@@ -171,8 +177,10 @@ namespace AutopilotMonitor.Functions.Functions.Metrics
             return new GeographicMetricsResponse
             {
                 Success = true,
-                Locations = locations.OrderByDescending(l => l.SessionCount).ToList(),
-                CloudPcLocations = cloudPcLocations.OrderByDescending(l => l.SessionCount).ToList(),
+                // The location key breaks ties: a paged caller slices this order by offset, so it
+                // has to be the same on every call (GeographicMetricsPagination).
+                Locations = locations.OrderByDescending(l => l.SessionCount).ThenBy(l => l.LocationKey, StringComparer.Ordinal).ToList(),
+                CloudPcLocations = cloudPcLocations.OrderByDescending(l => l.SessionCount).ThenBy(l => l.LocationKey, StringComparer.Ordinal).ToList(),
                 GlobalAverages = new GlobalAverages
                 {
                     AvgDurationMinutes = Math.Round(globalAvgDuration, 1),
