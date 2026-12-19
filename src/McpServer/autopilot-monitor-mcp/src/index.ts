@@ -322,7 +322,7 @@ app.all('/mcp', async (req, res) => {
     return;
   }
 
-  // Sniff the JSON-RPC error envelope on tool calls (Zod argument rejection,
+  // Sniff the refusals of tool calls (an argument the wire schema rejects, an
   // unknown tool name): the SDK answers these BEFORE any tool handler runs,
   // so observing the response write is the only place they are visible — and
   // they are the strongest "the schema/description confuses the model" signal.

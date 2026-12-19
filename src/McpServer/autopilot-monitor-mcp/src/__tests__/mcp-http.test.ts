@@ -36,6 +36,8 @@ let callerIsGlobalReader = false;
 let httpServer: Server;
 let url: URL;
 const errors: string[] = [];
+/** Set by the rejection-telemetry test: index.ts attaches the sniffer to every tools/call response. */
+let sniffToolCall: ((toolName: string, res: express.Response) => void) | undefined;
 
 beforeAll(async () => {
   const app = express();
@@ -45,9 +47,10 @@ beforeAll(async () => {
   });
   // Mirrors index.ts: the guard scopes the caller via AsyncLocalStorage around
   // the dispatch; the factory must observe it through the SDK entry.
-  app.post('/mcp', (req, res) =>
-    runWithCaller({ token: 'test-token', isGlobalAdmin: callerIsGlobalAdmin, isGlobalReader: callerIsGlobalReader, upn: 'caller@contoso.com' }, () => handler(req, res)),
-  );
+  app.post('/mcp', (req, res) => {
+    if (sniffToolCall && req.body?.method === 'tools/call') sniffToolCall(String(req.body.params?.name), res);
+    return runWithCaller({ token: 'test-token', isGlobalAdmin: callerIsGlobalAdmin, isGlobalReader: callerIsGlobalReader, upn: 'caller@contoso.com' }, () => handler(req, res));
+  });
   await new Promise<void>((resolve) => {
     httpServer = app.listen(0, '127.0.0.1', () => resolve());
   });
@@ -376,6 +379,47 @@ describe('assume-breach: a non-GA call to a GA-only tool or operation', () => {
     });
     expect(seen.toolHeader).toBe('query_backend_logs');
   });
+});
+
+describe('rejection telemetry reads what the SDK really answers', () => {
+  /**
+   * One tools/call with the sniffer of a logging telemetry module attached, as index.ts does.
+   * The response bytes come from the SDK itself, so a changed refusal shape fails here rather
+   * than going silent in the MCP log.
+   */
+  async function rejectedLines(mode: 'auto' | 'legacy', name: string, args: Record<string, unknown>): Promise<Array<Record<string, unknown>>> {
+    vi.resetModules();
+    vi.stubEnv('MCP_TOOL_LOGGING', 'true');
+    const { attachToolCallRejectionSniffer } = await import('../telemetry.js');
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    sniffToolCall = (toolName, res) => attachToolCallRejectionSniffer(toolName, res);
+    try {
+      const { client } = await connect(mode);
+      try {
+        const result = await client.callTool({ name, arguments: args });
+        expect(result.isError).toBe(true);
+      } finally {
+        await client.close();
+      }
+      return errorSpy.mock.calls
+        .map((c) => String(c[0]))
+        .filter((line) => line.startsWith('{"type":"tool_call_rejected"'))
+        .map((line) => JSON.parse(line) as Record<string, unknown>);
+    } finally {
+      sniffToolCall = undefined;
+      errorSpy.mockRestore();
+      vi.unstubAllEnvs();
+    }
+  }
+
+  for (const mode of ['auto', 'legacy'] as const) {
+    it(`${mode}: an operation name the wire schema refuses is logged as tool_call_rejected`, async () => {
+      const lines = await rejectedLines(mode, 'get_metrics', { metric: 'usage' });
+      expect(lines).toHaveLength(1);
+      expect(lines[0]).toMatchObject({ tool: 'get_metrics', errorCode: -32602 });
+      expect(String(lines[0].message)).toMatch(/^Input validation error: Invalid arguments for tool get_metrics: /);
+    });
+  }
 });
 
 describe('transport hygiene', () => {

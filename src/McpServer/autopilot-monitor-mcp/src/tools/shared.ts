@@ -216,7 +216,6 @@ export const ObjectIdSchema = z
   .string()
   .regex(GUID_PATTERN, 'userId must be an Entra object id (a GUID such as "e259c121-1234-4abc-9def-0123456789ab"), not a UPN');
 
-/** Read-only query tool — no side effects, idempotent, closed-world (our backend only). */
 /**
  * Thrown by an operation for arguments its zod shape cannot express (two arguments that exclude
  * each other, a value that depends on another argument). The operation tool answers it like a
@@ -225,6 +224,7 @@ export const ObjectIdSchema = z
  */
 export class InvalidArgumentsError extends Error {}
 
+/** Read-only query tool — no side effects, idempotent, closed-world (our backend only). */
 export const READ_ONLY: ToolAnnotations = {
   readOnlyHint: true,
   destructiveHint: false,

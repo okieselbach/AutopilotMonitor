@@ -230,9 +230,9 @@ describe('attachToolCallRejectionSniffer', () => {
     error: { code: -32602, message: 'Input validation error: Invalid arguments for tool get_session: sessionId must be a UUID' },
   });
 
-  // What SDK 1.30 ACTUALLY sends for Zod/unknown-tool failures: a successful
-  // JSON-RPC response whose RESULT is an isError CallToolResult (verified
-  // against a live server — there is no JSON-RPC error envelope).
+  // A refusal of our own (an operation's argument check, a retired tool name): a successful
+  // JSON-RPC response whose RESULT is an isError CallToolResult with the `MCP error <code>: `
+  // prefix. The SDK's own refusals carry no prefix; mcp-http.test.ts pins them end to end.
   const REJECTION_RESULT = JSON.stringify({
     result: {
       content: [{ type: 'text', text: 'MCP error -32602: Input validation error: Invalid arguments for tool get_session: sessionId must be a UUID at sessionId' }],
@@ -251,7 +251,7 @@ describe('attachToolCallRejectionSniffer', () => {
     };
   }
 
-  it('catches the real SDK 1.30 shape: isError result streamed as Uint8Array chunks, bare end()', async () => {
+  it('catches the prefixed refusal: isError result streamed as Uint8Array chunks, bare end()', async () => {
     const { attachToolCallRejectionSniffer } = await loadTelemetry(true);
     const spy = vi.spyOn(console, 'error').mockImplementation(() => {});
     const res = fakeRes();
