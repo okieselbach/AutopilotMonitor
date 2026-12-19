@@ -46,8 +46,8 @@ const ROLES: Role[] = [
   // Global Admin raised 2026-12-19 by 164 chars for get_session(view="export"): one operation line and one enum value.
   // Raised 2026-12-19 for both window forms on every operation with a window: one days/from/to text per tool, and
   // days on query_events (raw) and query_logs (164 to 173 chars per role). Global Admin another 380 chars: the
-  // telemetry stores and tables moved from every telemetry result's notes (509 → 125 chars) into the store and query
-  // descriptions, where they help before the first call.
+  // telemetry stores and tables moved from every telemetry result's notes (509 → 133 chars as rendered) into the
+  // store and query descriptions, where they help before the first call.
   { label: 'global-admin', isGlobalAdmin: true, isGlobalReader: false, maxCatalogChars: 44_242 },
   { label: 'global-reader', isGlobalAdmin: false, isGlobalReader: true, maxCatalogChars: 31_609 },
   { label: 'tenant-admin', isGlobalAdmin: false, isGlobalReader: false, tenantRole: 'Admin', maxCatalogChars: 22_858 },
