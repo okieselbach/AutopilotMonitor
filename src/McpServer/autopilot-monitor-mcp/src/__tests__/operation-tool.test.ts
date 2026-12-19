@@ -163,7 +163,8 @@ describe('handler', () => {
 
   it('validates the chosen operation: bounds and required arguments', async () => {
     const big = await tool().handler({ view: 'list', pageSize: 500 });
-    expect(big.content[0].text).toMatch(new RegExp(`^${PREFIX.replace(/[()]/g, '\\$&')} demo\\(view="list"\\): pageSize: `));
+    const boundsStart = `${PREFIX} demo(view="list"): pageSize: `;
+    expect(big.content[0].text.slice(0, boundsStart.length)).toBe(boundsStart);
     const missing = await tool().handler({ view: 'one' });
     expect(missing.isError).toBe(true);
     expect(missing.content[0].text).toContain('demo(view="one"): id: ');
