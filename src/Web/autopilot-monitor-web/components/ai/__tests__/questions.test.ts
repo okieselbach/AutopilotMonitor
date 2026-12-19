@@ -15,11 +15,38 @@ const MCP_TOOLS_DIR = path.resolve(__dirname, "../../../../../McpServer/autopilo
 interface Registration {
   gate: string | null;
   block: string;
+  /** Arguments the operation takes from a spread window helper of tools/shared.ts. */
+  windowKeys: string[];
+}
+
+const SHARED_SOURCE = readFileSync(path.join(MCP_TOOLS_DIR, "shared.ts"), "utf-8");
+
+/** The argument keys of one window helper, read from its object literal in tools/shared.ts. */
+function helperKeys(helper: string, literal: RegExp): string[] {
+  const body = SHARED_SOURCE.match(literal)?.[1];
+  if (body === undefined) throw new Error(`tools/shared.ts: no argument object found for ${helper}`);
+  return [...body.matchAll(/^\s*([A-Za-z_]\w*)\s*:/gm)].map(m => m[1]);
+}
+
+const TRAILING_WINDOW_KEYS = helperKeys("trailingWindow", /export function trailingWindow\b[\s\S]*?\binput:\s*\{([\s\S]*?)\n\s*\},/);
+const BOUNDED_WINDOW_KEYS = helperKeys("boundedWindowInput", /export function boundedWindowInput\b[\s\S]*?\breturn\s*\{([\s\S]*?)\n\s*\};/);
+
+/**
+ * The window arguments a block declares through `...boundedWindowInput(…)` or `...name.input`, where
+ * `name` is a `trailingWindow(…)` of the same file (declared before the `reg.add`, outside the block).
+ */
+function windowKeysOf(block: string, fileSource: string): string[] {
+  const trailing = [...block.matchAll(/\.\.\.(\w+)\.input\b/g)]
+    .some(m => new RegExp(`\\bconst ${m[1]} = trailingWindow\\b`).test(fileSource));
+  return [
+    ...(/\.\.\.boundedWindowInput\(/.test(block) ? BOUNDED_WINDOW_KEYS : []),
+    ...(trailing ? TRAILING_WINDOW_KEYS : []),
+  ];
 }
 
 /**
  * Every operation the MCP server registers (`tool.operation`, or the bare tool name for a tool with
- * one operation), with the `if (…)` it is registered under and its source block.
+ * one operation), with the `if (…)` it is registered under, its source block and its window arguments.
  */
 function mcpRegistrations(): Map<string, Registration> {
   const registrations = new Map<string, Registration>();
@@ -30,7 +57,8 @@ function mcpRegistrations(): Map<string, Registration> {
     matches.forEach((match, i) => {
       const end = i + 1 < matches.length ? matches[i + 1].index : source.length;
       const key = match[4] ?? `${match[2]}.${match[3]}`;
-      registrations.set(key, { gate: match[1]?.trim() || null, block: source.slice(match.index, end) });
+      const block = source.slice(match.index, end);
+      registrations.set(key, { gate: match[1]?.trim() || null, block, windowKeys: windowKeysOf(block, source) });
     });
   }
   return registrations;
@@ -103,6 +131,14 @@ describe("MCP tools named on the AI page", () => {
     expect(openToTenantUsers(registrations.get("query_logs.ops")!.gate)).toBe(false);
   });
 
+  it("resolves the window arguments an operation spreads from a helper", () => {
+    expect(TRAILING_WINDOW_KEYS).toEqual(["days", "from", "to"]);
+    expect(BOUNDED_WINDOW_KEYS).toEqual(["days", "from", "to"]);
+    expect(registrations.get("get_metrics.devices")!.windowKeys).toEqual(TRAILING_WINDOW_KEYS);
+    expect(registrations.get("find_sessions.filters")!.windowKeys).toEqual(BOUNDED_WINDOW_KEYS);
+    expect(registrations.get("get_metrics.peers")!.windowKeys).toEqual([]);
+  });
+
   it("names an operation every tenant user has, and always names it explicitly", () => {
     for (const q of QUESTIONS) {
       for (const call of q.tools.filter(t => !t.local)) {
@@ -118,9 +154,12 @@ describe("MCP tools named on the AI page", () => {
     for (const q of QUESTIONS) {
       for (const call of q.tools.filter(t => !t.local && t.args)) {
         const target = resolve(registrations, call)!;
-        const block = registrations.get(target.key)!.block;
+        const { block, windowKeys } = registrations.get(target.key)!;
         const keys = [...call.args!.matchAll(/(?:^|[{,])\s*([A-Za-z_]\w*)\s*:/g)].map(m => m[1]).filter(k => k !== target.selector);
-        for (const key of keys) expect(new RegExp(`\\b${key}\\s*:`).test(block), `${q.id}: ${target.key} has no argument ${key}`).toBe(true);
+        for (const key of keys) {
+          const declared = windowKeys.includes(key) || new RegExp(`\\b${key}\\s*:`).test(block);
+          expect(declared, `${q.id}: ${target.key} has no argument ${key}`).toBe(true);
+        }
       }
     }
   });
