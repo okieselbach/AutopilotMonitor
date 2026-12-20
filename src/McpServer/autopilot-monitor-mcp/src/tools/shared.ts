@@ -1,7 +1,7 @@
 import type { ToolAnnotations } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import { PRETTY_JSON } from '../config.js';
-import { getCurrentOperation, isPrettyJsonRequested, type OperationCall } from '../client.js';
+import { buildQuery, effectivePageSize, followNextLink, getCurrentOperation, isPrettyJsonRequested, nextLinkParam, withQueryOverrides, type OperationCall } from '../client.js';
 import { COVERAGE_EVENT_FIELDS } from '../session-coverage.js';
 
 /**
@@ -187,11 +187,9 @@ export function tenantIdDescription(
   tenantText = 'Optional; defaults to your tenant.',
 ): string {
   if (delegated) {
-    // Deliberately says nothing about pagination: this string is shared across tools whose follow-up
-    // pages behave differently — backend-nextLink pagers re-send tenantId inside the continuation, but
-    // offset-based client-side pagers (geo-offset:/inv-offset:) still need it re-passed every page. The
-    // per-tool `continuation` arg description owns those mechanics; here we only state the invariant.
-    // Short on purpose: the instructions carry the managed-tenant list, get_tenants(view="list") and get_metrics(metric="fleet").
+    // Says nothing about pagination: every follow-up page carries the tenantId inside its nextLink
+    // (enforceDelegatedTenantForPage checks it there). Short on purpose: the instructions carry the
+    // managed-tenant list, get_tenants(view="list") and get_metrics(metric="fleet").
     return 'REQUIRED: one of your managed tenants (or your own home tenant if you are a member); there is no default.';
   }
   return ga ? gaText : tenantText;
@@ -430,6 +428,63 @@ export const CONTINUATION_DESCRIPTION =
  * URLSearchParams.set drops duplicate keys one at a time — quadratic in a forged link's duplicates.
  */
 export const ContinuationSchema = z.string().max(4096);
+
+// ---------------------------------------------------------------------------
+// Lists the backend answers whole: the tool slices them and pages by offset.
+// ---------------------------------------------------------------------------
+
+/** The tool's own position parameter in the nextLink of a sliced list; it never reaches the backend. */
+const OFFSET_PARAM = 'offset';
+
+/** One page of a list the backend answers whole (no server cursor) and the tool slices. */
+export interface OffsetPage {
+  /** The backend request: path and filters, without the tool's offset and pageSize. */
+  path: string;
+  offset: number;
+  pageSize: number;
+}
+
+/**
+ * The page a call asks for: page 1 from the arguments, a follow-up from its nextLink alone. That
+ * nextLink is the backend path with the first page's filters plus the tool's `offset` and
+ * `pageSize`, so every guard of a server nextLink applies to it unchanged: the path check of
+ * followNextLink, the pageSize carry-over, the delegated tenant check and the `link` log class,
+ * which shows parameter names only (a city or location key never reaches the log).
+ */
+export function offsetPageRequest(
+  basePath: string,
+  filters: Record<string, string | number | boolean | undefined | null>,
+  continuation: string | undefined,
+  pageSize: number | undefined,
+  firstPageSize: number,
+): OffsetPage {
+  if (!continuation) return { path: `${basePath}${buildQuery(filters)}`, offset: 0, pageSize: pageSize ?? firstPageSize };
+  const link = continuation.startsWith('/api/') ? followNextLink(basePath, {}, continuation) : undefined;
+  const offset = Number(nextLinkParam(link, OFFSET_PARAM));
+  if (link === undefined || !Number.isInteger(offset) || offset < 0) {
+    throw new InvalidArgumentsError(
+      'continuation is not the nextLink of a previous page of this list: pass that nextLink whole, or omit continuation to start from the first page.');
+  }
+  const query = new URLSearchParams(link.slice(link.indexOf('?') + 1));
+  query.delete(OFFSET_PARAM);
+  query.delete('pageSize');
+  const backendQuery = query.toString();
+  return {
+    path: backendQuery ? `${basePath}?${backendQuery}` : basePath,
+    offset,
+    pageSize: pageSize ?? effectivePageSize(undefined, link, firstPageSize),
+  };
+}
+
+/**
+ * The nextLink after a page, or null at the end. `advanced` is how far the page moved: its size
+ * for a slice; the rows that arrived for a backend that serves fewer than asked for, where an
+ * empty page ends the list instead of repeating the same position.
+ */
+export function offsetNextLink(page: OffsetPage, total: number, advanced = page.pageSize): string | null {
+  const next = page.offset + advanced;
+  return advanced > 0 && next < total ? withQueryOverrides(page.path, { [OFFSET_PARAM]: next, pageSize: page.pageSize }) : null;
+}
 
 // ---------------------------------------------------------------------------
 // Advice that fits the running operation (overflow and timeout answers).

@@ -122,8 +122,8 @@ describe('delegated (MSP) routing + tenant enforcement', () => {
 
   it('enforceDelegatedTenantForPage still throws when neither arg nor continuation names a tenant', () => {
     runWithCaller({ token: 'msp', isGlobalAdmin: false, delegatedTenantIds: [A] }, () => {
-      // Offset-only continuation carries no tenantId → falls back to the (missing) explicit arg.
-      expect(() => enforceDelegatedTenantForPage(undefined, 'inv-offset:100')).toThrow(/tenantId is required/);
+      // An opaque continuation token carries no tenantId → falls back to the (missing) explicit arg.
+      expect(() => enforceDelegatedTenantForPage(undefined, 'eyJ4IjoxfQ')).toThrow(/tenantId is required/);
       expect(() => enforceDelegatedTenantForPage(undefined, undefined)).toThrow(/tenantId is required/);
     });
   });

@@ -1,9 +1,9 @@
 import { z } from 'zod';
-import { ApiError, apiFetch, buildQuery, DEFAULT_FIRST_PAGE_SIZE, effectivePageSize, enforceDelegatedTenant, enforceDelegatedTenantForPage, followNextLink, getCallerUpnDomain, getDelegatedTenantIds, getHomeTenantId, nextLinkPathArg, pageSizeForCall, pickGlobalOrTenantPath, scanWithTimeoutFallback, jsonBody, type ScanMarks } from '../client.js';
+import { ApiError, apiFetch, buildQuery, DEFAULT_FIRST_PAGE_SIZE, effectivePageSize, enforceDelegatedTenant, enforceDelegatedTenantForPage, followNextLink, getCallerUpnDomain, getDelegatedTenantIds, getHomeTenantId, nextLinkParam, nextLinkPathArg, pageSizeForCall, pickGlobalOrTenantPath, scanWithTimeoutFallback, jsonBody, withQueryOverrides, type ScanMarks } from '../client.js';
 import { defineOp, type OperationRegistry } from './operation-tool.js';
 import type { CatalogContext } from './catalog.js';
 import { getResourceContent, withEventTypeNote, RESOURCE_NAMES } from '../resource-catalog.js';
-import { InvalidArgumentsError, READ_ONLY, READ_ONLY_OPEN, MUTATING, MAX_RESULT_SIZE_CHARS, LEAN_RAW_EVENT_FIELDS, LEAN_RAW_EVENT_OMISSION, leanFieldSelection, toolResultText, SessionIdSchema, TenantGuidSchema, ObjectIdSchema, tenantIdDescription, pageSizeDescription, CONTINUATION_DESCRIPTION, ContinuationSchema, trailingWindow, boundedWindowInput, windowBounds, windowDates, windowTimespan } from './shared.js';
+import { InvalidArgumentsError, READ_ONLY, READ_ONLY_OPEN, MUTATING, MAX_RESULT_SIZE_CHARS, LEAN_RAW_EVENT_FIELDS, LEAN_RAW_EVENT_OMISSION, leanFieldSelection, toolResultText, SessionIdSchema, TenantGuidSchema, ObjectIdSchema, tenantIdDescription, pageSizeDescription, CONTINUATION_DESCRIPTION, ContinuationSchema, trailingWindow, boundedWindowInput, windowBounds, windowDates, windowTimespan, offsetPageRequest, offsetNextLink, type OffsetPage } from './shared.js';
 import { API_BASE_URL } from '../config.js';
 import { collectDeploymentState } from '../deployment-state.js';
 
@@ -387,51 +387,34 @@ export function platformWindowEcho(
 }
 
 /**
- * Cursor after one page of the backend-paged unmatched list. The backend serves at most its own
- * page cap however many rows were asked for, so the next offset counts the rows that arrived;
- * counting the rows asked for skips the difference.
- */
-export function nextUnmatchedLink(skip: number, returned: number, total: number): string | null {
-  const nextOffset = skip + returned;
-  return returned > 0 && nextOffset < total ? `unmatched-offset:${nextOffset}` : null;
-}
-
-/**
  * Page client-side over a software-inventory payload. The inventory endpoints
  * ({@code /api/metrics/software-inventory}, {@code /api/vulnerability/software-inventory})
  * return the full per-tenant inventory in one shot (no server-side cursor): a busy
  * tenant can run to hundreds of rows and overflow the inline response budget. We slice
  * the {@code inventory} array and echo every other top-level field (success/tenantId/
- * total/matched/unmatched) verbatim. The "continuation" carries an integer offset
- * (inv-offset:N); each page re-reads the same set, so raise pageSize to amortize
- * round-trips on a full sweep. Mirrors the find_sessions(by="location") client-side pager.
- * Exported for unit testing.
+ * total/matched/unmatched) verbatim. Each page re-reads the same set, so raise pageSize
+ * to amortize round-trips on a full sweep. Exported for unit testing.
  */
-export function paginateInventory(
-  data: unknown,
-  pageSize: number,
-  continuation?: string,
-): Record<string, unknown> {
-  if (!data || typeof data !== 'object') return { inventory: [], total: 0, count: 0, offset: 0, nextLink: null };
+export function paginateInventory(data: unknown, page: OffsetPage): Record<string, unknown> {
+  if (!data || typeof data !== 'object') return { inventory: [], total: 0, count: 0, offset: page.offset, nextLink: null };
   const obj = data as Record<string, unknown>;
   // The `satisfies` pin ties the sliced key to the generated wire type: renaming `inventory` on the wire goes tsc-red here.
   const inventoryKey = 'inventory' satisfies keyof SoftwareInventoryResponse;
   if (!Array.isArray(obj[inventoryKey])) return obj; // unexpected shape — pass through untouched rather than mangle it
   const all = obj[inventoryKey] as unknown[];
-  const m = continuation ? /^inv-offset:(\d+)$/.exec(continuation) : null;
-  const offset = m ? parseInt(m[1], 10) : 0;
-  const slice = all.slice(offset, offset + pageSize);
-  const nextOffset = offset + pageSize;
-  const nextLink = nextOffset < all.length ? `inv-offset:${nextOffset}` : null;
+  const slice = all.slice(page.offset, page.offset + page.pageSize);
   const { inventory: _inventory, ...rest } = obj;
   return {
     ...rest,
     count: slice.length,
-    offset,
+    offset: page.offset,
     inventory: slice,
-    nextLink,
+    nextLink: offsetNextLink(page, all.length),
   };
 }
+
+/** The cross-tenant list of software without a CPE mapping; the backend pages it (skip/take). */
+const UNMATCHED_SOFTWARE_PATH = '/api/vulnerability/unmatched-software';
 
 export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext): void {
   const { ga, strictGa, delegated } = ctx;
@@ -525,48 +508,38 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
         .describe('true = only Cloud PCs (a cloudPcLocations row), false = only physical devices; omit for both.'),
       tenantId: z.string().optional().describe(tenantIdDescription(ga, delegated)),
       ...locationWindow.input,
-      pageSize: z.coerce.number().int().min(1).max(1000).optional().default(50)
+      pageSize: z.coerce.number().int().min(1).max(1000).optional()
         .describe(pageSizeDescription(50)),
       continuation: ContinuationSchema.optional()
-        .describe(CONTINUATION_DESCRIPTION + ' Offset cursor: re-send the same filters with it.'),
+        .describe(CONTINUATION_DESCRIPTION),
     },
     argPolicy: { locationKey: 'shape', country: 'plain', region: 'plain', city: 'shape', cloudPc: 'plain' },
     run: async (args) => {
-      const { tenantId: rawTenantId, locationKey, country, region, city, cloudPc, pageSize, continuation } = args;
-      // Offset-based client-side pager (geo-offset:N carries no tenantId), so the explicit tenantId is
-      // re-sent every page; the Page variant falls back to it. Uniform with the nextLink pagers.
+      const { tenantId: rawTenantId, locationKey, country, region, city, cloudPc, continuation } = args;
+      // Delegated (MSP): require a managed tenantId; a follow-up page carries it in its nextLink.
       const tenantId = enforceDelegatedTenantForPage(rawTenantId, continuation);
-      const params: Record<string, string | number | undefined> = {
+      const prefix = pickGlobalOrTenantPath('/api/global/metrics', '/api/metrics', tenantId);
+      // The location-sessions endpoint filters in memory and answers the whole set at once (no
+      // server cursor); a busy location exceeds the inline budget, so the tool slices it. Each page
+      // re-reads the set: raise pageSize to amortize. Lean rows (the tool never passes ?full=1),
+      // pinned by the wire contract.
+      const page = offsetPageRequest(`${prefix}/geographic/sessions`, {
         days: locationWindow.days(args),
         ...buildGeoLocationParams({ locationKey, country, region, city }),
         cloudPc: cloudPc === undefined ? undefined : cloudPc ? '1' : '0',
-      };
-      if (tenantId) params.tenantId = tenantId;
-      const prefix = pickGlobalOrTenantPath('/api/global/metrics', '/api/metrics', tenantId);
-      // Lean rows (the tool never passes ?full=1) — pinned by the wire contract.
-      const data = await apiFetch<GeographicLocationSessionsLeanResponse>(`${prefix}/geographic/sessions${buildQuery(params)}`,
-        { signal: AbortSignal.timeout(GEO_TIMEOUT_MS) });
-
-      // The location-sessions endpoint filters in-memory and returns the full
-      // set in one shot (no server-side cursor). A single busy location can
-      // exceed the client's inline response budget, so we page client-side:
-      // the "continuation" carries an integer offset into the location result
-      // set. (Each page re-fetches the location set; raise pageSize to amortize.)
+        tenantId,
+      }, continuation, args.pageSize, 50);
+      const data = await apiFetch<GeographicLocationSessionsLeanResponse>(page.path, { signal: AbortSignal.timeout(GEO_TIMEOUT_MS) });
       const all = Array.isArray(data?.sessions) ? data.sessions : [];
-      const m = continuation ? /^geo-offset:(\d+)$/.exec(continuation) : null;
-      const offset = m ? parseInt(m[1], 10) : 0;
-      const slice = all.slice(offset, offset + pageSize);
-      const nextOffset = offset + pageSize;
-      const nextLink = nextOffset < all.length ? `geo-offset:${nextOffset}` : null;
-
+      const slice = all.slice(page.offset, page.offset + page.pageSize);
       return toolResultText(
         {
           success: data?.success ?? true,
           totalCount: data?.totalCount ?? all.length,
           count: slice.length,
-          offset,
+          offset: page.offset,
           sessions: slice,
-          nextLink,
+          nextLink: offsetNextLink(page, all.length),
         },
         MAX_RESULT_SIZE_CHARS.sessions);
     },
@@ -734,7 +707,9 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
     },
     run: async (args) => {
       const { pageSize: explicitPageSize, continuation } = args;
-      const days = fleetWindow.days(args);
+      // A follow-up page reports the window its nextLink carries, not this call's default.
+      const linkedDays = Number(nextLinkParam(continuation, 'days'));
+      const days = Number.isInteger(linkedDays) && linkedDays > 0 ? linkedDays : fleetWindow.days(args);
       const pageSize = pageSizeForCall(explicitPageSize, continuation, FLEET_OVERVIEW_PAGE_SIZE);
       const sessionsPath = followNextLink(FLEET_SESSIONS_PATH, { days, pageSize }, continuation, { pageSize });
       const firstPage = !continuation;
@@ -1043,18 +1018,22 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
       const { tenantId, continuation } = args;
       const pageSize = pageSizeForCall(args.pageSize, continuation, DEFAULT_FIRST_PAGE_SIZE);
       // "published" is not a stored status: ask the backend for the approved rows and keep the live ones.
-      const wantsPublished = args.status === 'published';
+      // The nextLink says "published" so that a follow-up page sent with it alone keeps the filter, and
+      // the backend still gets "approved" (its continuation token is bound to that status).
+      const requested = continuation?.startsWith('/api/') ? nextLinkParam(continuation, 'status') : args.status;
+      const wantsPublished = requested === 'published';
       const status = wantsPublished ? 'approved' : args.status;
       const path = followNextLink(
         '/api/global/rule-submissions',
         { tenantId, status, pageSize },
         continuation,
-        { pageSize },
+        { pageSize, ...(wantsPublished ? { status } : {}) },
       );
       const data = await apiFetch<RuleSubmissionListResponse>(path);
       if (wantsPublished) {
         const submissions = data.submissions.filter((s) => s.status === 'published');
-        return toolResultText({ ...data, count: submissions.length, submissions }, MAX_RESULT_SIZE_CHARS.adminStream);
+        const nextLink = data.nextLink ? withQueryOverrides(data.nextLink, { status: 'published' }) : data.nextLink;
+        return toolResultText({ ...data, count: submissions.length, submissions, nextLink }, MAX_RESULT_SIZE_CHARS.adminStream);
       }
       return toolResultText(data, MAX_RESULT_SIZE_CHARS.adminStream);
     },
@@ -1744,8 +1723,8 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
     ? {
         tenantId: z.string().optional()
           .describe('Tenant whose inventory to read (required for scope="inventory"; ignored for scope="unmatched").'),
-        scope: z.enum(['inventory', 'unmatched']).optional().default('inventory')
-          .describe('"inventory" = one tenant\'s full software catalog (needs tenantId). "unmatched" = cross-tenant software with no CPE mapping yet.'),
+        scope: z.enum(['inventory', 'unmatched']).optional()
+          .describe('"inventory" (default) = one tenant\'s full software catalog (needs tenantId). "unmatched" = cross-tenant software with no CPE mapping yet.'),
       }
     : delegated
       ? {
@@ -1759,35 +1738,37 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
     annotations: READ_ONLY,
     input: {
       ...inventoryScopeShape,
-      pageSize: z.coerce.number().int().min(1).max(500).optional().default(100)
+      pageSize: z.coerce.number().int().min(1).max(500).optional()
         .describe(pageSizeDescription(100, 500)),
       continuation: ContinuationSchema.optional()
-        .describe(CONTINUATION_DESCRIPTION + ' Offset cursor: re-send the same filters with it.'),
+        .describe(CONTINUATION_DESCRIPTION),
     },
     argPolicy: { scope: 'plain' },
     run: async (args) => {
-      const { tenantId: rawTenantId, scope, pageSize, continuation } = args as {
-        tenantId?: string; scope?: 'inventory' | 'unmatched'; pageSize: number; continuation?: string;
+      const { tenantId: rawTenantId, scope: explicitScope, pageSize, continuation } = args as {
+        tenantId?: string; scope?: 'inventory' | 'unmatched'; pageSize?: number; continuation?: string;
       };
       // Delegated (MSP): require a managed tenantId; the per-tenant inventory is the only scope they get
-      // (scope="unmatched" is GA-only and not in their schema). Offset-based client-side pager
-      // (inv-offset:N carries no tenantId), so the explicit tenantId is re-sent every page; the Page
-      // variant falls back to it. No-op for GA/Reader/tenant users.
+      // (scope="unmatched" is GA-only and not in their schema); a follow-up page carries the tenant in
+      // its nextLink. No-op for GA/Reader/tenant users.
       const tenantId = enforceDelegatedTenantForPage(rawTenantId, continuation);
-      // GA-only cross-tenant CPE-gap view. The backend paginates server-side (skip/take), so we
-      // map our integer continuation onto skip and synthesize the nextLink from total.
+      // A follow-up page names its scope by the path of its nextLink.
+      const scope = explicitScope ?? (continuation?.split('?', 1)[0] === UNMATCHED_SOFTWARE_PATH ? 'unmatched' : 'inventory');
+      // GA-only cross-tenant CPE-gap view. The backend pages it itself (skip/take) and serves at most
+      // its own page cap however many rows were asked for, so the next page starts after the rows that
+      // arrived; counting the rows asked for would skip the difference.
       if (ga && scope === 'unmatched') {
-        const m = continuation ? /^unmatched-offset:(\d+)$/.exec(continuation) : null;
-        const skip = m ? parseInt(m[1], 10) : 0;
-        const data = await apiFetch<GetUnmatchedSoftwareResponse>(`/api/vulnerability/unmatched-software${buildQuery({ skip, take: pageSize })}`);
-        const nextLink = nextUnmatchedLink(skip, data?.software?.length ?? 0, data?.total ?? 0);
-        return toolResultText({ ...data, offset: skip, nextLink }, MAX_RESULT_SIZE_CHARS.adminStream);
+        const page = offsetPageRequest(UNMATCHED_SOFTWARE_PATH, {}, continuation, pageSize, 100);
+        const data = await apiFetch<GetUnmatchedSoftwareResponse>(withQueryOverrides(page.path, { skip: page.offset, take: page.pageSize }));
+        const nextLink = offsetNextLink(page, data?.total ?? 0, data?.software?.length ?? 0);
+        return toolResultText({ ...data, offset: page.offset, nextLink }, MAX_RESULT_SIZE_CHARS.adminStream);
       }
       // Per-tenant inventory. GA → /api/vulnerability/software-inventory (needs tenantId);
       // Tenant-Admin → /api/metrics/software-inventory (JWT-scoped; tenantId not in schema).
-      // The GA inventory endpoint requires a tenantId and 400s without one — guard up front
-      // with actionable guidance instead of surfacing a raw 400 from a no-arg call.
-      if (ga && !tenantId) {
+      // The GA inventory endpoint requires a tenantId and 400s without one — guard the first page
+      // up front with actionable guidance instead of surfacing a raw 400 from a no-arg call (a
+      // follow-up page carries the tenantId in its nextLink).
+      if (ga && !tenantId && !continuation) {
         throw new InvalidArgumentsError(
           "tenantId is required for scope='inventory' as a Global Admin. " +
           'Pass a tenantId (use get_tenants(view="list") to discover IDs), or use scope="unmatched" for the ' +
@@ -1795,9 +1776,11 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
         );
       }
       // Endpoint returns the whole inventory in one shot, so page it client-side.
-      const path = pickGlobalOrTenantPath('/api/vulnerability/software-inventory', '/api/metrics/software-inventory', tenantId);
-      const data = await apiFetch<SoftwareInventoryResponse>(`${path}${buildQuery({ tenantId })}`);
-      return toolResultText(paginateInventory(data, pageSize, continuation), MAX_RESULT_SIZE_CHARS.adminStream);
+      const page = offsetPageRequest(
+        pickGlobalOrTenantPath('/api/vulnerability/software-inventory', '/api/metrics/software-inventory', tenantId),
+        { tenantId }, continuation, pageSize, 100);
+      const data = await apiFetch<SoftwareInventoryResponse>(page.path);
+      return toolResultText(paginateInventory(data, page), MAX_RESULT_SIZE_CHARS.adminStream);
     },
   }));
 

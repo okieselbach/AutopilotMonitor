@@ -308,12 +308,15 @@ export function enforceDelegatedTenant(tenantId?: string): string | undefined {
   return t;
 }
 
-/** Reads the `tenantId` query param off a full backend nextLink (`/api/...?...`), else undefined. */
-function tenantIdFromNextLink(continuation?: string): string | undefined {
-  if (!continuation || !continuation.startsWith('/api/')) return undefined;
+/**
+ * A query parameter of a server-emitted nextLink (`/api/...?...`), else undefined: what the first
+ * page decided (a filter, the window) and a follow-up call sent with the nextLink alone reuses.
+ */
+export function nextLinkParam(continuation: string | undefined, name: string): string | undefined {
+  if (!continuation?.startsWith('/api/')) return undefined;
   const qIndex = continuation.indexOf('?');
   if (qIndex === -1) return undefined;
-  return new URLSearchParams(continuation.slice(qIndex + 1)).get('tenantId') ?? undefined;
+  return new URLSearchParams(continuation.slice(qIndex + 1)).get(name) ?? undefined;
 }
 
 /**
@@ -325,13 +328,11 @@ function tenantIdFromNextLink(continuation?: string): string | undefined {
  * that documented page-2 call with "tenantId is required". So derive the effective tenant from the
  * nextLink's embedded tenantId when present (it is what actually gets sent), else the explicit arg, and
  * validate THAT against the managed set — which also blocks a hand-crafted continuation pointing at an
- * unmanaged tenant (defense in depth on top of the backend bound). No-op for non-delegated callers and
- * for offset-only continuations (geo-offset:/inv-offset:), which re-send the explicit
- * tenantId every page anyway.
+ * unmanaged tenant (defense in depth on top of the backend bound). No-op for non-delegated callers.
  */
 export function enforceDelegatedTenantForPage(tenantId?: string, continuation?: string): string | undefined {
   if (!isDelegated()) return tenantId;
-  const linkTenant = tenantIdFromNextLink(continuation);
+  const linkTenant = nextLinkParam(continuation, 'tenantId');
   // A follow-up page whose continuation is a full backend nextLink to a TENANT-scoped (non-global) path
   // with NO embedded tenantId is inherently JWT-bound — it can only ever serve the caller's own home
   // tenant (page 1 already routed there via pickGlobalOrTenantPath). Resolve it TO the home tenant so the
@@ -384,7 +385,7 @@ export interface OperationCall {
  *  - 'shape': names a person, a device or a place below region level, or is content someone wrote
  *    (note, comment, reason, log lines) or a secret: only its shape — a string's length, an
  *    array's count, an object's property names.
- *  - 'link': a continuation: a nextLink's path and parameter names, an offset cursor as is.
+ *  - 'link': a continuation: a nextLink's path and parameter names, an opaque token as its length.
  *    A nextLink repeats the first page's arguments, the shape-only ones included.
  *  - 'drop': not rendered at all.
  */
@@ -659,13 +660,8 @@ export const DEFAULT_FIRST_PAGE_SIZE = 50;
  */
 export function effectivePageSize(pageSize: number | undefined, continuation: string | undefined, fallback = DEFAULT_FIRST_PAGE_SIZE): number {
   if (pageSize != null) return pageSize;
-  if (continuation && continuation.startsWith('/api/')) {
-    const q = continuation.indexOf('?');
-    const raw = q === -1 ? null : new URLSearchParams(continuation.slice(q + 1)).get('pageSize');
-    const n = raw == null ? NaN : Number(raw);
-    if (Number.isInteger(n) && n > 0) return n;
-  }
-  return fallback;
+  const linked = Number(nextLinkParam(continuation, 'pageSize'));
+  return Number.isInteger(linked) && linked > 0 ? linked : fallback;
 }
 
 /**

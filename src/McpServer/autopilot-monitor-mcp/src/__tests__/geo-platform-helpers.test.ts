@@ -7,7 +7,8 @@
  *    sessions; the cap and a truncated flag are now surfaced.
  */
 import { describe, it, expect } from 'vitest';
-import { inferGeoGroupBy, buildGeoLocationParams, platformWindowEcho, paginateInventory, nextUnmatchedLink } from '../tools/admin.js';
+import { inferGeoGroupBy, buildGeoLocationParams, platformWindowEcho, paginateInventory } from '../tools/admin.js';
+import { offsetNextLink, type OffsetPage } from '../tools/shared.js';
 
 describe('inferGeoGroupBy', () => {
   it('treats a single-segment key as country', () => {
@@ -93,9 +94,11 @@ describe('platformWindowEcho', () => {
 describe('paginateInventory', () => {
   const inventory = Array.from({ length: 5 }, (_, i) => ({ normalizedName: `app-${i}`, cpeUri: '' }));
   const payload = { success: true, tenantId: 't1', total: 5, matched: 0, unmatched: 5, inventory };
+  const path = '/api/vulnerability/software-inventory?tenantId=t1';
+  const page = (offset: number, pageSize = 2): OffsetPage => ({ path, offset, pageSize });
 
   it('slices the first page and emits a nextLink while more remain, echoing summary fields', () => {
-    const out = paginateInventory(payload, 2);
+    const out = paginateInventory(payload, page(0));
     expect(out.success).toBe(true);
     expect(out.tenantId).toBe('t1'); // top-level summary fields echoed verbatim
     expect(out.total).toBe(5);
@@ -103,18 +106,18 @@ describe('paginateInventory', () => {
     expect(out.count).toBe(2);
     expect(out.offset).toBe(0);
     expect(out.inventory).toEqual(inventory.slice(0, 2));
-    expect(out.nextLink).toBe('inv-offset:2');
+    expect(out.nextLink).toBe(`${path}&offset=2&pageSize=2`);
   });
 
-  it('follows a continuation cursor to the next slice', () => {
-    const out = paginateInventory(payload, 2, 'inv-offset:2');
+  it('serves the slice at the offset of a follow-up page', () => {
+    const out = paginateInventory(payload, page(2));
     expect(out.offset).toBe(2);
     expect(out.inventory).toEqual(inventory.slice(2, 4));
-    expect(out.nextLink).toBe('inv-offset:4');
+    expect(out.nextLink).toBe(`${path}&offset=4&pageSize=2`);
   });
 
   it('drops nextLink on the final page', () => {
-    const out = paginateInventory(payload, 2, 'inv-offset:4');
+    const out = paginateInventory(payload, page(4));
     expect(out.count).toBe(1);
     expect(out.inventory).toEqual(inventory.slice(4));
     expect(out.nextLink).toBeNull();
@@ -122,27 +125,34 @@ describe('paginateInventory', () => {
 
   it('passes an unexpected shape (no inventory array) through untouched', () => {
     const weird = { success: true, tenantId: 't1', somethingElse: 42 };
-    expect(paginateInventory(weird, 200)).toEqual(weird);
+    expect(paginateInventory(weird, page(0, 200))).toEqual(weird);
   });
 
   it('handles a null/non-object payload defensively', () => {
-    expect(paginateInventory(null, 200)).toEqual({ inventory: [], total: 0, count: 0, offset: 0, nextLink: null });
+    expect(paginateInventory(null, page(0, 200))).toEqual({ inventory: [], total: 0, count: 0, offset: 0, nextLink: null });
   });
 });
 
-describe('nextUnmatchedLink', () => {
+describe('offsetNextLink', () => {
+  const path = '/api/vulnerability/unmatched-software';
+  const page = (offset: number, pageSize: number): OffsetPage => ({ path, offset, pageSize });
+
   it('advances by the rows that arrived when the backend serves fewer than asked for', () => {
     // 500 asked, the backend's page cap is 200: the next page starts at 200, not at 500.
-    expect(nextUnmatchedLink(0, 200, 716)).toBe('unmatched-offset:200');
-    expect(nextUnmatchedLink(200, 200, 716)).toBe('unmatched-offset:400');
+    expect(offsetNextLink(page(0, 500), 716, 200)).toBe(`${path}?offset=200&pageSize=500`);
+    expect(offsetNextLink(page(200, 500), 716, 200)).toBe(`${path}?offset=400&pageSize=500`);
+  });
+
+  it('advances by the page size for a slice', () => {
+    expect(offsetNextLink(page(50, 50), 120)).toBe(`${path}?offset=100&pageSize=50`);
   });
 
   it('ends at the total', () => {
-    expect(nextUnmatchedLink(600, 116, 716)).toBeNull();
-    expect(nextUnmatchedLink(0, 50, 50)).toBeNull();
+    expect(offsetNextLink(page(600, 200), 716, 116)).toBeNull();
+    expect(offsetNextLink(page(0, 50), 50, 50)).toBeNull();
   });
 
-  it('ends on an empty page instead of repeating the same cursor', () => {
-    expect(nextUnmatchedLink(200, 0, 716)).toBeNull();
+  it('ends on an empty page instead of repeating the same position', () => {
+    expect(offsetNextLink(page(200, 200), 716, 0)).toBeNull();
   });
 });

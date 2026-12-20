@@ -96,13 +96,21 @@ describe('summarizeArgs', () => {
     expect(out.keywords).toBe('["[redacted]@fabrikam.example","esp"]');
   });
 
-  it("class 'link' keeps a nextLink's path and parameter names, an offset cursor as is, an opaque token as its length", async () => {
+  it("class 'link' keeps a nextLink's path and parameter names, an opaque token as its length", async () => {
     const { summarizeArgs } = await loadTelemetry(false);
     const out = summarizeArgs(
-      { a: '/api/global/search/sessions?serialNumber=SN-1&pageSize=50&continuation=eyJ4IjoxfQ', b: 'geo-offset:150', c: 'eyJyb3dLZXkiOiJhbGljZSJ9' },
+      {
+        a: '/api/global/search/sessions?serialNumber=SN-1&pageSize=50&continuation=eyJ4IjoxfQ',
+        b: '/api/global/metrics/geographic/sessions?days=30&country=DE&city=Falkenstein&offset=150&pageSize=50',
+        c: 'eyJyb3dLZXkiOiJhbGljZSJ9',
+      },
       { a: 'link', b: 'link', c: 'link' },
     )!;
-    expect(out).toEqual({ a: '/api/global/search/sessions?serialNumber,pageSize,continuation', b: 'geo-offset:150', c: '[string:24]' });
+    expect(out).toEqual({
+      a: '/api/global/search/sessions?serialNumber,pageSize,continuation',
+      b: '/api/global/metrics/geographic/sessions?days,country,city,offset,pageSize',
+      c: '[string:24]',
+    });
   });
 
   it("policy 'drop' omits the argument entirely", async () => {

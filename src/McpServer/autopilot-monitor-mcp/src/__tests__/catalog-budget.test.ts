@@ -51,11 +51,13 @@ const ROLES: Role[] = [
   // Raised 2026-12-20 by 216 chars per role for get_metrics(metric="time") enrollmentClass and includeDaily (the
   // platform-wide call was over the response cap on every call) and "timeline: required on the first page"; the
   // platform roles another 232 chars for get_metrics(metric="ime_patterns") imeAgentVersion and patternId (same reason).
-  { label: 'global-admin', isGlobalAdmin: true, isGlobalReader: false, maxCatalogChars: 44_690 },
-  { label: 'global-reader', isGlobalAdmin: false, isGlobalReader: true, maxCatalogChars: 32_057 },
-  { label: 'tenant-admin', isGlobalAdmin: false, isGlobalReader: false, tenantRole: 'Admin', maxCatalogChars: 23_074 },
-  { label: 'tenant-user', isGlobalAdmin: false, isGlobalReader: false, maxCatalogChars: 22_163 },
-  { label: 'delegated', isGlobalAdmin: false, isGlobalReader: false, delegatedTenantIds: ['11111111-1111-4111-8111-111111111111'], maxCatalogChars: 24_043 },
+  // Lowered 2026-12-20 by 47 chars per role (platform roles 59): every list pages with its nextLink alone, so the
+  // by=location hint to re-send the filters left find_sessions (and the software scope its schema default).
+  { label: 'global-admin', isGlobalAdmin: true, isGlobalReader: false, maxCatalogChars: 44_631 },
+  { label: 'global-reader', isGlobalAdmin: false, isGlobalReader: true, maxCatalogChars: 31_998 },
+  { label: 'tenant-admin', isGlobalAdmin: false, isGlobalReader: false, tenantRole: 'Admin', maxCatalogChars: 23_027 },
+  { label: 'tenant-user', isGlobalAdmin: false, isGlobalReader: false, maxCatalogChars: 22_116 },
+  { label: 'delegated', isGlobalAdmin: false, isGlobalReader: false, delegatedTenantIds: ['11111111-1111-4111-8111-111111111111'], maxCatalogChars: 23_996 },
 ];
 
 /**
@@ -64,7 +66,7 @@ const ROLES: Role[] = [
  * Global Admin catalog. Since the operation tools (2026-12-19) an argument has one wire description
  * per tool, so the count is at most the number of tools that take it.
  */
-const MAX_ARG_DESCRIPTION_VARIANTS: Record<string, number> = { tenantId: 6, pageSize: 6, continuation: 3, days: 5 };
+const MAX_ARG_DESCRIPTION_VARIANTS: Record<string, number> = { tenantId: 6, pageSize: 6, continuation: 2, days: 5 };
 
 /**
  * Domains a description may name. Anything else that looks like a domain is treated as a

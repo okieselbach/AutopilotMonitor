@@ -219,7 +219,7 @@ export function addSessionOperations(reg: OperationRegistry, ctx: CatalogContext
   reg.add('find_sessions', 'event', defineOp({
     annotations: READ_ONLY,
     input: {
-      eventType: z.string().describe('Event type from get_resource(name="event_types") (e.g. "app_install_failed", "enrollment_failed"), or a gather rule\'s own outputEventType'),
+      eventType: z.string().optional().describe('Event type from get_resource(name="event_types") (e.g. "app_install_failed", "enrollment_failed"), or a gather rule\'s own outputEventType'),
       tenantId: z.string().optional().describe(tenantIdDescription(ga, delegated)),
       pageSize: z.coerce.number().int().min(1).max(1000).optional()
         .describe(pageSizeDescription(DEFAULT_FIRST_PAGE_SIZE, 1000, 'Raise it for full sweeps.')),
@@ -228,6 +228,10 @@ export function addSessionOperations(reg: OperationRegistry, ctx: CatalogContext
     argPolicy: { eventType: 'plain' },
     run: async (args) => {
       const { eventType, tenantId: rawTenantId, continuation } = args;
+      // The backend nextLink carries the eventType, so a follow-up page may come without it.
+      if (eventType === undefined && !continuation?.startsWith('/api/')) {
+        throw new InvalidArgumentsError('eventType is required unless continuation is the nextLink of a previous by="event" page.');
+      }
       const pageSize = pageSizeForCall(args.pageSize, continuation, DEFAULT_FIRST_PAGE_SIZE);
       const tenantId = enforceDelegatedTenantForPage(rawTenantId, continuation);
       // eventType is applied server-side (EventTypeIndex OData), but the backend drops index
@@ -700,6 +704,7 @@ export function addSessionOperations(reg: OperationRegistry, ctx: CatalogContext
     input: {
       cveId: z.string()
         .regex(/^CVE-\d{4}-\d{4,}$/i, 'Must be a CVE identifier like "CVE-2024-21447" (CVE-YYYY-NNNN+).')
+        .optional()
         .describe('CVE identifier (e.g. "CVE-2024-21447"). Validated — a non-CVE string is rejected, not silently empty.'),
       tenantId: z.string().optional().describe(tenantIdDescription(ga, delegated)),
       minCvssScore: z.coerce.number().min(0).max(10).optional().describe('Minimum CVSS score filter (e.g. 7.0 for high+critical)'),
@@ -711,14 +716,17 @@ export function addSessionOperations(reg: OperationRegistry, ctx: CatalogContext
     argPolicy: { cveId: 'plain', minCvssScore: 'plain', overallRisk: 'plain' },
     run: async (args) => {
       const { cveId, tenantId: rawTenantId, minCvssScore, overallRisk, continuation } = args;
+      // The backend nextLink carries the cveId and its filters, so a follow-up page may come without them.
+      if (cveId === undefined && !continuation?.startsWith('/api/')) {
+        throw new InvalidArgumentsError('cveId is required unless continuation is the nextLink of a previous by="cve" page.');
+      }
       const pageSize = pageSizeForCall(args.pageSize, continuation, DEFAULT_FIRST_PAGE_SIZE);
       const tenantId = enforceDelegatedTenantForPage(rawTenantId, continuation);
-      // Normalize to canonical upper-case form (schema accepts case-insensitive).
-      const normalizedCve = cveId.toUpperCase();
       const basePath = pickGlobalOrTenantPath('/api/global/search/sessions-by-cve', '/api/search/sessions-by-cve', tenantId);
       const path = followNextLink(
         basePath,
-        { cveId: normalizedCve, tenantId, minCvssScore, overallRisk, pageSize },
+        // Canonical upper-case form (the schema accepts any case).
+        { cveId: cveId?.toUpperCase(), tenantId, minCvssScore, overallRisk, pageSize },
         continuation,
         { pageSize },
       );

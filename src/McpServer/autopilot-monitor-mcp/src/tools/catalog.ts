@@ -182,8 +182,7 @@ export function catalogSpecs(ctx: CatalogContext): ToolSpec[] {
         tenantId,
         pageSize: z.coerce.number().int().min(1).max(1000).optional()
           .describe(pageSizeDescription(DEFAULT_FIRST_PAGE_SIZE, 1000, 'Raise it for full sweeps.')),
-        continuation: ContinuationSchema.optional()
-          .describe(CONTINUATION_DESCRIPTION + ' by=location: re-send the same filters with it.'),
+        continuation,
         ...windowWireArgs({
           days: 'window: days before to or now (by=location: default 30).',
           to: 'window end (default now); by=location always ends now.',

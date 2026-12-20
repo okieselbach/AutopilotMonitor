@@ -47,8 +47,6 @@ export type { ArgPolicy };
 const EMAIL_ADDRESS = /[A-Za-z0-9._%+'-]+@((?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,})/g;
 /** A user or domain SID (S-1-5-21-…, Entra S-1-12-1-…): the authority stays, the sub-authorities go. */
 const USER_SID = /\b(S-1-(?:5-21|12-1))(?:-\d+){2,}/gi;
-/** The cursor of a server-side offset pager (geo-offset:50): a position, nothing else. */
-const OFFSET_CURSOR = /^[a-z]+(?:-[a-z]+)*:\d+$/;
 
 /** Free text with e-mail addresses and user SIDs replaced; every other word stays. */
 export function scrubFreeText(text: string): string {
@@ -65,7 +63,6 @@ function renderShape(value: unknown): string {
 /** A continuation without the values its link repeats: path and parameter names of a nextLink. */
 function renderLink(value: unknown): string {
   if (typeof value !== 'string') return renderShape(value);
-  if (OFFSET_CURSOR.test(value)) return value;
   // An opaque token encodes the backend cursor, whose row keys can name a person.
   if (!value.startsWith('/api/')) return renderShape(value);
   const query = value.indexOf('?');
