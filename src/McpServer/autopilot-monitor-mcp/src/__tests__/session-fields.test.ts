@@ -115,7 +115,7 @@ describe.each(indexRoutes)('find_sessions(by="%s") rows', (by, args, lean, path)
     expect(call.requests[0].searchParams.get('fields')?.split(',').sort()).toEqual([...lean].sort());
     expect(call.body.omittedFields).toEqual(omittedFrom(LEAN));
     expect(call.body.omittedNote).toMatch(/fields="all"/);
-    expect(String(call.body.omittedNote).includes('keeps cve')).toBe(by === 'cve');
+    expect(String(call.body.omittedNote).includes('These rows carry cve')).toBe(by === 'cve');
   });
 
   it('fields names the keys it keeps', async () => {

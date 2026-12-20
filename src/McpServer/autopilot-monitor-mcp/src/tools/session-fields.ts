@@ -56,7 +56,7 @@ export const LEAN_SESSION_FIELDS: readonly string[] = [
 
 /** by="cve" keeps this CVE on each device in its lean rows. */
 export const LEAN_CVE_FIELDS: readonly string[] = [...LEAN_SESSION_FIELDS, CVE_ROW_KEY];
-export const LEAN_CVE_NOTE = ' A by="cve" row keeps cve (this CVE on that device) only when fields= names it.';
+export const LEAN_CVE_NOTE = ' These rows carry cve (this CVE on that device); a fields= of your own keeps it only when it names cve.';
 
 /**
  * Keys of the backend's lean location row (by="location" without fields; a test compares them
