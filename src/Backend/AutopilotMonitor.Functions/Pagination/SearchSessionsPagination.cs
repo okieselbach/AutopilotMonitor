@@ -71,10 +71,8 @@ namespace AutopilotMonitor.Functions.Pagination
         public static PageQuery ParsePagination(NameValueCollection? query) => PageQuery.Parse(query, DefaultPageSize);
 
         /// <summary>
-        /// Verifies a wire continuation and hands back its inner token: a <see cref="ScanCursor"/> on the
-        /// scan path, a store token on the device-snapshot path. A scan-path token that is not a scan
-        /// cursor comes from the pagination before the pages were filled and is refused as
-        /// <c>legacy_cursor</c>: the caller starts again at the first page.
+        /// Verifies a wire continuation and hands back its <see cref="ScanCursor"/> (both search paths fill
+        /// their pages by a scan); a token of the pagination before is refused as <c>legacy_cursor</c>.
         /// </summary>
         public static bool TryAcceptContinuation(
             string raw,
@@ -84,18 +82,8 @@ namespace AutopilotMonitor.Functions.Pagination
             SessionSearchFilter filter,
             out string azureToken,
             out string? rejectReason)
-        {
-            var fp = Fingerprint(scope, callerTenantId, filterTenantId, filter);
-            if (!ContinuationToken.TryDecode(raw, callerTenantId, fp, out azureToken, out rejectReason))
-                return false;
-            if (!filter.HasDeviceSnapshotFilters && !ScanCursor.TryDecode(azureToken, out _))
-            {
-                azureToken = string.Empty;
-                rejectReason = "legacy_cursor";
-                return false;
-            }
-            return true;
-        }
+            => ScanCursor.TryAcceptContinuation(
+                raw, callerTenantId, Fingerprint(scope, callerTenantId, filterTenantId, filter), out azureToken, out rejectReason);
 
         public static string BuildNextLink(
             string basePath,

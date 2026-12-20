@@ -40,7 +40,7 @@ const BASE = '/api/raw/events';
 const ROOMY = { maxPages: 50, wallClockMs: 60_000 };
 
 describe('scanUntilMatch', () => {
-  it('returns a first non-empty page verbatim with scannedPages=1 and no moreToScan', async () => {
+  it('returns a first non-empty page verbatim, without scannedPages or moreToScan', async () => {
     const first = `${BASE}?eventType=app_install_failed&pageSize=200`;
     const pages: Record<string, Page> = {
       [first]: { success: true, count: 2, events: [{ id: 'a' }, { id: 'b' }], nextLink: `${BASE}?continuation=tok2` },
@@ -49,7 +49,7 @@ describe('scanUntilMatch', () => {
     const res = await scanUntilMatch(first, BASE, ROOMY, fakeFetcher(pages), fakeClock());
 
     expect(res.events).toHaveLength(2);
-    expect(res.scannedPages).toBe(1);
+    expect(res).not.toHaveProperty('scannedPages'); // one page read says nothing a reader could use
     expect(res.moreToScan).toBeUndefined();
     expect(res.nextLink).toBe(`${BASE}?continuation=tok2`); // still signals "more pages"
   });
@@ -113,11 +113,11 @@ describe('scanUntilMatch', () => {
     // deadline = first now() (0) + 10 = 10; the in-loop now() returns 100 > 10 → trip.
     const res = await scanUntilMatch(first, BASE, { maxPages: 100, wallClockMs: 10 }, fakeFetcher(pages), fakeClock(0, 100));
 
-    expect(res.scannedPages).toBe(1);
+    expect(res.scannedPages).toBe(1); // a stop on the budget names the pages it read, even one
     expect(res.moreToScan).toBe(true);
   });
 
-  it('passes a non-list envelope through unchanged (plus scannedPages)', async () => {
+  it('passes a non-list envelope through unchanged', async () => {
     const first = '/api/something';
     const pages: Record<string, Page> = {
       [first]: { success: true, value: 42 }, // no recognised item array
@@ -125,9 +125,7 @@ describe('scanUntilMatch', () => {
 
     const res = await scanUntilMatch(first, '/api/something', ROOMY, fakeFetcher(pages), fakeClock());
 
-    expect(res.value).toBe(42);
-    expect(res.scannedPages).toBe(1);
-    expect(res.moreToScan).toBeUndefined();
+    expect(res).toEqual({ success: true, value: 42 });
   });
 
   it('detects the sessions[] array shape too', async () => {

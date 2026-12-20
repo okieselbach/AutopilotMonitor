@@ -16,12 +16,19 @@ namespace AutopilotMonitor.Functions.Pagination
     {
         public const int DefaultPageSize = 200;
 
-        /// <summary>Fingerprint binding tokens to <c>(tenantId, sessionId)</c>.</summary>
-        public static string Fingerprint(string tenantId, string sessionId) =>
+        /// <summary>
+        /// Fingerprint binding tokens to <c>(tenantId, sessionId)</c> and the filters. Unset filters add nothing,
+        /// so an unfiltered walk keeps the fingerprint it always had.
+        /// </summary>
+        public static string Fingerprint(
+            string tenantId, string sessionId, string? eventType = null, string? severity = null, string? source = null) =>
             ContinuationToken.ComputeFingerprint(new[]
             {
                 new KeyValuePair<string, string?>("tenantId", tenantId),
                 new KeyValuePair<string, string?>("sessionId", sessionId),
+                new KeyValuePair<string, string?>("eventType", eventType),
+                new KeyValuePair<string, string?>("severity", severity),
+                new KeyValuePair<string, string?>("source", source),
             });
 
         /// <summary>
@@ -65,18 +72,28 @@ namespace AutopilotMonitor.Functions.Pagination
         }
 
         /// <summary>
-        /// Validates a wire-token + decodes the embedded Azure-Tables continuation.
+        /// Validates a wire token and decodes its inner token: the store token of an unfiltered walk, the
+        /// <see cref="ScanCursor"/> of a filtered one (whose pages are filled by a scan; a filtered token of the
+        /// pagination before is refused as <c>legacy_cursor</c>).
         /// </summary>
         public static bool TryAcceptContinuation(
             string raw,
             string tenantId,
             string sessionId,
+            string? eventType,
+            string? severity,
+            string? source,
             out string azureToken,
             out string? rejectReason)
         {
-            var fp = Fingerprint(tenantId, sessionId);
-            return ContinuationToken.TryDecode(raw, tenantId, fp, out azureToken, out rejectReason);
+            var fp = Fingerprint(tenantId, sessionId, eventType, severity, source);
+            return IsFiltered(eventType, severity, source)
+                ? ScanCursor.TryAcceptContinuation(raw, tenantId, fp, out azureToken, out rejectReason)
+                : ContinuationToken.TryDecode(raw, tenantId, fp, out azureToken, out rejectReason);
         }
+
+        public static bool IsFiltered(string? eventType, string? severity, string? source)
+            => !string.IsNullOrEmpty(eventType) || !string.IsNullOrEmpty(severity) || !string.IsNullOrEmpty(source);
 
         /// <summary>
         /// Builds the absolute(-on-host) <c>nextLink</c> URL the AI/UI should

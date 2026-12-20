@@ -5,6 +5,7 @@ using AutopilotMonitor.Functions.Services;
 using AutopilotMonitor.Shared.DataAccess;
 using AutopilotMonitor.Shared.Models;
 using AutopilotMonitor.Shared.Pagination;
+using Microsoft.ApplicationInsights;
 using Microsoft.Azure.Functions.Worker;
 using Microsoft.Azure.Functions.Worker.Http;
 using Microsoft.Extensions.Logging;
@@ -16,12 +17,15 @@ public class SearchSessionsByEventFunction
     private readonly ILogger<SearchSessionsByEventFunction> _logger;
     private readonly ISessionRepository _sessionRepo;
     private readonly DetectionOptOutService _optOut;
+    private readonly TelemetryClient _telemetry;
 
-    public SearchSessionsByEventFunction(ILogger<SearchSessionsByEventFunction> logger, ISessionRepository sessionRepo, DetectionOptOutService optOut)
+    public SearchSessionsByEventFunction(
+        ILogger<SearchSessionsByEventFunction> logger, ISessionRepository sessionRepo, DetectionOptOutService optOut, TelemetryClient telemetry)
     {
         _logger = logger;
         _sessionRepo = sessionRepo;
         _optOut = optOut;
+        _telemetry = telemetry;
     }
 
     [Function("SearchSessionsByEvent")]
@@ -85,11 +89,10 @@ public class SearchSessionsByEventFunction
                 }
             }
 
-            var page = await _sessionRepo.SearchSessionsByEventPageAsync(
-                tenantId, eventType, source: null, severity: null, phase: null,
-                pageSize: pagination.PageSize, continuation: azureToken);
             var hidden = await _optOut.HiddenTenantsAsync(req.GetRequestContext(), tenantId);
-            page = DetectionOptOutService.Without(page, hidden, s => s.TenantId);
+            var page = await _sessionRepo.SearchSessionsByEventPageAsync(
+                tenantId, eventType, pagination.PageSize, azureToken, hidden);
+            ScanPageTelemetry.TrackPartial(_telemetry, basePath, scope, pagination.PageSize, freeText: false, page);
 
             // fields= keeps the named SessionSummary keys (the keys of search/sessions); the nextLink
             // echoes it, so every page keeps the projection.
@@ -112,6 +115,7 @@ public class SearchSessionsByEventFunction
                 Count = page.Items.Count,
                 Sessions = sessionsPayload,
                 NextLink = nextLink,
+                Partial = page.Partial ? true : null,
             });
         }
         catch (Exception ex)

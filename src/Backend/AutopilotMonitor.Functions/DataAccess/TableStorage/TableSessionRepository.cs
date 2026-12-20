@@ -67,8 +67,8 @@ namespace AutopilotMonitor.Functions.DataAccess.TableStorage
         public Task<bool> HasAnySessionStrictAsync(string tenantId)
             => _storage.HasAnySessionStrictAsync(tenantId);
 
-        public Task<RawPage<SessionSummary>> GetAllSessionsPageAsync(string? tenantIdFilter, int? days, int pageSize, string? continuation, IReadOnlyCollection<string>? allowedTenantIds = null, IEnumerable<string>? select = null, CancellationToken cancellationToken = default)
-            => _storage.GetAllSessionsPageAsync(tenantIdFilter, days, pageSize, continuation, allowedTenantIds, select, cancellationToken);
+        public Task<RawPage<SessionSummary>> GetAllSessionsPageAsync(string? tenantIdFilter, int? days, int pageSize, string? continuation, IReadOnlyCollection<string>? allowedTenantIds = null, IEnumerable<string>? select = null, IReadOnlyCollection<string>? hiddenTenantIds = null, CancellationToken cancellationToken = default)
+            => _storage.GetAllSessionsPageAsync(tenantIdFilter, days, pageSize, continuation, allowedTenantIds, select, hiddenTenantIds, cancellationToken);
 
         public Task<SessionStats> GetSessionStatsAsync(string tenantId, int days)
             => _storage.GetSessionStatsAsync(tenantId, days);
@@ -249,6 +249,9 @@ namespace AutopilotMonitor.Functions.DataAccess.TableStorage
         public Task<RawPage<EnrollmentEvent>> GetSessionEventsPageAsync(string tenantId, string sessionId, int pageSize, string? continuation)
             => _storage.GetSessionEventsPageAsync(tenantId, sessionId, pageSize, continuation);
 
+        public Task<RawPage<EnrollmentEvent>> GetSessionEventsScanPageAsync(string tenantId, string sessionId, Func<EnrollmentEvent, bool> keep, int pageSize, string? continuation)
+            => _storage.GetSessionEventsScanPageAsync(tenantId, sessionId, keep, pageSize, continuation);
+
         public Task<RawPage<IReadOnlyDictionary<string, object?>>> SearchSessionsRawPageAsync(
             string? tenantId, SessionSearchFilter filter, int pageSize, string? continuation, IReadOnlyCollection<string> hiddenTenantIds)
             => _storage.SearchSessionsRawPageAsync(tenantId, filter, pageSize, continuation, hiddenTenantIds);
@@ -273,14 +276,13 @@ namespace AutopilotMonitor.Functions.DataAccess.TableStorage
             => _storage.SearchSessionsPageAsync(tenantId, filter, pageSize, continuation, hiddenTenantIds);
 
         public Task<RawPage<SessionSummary>> SearchSessionsByEventPageAsync(
-            string? tenantId, string eventType, string? source, string? severity, string? phase,
-            int pageSize, string? continuation)
-            => _storage.SearchSessionsByEventPageAsync(tenantId, eventType, source, severity, phase, pageSize, continuation);
+            string? tenantId, string eventType, int pageSize, string? continuation, IReadOnlyCollection<string> hiddenTenantIds)
+            => _storage.SearchSessionsByEventPageAsync(tenantId, eventType, pageSize, continuation, hiddenTenantIds);
 
         public Task<RawPage<CveSessionHit>> SearchSessionsByCvePageAsync(
             string? tenantId, string cveId, double? minCvssScore, string? overallRisk,
-            int pageSize, string? continuation)
-            => _storage.SearchSessionsByCvePageAsync(tenantId, cveId, minCvssScore, overallRisk, pageSize, continuation);
+            int pageSize, string? continuation, IReadOnlyCollection<string> hiddenTenantIds)
+            => _storage.SearchSessionsByCvePageAsync(tenantId, cveId, minCvssScore, overallRisk, pageSize, continuation, hiddenTenantIds);
 
         public Task<(IReadOnlyList<CveExposureEntry> Rows, bool Truncated)> ScanCveIndexAsync(
             string? tenantId, int maxRows, DateTime? detectedSinceUtc = null, CancellationToken ct = default)

@@ -6,9 +6,9 @@
  * operation without a row fails the coverage test. Two routes name their subject in the path (the
  * session of a timeline, the table of a raw table query); the lists the backend answers whole are
  * sliced by the tool, whose nextLink is the backend path with the filters plus `offset`. The lists
- * whose backend removes rows after it cuts the page (tenants that opted out of detection
- * improvement) can answer with an empty page that still has a nextLink; those operations scan on
- * instead of answering "nothing". The handlers run for real against a stubbed fetch.
+ * whose backend fills a page within a budget per call answer an empty page with a nextLink when the
+ * budget ran out before the first match (`partial`); those operations scan on, at most three backend
+ * pages per call, instead of answering "nothing". The handlers run for real against a stubbed fetch.
  */
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { runWithCaller } from '../client.js';
@@ -111,7 +111,7 @@ describe('query_table: the nextLink names the table', () => {
   });
 });
 
-describe('lists that lose rows after the page is cut scan on past an empty page', () => {
+describe('lists that can answer an empty page with a nextLink scan on past it', () => {
   const cases = [
     { name: 'find_sessions(by="filters", format="raw")', tool: 'find_sessions', args: { by: 'filters', format: 'raw' }, path: '/api/global/raw/sessions', rows: 'sessions' },
     { name: 'find_sessions(by="cve")', tool: 'find_sessions', args: { by: 'cve', cveId: 'CVE-2026-0001' }, path: '/api/global/search/sessions-by-cve', rows: 'sessions' },
@@ -138,20 +138,43 @@ describe('lists that lose rows after the page is cut scan on past an empty page'
     expect(body.scannedPages).toBe(2);
   });
 
-  it('get_metrics(metric="fleet") says the scan stopped early instead of showing an empty fleet', async () => {
-    stubFetch((url) => url.pathname === '/api/global/sessions'
-      ? { success: true, count: 0, sessions: [], nextLink: '/api/global/sessions?days=7&pageSize=200&continuation=c2' }
+  // Three backend pages per tool call whatever the page size: a budget that grew as the page shrank
+  // spent up to 40 backend calls of the caller's rate limit on one tool call.
+  it.each([10, 50, 200])('get_metrics(metric="fleet") at pageSize %i says the scan stopped early after three backend pages', async (pageSize) => {
+    let page = 0;
+    const sent = stubFetch((url) => url.pathname === '/api/global/sessions'
+      ? { success: true, count: 0, sessions: [], partial: true, nextLink: `/api/global/sessions?days=7&pageSize=${pageSize}&continuation=c${++page + 1}` }
       : { success: true, stats: {} });
 
-    const result = await call(ROLES.globalAdmin, 'get_metrics', { metric: 'fleet', pageSize: 200 });
+    const result = await call(ROLES.globalAdmin, 'get_metrics', { metric: 'fleet', pageSize });
 
     expect(result.isError, resultText(result)).toBeFalsy();
+    expect(sent.filter((url) => url.pathname === '/api/global/sessions')).toHaveLength(3);
     const body = JSON.parse(resultText(result)) as Record<string, unknown>;
     expect(body.sessions).toEqual([]);
     expect(body.moreToScan).toBe(true);
     expect(body.recallNote).toContain('more rows remain unscanned');
-    expect(body.nextLink).toContain('continuation=c2');
-    expect(body.scannedPages).toBe(10);
+    expect(body.nextLink).toContain('continuation=c4');
+    expect(body.scannedPages).toBe(3);
+  });
+
+  // The backend marks a page that ended on its budget with partial=true; the first page of every
+  // operation whose backend fills that way says what the flag, count 0 and moreToScan mean.
+  it.each([
+    { name: 'find_sessions(by="filters")', tool: 'find_sessions', args: { by: 'filters' } },
+    { name: 'find_sessions(by="event")', tool: 'find_sessions', args: { by: 'event', eventType: 'app_install_failed' } },
+    { name: 'find_sessions(by="cve")', tool: 'find_sessions', args: { by: 'cve', cveId: 'CVE-2026-0001' } },
+    { name: 'query_events(mode="timeline")', tool: 'query_events', args: { mode: 'timeline', sessionId: SESSION, severity: 'Error' } },
+    { name: 'get_platform(view="annotations")', tool: 'get_platform', args: { view: 'annotations' } },
+  ])('$name explains a partial page in the notes of its first page', async ({ tool, args }) => {
+    stubFetch(() => ({ success: true, count: 1, partial: true, sessions: [{ sessionId: SESSION }], events: [{ sequence: 1 }], annotations: [{ sessionId: SESSION }], nextLink: '/x' }));
+
+    const result = await call(ROLES.globalAdmin, tool, args);
+
+    expect(result.isError, resultText(result)).toBeFalsy();
+    const notes = result.content.map((block) => block.text).find((text) => text.startsWith('Notes: '));
+    expect(notes).toContain('partial=true: nothing is missing up to its nextLink');
+    expect(notes).toContain('count 0 without nextLink means no matches');
   });
 
   it('get_metrics(metric="fleet") says why a page is smaller than asked', () => {

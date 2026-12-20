@@ -60,6 +60,21 @@ public class SessionAnnotationsPaginationTests
     [Fact]
     public void Continuation_round_trips_for_the_same_search()
     {
+        var scanToken = new ScanCursor("store-token", "pk", "rk", RowsBefore: 2).Encode();
+        var first = SessionAnnotationsPagination.ParseQuery(new NameValueCollection { { "q", "wifi" } });
+        var token = SessionAnnotationsPagination.EncodeContinuation(first, Caller, scanToken);
+
+        var next = SessionAnnotationsPagination.ParseQuery(new NameValueCollection
+        {
+            { "q", "wifi" }, { "continuation", token },
+        });
+        Assert.True(SessionAnnotationsPagination.TryAcceptContinuation(next, Caller, out var cursor, out _));
+        Assert.Equal(scanToken, cursor);
+    }
+
+    [Fact]
+    public void A_store_token_of_the_pagination_before_the_fill_is_refused_as_legacy()
+    {
         var first = SessionAnnotationsPagination.ParseQuery(new NameValueCollection { { "q", "wifi" } });
         var token = SessionAnnotationsPagination.EncodeContinuation(first, Caller, "raw-azure-token");
 
@@ -67,8 +82,9 @@ public class SessionAnnotationsPaginationTests
         {
             { "q", "wifi" }, { "continuation", token },
         });
-        Assert.True(SessionAnnotationsPagination.TryAcceptContinuation(next, Caller, out var azureToken, out _));
-        Assert.Equal("raw-azure-token", azureToken);
+        Assert.False(SessionAnnotationsPagination.TryAcceptContinuation(next, Caller, out var cursor, out var reason));
+        Assert.Equal("legacy_cursor", reason);
+        Assert.Equal(string.Empty, cursor);
     }
 
     [Fact]

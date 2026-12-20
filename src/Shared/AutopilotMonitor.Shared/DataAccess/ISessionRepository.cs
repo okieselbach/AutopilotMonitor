@@ -78,10 +78,13 @@ namespace AutopilotMonitor.Shared.DataAccess
         /// <param name="select">Optional column projection for the SessionsIndex scan. <c>null</c>
         /// returns the full mirror row (every existing caller). Aggregation paths pass a narrow
         /// set so a 2000-session window doesn't materialize the ~40-column row per session.</param>
+        /// <param name="hiddenTenantIds">Tenants the cross-tenant fan-out leaves out, so a page still holds
+        /// <paramref name="pageSize"/> sessions (detection-improvement opt-out on a platform-scope read).</param>
         Task<RawPage<SessionSummary>> GetAllSessionsPageAsync(
             string? tenantIdFilter, int? days, int pageSize, string? continuation,
             IReadOnlyCollection<string>? allowedTenantIds = null,
             IEnumerable<string>? select = null,
+            IReadOnlyCollection<string>? hiddenTenantIds = null,
             CancellationToken cancellationToken = default);
 
         /// <summary>
@@ -307,6 +310,16 @@ namespace AutopilotMonitor.Shared.DataAccess
         Task<RawPage<EnrollmentEvent>> GetSessionEventsPageAsync(
             string tenantId, string sessionId, int pageSize, string? continuation);
 
+        /// <summary>
+        /// One page of the session events that <paramref name="keep"/> accepts, filled to
+        /// <paramref name="pageSize"/> from as many store pages as it takes within a per-call budget
+        /// (<see cref="RawPage{T}.Partial"/> when the budget ended it first). Items in each page are
+        /// sorted by <c>Sequence</c> like <see cref="GetSessionEventsPageAsync"/>; the continuation is a
+        /// scan cursor, not a store token.
+        /// </summary>
+        Task<RawPage<EnrollmentEvent>> GetSessionEventsScanPageAsync(
+            string tenantId, string sessionId, Func<EnrollmentEvent, bool> keep, int pageSize, string? continuation);
+
         // --- Raw (literal-row) reads ---
         // These power the deliberately-unenriched /api/raw/* tools: they return the stored
         // Azure-Table columns verbatim (as plain dictionaries — no DTO mapping, no error-code
@@ -369,23 +382,26 @@ namespace AutopilotMonitor.Shared.DataAccess
             string? tenantId, SessionSearchFilter filter, int pageSize, string? continuation,
             IReadOnlyCollection<string> hiddenTenantIds);
         /// <summary>
-        /// Paged walk of the
-        /// <c>EventTypeIndex</c> table page-by-page so callers can drain large
-        /// result sets via <c>nextLink</c>. Replaces the legacy hard-coded
-        /// <c>limit:20</c> session-index lookup that silently dropped recall on
-        /// large tenants (mcp-pagination-rollout PR-6, audit finding D4).
+        /// Sessions that hold an event type, from the <c>EventTypeIndex</c>: each page holds
+        /// <paramref name="pageSize"/> sessions unless the per-call budget ends it first
+        /// (<see cref="RawPage{T}.Partial"/>), and the continuation drains the rest.
         /// </summary>
+        /// <param name="hiddenTenantIds">Tenants whose rows the walk skips while it fills the page
+        /// (detection-improvement opt-out on a platform-scope read); empty skips none.</param>
         Task<RawPage<SessionSummary>> SearchSessionsByEventPageAsync(
-            string? tenantId, string eventType, string? source, string? severity, string? phase,
-            int pageSize, string? continuation);
+            string? tenantId, string eventType, int pageSize, string? continuation,
+            IReadOnlyCollection<string> hiddenTenantIds);
         /// <summary>
         /// Sessions whose inventory reported a CVE, each with the CVE's exposure on it as the
-        /// CveIndex recorded it. Walks the CveIndex page by page so callers can drain every
-        /// device affected by a CVE.
+        /// CveIndex recorded it. Each page holds <paramref name="pageSize"/> sessions unless the
+        /// per-call budget ends it first (<see cref="RawPage{T}.Partial"/>); the continuation drains
+        /// every device affected by the CVE.
         /// </summary>
+        /// <param name="hiddenTenantIds">Tenants whose rows the walk skips while it fills the page
+        /// (detection-improvement opt-out on a platform-scope read); empty skips none.</param>
         Task<RawPage<CveSessionHit>> SearchSessionsByCvePageAsync(
             string? tenantId, string cveId, double? minCvssScore, string? overallRisk,
-            int pageSize, string? continuation);
+            int pageSize, string? continuation, IReadOnlyCollection<string> hiddenTenantIds);
 
         /// <summary>
         /// Scans the CveIndex for fleet-wide vulnerability aggregation. Tenant-scoped

@@ -6,6 +6,7 @@ using AutopilotMonitor.Functions.Helpers;
 using AutopilotMonitor.Shared;
 using AutopilotMonitor.Shared.DataAccess;
 using AutopilotMonitor.Shared.Models;
+using AutopilotMonitor.Shared.Pagination;
 using Azure.Core.Serialization;
 using Microsoft.Azure.Functions.Worker;
 using Microsoft.Azure.Functions.Worker.Http;
@@ -190,13 +191,13 @@ public class SessionAnnotationFunctionsTests
             .Setup(r => r.QueryPageAsync(
                 It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(),
                 It.IsAny<string?>(), It.IsAny<DateTime?>(), It.IsAny<DateTime?>(), It.IsAny<int>(),
-                It.IsAny<string?>(), It.IsAny<bool>()))
-            .Callback<string?, string?, string?, string?, string?, DateTime?, DateTime?, int, string?, bool>(
-                (_, _, _, _, _, _, _, _, _, exclude) => capturedExclude = exclude)
-            .ReturnsAsync((new List<SessionAnnotation>(), (string?)null));
+                It.IsAny<string?>(), It.IsAny<IReadOnlyCollection<string>>(), It.IsAny<bool>()))
+            .Callback<string?, string?, string?, string?, string?, DateTime?, DateTime?, int, string?, IReadOnlyCollection<string>, bool>(
+                (_, _, _, _, _, _, _, _, _, _, exclude) => capturedExclude = exclude)
+            .ReturnsAsync(new RawPage<SessionAnnotation>(new List<SessionAnnotation>(), null));
 
         var function = new ListSessionAnnotationsFunction(
-            NullLogger<ListSessionAnnotationsFunction>.Instance, annotationRepo.Object, OptOutDoubles.None());
+            NullLogger<ListSessionAnnotationsFunction>.Instance, annotationRepo.Object, OptOutDoubles.None(), TelemetryDoubles.None());
 
         var requestCtx = new RequestContext
         {

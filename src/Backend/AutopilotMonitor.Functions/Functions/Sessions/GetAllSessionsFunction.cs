@@ -77,11 +77,11 @@ namespace AutopilotMonitor.Functions.Functions.Sessions
 
                 // The request token ends the per-tenant fan-out when the browser tab closes or
                 // the caller gives up — a cross-tenant page nobody reads must not keep 32 queries alive.
+                // Hidden tenants leave before the fan-out, so the page still holds pageSize sessions.
+                var hidden = await _optOut.HiddenTenantsAsync(req.GetRequestContext(), parsed.FilterTenantId);
                 var page = await _sessionRepo.GetAllSessionsPageAsync(
                     parsed.FilterTenantId, parsed.Days, parsed.PageSize, azureToken, allowedTenantIds,
-                    cancellationToken: req.FunctionContext.CancellationToken);
-                var hidden = await _optOut.HiddenTenantsAsync(req.GetRequestContext(), parsed.FilterTenantId);
-                page = DetectionOptOutService.Without(page, hidden, s => s.TenantId);
+                    hiddenTenantIds: hidden, cancellationToken: req.FunctionContext.CancellationToken);
 
                 string? nextLink = null;
                 if (!string.IsNullOrEmpty(page.NextRawToken))

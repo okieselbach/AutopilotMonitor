@@ -7513,6 +7513,15 @@
           },
           "optional": true,
           "doc": "Absent when there is no further page."
+        },
+        {
+          "name": "partial",
+          "type": {
+            "kind": "primitive",
+            "name": "boolean"
+          },
+          "optional": true,
+          "doc": "True when the server ended this page early because its scan budget was spent before pageSize matches were found. Nothing is lost: every match up to the cursor is on this page and NextLink resumes exactly where the scan stopped. Absent on a page that filled or drained normally."
         }
       ]
     },
@@ -12875,6 +12884,15 @@
           },
           "optional": true,
           "doc": "Absent on the unpaginated path and when there is no further page."
+        },
+        {
+          "name": "partial",
+          "type": {
+            "kind": "primitive",
+            "name": "boolean"
+          },
+          "optional": true,
+          "doc": "True when the server ended this filtered page early because its scan budget was spent before pageSize matching events were found. Nothing is lost: every match up to the cursor is on this page and NextLink resumes exactly where the scan stopped. Absent on a page that filled or drained normally, and on unfiltered pages."
         }
       ]
     },
@@ -24176,6 +24194,15 @@
           },
           "optional": true,
           "doc": "Absolute-path link to the next page, or null on the last page — the key is omitted when null."
+        },
+        {
+          "name": "partial",
+          "type": {
+            "kind": "primitive",
+            "name": "boolean"
+          },
+          "optional": true,
+          "doc": "True when the server ended this page early because its scan budget was spent before pageSize matches were found. Nothing is lost: every match up to the cursor is on this page and NextLink resumes exactly where the scan stopped. Absent on a page that filled or drained normally."
         }
       ]
     },

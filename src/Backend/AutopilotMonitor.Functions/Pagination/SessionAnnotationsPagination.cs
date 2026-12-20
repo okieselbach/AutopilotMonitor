@@ -98,6 +98,7 @@ namespace AutopilotMonitor.Functions.Pagination
             };
         }
 
+        /// <summary>Verifies a wire continuation and hands back its <see cref="ScanCursor"/>; a token of the pagination before is refused as <c>legacy_cursor</c>.</summary>
         public static bool TryAcceptContinuation(
             Parsed parsed,
             string callerTenantId,
@@ -107,7 +108,7 @@ namespace AutopilotMonitor.Functions.Pagination
             var fp = Fingerprint(
                 callerTenantId, parsed.FilterTenantId, parsed.Lane, parsed.Verdict,
                 parsed.RuleId, parsed.Query, parsed.DateFrom, parsed.DateTo);
-            return ContinuationToken.TryDecode(parsed.Continuation!, callerTenantId, fp, out azureToken, out rejectReason);
+            return ScanCursor.TryAcceptContinuation(parsed.Continuation!, callerTenantId, fp, out azureToken, out rejectReason);
         }
 
         public static string EncodeContinuation(Parsed parsed, string callerTenantId, string rawAzureToken)

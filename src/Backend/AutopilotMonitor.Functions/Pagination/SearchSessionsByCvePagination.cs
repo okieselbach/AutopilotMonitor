@@ -49,10 +49,9 @@ namespace AutopilotMonitor.Functions.Pagination
             string? overallRisk,
             out string azureToken,
             out string? rejectReason)
-        {
-            var fp = Fingerprint(scope, callerTenantId, filterTenantId, cveId, minCvssScore, overallRisk);
-            return ContinuationToken.TryDecode(raw, callerTenantId, fp, out azureToken, out rejectReason);
-        }
+            => ScanCursor.TryAcceptContinuation(
+                raw, callerTenantId, Fingerprint(scope, callerTenantId, filterTenantId, cveId, minCvssScore, overallRisk),
+                out azureToken, out rejectReason);
 
         public static string BuildNextLink(
             string basePath,

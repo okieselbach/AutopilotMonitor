@@ -657,34 +657,53 @@ namespace AutopilotMonitor.Functions.Services
                 : await SearchSessionsByScanPageAsync(tenantId, filter, pageSize, continuation, hidden);
         }
 
-        /// <summary>Rows one search call looks at, at most, before it returns what it holds (no free text).</summary>
-        internal const int SearchScanMaxExaminedRows = 5000;
-
-        /// <summary>
-        /// A free-text (<c>q=</c>) call looks at up to this many rows per requested item: the portal's
-        /// search box asks for 100 items and follows the nextLink itself, so its depth per call stays
-        /// the ten store pages it had before the page was filled.
-        /// </summary>
-        internal const int FreeTextExaminedRowsPerItem = 10;
-
-        /// <summary>Wall clock of one search call, checked between store pages.</summary>
-        internal static readonly TimeSpan SearchScanBudget = TimeSpan.FromSeconds(8);
-
-        internal static FilledPageScanOptions SearchScanOptions(int pageSize, bool freeText) => new()
-        {
-            PageSize = pageSize,
-            MaxExaminedRows = freeText ? FreeTextExaminedRowsPerItem * pageSize : SearchScanMaxExaminedRows,
-            Budget = SearchScanBudget,
-        };
-
         private static HashSet<string>? HiddenTenantSet(IReadOnlyCollection<string>? hiddenTenantIds)
             => hiddenTenantIds is { Count: > 0 }
                 ? new HashSet<string>(hiddenTenantIds, StringComparer.OrdinalIgnoreCase)
                 : null;
 
-        private static StorePageReader SessionsIndexReader(TableClient indexTableClient, string? oDataFilter)
-            => (token, maxRows) => AzureTablesPaginator.FetchPageAsync<TableEntity>(
-                client: indexTableClient, filter: oDataFilter, pageSize: maxRows, continuation: token);
+        /// <summary>Smallest batch of point reads a session join sends, so a run of dropped rows is not read one by one.</summary>
+        private const int MinPointReadBatch = 10;
+
+        /// <summary>
+        /// Chunk selector of an index whose rows name a session (EventTypeIndex, CveIndex, DeviceSnapshot).
+        /// <paramref name="candidate"/> decides from the index row alone and names the session to read; the
+        /// sessions are read by point read in row order, in batches of the hits the page still takes, and
+        /// <paramref name="accept"/> makes the page item from the row and its session or drops it. A session
+        /// deleted since its index row was written has no row to read and drops out; a session the index
+        /// names twice is read once per call.
+        /// </summary>
+        private ChunkSelector<T> SessionJoinSelector<T>(
+            Func<TableEntity, (string TenantId, string SessionId)?> candidate,
+            Func<TableEntity, SessionSummary, T?> accept) where T : class
+        {
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            return async (rows, want) =>
+            {
+                var keys = new List<(int RowIndex, string TenantId, string SessionId)>();
+                for (var i = 0; i < rows.Count; i++)
+                {
+                    if (candidate(rows[i]) is { } key && seen.Add(key.SessionId))
+                        keys.Add((i, key.TenantId, key.SessionId));
+                }
+
+                var hits = new List<ScanHit<T>>();
+                var next = 0;
+                while (next < keys.Count && hits.Count < want)
+                {
+                    var batch = keys.GetRange(next, Math.Min(keys.Count - next, Math.Max(want - hits.Count, MinPointReadBatch)));
+                    next += batch.Count;
+                    var sessions = await PointReadSessionsAsync(batch.Select(k => (k.TenantId, k.SessionId)).ToList());
+                    for (var j = 0; j < batch.Count && hits.Count < want; j++)
+                    {
+                        if (sessions[j] is not { } session) continue;
+                        var item = accept(rows[batch[j].RowIndex], session);
+                        if (item != null) hits.Add(new ScanHit<T>(batch[j].RowIndex, item));
+                    }
+                }
+                return hits;
+            };
+        }
 
         private async Task<RawPage<SessionSummary>> SearchSessionsByScanPageAsync(
             string? tenantId, SessionSearchFilter filter, int pageSize, string? continuation, HashSet<string>? hidden)
@@ -693,7 +712,7 @@ namespace AutopilotMonitor.Functions.Services
             var query = SessionSearchQuery.Parse(filter.Q);
 
             var scan = await FilledPageScan.RunAsync(
-                SessionsIndexReader(indexTableClient, BuildSearchScanFilter(tenantId, filter)),
+                FilledPageScan.TableReader(indexTableClient, BuildSearchScanFilter(tenantId, filter)),
                 FilledPageScan.PerRow<SessionSummary>(entity =>
                 {
                     if (hidden != null && hidden.Contains(entity.PartitionKey)) return null;
@@ -701,7 +720,7 @@ namespace AutopilotMonitor.Functions.Services
                     return MatchesScanClientFilters(session, filter, query) ? session : null;
                 }),
                 continuation,
-                SearchScanOptions(pageSize, freeText: !query.IsEmpty));
+                FilledPageScanOptions.ForList(pageSize, freeText: !query.IsEmpty));
             return scan.ToRawPage();
         }
 
@@ -725,7 +744,7 @@ namespace AutopilotMonitor.Functions.Services
             var hidden = HiddenTenantSet(hiddenTenantIds);
 
             var scan = await FilledPageScan.RunAsync(
-                SessionsIndexReader(indexTableClient, BuildSearchScanFilter(tenantId, filter)),
+                FilledPageScan.TableReader(indexTableClient, BuildSearchScanFilter(tenantId, filter)),
                 FilledPageScan.PerRow<IReadOnlyDictionary<string, object?>>(entity =>
                 {
                     if (hidden != null && hidden.Contains(entity.PartitionKey)) return null;
@@ -733,7 +752,7 @@ namespace AutopilotMonitor.Functions.Services
                     return MatchesScanClientFilters(session, filter, query) ? RawEntityProjection.ToDictionary(entity) : null;
                 }),
                 continuation,
-                SearchScanOptions(pageSize, freeText: !query.IsEmpty));
+                FilledPageScanOptions.ForList(pageSize, freeText: !query.IsEmpty));
             return scan.ToRawPage();
         }
 
@@ -741,35 +760,26 @@ namespace AutopilotMonitor.Functions.Services
             string? tenantId, SessionSearchFilter filter, int pageSize, string? continuation, HashSet<string>? hidden)
         {
             var snapshotTableClient = _tableServiceClient.GetTableClient(Constants.TableNames.DeviceSnapshot);
-            var oDataFilter = BuildDeviceSnapshotTenantFilter(tenantId);
-
-            var (entities, nextRawToken) = await AzureTablesPaginator.FetchPageAsync<TableEntity>(
-                client: snapshotTableClient,
-                filter: oDataFilter,
-                pageSize: pageSize,
-                continuation: continuation);
+            var query = SessionSearchQuery.Parse(filter.Q);
 
             // DeviceSnapshot keys are (tenantId, sessionId) — the point-read key of the
             // Sessions row, so no per-session tenant lookup is ever needed.
-            var keys = new List<(string TenantId, string SessionId)>();
-            foreach (var entity in entities)
-            {
-                if (hidden != null && hidden.Contains(entity.PartitionKey)) continue;
-                var properties = ReconstructDeviceProperties(entity);
-                if (properties == null || properties.Count == 0) continue;
-                if (!MatchesAllDeviceFilters(properties, filter.DeviceProperties!)) continue;
-                if (!Guid.TryParse(entity.PartitionKey, out _) || !Guid.TryParse(entity.RowKey, out _)) continue;
-                keys.Add((entity.PartitionKey, entity.RowKey));
-            }
-
-            if (keys.Count == 0)
-            {
-                return new RawPage<SessionSummary>(Array.Empty<SessionSummary>(), nextRawToken);
-            }
-
-            var sessions = await BatchGetSessionsByKeyAsync(keys);
-            sessions = ApplyBasicFilters(sessions, filter);
-            return new RawPage<SessionSummary>(sessions, nextRawToken);
+            var scan = await FilledPageScan.RunAsync(
+                FilledPageScan.TableReader(snapshotTableClient, BuildDeviceSnapshotTenantFilter(tenantId)),
+                SessionJoinSelector<SessionSummary>(
+                    entity =>
+                    {
+                        if (hidden != null && hidden.Contains(entity.PartitionKey)) return null;
+                        var properties = ReconstructDeviceProperties(entity);
+                        if (properties.Count == 0) return null;
+                        if (!MatchesAllDeviceFilters(properties, filter.DeviceProperties!)) return null;
+                        if (!Guid.TryParse(entity.PartitionKey, out _) || !Guid.TryParse(entity.RowKey, out _)) return null;
+                        return (entity.PartitionKey, entity.RowKey);
+                    },
+                    (_, session) => MatchesBasicFilters(session, filter, query) ? session : null),
+                continuation,
+                FilledPageScanOptions.ForList(pageSize, freeText: !query.IsEmpty));
+            return scan.ToRawPage();
         }
 
         // internal (not private) so the tests can pin what is pushed to OData.
@@ -1083,70 +1093,72 @@ namespace AutopilotMonitor.Functions.Services
         }
 
         /// <summary>
-        /// The device-snapshot path's filter over point-read sessions: every column filter the scan
+        /// The device-snapshot path's filter over a point-read session: every column filter the scan
         /// path applies, pushed-down ones included, so both paths answer a filter the same way.
         /// </summary>
         // internal static (not private) so the tests can pin which filters this path applies.
-        internal static List<SessionSummary> ApplyBasicFilters(List<SessionSummary> sessions, SessionSearchFilter filter)
+        internal static bool MatchesBasicFilters(SessionSummary s, SessionSearchFilter filter, SessionSearchQuery query)
         {
-            var query = SessionSearchQuery.Parse(filter.Q);
-            return sessions.Where(s =>
-            {
-                if (!MatchesPushedDownColumns(s, filter)) return false;
-                if (!MatchesGroupTag(s, filter)) return false;
-                if (!string.IsNullOrEmpty(filter.SerialNumber) &&
-                    !string.Equals(s.SerialNumber, filter.SerialNumber, StringComparison.OrdinalIgnoreCase)) return false;
-                if (filter.IsPreProvisioned.HasValue && s.IsPreProvisioned != filter.IsPreProvisioned.Value) return false;
-                if (filter.IsHybridJoin.HasValue && s.IsHybridJoin != filter.IsHybridJoin.Value) return false;
-                if (filter.IsSelfDeployingProfile.HasValue && s.IsSelfDeployingProfile != filter.IsSelfDeployingProfile.Value) return false;
-                if (filter.IsCloudPc.HasValue && s.IsCloudPc != filter.IsCloudPc.Value) return false;
-                if (!string.IsNullOrEmpty(filter.GeoCountry) &&
-                    !string.Equals(s.GeoCountry, filter.GeoCountry, StringComparison.OrdinalIgnoreCase)) return false;
-                if (filter.StartedAfter.HasValue && s.StartedAt < filter.StartedAfter.Value) return false;
-                if (filter.StartedBefore.HasValue && s.StartedAt > filter.StartedBefore.Value) return false;
-                if (!string.IsNullOrEmpty(filter.AgentVersion) &&
-                    !string.Equals(s.AgentVersion, filter.AgentVersion, StringComparison.OrdinalIgnoreCase)) return false;
-                if (!string.IsNullOrEmpty(filter.ImeAgentVersion) &&
-                    !string.Equals(s.ImeAgentVersion, filter.ImeAgentVersion, StringComparison.OrdinalIgnoreCase)) return false;
-                if (string.IsNullOrEmpty(filter.AgentVersion)
-                    && !string.IsNullOrEmpty(filter.AgentVersionPrefix)
-                    && (s.AgentVersion == null
-                        || !s.AgentVersion.StartsWith(filter.AgentVersionPrefix!, StringComparison.OrdinalIgnoreCase)))
-                    return false;
-                if (string.IsNullOrEmpty(filter.ImeAgentVersion)
-                    && !string.IsNullOrEmpty(filter.ImeAgentVersionPrefix)
-                    && (s.ImeAgentVersion == null
-                        || !s.ImeAgentVersion.StartsWith(filter.ImeAgentVersionPrefix!, StringComparison.OrdinalIgnoreCase)))
-                    return false;
-                // Device-snapshot path has no RebootCount/ConnectionType/DeviceEndpoint OData
-                // push-down — enforce them here so a deviceProperties query combined with one of
-                // them can't return non-matching sessions.
-                if (!MatchesRebootCountBounds(s, filter)) return false;
-                if (!MatchesConnectionType(s, filter)) return false;
-                if (!MatchesDeviceEndpoint(s, filter)) return false;
-                if (!query.Matches(s)) return false;
-                return true;
-            }).ToList();
+            if (!MatchesPushedDownColumns(s, filter)) return false;
+            if (!MatchesGroupTag(s, filter)) return false;
+            if (!string.IsNullOrEmpty(filter.SerialNumber) &&
+                !string.Equals(s.SerialNumber, filter.SerialNumber, StringComparison.OrdinalIgnoreCase)) return false;
+            if (filter.IsPreProvisioned.HasValue && s.IsPreProvisioned != filter.IsPreProvisioned.Value) return false;
+            if (filter.IsHybridJoin.HasValue && s.IsHybridJoin != filter.IsHybridJoin.Value) return false;
+            if (filter.IsSelfDeployingProfile.HasValue && s.IsSelfDeployingProfile != filter.IsSelfDeployingProfile.Value) return false;
+            if (filter.IsCloudPc.HasValue && s.IsCloudPc != filter.IsCloudPc.Value) return false;
+            if (!string.IsNullOrEmpty(filter.GeoCountry) &&
+                !string.Equals(s.GeoCountry, filter.GeoCountry, StringComparison.OrdinalIgnoreCase)) return false;
+            if (filter.StartedAfter.HasValue && s.StartedAt < filter.StartedAfter.Value) return false;
+            if (filter.StartedBefore.HasValue && s.StartedAt > filter.StartedBefore.Value) return false;
+            if (!string.IsNullOrEmpty(filter.AgentVersion) &&
+                !string.Equals(s.AgentVersion, filter.AgentVersion, StringComparison.OrdinalIgnoreCase)) return false;
+            if (!string.IsNullOrEmpty(filter.ImeAgentVersion) &&
+                !string.Equals(s.ImeAgentVersion, filter.ImeAgentVersion, StringComparison.OrdinalIgnoreCase)) return false;
+            if (string.IsNullOrEmpty(filter.AgentVersion)
+                && !string.IsNullOrEmpty(filter.AgentVersionPrefix)
+                && (s.AgentVersion == null
+                    || !s.AgentVersion.StartsWith(filter.AgentVersionPrefix!, StringComparison.OrdinalIgnoreCase)))
+                return false;
+            if (string.IsNullOrEmpty(filter.ImeAgentVersion)
+                && !string.IsNullOrEmpty(filter.ImeAgentVersionPrefix)
+                && (s.ImeAgentVersion == null
+                    || !s.ImeAgentVersion.StartsWith(filter.ImeAgentVersionPrefix!, StringComparison.OrdinalIgnoreCase)))
+                return false;
+            // Device-snapshot path has no RebootCount/ConnectionType/DeviceEndpoint OData
+            // push-down — enforce them here so a deviceProperties query combined with one of
+            // them can't return non-matching sessions.
+            if (!MatchesRebootCountBounds(s, filter)) return false;
+            if (!MatchesConnectionType(s, filter)) return false;
+            if (!MatchesDeviceEndpoint(s, filter)) return false;
+            if (!query.Matches(s)) return false;
+            return true;
         }
 
         /// <summary>
-        /// Paged EventTypeIndex walk that drives <c>/api/search/sessions-by-event</c>: one
-        /// index page, then the session summaries by POINT READ on the Sessions table using
-        /// the tenant the index row itself carries. (Formerly every cross-tenant sessionId was
-        /// resolved through a SessionsIndex full-table scan — up to 1000 scans per page.)
+        /// The EventTypeIndex walk behind <c>/api/search/sessions-by-event</c>: index rows of the type, then the
+        /// session summaries by POINT READ on the Sessions table using the tenant the index row itself carries,
+        /// filled to <paramref name="pageSize"/> sessions (<see cref="FilledPageScan"/>). Rows of
+        /// <paramref name="hiddenTenantIds"/> are skipped before any read.
         /// </summary>
         public async Task<RawPage<SessionSummary>> SearchSessionsByEventPageAsync(
-            string? tenantId, string eventType, string? source, string? severity, string? phase,
-            int pageSize, string? continuation)
+            string? tenantId, string eventType, int pageSize, string? continuation, IReadOnlyCollection<string> hiddenTenantIds)
         {
-            var indexPage = await GetEventTypeIndexPageAsync(
-                tenantId, eventType, source, severity, writtenAfterUtc: null, pageSize, continuation);
+            if (pageSize < 1) throw new ArgumentOutOfRangeException(nameof(pageSize));
+            if (string.IsNullOrEmpty(eventType)) throw new ArgumentException("eventType is required", nameof(eventType));
 
-            if (indexPage.Items.Count == 0)
-                return new RawPage<SessionSummary>(Array.Empty<SessionSummary>(), indexPage.NextRawToken);
-
-            var sessions = await BatchGetSessionsByKeyAsync(indexPage.Items.Select(e => (e.TenantId, e.SessionId)).ToList());
-            return new RawPage<SessionSummary>(sessions, indexPage.NextRawToken);
+            var hidden = HiddenTenantSet(hiddenTenantIds);
+            var tableClient = _tableServiceClient.GetTableClient(Constants.TableNames.EventTypeIndex);
+            var scan = await FilledPageScan.RunAsync(
+                FilledPageScan.TableReader(tableClient, BuildEventTypeIndexFilter(tenantId, eventType, minSeverity: null, writtenAfterUtc: null)),
+                SessionJoinSelector<SessionSummary>(
+                    entity => ReadEventTypeIndexKey(entity, eventType) is { } key && (hidden == null || !hidden.Contains(key.TenantId))
+                        ? key
+                        : null,
+                    (_, session) => session),
+                continuation,
+                FilledPageScanOptions.ForList(pageSize, freeText: false));
+            return scan.ToRawPage();
         }
 
         /// <inheritdoc cref="ISessionRepository.GetEventTypeIndexPageAsync"/>
@@ -1166,6 +1178,36 @@ namespace AutopilotMonitor.Functions.Services
                 minSeverity = (int)parsedSeverity;
             }
 
+            var (entities, nextRawToken) = await AzureTablesPaginator.FetchPageAsync<TableEntity>(
+                client: tableClient,
+                filter: BuildEventTypeIndexFilter(tenantId, eventType, minSeverity, writtenAfterUtc),
+                pageSize: pageSize,
+                continuation: continuation);
+
+            var entries = new List<EventTypeIndexEntry>();
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var entity in entities)
+            {
+                if (!string.IsNullOrEmpty(source))
+                {
+                    var sources = entity.GetString("Sources") ?? string.Empty;
+                    if (!sources.Contains(source, StringComparison.OrdinalIgnoreCase)) continue;
+                }
+
+                if (ReadEventTypeIndexKey(entity, eventType) is not { } key) continue;
+                if (!seen.Add(key.SessionId)) continue;
+                entries.Add(new EventTypeIndexEntry(key.TenantId, key.SessionId));
+            }
+
+            return new RawPage<EventTypeIndexEntry>(entries, nextRawToken);
+        }
+
+        /// <summary>
+        /// The OData filter of an EventTypeIndex read: one type, in one tenant or across tenants, optionally
+        /// from a severity up and written after a time.
+        /// </summary>
+        private static string BuildEventTypeIndexFilter(string? tenantId, string eventType, int? minSeverity, DateTime? writtenAfterUtc)
+        {
             // Tenant-scoped: partition-targeted query (PK exact match).
             // Cross-tenant: server-side filter on the EventType column. The
             // PartitionKey shape is `{tenantId}_{eventType}` and tenantIds may
@@ -1195,46 +1237,31 @@ namespace AutopilotMonitor.Functions.Services
                     : DateTime.SpecifyKind(writtenAfterUtc.Value, DateTimeKind.Utc);
                 oDataFilter += $" and Timestamp ge datetime'{utc:o}'";
             }
+            return oDataFilter;
+        }
 
-            var (entities, nextRawToken) = await AzureTablesPaginator.FetchPageAsync<TableEntity>(
-                client: tableClient,
-                filter: oDataFilter,
-                pageSize: pageSize,
-                continuation: continuation);
+        /// <summary>The tenant and session an EventTypeIndex row names; null for a row without a plausible pair.</summary>
+        private static (string TenantId, string SessionId)? ReadEventTypeIndexKey(TableEntity entity, string eventType)
+        {
+            var sessionId = entity.GetString("SessionId");
+            if (string.IsNullOrEmpty(sessionId) || !Guid.TryParse(sessionId, out _)) return null;
 
-            var entries = new List<EventTypeIndexEntry>();
-            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            foreach (var entity in entities)
-            {
-                if (!string.IsNullOrEmpty(source))
-                {
-                    var sources = entity.GetString("Sources") ?? string.Empty;
-                    if (!sources.Contains(source, StringComparison.OrdinalIgnoreCase)) continue;
-                }
-
-                var sessionId = entity.GetString("SessionId");
-                if (string.IsNullOrEmpty(sessionId) || !Guid.TryParse(sessionId, out _)) continue;
-
-                // Column first, PartitionKey suffix for rows that predate the column. A row
-                // without a plausible tenant is skipped (would only throw in the point read).
-                var rowTenantId = IndexRowKeys.ResolveTenantId(entity.PartitionKey, eventType, entity.GetString("TenantId"));
-                if (string.IsNullOrEmpty(rowTenantId) || !Guid.TryParse(rowTenantId, out _)) continue;
-
-                if (!seen.Add(sessionId)) continue;
-                entries.Add(new EventTypeIndexEntry(rowTenantId!, sessionId));
-            }
-
-            return new RawPage<EventTypeIndexEntry>(entries, nextRawToken);
+            // Column first, PartitionKey suffix for rows that predate the column. A row
+            // without a plausible tenant is skipped (would only throw in the point read).
+            var rowTenantId = IndexRowKeys.ResolveTenantId(entity.PartitionKey, eventType, entity.GetString("TenantId"));
+            if (string.IsNullOrEmpty(rowTenantId) || !Guid.TryParse(rowTenantId, out _)) return null;
+            return (rowTenantId!, sessionId);
         }
 
         /// <summary>
         /// Point-read batch on the Sessions table for callers that already know each
         /// session's tenant — every session index row (EventTypeIndex, CveIndex,
         /// DeviceSnapshot) carries it, so there is never a reason to scan SessionsIndex per
-        /// session. Bounded concurrency; a missing row (404) is dropped, any other per-row
-        /// failure is logged and dropped so one bad row cannot fail the page.
+        /// session. Bounded concurrency; the result is aligned with <paramref name="keys"/>, null
+        /// for a missing row (404) and for any other per-row failure, which is logged, so one bad
+        /// row cannot fail the page.
         /// </summary>
-        private async Task<List<SessionSummary>> BatchGetSessionsByKeyAsync(IReadOnlyList<(string TenantId, string SessionId)> keys)
+        private async Task<SessionSummary?[]> PointReadSessionsAsync(IReadOnlyList<(string TenantId, string SessionId)> keys)
         {
             var sessionsTableClient = _tableServiceClient.GetTableClient(Constants.TableNames.Sessions);
             using var semaphore = new System.Threading.SemaphoreSlim(20, 20);
@@ -1253,7 +1280,7 @@ namespace AutopilotMonitor.Functions.Services
                 }
                 catch (Exception ex)
                 {
-                    _logger.LogDebug(ex, "Failed to get session {SessionId}", key.SessionId);
+                    _logger.LogWarning(ex, "Point read of session {SessionId} failed; the session is left off the page", key.SessionId);
                     return null;
                 }
                 finally
@@ -1262,8 +1289,7 @@ namespace AutopilotMonitor.Functions.Services
                 }
             });
 
-            var results = await Task.WhenAll(tasks);
-            return results.Where(s => s != null).Select(s => s!).ToList();
+            return await Task.WhenAll(tasks);
         }
 
         /// <summary>
@@ -1273,53 +1299,43 @@ namespace AutopilotMonitor.Functions.Services
         /// </summary>
         public async Task<RawPage<CveSessionHit>> SearchSessionsByCvePageAsync(
             string? tenantId, string cveId, double? minCvssScore, string? overallRisk,
-            int pageSize, string? continuation)
+            int pageSize, string? continuation, IReadOnlyCollection<string> hiddenTenantIds)
         {
             if (pageSize < 1) throw new ArgumentOutOfRangeException(nameof(pageSize));
 
+            var hidden = HiddenTenantSet(hiddenTenantIds);
             var tableClient = _tableServiceClient.GetTableClient(Constants.TableNames.CveIndex);
 
-            var oDataFilter = BuildCveIndexSearchFilter(tenantId, cveId);
-
-            var (entities, nextRawToken) = await AzureTablesPaginator.FetchPageAsync<TableEntity>(
-                client: tableClient,
-                filter: oDataFilter,
-                pageSize: pageSize,
-                continuation: continuation);
-
-            var keys = new List<(string TenantId, string SessionId)>();
-            var exposures = new Dictionary<string, CveSessionExposure>(StringComparer.OrdinalIgnoreCase);
-            foreach (var entity in entities)
-            {
-                if (minCvssScore.HasValue)
-                {
-                    var score = entity.GetDouble("CvssScore");
-                    if (score == null || score < minCvssScore.Value) continue;
-                }
-                if (!string.IsNullOrEmpty(overallRisk))
-                {
-                    var risk = entity.GetString("OverallRisk");
-                    if (!string.Equals(risk, overallRisk, StringComparison.OrdinalIgnoreCase)) continue;
-                }
-
-                var sessionId = entity.GetString("SessionId") ?? entity.RowKey;
-                if (string.IsNullOrEmpty(sessionId) || !Guid.TryParse(sessionId, out _)) continue;
-                // Tenant from the row itself (column, else the `{tenantId}_{cveId}` PartitionKey) —
-                // never from a SessionsIndex scan per session.
-                var rowTenantId = IndexRowKeys.ResolveTenantId(entity.PartitionKey, cveId, entity.GetString("TenantId"));
-                if (string.IsNullOrEmpty(rowTenantId) || !Guid.TryParse(rowTenantId, out _)) continue;
-                if (exposures.ContainsKey(sessionId)) continue;
-                exposures[sessionId] = ToCveSessionExposure(entity);
-                keys.Add((rowTenantId!, sessionId));
-            }
-
-            if (keys.Count == 0)
-                return new RawPage<CveSessionHit>(Array.Empty<CveSessionHit>(), nextRawToken);
-
             // A session deleted since its index row was written has no row to join: it drops out.
-            var sessions = await BatchGetSessionsByKeyAsync(keys);
-            return new RawPage<CveSessionHit>(
-                sessions.Select(session => new CveSessionHit(session, exposures[session.SessionId])).ToList(), nextRawToken);
+            var scan = await FilledPageScan.RunAsync(
+                FilledPageScan.TableReader(tableClient, BuildCveIndexSearchFilter(tenantId, cveId)),
+                SessionJoinSelector<CveSessionHit>(
+                    entity =>
+                    {
+                        if (minCvssScore.HasValue)
+                        {
+                            var score = entity.GetDouble("CvssScore");
+                            if (score == null || score < minCvssScore.Value) return null;
+                        }
+                        if (!string.IsNullOrEmpty(overallRisk))
+                        {
+                            var risk = entity.GetString("OverallRisk");
+                            if (!string.Equals(risk, overallRisk, StringComparison.OrdinalIgnoreCase)) return null;
+                        }
+
+                        var sessionId = entity.GetString("SessionId") ?? entity.RowKey;
+                        if (string.IsNullOrEmpty(sessionId) || !Guid.TryParse(sessionId, out _)) return null;
+                        // Tenant from the row itself (column, else the `{tenantId}_{cveId}` PartitionKey) —
+                        // never from a SessionsIndex scan per session.
+                        var rowTenantId = IndexRowKeys.ResolveTenantId(entity.PartitionKey, cveId, entity.GetString("TenantId"));
+                        if (string.IsNullOrEmpty(rowTenantId) || !Guid.TryParse(rowTenantId, out _)) return null;
+                        if (hidden != null && hidden.Contains(rowTenantId)) return null;
+                        return (rowTenantId!, sessionId);
+                    },
+                    (entity, session) => new CveSessionHit(session, ToCveSessionExposure(entity))),
+                continuation,
+                FilledPageScanOptions.ForList(pageSize, freeText: false));
+            return scan.ToRawPage();
         }
 
         /// <summary>

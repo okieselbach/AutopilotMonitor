@@ -1,7 +1,7 @@
 import type { ToolAnnotations } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import { PRETTY_JSON } from '../config.js';
-import { buildQuery, effectivePageSize, followNextLink, getCurrentOperation, isPrettyJsonRequested, nextLinkParam, withQueryOverrides, type OperationCall } from '../client.js';
+import { buildQuery, effectivePageSize, followNextLink, getCurrentOperation, isPrettyJsonRequested, nextLinkParam, scanWithTimeoutFallback, withQueryOverrides, type OperationCall, type ScanMarks } from '../client.js';
 import { COVERAGE_EVENT_FIELDS } from '../session-coverage.js';
 
 /**
@@ -359,9 +359,7 @@ function overflowResult(data: unknown, responseChars: number, maxResultSizeChars
   // count is no help to an operation without pageSize, so it gets the arguments that narrow it.
   const operation = getCurrentOperation();
   const paged = operation === undefined || operation.declared.has('pageSize');
-  const rowsThatFit = rowAdvice && paged
-    ? Math.max(1, Math.floor((maxResultSizeChars * OVERFLOW_TARGET_RATIO) / (responseChars / list.rows)))
-    : undefined;
+  const rowsThatFit = rowAdvice && paged ? rowsThatFitCap(responseChars / list.rows, maxResultSizeChars) : undefined;
   const held = rowAdvice
     ? `This page held ${list.rows} rows in "${list.field}" at about ${Math.round(responseChars / list.rows)} characters each; `
     : '';
@@ -405,6 +403,61 @@ function overflowResult(data: unknown, responseChars: number, maxResultSizeChars
       [OVERFLOW_META_KEY]: { responseChars },
     },
   };
+}
+
+/** Rows of about `rowChars` characters that fit under the cap with the overflow advice's headroom. */
+function rowsThatFitCap(rowChars: number, maxResultSizeChars: number): number {
+  return Math.max(1, Math.floor((maxResultSizeChars * OVERFLOW_TARGET_RATIO) / rowChars));
+}
+
+/** The marker of a page whose pageSize the tool lowered before the call (capPageSize). */
+export interface PageSizeCapMark {
+  cappedPageSize: number;
+  capNote: string;
+}
+
+/**
+ * The request path with its pageSize lowered to what fits the response cap at about `rowChars`
+ * characters a row, and the marker the page then carries; the path unchanged when its pageSize fits
+ * or no estimate applies (`rowChars` undefined: rows of a projection the caller chose). The backend
+ * echoes the pageSize into its nextLink, so the following pages keep the lowered size. The overflow
+ * refusal stays the guard for a page whose rows are larger than the estimate.
+ */
+export function capPageSize(
+  path: string,
+  rowChars: number | undefined,
+  maxResultSizeChars: number,
+): { path: string; pageSize?: number; mark?: PageSizeCapMark } {
+  const requested = Number(nextLinkParam(path, 'pageSize'));
+  if (rowChars === undefined || !Number.isInteger(requested)) return { path };
+  const fits = rowsThatFitCap(rowChars, maxResultSizeChars);
+  if (requested <= fits) return { path };
+  return {
+    path: withQueryOverrides(path, { pageSize: fits }),
+    pageSize: fits,
+    mark: {
+      cappedPageSize: fits,
+      capNote:
+        `pageSize ${requested} was lowered to ${fits}: about that many of these rows fit the response cap. The ` +
+        `nextLink continues at ${fits}; a fields= projection with fewer keys takes larger pages.`,
+    },
+  };
+}
+
+/**
+ * scanWithTimeoutFallback for a list whose rows have a size estimate: the pageSize lowered to what
+ * fits the response cap first (capPageSize), the marker on the page it returns.
+ */
+export async function scanCappedPage<T extends object = Record<string, unknown>>(
+  path: string,
+  basePath: string,
+  pageSize: number,
+  rowChars: number | undefined,
+  maxResultSizeChars: number,
+): Promise<T & ScanMarks & Partial<PageSizeCapMark>> {
+  const capped = capPageSize(path, rowChars, maxResultSizeChars);
+  const page = await scanWithTimeoutFallback<T>(capped.path, basePath, capped.pageSize ?? pageSize);
+  return { ...page, ...capped.mark };
 }
 
 // ---------------------------------------------------------------------------

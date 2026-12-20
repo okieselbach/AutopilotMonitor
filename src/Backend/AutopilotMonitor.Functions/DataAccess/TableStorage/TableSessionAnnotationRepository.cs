@@ -9,6 +9,7 @@ using AutopilotMonitor.Functions.Services;
 using AutopilotMonitor.Shared;
 using AutopilotMonitor.Shared.DataAccess;
 using AutopilotMonitor.Shared.Models;
+using AutopilotMonitor.Shared.Pagination;
 using Azure;
 using Azure.Data.Tables;
 using Microsoft.Extensions.Logging;
@@ -22,11 +23,6 @@ namespace AutopilotMonitor.Functions.DataAccess.TableStorage
     /// </summary>
     public class TableSessionAnnotationRepository : ISessionAnnotationRepository
     {
-        // Client-side ruleId filtering can shrink an Azure page below pageSize; the
-        // back-fill loop keeps fetching until enough matches accumulate, capped here so
-        // a pathological filter can never turn one request into an unbounded scan.
-        internal const int MaxBackfillRoundTrips = 10;
-
         private readonly TableClient _tableClient;
         private readonly ILogger<TableSessionAnnotationRepository> _logger;
 
@@ -118,7 +114,7 @@ namespace AutopilotMonitor.Functions.DataAccess.TableStorage
             }
         }
 
-        public async Task<(List<SessionAnnotation> Items, string? NextRawToken)> QueryPageAsync(
+        public async Task<RawPage<SessionAnnotation>> QueryPageAsync(
             string? tenantId,
             string? lane,
             string? verdict,
@@ -128,44 +124,33 @@ namespace AutopilotMonitor.Functions.DataAccess.TableStorage
             DateTime? dateTo,
             int pageSize,
             string? continuation,
+            IReadOnlyCollection<string> hiddenTenantIds,
             bool excludeGlobalAdminLane = false)
         {
             var filter = BuildQueryFilter(tenantId, lane, verdict, dateFrom, dateTo, excludeGlobalAdminLane);
-            var items = new List<SessionAnnotation>();
-            var token = continuation;
+            var hidden = hiddenTenantIds.Count > 0
+                ? new HashSet<string>(hiddenTenantIds, StringComparer.OrdinalIgnoreCase)
+                : null;
 
             // ruleId (substring match on a JSON column) and the free-text note search cannot
-            // be pushed into OData, so they filter client-side. Back-fill whole Azure pages
-            // until pageSize matches accumulate or the scan is exhausted, so filtered-out
-            // rows never consume page budget (lesson: filter-after-pagination empties the list).
-            for (var round = 0; round < MaxBackfillRoundTrips; round++)
-            {
-                var (page, nextToken) = await AzureTablesPaginator.FetchPageAsync<TableEntity>(
-                    _tableClient, filter, pageSize, token);
-
-                foreach (var entity in page)
+            // be pushed into OData, so they filter client-side, and so does the opt-out; the scan
+            // fills the page past the rows they drop (lesson: filter-after-pagination empties the list).
+            var scan = await FilledPageScan.RunAsync(
+                FilledPageScan.TableReader(_tableClient, filter),
+                FilledPageScan.PerRow<SessionAnnotation>(entity =>
                 {
+                    if (hidden != null && hidden.Contains(entity.PartitionKey)) return null;
                     var annotation = MapAnnotation(entity);
                     if (ruleId != null &&
                         !annotation.RuleIds.Contains(ruleId, StringComparer.OrdinalIgnoreCase))
                     {
-                        continue;
+                        return null;
                     }
-                    if (!MatchesQuery(annotation, query))
-                    {
-                        continue;
-                    }
-                    items.Add(annotation);
-                }
-
-                token = nextToken;
-                if (token == null || items.Count >= pageSize)
-                {
-                    break;
-                }
-            }
-
-            return (items, token);
+                    return MatchesQuery(annotation, query) ? annotation : null;
+                }),
+                continuation,
+                FilledPageScanOptions.ForList(pageSize, freeText: !string.IsNullOrWhiteSpace(query)));
+            return scan.ToRawPage();
         }
 
         internal static string BuildRowKey(string sessionId, string lane) => $"{sessionId}_{lane}";

@@ -2,8 +2,8 @@ import { z } from 'zod';
 import { ApiError, apiFetch, buildQuery, jsonBody, DEFAULT_FIRST_PAGE_SIZE, effectivePageSize, enforceDelegatedTenant, enforceDelegatedTenantForPage, followNextLink, nextLinkPathArg, pageSizeForCall, pickGlobalOrTenantPath, scanWithTimeoutFallback } from '../client.js';
 import { defineOp, type OperationRegistry } from './operation-tool.js';
 import type { CatalogContext } from './catalog.js';
-import { ALL_FIELDS, CVE_ROW_KEY, LEAN_CVE_FIELDS, LEAN_CVE_NOTE, LEAN_SESSION_FIELDS, SESSION_FIELDS_DESCRIPTION, leanRowsOmission, parseSessionFields, projectionFor, withoutProjection } from './session-fields.js';
-import { InvalidArgumentsError, READ_ONLY, MAX_RESULT_SIZE_CHARS, LEAN_EVENT_FIELDS, LEAN_EVENT_OMISSION, leanFieldSelection, SUMMARY_EVENT_FIELDS, toolResultText, SessionIdSchema, isBenignHealthDetectionReport, foreignSuccessRunIds, isCorrectedForeignFailure, tenantIdDescription, pageSizeDescription, CONTINUATION_DESCRIPTION, ContinuationSchema, supportOnlyNotice, boundedWindowInput, trailingWindow, windowBounds } from './shared.js';
+import { ALL_FIELDS, CVE_ROW_KEY, LEAN_CVE_FIELDS, LEAN_CVE_NOTE, LEAN_SESSION_FIELDS, SESSION_FIELDS_DESCRIPTION, SESSION_ROW_CHARS, leanRowsOmission, parseSessionFields, projectionFor, rowCharsOf, withoutProjection } from './session-fields.js';
+import { InvalidArgumentsError, READ_ONLY, MAX_RESULT_SIZE_CHARS, LEAN_EVENT_FIELDS, LEAN_EVENT_OMISSION, leanFieldSelection, SUMMARY_EVENT_FIELDS, scanCappedPage, toolResultText, SessionIdSchema, isBenignHealthDetectionReport, foreignSuccessRunIds, isCorrectedForeignFailure, tenantIdDescription, pageSizeDescription, CONTINUATION_DESCRIPTION, ContinuationSchema, supportOnlyNotice, boundedWindowInput, trailingWindow, windowBounds } from './shared.js';
 import { lookupErrorCode } from '../error-code-catalog.js';
 import { withEventTypeNote, assertKnownDevicePropertyKeys } from '../resource-catalog.js';
 import { interpolateAnalysisResults, resolvedPresentationOf } from '../interpolate-rule-template.js';
@@ -241,7 +241,9 @@ export function addSessionOperations(reg: OperationRegistry, ctx: CatalogContext
         const rawPath = followNextLink(rawBase, { ...rest, tenantId, pageSize }, continuation, { pageSize, fields: rest.fields });
         // The backend fills a page within a budget per call; a sparse filter can spend it before the first match,
         // which leaves an empty page with a nextLink (`partial`): scan on like the summary.
-        return toolResultText(await scanWithTimeoutFallback<QueryRawSessionsResponse>(rawPath, rawBase, effectivePageSize(pageSize, continuation)), MAX_RESULT_SIZE_CHARS.sessions);
+        const rawPage = await scanCappedPage<QueryRawSessionsResponse>(
+          rawPath, rawBase, effectivePageSize(pageSize, continuation), rowCharsOf(rawPath, SESSION_ROW_CHARS.full), MAX_RESULT_SIZE_CHARS.sessions);
+        return toolResultText(rawPage, MAX_RESULT_SIZE_CHARS.sessions);
       }
       // GA → /api/global/search/sessions (tenantId is filter); Tenant-Admin → /api/search/sessions (JWT-bound).
       const basePath = pickGlobalOrTenantPath('/api/global/search/sessions', '/api/search/sessions', tenantId);
@@ -260,11 +262,12 @@ export function addSessionOperations(reg: OperationRegistry, ctx: CatalogContext
       }
       const followed = followNextLink(basePath, queryParams, continuation, { pageSize, fields });
       const path = requested === ALL_FIELDS ? withoutProjection(followed) : followed;
-      // deviceProperties are post-filtered per store page, and a scan-path page that spends its budget
-      // before the first match comes back empty with `partial`: either way a page can be empty yet still carry a nextLink.
-      // Auto-exhaust forward so the model never sees a misleading empty-but-continuable page;
-      // a timeout is retried once with a halved pageSize on the same cursor.
-      const data = await scanWithTimeoutFallback(path, basePath, effectivePageSize(pageSize, continuation));
+      // The backend fills a page within a budget per call; a sparse filter can spend it before the first
+      // match, which leaves an empty page with a nextLink (`partial`). Auto-exhaust forward so the model
+      // never sees a misleading empty-but-continuable page; a timeout is retried once with a halved
+      // pageSize on the same cursor.
+      const data = await scanCappedPage(
+        path, basePath, effectivePageSize(pageSize, continuation), rowCharsOf(path, SESSION_ROW_CHARS.full), MAX_RESULT_SIZE_CHARS.sessions);
       return toolResultText(data, MAX_RESULT_SIZE_CHARS.sessions);
     },
   }));
@@ -291,11 +294,10 @@ export function addSessionOperations(reg: OperationRegistry, ctx: CatalogContext
       }
       const pageSize = pageSizeForCall(args.pageSize, continuation, DEFAULT_FIRST_PAGE_SIZE);
       const tenantId = enforceDelegatedTenantForPage(rawTenantId, continuation);
-      // eventType is applied server-side (EventTypeIndex OData), but the backend drops index
-      // rows whose session no longer exists (deleted, or not yet removed by the orphan sweep),
-      // so a page can be empty and still carry a nextLink — auto-exhaust forward like
-      // find_sessions(by="filters"). An empty result for an uncatalogued type says so, so a typo does not
-      // read as "no such sessions".
+      // The backend fills the page past index rows of deleted sessions and of opted-out tenants within
+      // a budget per call; a page that spends it before the first session comes back empty with a
+      // nextLink (`partial`), so scan forward like find_sessions(by="filters"). An empty result for an
+      // uncatalogued type says so, so a typo does not read as "no such sessions".
       const basePath = pickGlobalOrTenantPath('/api/global/search/sessions-by-event', '/api/search/sessions-by-event', tenantId);
       const followed = followNextLink(
         basePath,
@@ -304,7 +306,9 @@ export function addSessionOperations(reg: OperationRegistry, ctx: CatalogContext
         { pageSize, fields },
       );
       const path = requested === ALL_FIELDS ? withoutProjection(followed) : followed;
-      const data = withEventTypeNote(await scanWithTimeoutFallback(path, basePath, effectivePageSize(pageSize, continuation)), eventType, !continuation);
+      const rowChars = rowCharsOf(path, SESSION_ROW_CHARS.full, { keys: LEAN_SESSION_FIELDS, chars: SESSION_ROW_CHARS.lean });
+      const page = await scanCappedPage(path, basePath, effectivePageSize(pageSize, continuation), rowChars, MAX_RESULT_SIZE_CHARS.indexSessions);
+      const data = withEventTypeNote(page, eventType, !continuation);
       return toolResultText(leanDefaultApplied ? { ...data, ...leanRowsOmission(LEAN_SESSION_FIELDS) } : data, MAX_RESULT_SIZE_CHARS.indexSessions);
     },
   }));
@@ -477,10 +481,10 @@ export function addSessionOperations(reg: OperationRegistry, ctx: CatalogContext
         continuation,
         { pageSize, fields },
       );
-      // eventType/severity/source are post-filtered in-memory over the session's
-      // event partition, so a page can be empty while matches sit on a later page.
-      // Auto-exhaust forward so the model isn't misled by an empty-but-continuable page;
-      // a timeout is retried once with a halved pageSize on the same cursor.
+      // The backend fills a filtered page within a budget per call; a page that spends it before the
+      // first match comes back empty with a nextLink (`partial`). Auto-exhaust forward so the model
+      // isn't misled by an empty-but-continuable page; a timeout is retried once with a halved
+      // pageSize on the same cursor.
       const data = withEventTypeNote(
         await scanWithTimeoutFallback(path, basePath, effectivePageSize(pageSize, continuation)),
         eventType,
@@ -799,8 +803,11 @@ export function addSessionOperations(reg: OperationRegistry, ctx: CatalogContext
         { pageSize, fields },
       );
       const path = requested === ALL_FIELDS ? withoutProjection(followed) : followed;
-      // Rows of opted-out tenants leave after the page is cut, so a page can be empty with a nextLink.
-      const data = await scanWithTimeoutFallback<CveSessionListResponse>(path, basePath, effectivePageSize(pageSize, continuation));
+      // The backend fills the page past opted-out tenants and the CVSS / risk filters within a budget per
+      // call; a page that spends it before the first match comes back empty with a nextLink (`partial`).
+      const rowChars = rowCharsOf(path, SESSION_ROW_CHARS.fullCve, { keys: LEAN_CVE_FIELDS, chars: SESSION_ROW_CHARS.leanCve });
+      const data = await scanCappedPage<CveSessionListResponse>(
+        path, basePath, effectivePageSize(pageSize, continuation), rowChars, MAX_RESULT_SIZE_CHARS.indexSessions);
       return toolResultText(leanDefaultApplied ? { ...data, ...leanRowsOmission(LEAN_SESSION_FIELDS, LEAN_CVE_NOTE) } : data, MAX_RESULT_SIZE_CHARS.indexSessions);
     },
   }));

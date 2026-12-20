@@ -35,6 +35,7 @@ namespace AutopilotMonitor.Functions.Pagination
 
         public static PageQuery ParsePagination(NameValueCollection? query) => PageQuery.Parse(query, DefaultPageSize);
 
+        /// <summary>Verifies a wire continuation and hands back its <see cref="ScanCursor"/>; a token of the pagination before is refused as <c>legacy_cursor</c>.</summary>
         public static bool TryAcceptContinuation(
             string raw,
             string scope,
@@ -43,10 +44,8 @@ namespace AutopilotMonitor.Functions.Pagination
             string eventType,
             out string azureToken,
             out string? rejectReason)
-        {
-            var fp = Fingerprint(scope, callerTenantId, filterTenantId, eventType);
-            return ContinuationToken.TryDecode(raw, callerTenantId, fp, out azureToken, out rejectReason);
-        }
+            => ScanCursor.TryAcceptContinuation(
+                raw, callerTenantId, Fingerprint(scope, callerTenantId, filterTenantId, eventType), out azureToken, out rejectReason);
 
         public static string BuildNextLink(
             string basePath,

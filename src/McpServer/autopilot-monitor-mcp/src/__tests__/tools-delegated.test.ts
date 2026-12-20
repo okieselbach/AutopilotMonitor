@@ -84,7 +84,7 @@ describe('delegated tenant enforcement — find_sessions(by="filters", format="r
 
   it('accepts the documented page-2 call carrying the tenant in the continuation nextLink only', async () => {
     const { urls } = stubFetchCapture();
-    const nextLink = `/api/global/raw/sessions?pageSize=200&continuation=opaque-cursor&tenantId=${MANAGED}`;
+    const nextLink = `/api/global/raw/sessions?pageSize=100&continuation=opaque-cursor&tenantId=${MANAGED}`;
 
     const r = await rawSessions({ continuation: nextLink });
 

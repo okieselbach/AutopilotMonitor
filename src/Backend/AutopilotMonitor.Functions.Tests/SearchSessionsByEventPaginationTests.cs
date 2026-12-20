@@ -54,8 +54,26 @@ public class SearchSessionsByEventPaginationTests
 
     // ────────── Token round-trip + cross-binding rejections ─────────────────
 
+    private static readonly string ScanToken = new ScanCursor("store-token", "pk", "rk", RowsBefore: 2).Encode();
+
     [Fact]
     public void TryAcceptContinuation_round_trips_for_matching_eventType()
+    {
+        var fp = SearchSessionsByEventPagination.Fingerprint(
+            "search-by-event:tenant", TenantA, filterTenantId: null, eventType: "app_install_failed");
+        var encoded = ContinuationToken.Encode(ScanToken, TenantA, fp);
+
+        var ok = SearchSessionsByEventPagination.TryAcceptContinuation(
+            encoded, "search-by-event:tenant", TenantA, filterTenantId: null,
+            eventType: "app_install_failed", out var cursor, out var reason);
+
+        Assert.True(ok);
+        Assert.Null(reason);
+        Assert.Equal(ScanToken, cursor);
+    }
+
+    [Fact]
+    public void TryAcceptContinuation_refuses_a_store_token_of_the_pagination_before_the_fill_as_legacy()
     {
         var fp = SearchSessionsByEventPagination.Fingerprint(
             "search-by-event:tenant", TenantA, filterTenantId: null, eventType: "app_install_failed");
@@ -63,11 +81,11 @@ public class SearchSessionsByEventPaginationTests
 
         var ok = SearchSessionsByEventPagination.TryAcceptContinuation(
             encoded, "search-by-event:tenant", TenantA, filterTenantId: null,
-            eventType: "app_install_failed", out var azure, out var reason);
+            eventType: "app_install_failed", out var cursor, out var reason);
 
-        Assert.True(ok);
-        Assert.Null(reason);
-        Assert.Equal("rawAzure", azure);
+        Assert.False(ok);
+        Assert.Equal("legacy_cursor", reason);
+        Assert.Equal(string.Empty, cursor);
     }
 
     [Fact]

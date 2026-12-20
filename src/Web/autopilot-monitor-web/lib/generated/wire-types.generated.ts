@@ -1407,6 +1407,8 @@ export interface CveSessionListResponse {
   sessions: Partial<SessionSummary>[];
   /** Absent when there is no further page. */
   nextLink?: string;
+  /** True when the server ended this page early because its scan budget was spent before pageSize matches were found. Nothing is lost: every match up to the cursor is on this page and NextLink resumes exactly where the scan stopped. Absent on a page that filled or drained normally. */
+  partial?: boolean;
 }
 
 /** One delegated-admin assignment: UPN X may access tenant Y at role Role. The "scoped global" tier (subset of tenants) between a single-tenant member and a platform GlobalAdmin. Surfaced as "MSP mode". */
@@ -2678,6 +2680,8 @@ export interface GetSessionEventsResponse {
   events: Partial<EnrollmentEvent>[];
   /** Absent on the unpaginated path and when there is no further page. */
   nextLink?: string;
+  /** True when the server ended this filtered page early because its scan budget was spent before pageSize matching events were found. Nothing is lost: every match up to the cursor is on this page and NextLink resumes exactly where the scan stopped. Absent on a page that filled or drained normally, and on unfiltered pages. */
+  partial?: boolean;
 }
 
 /** Single-session detail envelope (GetSession). */
@@ -5275,6 +5279,8 @@ export interface SessionAnnotationListResponse {
   annotations: SessionAnnotationScopedItem[];
   /** Absolute-path link to the next page, or null on the last page — the key is omitted when null. */
   nextLink?: string;
+  /** True when the server ended this page early because its scan budget was spent before pageSize matches were found. Nothing is lost: every match up to the cursor is on this page and NextLink resumes exactly where the scan stopped. Absent on a page that filled or drained normally. */
+  partial?: boolean;
 }
 
 /** Wire shape of one session annotation in the cross-session list endpoints, where each row carries its own tenant/session scope. Built by AnnotationWire.ToWireWithScope. */

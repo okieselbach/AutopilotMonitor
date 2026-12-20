@@ -1,8 +1,9 @@
 /**
- * find_sessions(by="event") reads the EventTypeIndex, and the backend drops index rows whose
- * session no longer exists (deleted, or not yet removed by the orphan sweep). A page can therefore
- * be empty and still carry a nextLink, so the operation must go through the same auto-exhausting
- * scan as find_sessions(by="filters") instead of a single fetch. The scan seam is the observable here.
+ * find_sessions(by="event") reads the EventTypeIndex, and the backend fills a page past index rows
+ * of deleted sessions within a budget per call. A page that spends the budget before the first
+ * session is empty and still carries a nextLink (`partial`), so the operation must go through the
+ * same auto-exhausting scan as find_sessions(by="filters") instead of a single fetch. The scan seam
+ * is the observable here.
  */
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 

@@ -14,8 +14,11 @@ namespace AutopilotMonitor.Functions.Pagination
     /// <summary>
     /// Picks the rows of one chunk that belong on the result page, in ascending row order. Rows of a chunk
     /// are in store order; a selector may read further storage for a whole chunk at once.
+    /// <paramref name="want"/> is how many hits the page still takes, the look-ahead included. The scan never
+    /// looks past that hit, so a selector that pays per candidate (a point read) may stop once it holds
+    /// <paramref name="want"/> hits; it never skips a row before its last hit.
     /// </summary>
-    public delegate ValueTask<IReadOnlyList<ScanHit<T>>> ChunkSelector<T>(IReadOnlyList<TableEntity> rows);
+    public delegate ValueTask<IReadOnlyList<ScanHit<T>>> ChunkSelector<T>(IReadOnlyList<TableEntity> rows, int want);
 
     /// <summary>One accepted row: its index in the chunk handed to the selector, and the item it became.</summary>
     public readonly record struct ScanHit<T>(int RowIndex, T Item);
@@ -30,6 +33,27 @@ namespace AutopilotMonitor.Functions.Pagination
 
         /// <summary>Wall-clock budget of one call (checked between store pages).</summary>
         public TimeSpan Budget { get; init; }
+
+        /// <summary>Rows one call of a list route looks at, at most, before it returns what it holds (no free text).</summary>
+        public const int ListMaxExaminedRows = 5000;
+
+        /// <summary>
+        /// A free-text call looks at up to this many rows per requested item: the portal's search box asks for
+        /// 100 items and follows the nextLink itself, so its depth per call stays the ten store pages it had
+        /// before the page was filled.
+        /// </summary>
+        public const int FreeTextExaminedRowsPerItem = 10;
+
+        /// <summary>Wall clock of one call of a list route, checked between store pages.</summary>
+        public static readonly TimeSpan ListBudget = TimeSpan.FromSeconds(8);
+
+        /// <summary>The budget of one call of a list route whose page is filled by a scan.</summary>
+        public static FilledPageScanOptions ForList(int pageSize, bool freeText) => new()
+        {
+            PageSize = pageSize,
+            MaxExaminedRows = freeText ? FreeTextExaminedRowsPerItem * pageSize : ListMaxExaminedRows,
+            Budget = ListBudget,
+        };
     }
 
     public sealed class FilledPageScanResult<T>
@@ -73,12 +97,17 @@ namespace AutopilotMonitor.Functions.Pagination
     /// </remarks>
     public static class FilledPageScan
     {
+        /// <summary>The <see cref="StorePageReader"/> of an OData query on one table (null filter: every row).</summary>
+        public static StorePageReader TableReader(TableClient table, string? filter)
+            => (token, maxRows) => AzureTablesPaginator.FetchPageAsync<TableEntity>(
+                client: table, filter: filter, pageSize: maxRows, continuation: token);
+
         /// <summary>The <see cref="ChunkSelector{T}"/> for a selection that needs nothing but the row: null drops it.</summary>
         public static ChunkSelector<T> PerRow<T>(Func<TableEntity, T?> pick) where T : class
-            => rows =>
+            => (rows, want) =>
             {
                 var hits = new List<ScanHit<T>>();
-                for (var i = 0; i < rows.Count; i++)
+                for (var i = 0; i < rows.Count && hits.Count < want; i++)
                 {
                     var item = pick(rows[i]);
                     if (item != null) hits.Add(new ScanHit<T>(i, item));
@@ -143,7 +172,7 @@ namespace AutopilotMonitor.Functions.Pagination
                 examined += chunk.Count;
                 if (chunk.Count > 0)
                 {
-                    var hits = await select(chunk).ConfigureAwait(false);
+                    var hits = await select(chunk, options.PageSize - items.Count + 1).ConfigureAwait(false);
                     var previous = -1;
                     foreach (var hit in hits)
                     {
@@ -232,6 +261,23 @@ namespace AutopilotMonitor.Functions.Pagination
         public string Encode() => Prefix + JsonSerializer.Serialize(
             new Wire { T = StoreToken, Pk = FromPartitionKey, Rk = FromRowKey, N = RowsBefore == 0 ? null : RowsBefore },
             WireOptions);
+
+        /// <summary>
+        /// Verifies a signed wire continuation of a scan and hands back its cursor. A token whose inner value is
+        /// not a scan cursor comes from the pagination before the pages were filled and is refused as
+        /// <c>legacy_cursor</c>: the caller starts again at the first page.
+        /// </summary>
+        public static bool TryAcceptContinuation(
+            string raw, string callerTenantId, string fingerprint, out string cursor, out string? rejectReason)
+        {
+            if (!ContinuationToken.TryDecode(raw, callerTenantId, fingerprint, out cursor, out rejectReason))
+                return false;
+            if (TryDecode(cursor, out _))
+                return true;
+            cursor = string.Empty;
+            rejectReason = "legacy_cursor";
+            return false;
+        }
 
         /// <summary>False for anything this class did not encode, a store token of the former pagination among it.</summary>
         public static bool TryDecode(string? raw, out ScanCursor? cursor)

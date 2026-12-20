@@ -378,6 +378,44 @@ public class CrossTenantFanOutTests
         Assert.All(index.Selects, s => Assert.Contains("PartitionKey", s));
     }
 
+    [Fact]
+    public async Task SessionList_HiddenTenantsLeaveBeforeTheFanOut_AndTheTenantSnapshotKeepsThem()
+    {
+        var index = MockTableClientReturning(
+            IndexRow(TenantA, "s1", SessionStatus.Succeeded, 60),
+            IndexRow(TenantB, "s2", SessionStatus.Failed, null),
+            IndexRow(TenantC, "s3", SessionStatus.Succeeded, 30));
+        var storage = BuildStorage(
+            MockTableClientReturning(ConfigRow(TenantA), ConfigRow(TenantB), ConfigRow(TenantC)),
+            MockTableClientReturning(), index, apps: new Mock<TableClient>(), counters: Counters(TenantA, TenantB, TenantC));
+
+        var visible = await storage.GetAllSessionsPageAsync(
+            tenantIdFilter: null, days: null, pageSize: 2, continuation: null, hiddenTenantIds: new[] { TenantB.ToUpperInvariant() });
+
+        // The opted-out tenant is never asked, so none of its sessions takes a place on the page.
+        Assert.Equal(new[] { "s1", "s3" }, visible.Items.Select(s => s.SessionId).Order(StringComparer.Ordinal));
+        Assert.Null(visible.NextRawToken);
+        Assert.DoesNotContain(index.Filters, f => f.Contains(TenantB, StringComparison.OrdinalIgnoreCase));
+
+        // The cached tenant snapshot is not cut: a caller without an opt-out set still sees every tenant.
+        var everyone = await storage.GetAllSessionsPageAsync(tenantIdFilter: null, days: null, pageSize: 10, continuation: null);
+        Assert.Equal(new[] { "s1", "s2", "s3" }, everyone.Items.Select(s => s.SessionId).Order(StringComparer.Ordinal));
+    }
+
+    [Fact]
+    public async Task SessionList_EmptyConfigFallback_LeavesHiddenTenantsOut()
+    {
+        var sessions = MockTableClientReturning(new TableEntity(TenantA, "s1"), new TableEntity(TenantB, "s2"));
+        var storage = BuildStorage(MockTableClientReturning(), sessions, MockTableClientReturning(), apps: new Mock<TableClient>());
+
+        var visible = await storage.GetAllSessionsPageAsync(
+            tenantIdFilter: null, days: null, pageSize: 10, continuation: null, hiddenTenantIds: new[] { TenantB });
+        var everyone = await storage.GetAllSessionsPageAsync(tenantIdFilter: null, days: null, pageSize: 10, continuation: null);
+
+        Assert.Equal("s1", Assert.Single(visible.Items).SessionId);
+        Assert.Equal(2, everyone.Items.Count);
+    }
+
     private static TableEntity DeviceRow(string tenantId, string sessionId, string deviceName)
     {
         var row = IndexRow(tenantId, sessionId, SessionStatus.InProgress, durationSeconds: null);

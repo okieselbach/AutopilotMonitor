@@ -10,8 +10,6 @@ using AutopilotMonitor.Shared;
 using AutopilotMonitor.Shared.DataAccess;
 using AutopilotMonitor.Shared.Models;
 using AutopilotMonitor.Shared.Pagination;
-using Microsoft.ApplicationInsights;
-using Microsoft.ApplicationInsights.Extensibility;
 using Microsoft.Azure.Functions.Worker.Http;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
@@ -122,8 +120,10 @@ public class DeviceEndpointSearchFilterTests
             DeviceProperties = new Dictionary<string, string> { ["tpm_status.specVersion"] = "2.0" },
         };
 
-        Assert.Equal(new[] { "a" }, TableStorageService.ApplyBasicFilters(read, withDeviceProperty).Select(s => s.SessionId));
-        Assert.Equal(new[] { "a", "b", "c" }, TableStorageService.ApplyBasicFilters(read, new SessionSearchFilter()).Select(s => s.SessionId));
+        var noText = SessionSearchQuery.Parse(null);
+
+        Assert.Equal(new[] { "a" }, read.Where(s => TableStorageService.MatchesBasicFilters(s, withDeviceProperty, noText)).Select(s => s.SessionId));
+        Assert.Equal(new[] { "a", "b", "c" }, read.Where(s => TableStorageService.MatchesBasicFilters(s, new SessionSearchFilter(), noText)).Select(s => s.SessionId));
     }
 
     // ── the cursor is bound to it ────────────────────────────────────────────
@@ -171,7 +171,7 @@ public class DeviceEndpointSearchFilterTests
             .Callback((string? _, SessionSearchFilter filter, int _, string? _, IReadOnlyCollection<string> _) => handed = filter)
             .ReturnsAsync(new RawPage<SessionSummary>(new List<SessionSummary>(), null));
         var function = new SearchSessionsFunction(
-            NullLogger<SearchSessionsFunction>.Instance, sessions.Object, OptOutDoubles.None(), NoTelemetry());
+            NullLogger<SearchSessionsFunction>.Instance, sessions.Object, OptOutDoubles.None(), TelemetryDoubles.None());
 
         var response = await function.Run(Request(query));
 
@@ -191,7 +191,7 @@ public class DeviceEndpointSearchFilterTests
             .Callback((string? _, SessionSearchFilter filter, int _, string? _, IReadOnlyCollection<string> _) => handed = filter)
             .ReturnsAsync(new RawPage<IReadOnlyDictionary<string, object?>>(new List<IReadOnlyDictionary<string, object?>>(), null));
         var function = new QueryRawSessionsFunction(
-            NullLogger<QueryRawSessionsFunction>.Instance, sessions.Object, OptOutDoubles.None(), NoTelemetry());
+            NullLogger<QueryRawSessionsFunction>.Instance, sessions.Object, OptOutDoubles.None(), TelemetryDoubles.None());
 
         var response = await function.Run(Request(query));
 
@@ -239,7 +239,7 @@ public class DeviceEndpointSearchFilterTests
                 It.IsAny<IReadOnlyCollection<string>>()))
             .ReturnsAsync(new RawPage<SessionSummary>(found.ToList(), null));
         var function = new SearchSessionsFunction(
-            NullLogger<SearchSessionsFunction>.Instance, sessions.Object, OptOutDoubles.None(), NoTelemetry());
+            NullLogger<SearchSessionsFunction>.Instance, sessions.Object, OptOutDoubles.None(), TelemetryDoubles.None());
 
         var response = await function.Run(Request(query));
 
@@ -248,8 +248,6 @@ public class DeviceEndpointSearchFilterTests
         using var doc = JsonDocument.Parse(response.Body);
         return doc.RootElement.GetProperty("sessions").EnumerateArray().Select(e => e.Clone()).ToList();
     }
-
-    private static TelemetryClient NoTelemetry() => new(new TelemetryConfiguration { DisableTelemetry = true });
 
     private static HttpRequestData Request(string query)
         => EndpointHarness.Request(Tenant, queryString: query, requestContext: new RequestContext

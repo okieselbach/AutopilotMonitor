@@ -17,6 +17,15 @@ import { TENANT_ACTIVITY_VIEWS } from '../tenant-activity-shape.js';
 import { MAX_SEARCH_QUERY_CHARS } from './search.js';
 import { ContinuationSchema, CONTINUATION_DESCRIPTION, SessionIdSchema, TenantGuidSchema, pageSizeDescription, tenantIdDescription, windowWireArgs } from './shared.js';
 import { DEFAULT_FIRST_PAGE_SIZE } from '../client.js';
+
+/**
+ * How a page of a filtered list reads: the backend fills it within a budget per call, and the tool
+ * scans on past pages that came back empty. Said in the notes of every operation that pages that way.
+ */
+const FILLED_PAGE_NOTE =
+  'A filtered page holds pageSize matches unless the backend\'s budget per call ran out first (partial=true: ' +
+  'nothing is missing up to its nextLink). count 0 without nextLink means no matches; moreToScan=true means this ' +
+  'call met only empty pages — continue with the nextLink.';
 import { OperationRegistry, registerOperationTool, SOLE_OPERATION, type RegisteredOperationTool, type ToolSpec } from './operation-tool.js';
 import { addSessionOperations } from './sessions.js';
 import { addSearchOperations } from './search.js';
@@ -159,10 +168,8 @@ export function catalogSpecs(ctx: CatalogContext): ToolSpec[] {
         timeline: {
           line: 'every event of one session in sequence, filterable by eventType, severity and source.',
           notes:
-            'Filters apply after the partition read, so the tool scans forward past empty pages: count 0 without ' +
-            'nextLink means no matching events; moreToScan=true means the per-call scan budget was hit — continue with ' +
-            'the nextLink. An empty first page for an eventType outside the catalog carries eventTypeNote with the ' +
-            'closest built-in types.',
+            `${FILLED_PAGE_NOTE} An empty first page for an eventType outside the catalog carries eventTypeNote with ` +
+            'the closest built-in types.',
         },
         raw: {
           line: 'the literal stored Events rows across sessions (PascalCase, DataJson unparsed, Severity and Phase as ints), filtered by type, session, source or time.',
@@ -194,13 +201,16 @@ export function catalogSpecs(ctx: CatalogContext): ToolSpec[] {
       operations: {
         filters: {
           line: 'by status, device, versions, dates, network, Autopilot profile or deviceProperties; format="raw" returns the literal stored rows.',
-          notes:
-            'deviceProperties, serial, geo and time filters apply after the index read, so the tool scans forward past ' +
-            'empty pages: count 0 without nextLink means no matches; moreToScan=true means the per-call scan budget was ' +
-            'hit — continue with the nextLink. A full session summary is ~1.5 KB: for counting pass a lean fields= projection.',
+          notes: `${FILLED_PAGE_NOTE} A full session row is ~1.8 KB: for counting pass a lean fields= projection.`,
         },
-        event: { line: 'sessions that contain an event type (e.g. app_install_failed), from the event-type index.' },
-        cve: { line: 'sessions whose software inventory reported a CVE, narrowed by minCvssScore / overallRisk (needs vulnerability scanning).' },
+        event: {
+          line: 'sessions that contain an event type (e.g. app_install_failed), from the event-type index.',
+          notes: FILLED_PAGE_NOTE,
+        },
+        cve: {
+          line: 'sessions whose software inventory reported a CVE, narrowed by minCvssScore / overallRisk (needs vulnerability scanning).',
+          notes: FILLED_PAGE_NOTE,
+        },
         location: { line: 'sessions of one location from get_metrics(metric="geography"): country, region, city or locationKey.' },
       },
     },
@@ -344,7 +354,9 @@ export function catalogSpecs(ctx: CatalogContext): ToolSpec[] {
         },
         annotations: {
           line: 'human session annotations across tenants (verdict, note, fired rule ids): the rule-quality stream.',
-          notes: 'Rule quality: filter by verdict and ruleId for confirmed vs. false-positive rates; lane=globaladmin is the platform team\'s own labels.',
+          notes:
+            'Rule quality: filter by verdict and ruleId for confirmed vs. false-positive rates; lane=globaladmin is the ' +
+            `platform team's own labels. ${FILLED_PAGE_NOTE}`,
         },
         rule_submissions: {
           line: 'community rule submissions with effective status; with submissionId one submission in full (frozen rule, findings, fire stats, repo file).',

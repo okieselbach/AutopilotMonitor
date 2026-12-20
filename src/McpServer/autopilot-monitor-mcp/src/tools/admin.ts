@@ -3,8 +3,8 @@ import { ApiError, apiFetch, buildQuery, DEFAULT_FIRST_PAGE_SIZE, effectivePageS
 import { defineOp, type OperationRegistry } from './operation-tool.js';
 import type { CatalogContext } from './catalog.js';
 import { getResourceContent, withEventTypeNote, RESOURCE_NAMES } from '../resource-catalog.js';
-import { ALL_FIELDS, LEAN_LOCATION_ROW_KEYS, LOCATION_NOTE, LOCATION_ROW_KEYS, SESSION_FIELDS_DESCRIPTION, leanRowsOmission, locationProjection, parseSessionFields, projectRow, withProjection } from './session-fields.js';
-import { InvalidArgumentsError, READ_ONLY, READ_ONLY_OPEN, MUTATING, MAX_RESULT_SIZE_CHARS, LEAN_RAW_EVENT_FIELDS, LEAN_RAW_EVENT_OMISSION, leanFieldSelection, toolResultText, SessionIdSchema, TenantGuidSchema, ObjectIdSchema, tenantIdDescription, pageSizeDescription, CONTINUATION_DESCRIPTION, ContinuationSchema, trailingWindow, boundedWindowInput, windowBounds, windowDates, windowTimespan, offsetPageRequest, offsetNextLink, type OffsetPage } from './shared.js';
+import { ALL_FIELDS, LEAN_LOCATION_ROW_KEYS, LOCATION_NOTE, LOCATION_ROW_KEYS, SESSION_FIELDS_DESCRIPTION, SESSION_ROW_CHARS, leanRowsOmission, locationProjection, parseSessionFields, projectRow, rowCharsOf, withProjection } from './session-fields.js';
+import { InvalidArgumentsError, READ_ONLY, READ_ONLY_OPEN, MUTATING, MAX_RESULT_SIZE_CHARS, LEAN_RAW_EVENT_FIELDS, LEAN_RAW_EVENT_OMISSION, leanFieldSelection, scanCappedPage, toolResultText, SessionIdSchema, TenantGuidSchema, ObjectIdSchema, tenantIdDescription, pageSizeDescription, CONTINUATION_DESCRIPTION, ContinuationSchema, trailingWindow, boundedWindowInput, windowBounds, windowDates, windowTimespan, offsetPageRequest, offsetNextLink, type OffsetPage, type PageSizeCapMark } from './shared.js';
 import { API_BASE_URL } from '../config.js';
 import { collectDeploymentState } from '../deployment-state.js';
 
@@ -77,12 +77,12 @@ function assertPayloadPageSize(pageSize: number): void {
  * organization (the budget follows the delegating tenant), so no managed tenant's budget can drop it.
  */
 export function buildFleetOverview(
-  sessions: SessionListResponse & ScanMarks,
+  sessions: SessionListResponse & ScanMarks & Partial<PageSizeCapMark>,
   stats: SessionStatsResponse | undefined,
   days: number,
   managedTenants: string[] | undefined,
 ): Record<string, unknown> {
-  const { scannedPages, moreToScan, recallNote, retriedWithPageSize, retryNote } = sessions;
+  const { scannedPages, moreToScan, recallNote, retriedWithPageSize, retryNote, cappedPageSize, capNote } = sessions;
   return {
     days,
     ...(managedTenants ? { managedTenants } : {}),
@@ -94,6 +94,7 @@ export function buildFleetOverview(
     ...(scannedPages !== undefined ? { scannedPages } : {}),
     ...(moreToScan ? { moreToScan, recallNote } : {}),
     ...(retriedWithPageSize !== undefined ? { retriedWithPageSize, retryNote } : {}),
+    ...(cappedPageSize !== undefined ? { cappedPageSize, capNote } : {}),
   };
 }
 import { shapeVerdictCalibration } from '../verdict-calibration-shape.js';
@@ -809,8 +810,11 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
       const sessionsPath = followNextLink(FLEET_SESSIONS_PATH, { days, pageSize }, continuation, { pageSize });
       const firstPage = !continuation;
       const [sessions, stats] = await Promise.all([
-        // Rows of opted-out tenants leave after the page is cut, so a page can be empty with a nextLink.
-        scanWithTimeoutFallback<SessionListResponse>(sessionsPath, FLEET_SESSIONS_PATH, effectivePageSize(pageSize, continuation)),
+        // Opted-out tenants leave before the backend's fan-out, so a page is full; the scan stays the
+        // guard against an empty page with a nextLink and retries a timeout with a halved pageSize.
+        scanCappedPage<SessionListResponse>(
+          sessionsPath, FLEET_SESSIONS_PATH, effectivePageSize(pageSize, continuation),
+          rowCharsOf(sessionsPath, SESSION_ROW_CHARS.full), MAX_RESULT_SIZE_CHARS.sessions),
         firstPage
           ? (apiFetch<SessionStatsResponse>(`/api/global/stats/sessions${buildQuery({ days })}`))
           : Promise.resolve(undefined),
@@ -1369,7 +1373,8 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
         continuation,
         { pageSize },
       );
-      // Rows of opted-out tenants leave after the page is cut, so a page can be empty with a nextLink.
+      // The backend fills the page past opted-out tenants and the filters within a budget per call; a
+      // page that spends it before the first match comes back empty with a nextLink (`partial`).
       const data = await scanWithTimeoutFallback<SessionAnnotationListResponse>(path, basePath, effectivePageSize(pageSize, continuation));
       return toolResultText(data, MAX_RESULT_SIZE_CHARS.adminStream);
     },

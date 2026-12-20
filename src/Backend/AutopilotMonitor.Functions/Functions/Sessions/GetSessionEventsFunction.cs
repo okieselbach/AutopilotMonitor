@@ -5,6 +5,7 @@ using AutopilotMonitor.Functions.Services;
 using AutopilotMonitor.Shared.DataAccess;
 using AutopilotMonitor.Shared.Models;
 using AutopilotMonitor.Shared.Pagination;
+using Microsoft.ApplicationInsights;
 using Microsoft.Azure.Functions.Worker;
 using Microsoft.Azure.Functions.Worker.Http;
 using Microsoft.Extensions.Logging;
@@ -15,13 +16,36 @@ namespace AutopilotMonitor.Functions.Functions.Sessions
     {
         private readonly ILogger<GetSessionEventsFunction> _logger;
         private readonly ISessionRepository _sessionRepo;
+        private readonly TelemetryClient _telemetry;
 
         public GetSessionEventsFunction(
             ILogger<GetSessionEventsFunction> logger,
-            ISessionRepository sessionRepo)
+            ISessionRepository sessionRepo,
+            TelemetryClient telemetry)
         {
             _logger = logger;
             _sessionRepo = sessionRepo;
+            _telemetry = telemetry;
+        }
+
+        /// <summary>
+        /// The timeline filters as one predicate: event type exact (ignoring case), severity exact (an
+        /// unparsable value filters nothing), source as a case-insensitive substring. Unset filters match all.
+        /// </summary>
+        internal static Func<EnrollmentEvent, bool> EventFilter(string? eventType, string? severity, string? source)
+        {
+            EventSeverity? wantSeverity = null;
+            if (!string.IsNullOrEmpty(severity)
+                && Enum.TryParse<EventSeverity>(severity, ignoreCase: true, out var parsed))
+            {
+                wantSeverity = parsed;
+            }
+
+            return e =>
+                (string.IsNullOrEmpty(eventType) || string.Equals(e.EventType, eventType, StringComparison.OrdinalIgnoreCase))
+                && (!wantSeverity.HasValue || e.Severity == wantSeverity.Value)
+                && (string.IsNullOrEmpty(source)
+                    || (e.Source != null && e.Source.IndexOf(source, StringComparison.OrdinalIgnoreCase) >= 0));
         }
 
         [Function("GetSessionEvents")]
@@ -61,35 +85,8 @@ namespace AutopilotMonitor.Functions.Functions.Sessions
                 var filterSeverity = query["severity"];
                 var filterSource = query["source"];
                 var filterFields = query["fields"];
-                var hasFilters = !string.IsNullOrEmpty(filterEventType)
-                    || !string.IsNullOrEmpty(filterSeverity)
-                    || !string.IsNullOrEmpty(filterSource);
-
-                static IEnumerable<EnrollmentEvent> ApplyFilters(
-                    IEnumerable<EnrollmentEvent> source,
-                    string? eventType, string? severity, string? sourceFilter)
-                {
-                    EventSeverity? wantSeverity = null;
-                    if (!string.IsNullOrEmpty(severity)
-                        && Enum.TryParse<EventSeverity>(severity, ignoreCase: true, out var parsed))
-                    {
-                        wantSeverity = parsed;
-                    }
-
-                    foreach (var e in source)
-                    {
-                        if (!string.IsNullOrEmpty(eventType) &&
-                            !string.Equals(e.EventType, eventType, StringComparison.OrdinalIgnoreCase))
-                            continue;
-                        if (wantSeverity.HasValue && e.Severity != wantSeverity.Value)
-                            continue;
-                        if (!string.IsNullOrEmpty(sourceFilter) &&
-                            (e.Source == null ||
-                             e.Source.IndexOf(sourceFilter, StringComparison.OrdinalIgnoreCase) < 0))
-                            continue;
-                        yield return e;
-                    }
-                }
+                var hasFilters = SessionEventsPagination.IsFiltered(filterEventType, filterSeverity, filterSource);
+                var keep = EventFilter(filterEventType, filterSeverity, filterSource);
 
                 if (pagination.PageSize == null)
                 {
@@ -101,9 +98,7 @@ namespace AutopilotMonitor.Functions.Functions.Sessions
                     var unpaginatedTenantId = await requestCtx.ResolveSessionScopeAsync(_sessionRepo, sessionId);
                     var events = await _sessionRepo.GetSessionEventsAsync(unpaginatedTenantId, sessionId);
 
-                    var filtered = hasFilters
-                        ? ApplyFilters(events, filterEventType, filterSeverity, filterSource).ToList()
-                        : events;
+                    var filtered = hasFilters ? events.Where(keep).ToList() : events;
 
                     // Skip error-code enrichment when the projection drops Data (enrichment only
                     // writes into Data) — pure work avoidance for lean fields= queries.
@@ -155,7 +150,8 @@ namespace AutopilotMonitor.Functions.Functions.Sessions
                 if (pagination.Continuation != null)
                 {
                     if (!SessionEventsPagination.TryAcceptContinuation(
-                            pagination.Continuation, effectiveTenantId, sessionId, out azureToken, out var reason))
+                            pagination.Continuation, effectiveTenantId, sessionId,
+                            filterEventType, filterSeverity, filterSource, out azureToken, out var reason))
                     {
                         _logger.LogWarning(
                             "{Prefix} GetSessionEvents: continuation rejected ({Reason})",
@@ -164,12 +160,17 @@ namespace AutopilotMonitor.Functions.Functions.Sessions
                     }
                 }
 
-                var page = await _sessionRepo.GetSessionEventsPageAsync(
-                    effectiveTenantId, sessionId, pagination.PageSize.Value, azureToken);
-
-                var pageItems = hasFilters
-                    ? ApplyFilters(page.Items, filterEventType, filterSeverity, filterSource).ToList()
-                    : page.Items;
+                // A filtered walk fills its page from as many store pages as it takes; an unfiltered
+                // one is the store page itself.
+                var page = hasFilters
+                    ? await _sessionRepo.GetSessionEventsScanPageAsync(
+                        effectiveTenantId, sessionId, keep, pagination.PageSize.Value, azureToken)
+                    : await _sessionRepo.GetSessionEventsPageAsync(
+                        effectiveTenantId, sessionId, pagination.PageSize.Value, azureToken);
+                ScanPageTelemetry.TrackPartial(
+                    _telemetry, "/api/sessions/{sessionId}/events", "session-events", pagination.PageSize.Value,
+                    freeText: false, page);
+                var pageItems = page.Items;
 
                 if (EventFieldProjection.WantsData(filterFields))
                     ErrorCodeEnricher.EnrichEvents(pageItems, _logger);
@@ -190,7 +191,8 @@ namespace AutopilotMonitor.Functions.Functions.Sessions
                     if (!string.IsNullOrEmpty(filterFields))
                         extras.Add(new KeyValuePair<string, string?>("fields", filterFields));
 
-                    var fp = SessionEventsPagination.Fingerprint(effectiveTenantId, sessionId);
+                    var fp = SessionEventsPagination.Fingerprint(
+                        effectiveTenantId, sessionId, filterEventType, filterSeverity, filterSource);
                     var wireToken = ContinuationToken.Encode(page.NextRawToken!, effectiveTenantId, fp);
                     nextLink = SessionEventsPagination.BuildNextLink(
                         sessionId, pagination.PageSize.Value, wireToken, effectiveTenantId,
@@ -204,6 +206,7 @@ namespace AutopilotMonitor.Functions.Functions.Sessions
                     Count = pageItems.Count,
                     Events = EventFieldProjection.Project(pageItems, filterFields),
                     NextLink = nextLink,
+                    Partial = page.Partial ? true : null,
                 });
             }
             catch (Exception ex)

@@ -1,8 +1,7 @@
 /**
  * The lean-by-default result contract (perf audit 2026-09-02): compact JSON, a 50-row first
  * page, the payload-less event projections unless a caller asks for the payload, the summary's
- * `data.<key>` slices, and the row-based auto-exhaust budget that keeps scan coverage constant
- * across page sizes.
+ * `data.<key>` slices.
  *
  * Pure unit tests: fetch is stubbed and the registered tool handlers are invoked directly.
  */
@@ -11,10 +10,6 @@ import {
   runWithCaller,
   wantsPrettyJson,
   DEFAULT_FIRST_PAGE_SIZE,
-  DEFAULT_SCAN_BUDGET,
-  DEFAULT_SCAN_ROW_BUDGET,
-  MAX_SCAN_PAGES,
-  scanBudgetForPageSize,
 } from '../client.js';
 import {
   LEAN_EVENT_FIELDS,
@@ -203,15 +198,5 @@ describe('result serialization', () => {
     expect(wantsPrettyJson('0')).toBe(false);
     expect(wantsPrettyJson('yes')).toBe(false);
     expect(wantsPrettyJson(undefined)).toBe(false);
-  });
-});
-
-describe('scan budget', () => {
-  it('keeps the row coverage constant across page sizes, within the page caps', () => {
-    expect(scanBudgetForPageSize(DEFAULT_FIRST_PAGE_SIZE).maxPages).toBe(DEFAULT_SCAN_ROW_BUDGET / DEFAULT_FIRST_PAGE_SIZE);
-    expect(scanBudgetForPageSize(200).maxPages).toBe(DEFAULT_SCAN_BUDGET.maxPages);
-    expect(scanBudgetForPageSize(1000).maxPages).toBe(DEFAULT_SCAN_BUDGET.maxPages);
-    expect(scanBudgetForPageSize(10).maxPages).toBe(MAX_SCAN_PAGES);
-    expect(scanBudgetForPageSize(50).wallClockMs).toBe(DEFAULT_SCAN_BUDGET.wallClockMs);
   });
 });

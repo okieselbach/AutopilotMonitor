@@ -86,6 +86,13 @@ namespace AutopilotMonitor.Shared.Models
 
         /// <summary>Absolute-path link to the next page, or null on the last page — the key is omitted when null.</summary>
         public string? NextLink { get; set; }
+        /// <summary>
+        /// True when the server ended this page early because its scan budget was spent before
+        /// <c>pageSize</c> matches were found. Nothing is lost: every match up to the cursor is on
+        /// this page and <see cref="NextLink"/> resumes exactly where the scan stopped. Absent on a
+        /// page that filled or drained normally.
+        /// </summary>
+        public bool? Partial { get; set; }
     }
 
     /// <summary>

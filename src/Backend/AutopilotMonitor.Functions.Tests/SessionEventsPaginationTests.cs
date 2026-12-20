@@ -117,7 +117,7 @@ public class SessionEventsPaginationTests
 
         // And the token validates against that same tenant — no cross_tenant reject.
         var ok = SessionEventsPagination.TryAcceptContinuation(
-            encoded, ResolvedTenant, SessionA, out var azure, out var reason);
+            encoded, ResolvedTenant, SessionA, eventType: null, severity: null, source: null, out var azure, out var reason);
         Assert.True(ok);
         Assert.Null(reason);
         Assert.Equal("rawAzureToken", azure);
@@ -132,7 +132,7 @@ public class SessionEventsPaginationTests
         var encodedForA = ContinuationToken.Encode("rawAzureToken", TenantA, fpA);
 
         var ok = SessionEventsPagination.TryAcceptContinuation(
-            encodedForA, TenantA, SessionB, out var azure, out var reason);
+            encodedForA, TenantA, SessionB, eventType: null, severity: null, source: null, out var azure, out var reason);
 
         Assert.False(ok);
         Assert.Equal("filter_mismatch", reason);
@@ -147,7 +147,7 @@ public class SessionEventsPaginationTests
 
         const string TenantB = "00000000-0000-0000-0000-000000000099";
         var ok = SessionEventsPagination.TryAcceptContinuation(
-            encodedForA, TenantB, SessionA, out var azure, out var reason);
+            encodedForA, TenantB, SessionA, eventType: null, severity: null, source: null, out var azure, out var reason);
 
         Assert.False(ok);
         Assert.Equal("cross_tenant", reason);
@@ -161,12 +161,78 @@ public class SessionEventsPaginationTests
         var encoded = ContinuationToken.Encode("rawAzureToken", TenantA, fp);
 
         var ok = SessionEventsPagination.TryAcceptContinuation(
-            encoded, TenantA, SessionA, out var azure, out var reason);
+            encoded, TenantA, SessionA, eventType: null, severity: null, source: null, out var azure, out var reason);
 
         Assert.True(ok);
         Assert.Null(reason);
         Assert.Equal("rawAzureToken", azure);
     }
+
+    // ---------- (e) a filtered walk: scan cursor, bound to its filters ----------
+
+    private static readonly string ScanToken = new ScanCursor("store-token", "pk", "rk", RowsBefore: 1).Encode();
+
+    [Fact]
+    public void A_filtered_walk_round_trips_its_scan_cursor()
+    {
+        var fp = SessionEventsPagination.Fingerprint(TenantA, SessionA, eventType: "app_install_failed", severity: "Error", source: "IME");
+        var encoded = ContinuationToken.Encode(ScanToken, TenantA, fp);
+
+        var ok = SessionEventsPagination.TryAcceptContinuation(
+            encoded, TenantA, SessionA, eventType: "app_install_failed", severity: "Error", source: "IME", out var cursor, out var reason);
+
+        Assert.True(ok);
+        Assert.Null(reason);
+        Assert.Equal(ScanToken, cursor);
+    }
+
+    [Theory]
+    [InlineData("app_install_failed", null, null, "app_install_started", null, null)]
+    [InlineData(null, "Error", null, null, "Warning", null)]
+    [InlineData(null, null, "IME", null, null, "Agent")]
+    [InlineData("app_install_failed", null, null, null, null, null)]
+    [InlineData(null, null, null, null, "Error", null)]
+    public void A_token_is_bound_to_the_filters_it_was_issued_for(
+        string? issuedType, string? issuedSeverity, string? issuedSource, string? type, string? severity, string? source)
+    {
+        var inner = SessionEventsPagination.IsFiltered(issuedType, issuedSeverity, issuedSource) ? ScanToken : "rawAzureToken";
+        var fp = SessionEventsPagination.Fingerprint(TenantA, SessionA, issuedType, issuedSeverity, issuedSource);
+        var encoded = ContinuationToken.Encode(inner, TenantA, fp);
+
+        var ok = SessionEventsPagination.TryAcceptContinuation(
+            encoded, TenantA, SessionA, type, severity, source, out var cursor, out var reason);
+
+        Assert.False(ok);
+        Assert.Equal("filter_mismatch", reason);
+        Assert.Equal(string.Empty, cursor);
+    }
+
+    [Fact]
+    public void A_filtered_token_of_the_pagination_before_the_fill_is_refused()
+    {
+        // Before the fill a filtered walk carried the store token under the unfiltered fingerprint.
+        var before = ContinuationToken.Encode("rawAzureToken", TenantA, SessionEventsPagination.Fingerprint(TenantA, SessionA));
+        Assert.False(SessionEventsPagination.TryAcceptContinuation(
+            before, TenantA, SessionA, eventType: "app_install_failed", severity: null, source: null, out _, out var reason));
+        Assert.Equal("filter_mismatch", reason);
+
+        // A store token under the filtered fingerprint is not a scan cursor either.
+        var storeToken = ContinuationToken.Encode(
+            "rawAzureToken", TenantA, SessionEventsPagination.Fingerprint(TenantA, SessionA, eventType: "app_install_failed"));
+        Assert.False(SessionEventsPagination.TryAcceptContinuation(
+            storeToken, TenantA, SessionA, eventType: "app_install_failed", severity: null, source: null, out var cursor, out reason));
+        Assert.Equal("legacy_cursor", reason);
+        Assert.Equal(string.Empty, cursor);
+    }
+
+    [Theory]
+    [InlineData(null, null, null, false)]
+    [InlineData("", "", "", false)]
+    [InlineData("app_install_failed", null, null, true)]
+    [InlineData(null, "Error", null, true)]
+    [InlineData(null, null, "IME", true)]
+    public void IsFiltered_is_true_for_any_set_filter(string? type, string? severity, string? source, bool filtered)
+        => Assert.Equal(filtered, SessionEventsPagination.IsFiltered(type, severity, source));
 
     // ---------- (c) consume-until-absent → repo total reachable across pages ----------
 

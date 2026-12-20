@@ -649,8 +649,7 @@ export function withQueryOverrides(nextLink: string, overrides?: QueryOverrides)
  * First-page default for every paginated tool. 50, not the backend's 200: a tool page is read
  * by a language model, and 200 rows of ~1.5 KB session summaries is ~300k characters (roughly
  * 75k tokens) on every call that never asked for bulk. Sweeps that want bulk pass pageSize
- * explicitly (up to 1000) and follow nextLink; the auto-exhaust budget (scanBudgetForPageSize)
- * scales with the page size so post-filtered searches keep their row coverage.
+ * explicitly (up to 1000) and follow nextLink.
  */
 export const DEFAULT_FIRST_PAGE_SIZE = 50;
 
@@ -704,29 +703,14 @@ export interface ScanBudget {
 }
 
 /**
- * Default forward-scan budget for endpoints that post-filter in memory. Kept
- * conservative: a genuinely-empty filter scans at most `maxPages` before
- * returning `moreToScan`, so the MCP container's cost stays bounded.
+ * Forward-scan budget of one tool call: a few backend pages, whatever the page size. A list
+ * endpoint that filters fills each page within its own budget per call (rows and seconds), so an
+ * empty page with a nextLink means that budget ran out before the first match; three such calls
+ * are what one tool call adds before it hands the nextLink back with `moreToScan`. It stays far
+ * inside the backend's per-caller rate limit, which a budget that grew as the page shrank (up to
+ * 40 backend calls for one tool call) did not.
  */
-export const DEFAULT_SCAN_BUDGET: ScanBudget = { maxPages: 10, wallClockMs: 15_000 };
-
-/**
- * Row coverage the auto-exhaust keeps regardless of page size: 2000 rows is what the former
- * 10 pages × 200 rows scanned. With the smaller first-page default the page budget grows so a
- * filter that matches nothing still scans the same span before reporting `moreToScan`; the
- * wall-clock ceiling stays the hard bound, and MAX_SCAN_PAGES caps tiny pages.
- */
-export const DEFAULT_SCAN_ROW_BUDGET = 2000;
-export const MAX_SCAN_PAGES = 40;
-
-/** The scan budget for a call running with `pageSize` rows per page. */
-export function scanBudgetForPageSize(pageSize: number): ScanBudget {
-  const pagesForRowBudget = Math.ceil(DEFAULT_SCAN_ROW_BUDGET / Math.max(1, pageSize));
-  return {
-    maxPages: Math.min(MAX_SCAN_PAGES, Math.max(DEFAULT_SCAN_BUDGET.maxPages, pagesForRowBudget)),
-    wallClockMs: DEFAULT_SCAN_BUDGET.wallClockMs,
-  };
-}
+export const DEFAULT_SCAN_BUDGET: ScanBudget = { maxPages: 3, wallClockMs: 15_000 };
 
 /** Page fetcher seam — production hits the backend; tests inject a fake. */
 export type PageFetcher = (path: string) => Promise<Record<string, unknown>>;
@@ -749,13 +733,13 @@ export function extractItems(page: Record<string, unknown>): unknown[] | undefin
  * Auto-exhausts an in-memory-post-filtered list endpoint forward until it finds
  * matches, drains, or hits a bounded budget — then returns an honest envelope.
  *
- * Why: endpoints whose filters are applied AFTER a single backend page fetch
- * (find_sessions(by="filters") deviceProperties, query_events(mode="timeline") / query_events(mode="raw")
- * eventType/severity/source) can return a page with `count: 0` that still carries
- * a `nextLink`, because the matches live on a later page. A caller that stops at
- * the empty first page wrongly concludes "no results". This helper scans forward
- * while the page is empty, so the model never sees a misleading empty-but-
- * continuable page.
+ * Why: a filtering list endpoint can answer a page with `count: 0` that still
+ * carries a `nextLink`: the backend fills a page within a budget per call and
+ * hands back an empty page (`partial`) when the budget runs out before the first
+ * match, and the raw event walk reads a fixed number of index rows per page. A
+ * caller that stops at the empty first page wrongly concludes "no results". This
+ * helper scans forward while the page is empty, so the model never sees a
+ * misleading empty-but-continuable page.
  *
  * Resulting states are all distinguishable:
  *   - First non-empty page → returned verbatim (its `nextLink` still means "more
@@ -765,10 +749,11 @@ export function extractItems(page: Record<string, unknown>): unknown[] | undefin
  *     kept, `moreToScan: true` + a `recallNote` so the caller resumes or concludes
  *     "truly empty".
  *
- * `scannedPages` is always added. Pages map 1:1 to backend page boundaries, so
- * continuation tokens stay exact — no row is split, duplicated, or skipped. An
- * envelope without a recognised item array is passed through unchanged (plus
- * `scannedPages`), so non-list responses are never mangled.
+ * `scannedPages` is added when the call read more than one backend page (a page
+ * read alone says nothing a reader could use). Pages map 1:1 to backend page
+ * boundaries, so continuation tokens stay exact — no row is split, duplicated, or
+ * skipped. An envelope without a recognised item array is passed through
+ * unchanged, so non-list responses are never mangled.
  */
 export async function scanUntilMatch(
   firstPath: string,
@@ -787,15 +772,16 @@ export async function scanUntilMatch(
 
     const items = extractItems(page);
     const nextLink = typeof page.nextLink === 'string' ? page.nextLink : undefined;
+    const marks = scannedPages > 1 ? { scannedPages } : {};
 
     // Matches found, or the response isn't a recognised list shape → return as-is.
     if (!items || items.length > 0) {
-      return { ...page, scannedPages };
+      return { ...page, ...marks };
     }
 
     // Empty page with no continuation → genuinely drained (truly empty).
     if (!nextLink) {
-      return { ...page, scannedPages };
+      return { ...page, ...marks };
     }
 
     // Empty but more pages remain — keep scanning unless the budget is spent.
@@ -846,7 +832,7 @@ export async function scanWithTimeoutFallback<T extends object = Record<string, 
   firstPath: string,
   basePath: string,
   pageSize: number,
-  scan: (path: string) => Promise<Record<string, unknown>> = (p) => scanUntilMatch(p, basePath, scanBudgetForPageSize(pageSize)),
+  scan: (path: string) => Promise<Record<string, unknown>> = (p) => scanUntilMatch(p, basePath),
 ): Promise<T & ScanMarks> {
   try {
     return await scan(firstPath) as T & ScanMarks;

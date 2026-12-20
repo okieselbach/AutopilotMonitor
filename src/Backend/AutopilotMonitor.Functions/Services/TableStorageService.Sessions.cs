@@ -1401,6 +1401,7 @@ namespace AutopilotMonitor.Functions.Services
             string? tenantIdFilter, int? days, int pageSize, string? continuation,
             IReadOnlyCollection<string>? allowedTenantIds = null,
             IEnumerable<string>? select = null,
+            IReadOnlyCollection<string>? hiddenTenantIds = null,
             CancellationToken cancellationToken = default)
         {
             if (pageSize < 1) throw new ArgumentOutOfRangeException(nameof(pageSize));
@@ -1417,7 +1418,7 @@ namespace AutopilotMonitor.Functions.Services
                 return new RawPage<SessionSummary>(tenantPage.Sessions, tenantPage.HasMore ? tenantPage.NextCursor : null);
             }
 
-            var page = await FetchAllSessionsPageInternalAsync(maxResults: pageSize, cursor: continuation, days: days, allowedTenantIds: allowedTenantIds, select: select, cancellationToken: cancellationToken);
+            var page = await FetchAllSessionsPageInternalAsync(maxResults: pageSize, cursor: continuation, days: days, allowedTenantIds: allowedTenantIds, select: select, hiddenTenantIds: hiddenTenantIds, cancellationToken: cancellationToken);
             return new RawPage<SessionSummary>(page.Sessions, page.HasMore ? page.NextCursor : null);
         }
 
@@ -1702,7 +1703,8 @@ namespace AutopilotMonitor.Functions.Services
         /// </summary>
         private async Task<(List<SessionSummary> Sessions, bool HasMore, string? NextCursor)> FetchAllSessionsPageInternalAsync(
             int maxResults, string? cursor, int? days, IReadOnlyCollection<string>? allowedTenantIds = null,
-            IEnumerable<string>? select = null, CancellationToken cancellationToken = default)
+            IEnumerable<string>? select = null, IReadOnlyCollection<string>? hiddenTenantIds = null,
+            CancellationToken cancellationToken = default)
         {
             try
             {
@@ -1729,10 +1731,15 @@ namespace AutopilotMonitor.Functions.Services
                         return (new List<SessionSummary>(), false, null);
 
                     var fallback = await FetchAllSessionsFromPrimaryTableInternalAsync(maxResults, days);
-                    return (fallback.Sessions, fallback.HasMore, NextCursor: null);
+                    var hiddenSet = HiddenTenantSet(hiddenTenantIds);
+                    var visible = hiddenSet == null ? fallback.Sessions : fallback.Sessions.Where(s => !hiddenSet.Contains(s.TenantId)).ToList();
+                    return (visible, fallback.HasMore, NextCursor: null);
                 }
 
+                // Hidden tenants leave before the fan-out, so the merge fills the page from the visible ones.
                 var tenantIds = ApplyTenantBound(await GetEnrolledTenantIdsCachedAsync(), allowedTenantIds);
+                if (HiddenTenantSet(hiddenTenantIds) is { } hidden)
+                    tenantIds.RemoveAll(hidden.Contains);
 
                 // Step 2: Per-tenant fan-out using RowKey ordering (inverted ticks → newest first).
                 // Parse cursor into invertedTicks prefix for cross-tenant RowKey filtering.
@@ -3186,6 +3193,28 @@ namespace AutopilotMonitor.Functions.Services
                 _logger.LogError(ex, "Failed to get events page for session {SessionId}", sessionId);
                 return RawPage<EnrollmentEvent>.Empty;
             }
+        }
+
+        /// <inheritdoc cref="ISessionRepository.GetSessionEventsScanPageAsync"/>
+        public async Task<RawPage<EnrollmentEvent>> GetSessionEventsScanPageAsync(
+            string tenantId, string sessionId, Func<EnrollmentEvent, bool> keep, int pageSize, string? continuation)
+        {
+            SecurityValidator.EnsureValidGuid(tenantId, nameof(tenantId));
+            SecurityValidator.EnsureValidGuid(sessionId, nameof(sessionId));
+            if (pageSize < 1) throw new ArgumentOutOfRangeException(nameof(pageSize), "pageSize must be >= 1");
+
+            var tableClient = _tableServiceClient.GetTableClient(Constants.TableNames.Events);
+            var scan = await FilledPageScan.RunAsync(
+                FilledPageScan.TableReader(tableClient, $"PartitionKey eq '{tenantId}_{sessionId}'"),
+                FilledPageScan.PerRow<EnrollmentEvent>(entity =>
+                {
+                    var evt = MapToEnrollmentEvent(entity);
+                    return keep(evt) ? evt : null;
+                }),
+                continuation,
+                FilledPageScanOptions.ForList(pageSize, freeText: false));
+            var page = scan.ToRawPage();
+            return page.WithItems(page.Items.OrderBy(e => e.Sequence).ToList());
         }
 
         /// <summary>

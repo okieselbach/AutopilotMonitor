@@ -7,6 +7,7 @@ using AutopilotMonitor.Shared.DataAccess;
 using AutopilotMonitor.Shared.Models;
 using AutopilotMonitor.Shared.Models.Vulnerability;
 using AutopilotMonitor.Shared.Pagination;
+using Microsoft.ApplicationInsights;
 using Microsoft.Azure.Functions.Worker;
 using Microsoft.Azure.Functions.Worker.Http;
 using Microsoft.Extensions.Logging;
@@ -18,12 +19,15 @@ public class SearchSessionsByCveFunction
     private readonly ILogger<SearchSessionsByCveFunction> _logger;
     private readonly ISessionRepository _sessionRepo;
     private readonly DetectionOptOutService _optOut;
+    private readonly TelemetryClient _telemetry;
 
-    public SearchSessionsByCveFunction(ILogger<SearchSessionsByCveFunction> logger, ISessionRepository sessionRepo, DetectionOptOutService optOut)
+    public SearchSessionsByCveFunction(
+        ILogger<SearchSessionsByCveFunction> logger, ISessionRepository sessionRepo, DetectionOptOutService optOut, TelemetryClient telemetry)
     {
         _logger = logger;
         _sessionRepo = sessionRepo;
         _optOut = optOut;
+        _telemetry = telemetry;
     }
 
     [Function("SearchSessionsByCve")]
@@ -91,10 +95,10 @@ public class SearchSessionsByCveFunction
                 }
             }
 
-            var page = await _sessionRepo.SearchSessionsByCvePageAsync(
-                tenantId, cveId, minCvssScore, overallRisk, pagination.PageSize, azureToken);
             var hidden = await _optOut.HiddenTenantsAsync(req.GetRequestContext(), tenantId);
-            page = DetectionOptOutService.Without(page, hidden, h => h.Session.TenantId);
+            var page = await _sessionRepo.SearchSessionsByCvePageAsync(
+                tenantId, cveId, minCvssScore, overallRisk, pagination.PageSize, azureToken, hidden);
+            ScanPageTelemetry.TrackPartial(_telemetry, basePath, scope, pagination.PageSize, freeText: false, page);
 
             string? nextLink = null;
             if (!string.IsNullOrEmpty(page.NextRawToken))
@@ -111,6 +115,7 @@ public class SearchSessionsByCveFunction
                 Count = page.Items.Count,
                 Sessions = BuildRows(page.Items, query["fields"]),
                 NextLink = nextLink,
+                Partial = page.Partial ? true : null,
             });
         }
         catch (Exception ex)

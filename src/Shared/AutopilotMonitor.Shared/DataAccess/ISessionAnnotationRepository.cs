@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Threading.Tasks;
 using AutopilotMonitor.Shared.Models;
+using AutopilotMonitor.Shared.Pagination;
 
 namespace AutopilotMonitor.Shared.DataAccess
 {
@@ -30,18 +31,20 @@ namespace AutopilotMonitor.Shared.DataAccess
         /// human-entered and small). All filters optional. <paramref name="ruleId"/> is
         /// matched client-side against <see cref="SessionAnnotation.RuleIds"/> and
         /// <paramref name="query"/> is a case-insensitive substring match on the note and
-        /// the verdict (Table Storage has no <c>contains</c>), so this method back-fills
-        /// short pages by looping the Azure continuation until <paramref name="pageSize"/>
-        /// matches accumulate or the scan is exhausted (bounded round-trips) — a
-        /// filtered-out row never consumes page budget.
+        /// the verdict (Table Storage has no <c>contains</c>), so this method fills the page
+        /// from as many store pages as it takes until <paramref name="pageSize"/> matches
+        /// accumulate, the scan is exhausted or the per-call budget ends it
+        /// (<see cref="RawPage{T}.Partial"/>) — a filtered-out row never consumes page budget.
         /// </summary>
-        /// <returns>The page items plus the raw Azure continuation token for the next page (null when done).</returns>
+        /// <returns>The page items plus the scan cursor for the next page (null when done).</returns>
         /// <param name="excludeGlobalAdminLane">
         /// True for callers without global scope: adds a server-side <c>Lane ne 'globaladmin'</c>
         /// clause so the platform-internal lane never consumes page budget (and an explicit
         /// <paramref name="lane"/>=globaladmin filter simply yields an empty page).
         /// </param>
-        Task<(List<SessionAnnotation> Items, string? NextRawToken)> QueryPageAsync(
+        /// <param name="hiddenTenantIds">Tenants whose rows the scan skips while it fills the page
+        /// (detection-improvement opt-out on a platform-scope read); empty skips none.</param>
+        Task<RawPage<SessionAnnotation>> QueryPageAsync(
             string? tenantId,
             string? lane,
             string? verdict,
@@ -51,6 +54,7 @@ namespace AutopilotMonitor.Shared.DataAccess
             DateTime? dateTo,
             int pageSize,
             string? continuation,
+            IReadOnlyCollection<string> hiddenTenantIds,
             bool excludeGlobalAdminLane = false);
     }
 }

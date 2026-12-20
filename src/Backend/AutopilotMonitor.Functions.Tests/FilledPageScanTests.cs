@@ -427,11 +427,48 @@ public class FilledPageScanTests
     }
 
     [Fact]
+    public async Task PerRow_looks_at_no_row_past_the_hits_the_page_still_takes()
+    {
+        var rows = Enumerable.Range(0, 10).Select(i => new TableEntity(Pk, Rk(i)) { ["Hit"] = i % 2 == 0 }).ToList();
+        var looked = new List<string>();
+        var select = FilledPageScan.PerRow<string>(r =>
+        {
+            looked.Add(r.RowKey);
+            return r.GetBoolean("Hit") == true ? r.RowKey : null;
+        });
+
+        var hits = await select(rows, 2);
+
+        Assert.Equal(new[] { 0, 2 }, hits.Select(h => h.RowIndex));
+        Assert.Equal(new[] { Rk(0), Rk(1), Rk(2) }, looked);
+    }
+
+    [Fact]
+    public async Task The_scan_tells_the_selector_how_many_hits_the_page_still_takes_with_its_look_ahead()
+    {
+        var store = new Store();
+        for (var i = 0; i < 12; i++) store.Add(Pk, Rk(i), hit: i % 3 == 0);
+        var wants = new List<int>();
+        ChunkSelector<string> recording = (rows, want) =>
+        {
+            wants.Add(want);
+            return Hits(rows, want);
+        };
+
+        var page = await FilledPageScan.RunAsync(store.Read, recording, null, Options(3));
+
+        // Reads of 3, 6 and 3 rows: one hit, two hits, then the look-ahead.
+        Assert.Equal(3, page.Items.Count);
+        Assert.NotNull(page.Cursor);
+        Assert.Equal(new[] { 4, 3, 1 }, wants);
+    }
+
+    [Fact]
     public async Task Hits_out_of_row_order_are_refused()
     {
         var store = new Store();
         for (var i = 0; i < 5; i++) store.Add(Pk, Rk(i), hit: true);
-        ChunkSelector<string> backwards = rows => new ValueTask<IReadOnlyList<ScanHit<string>>>(
+        ChunkSelector<string> backwards = (rows, _) => new ValueTask<IReadOnlyList<ScanHit<string>>>(
             Enumerable.Range(0, rows.Count).Reverse().Select(i => new ScanHit<string>(i, Id(rows[i]))).ToList());
 
         await Assert.ThrowsAsync<InvalidOperationException>(() => FilledPageScan.RunAsync(store.Read, backwards, null, Options(3)));

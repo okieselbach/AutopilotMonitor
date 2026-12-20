@@ -916,6 +916,13 @@ namespace AutopilotMonitor.Shared.Models
         public IReadOnlyList<object> Sessions { get; set; } = default!;
         /// <summary>Absent when there is no further page.</summary>
         public string? NextLink { get; set; }
+        /// <summary>
+        /// True when the server ended this page early because its scan budget was spent before
+        /// <c>pageSize</c> matches were found. Nothing is lost: every match up to the cursor is on
+        /// this page and <see cref="NextLink"/> resumes exactly where the scan stopped. Absent on a
+        /// page that filled or drained normally.
+        /// </summary>
+        public bool? Partial { get; set; }
     }
 
     /// <summary>Dashboard stats envelope shared by GetSessionStats and GetAllSessionStats.</summary>
@@ -959,6 +966,13 @@ namespace AutopilotMonitor.Shared.Models
         public IReadOnlyList<object> Events { get; set; } = default!;
         /// <summary>Absent on the unpaginated path and when there is no further page.</summary>
         public string? NextLink { get; set; }
+        /// <summary>
+        /// True when the server ended this filtered page early because its scan budget was spent before
+        /// <c>pageSize</c> matching events were found. Nothing is lost: every match up to the cursor is on
+        /// this page and <see cref="NextLink"/> resumes exactly where the scan stopped. Absent on a
+        /// page that filled or drained normally, and on unfiltered pages.
+        /// </summary>
+        public bool? Partial { get; set; }
     }
 
     /// <summary>Cross-tenant listing of sessions in a cascade-deletion state (GetSessionDeletionsList).</summary>

@@ -86,14 +86,19 @@ public class SearchSessionsPaginationTests
     }
 
     /// <summary>
-    /// A signed cursor of the former pagination carries a bare store token. On the scan path it would
-    /// resume at a store page instead of behind the last delivered row, so it is refused by name and
-    /// the caller starts again at the first page.
+    /// A signed cursor of the former pagination carries a bare store token. On either search path (the
+    /// index scan and the device-property path both fill their pages) it would resume at a store page
+    /// instead of behind the last delivered row, so it is refused by name and the caller starts again
+    /// at the first page.
     /// </summary>
-    [Fact]
-    public void TryAcceptContinuation_refuses_a_store_token_on_the_scan_path_as_legacy()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void TryAcceptContinuation_refuses_a_store_token_as_legacy(bool deviceProperties)
     {
-        var filter = SimpleFilter();
+        var filter = deviceProperties
+            ? new SessionSearchFilter { DeviceProperties = new Dictionary<string, string> { ["tpm_status.specVersion"] = "2.0" } }
+            : SimpleFilter();
         var fp = SearchSessionsPagination.Fingerprint("search:tenant", TenantA, filterTenantId: null, filter);
         var encoded = ContinuationToken.Encode("rawAzure", TenantA, fp);
 
@@ -107,11 +112,11 @@ public class SearchSessionsPaginationTests
     }
 
     [Fact]
-    public void TryAcceptContinuation_keeps_the_store_token_of_the_device_property_path()
+    public void TryAcceptContinuation_keeps_the_scan_cursor_of_the_device_property_path()
     {
         var filter = new SessionSearchFilter { DeviceProperties = new Dictionary<string, string> { ["tpm_status.specVersion"] = "2.0" } };
         var fp = SearchSessionsPagination.Fingerprint("search:tenant", TenantA, filterTenantId: null, filter);
-        var encoded = ContinuationToken.Encode("rawAzure", TenantA, fp);
+        var encoded = ContinuationToken.Encode(ScanToken, TenantA, fp);
 
         var ok = SearchSessionsPagination.TryAcceptContinuation(
             encoded, "search:tenant", TenantA, filterTenantId: null, filter,
@@ -119,7 +124,7 @@ public class SearchSessionsPaginationTests
 
         Assert.True(ok);
         Assert.Null(reason);
-        Assert.Equal("rawAzure", inner);
+        Assert.Equal(ScanToken, inner);
     }
 
     [Fact]

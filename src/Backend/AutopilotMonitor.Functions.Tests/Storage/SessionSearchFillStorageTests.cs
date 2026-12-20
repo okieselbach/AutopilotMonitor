@@ -1,13 +1,10 @@
-using AutopilotMonitor.Functions.Functions.Sessions;
 using AutopilotMonitor.Functions.Pagination;
-using AutopilotMonitor.Functions.Security;
 using AutopilotMonitor.Functions.Services;
 using AutopilotMonitor.Shared;
 using AutopilotMonitor.Shared.Models;
 using AutopilotMonitor.Shared.Pagination;
 using Azure.Data.Tables;
-using Microsoft.Extensions.Logging.Abstractions;
-using Moq;
+using static AutopilotMonitor.Functions.Tests.Storage.SessionFillFixture;
 
 namespace AutopilotMonitor.Functions.Tests.Storage;
 
@@ -34,35 +31,7 @@ public class SessionSearchFillStorageTests
         Constants.TableNames.SessionsIndex, Constants.TableNames.DeviceSnapshot,
     };
 
-    private static TableStorageService Storage(AzuriteTables tables)
-    {
-        var service = new Mock<TableServiceClient>();
-        foreach (var table in Tables)
-            service.Setup(s => s.GetTableClient(table)).Returns(tables[table]);
-        return new TableStorageService(service.Object, NullLogger<TableStorageService>.Instance);
-    }
-
-    private static string Id(int i, char tenantMark = '1') => $"{i:D8}-{new string(tenantMark, 4)}-4111-8111-111111111111";
-
-    private static async Task RegisterAsync(
-        TableStorageService storage, string tenantId, string sessionId, DateTime startedAt, bool isCloudPc = false, string deviceName = "DESK")
-    {
-        var facts = RegisterSessionFunction.BuildServerFacts(
-            RegisterSessionServerFactsTests.Request(new Uri("https://devices.example.net/api/agent/register-session")),
-            new SecurityValidationResult());
-        var stored = await storage.StoreSessionAsync(
-            new SessionRegistration
-            {
-                TenantId = tenantId,
-                SessionId = sessionId,
-                SerialNumber = "SN-" + sessionId[..8],
-                DeviceName = deviceName,
-                StartedAt = startedAt,
-                IsCloudPc = isCloudPc,
-            },
-            facts);
-        Assert.True(stored, $"session {sessionId} was not stored");
-    }
+    private static TableStorageService Storage(AzuriteTables tables) => SessionFillFixture.StorageService(tables, Tables);
 
     private static async Task<List<string>> IndexRowsAsync(AzuriteTables tables, string? filter)
     {
@@ -70,23 +39,6 @@ public class SessionSearchFillStorageTests
         await foreach (var row in tables[Constants.TableNames.SessionsIndex].QueryAsync<TableEntity>(filter))
             sessionIds.Add(row.GetString("SessionId") ?? "(no SessionId)");
         return sessionIds;
-    }
-
-    /// <summary>Follows the cursors to the end; every cursor is a scan cursor.</summary>
-    private static async Task<List<RawPage<T>>> WalkAsync<T>(Func<string?, Task<RawPage<T>>> page)
-    {
-        var pages = new List<RawPage<T>>();
-        string? cursor = null;
-        do
-        {
-            var next = await page(cursor);
-            pages.Add(next);
-            cursor = next.NextRawToken;
-            if (cursor != null) Assert.True(ScanCursor.TryDecode(cursor, out _), "the search hands out scan cursors");
-            Assert.True(pages.Count < 100, "the walk does not end");
-        }
-        while (cursor != null);
-        return pages;
     }
 
     [Theory, AzuriteStore]

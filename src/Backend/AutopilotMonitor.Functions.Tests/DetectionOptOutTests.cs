@@ -13,8 +13,6 @@ using AutopilotMonitor.Shared.Models;
 using AutopilotMonitor.Shared.Models.Vulnerability;
 using AutopilotMonitor.Shared.Pagination;
 using Azure.Data.Tables;
-using Microsoft.ApplicationInsights;
-using Microsoft.ApplicationInsights.Extensibility;
 using Microsoft.Azure.Functions.Worker.Http;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -182,9 +180,13 @@ public class DetectionOptOutTests
         {
             case "global/sessions":
             {
+                // The fan-out leaves the set out before the merge (CrossTenantFanOutTests); the double honours it
+                // the same way, so what reaches the caller shows the handler handed over the right one.
                 sessions.Setup(r => r.GetAllSessionsPageAsync(It.IsAny<string?>(), It.IsAny<int?>(), It.IsAny<int>(), It.IsAny<string?>(),
-                        It.IsAny<IReadOnlyCollection<string>?>(), It.IsAny<IEnumerable<string>?>(), It.IsAny<CancellationToken>()))
-                    .ReturnsAsync(BothTenants());
+                        It.IsAny<IReadOnlyCollection<string>?>(), It.IsAny<IEnumerable<string>?>(), It.IsAny<IReadOnlyCollection<string>?>(), It.IsAny<CancellationToken>()))
+                    .ReturnsAsync((string? _, int? _, int _, string? _, IReadOnlyCollection<string>? _, IEnumerable<string>? _,
+                            IReadOnlyCollection<string>? hidden, CancellationToken _) =>
+                        DetectionOptOutService.Without(BothTenants(), HiddenSet(hidden ?? Array.Empty<string>()), s => s.TenantId));
                 var function = new GetAllSessionsFunction(NullLogger<GetAllSessionsFunction>.Instance, sessions.Object, optOut);
                 return TenantIds(await function.Run(Req(caller, tenantQuery)), "sessions");
             }
@@ -196,7 +198,7 @@ public class DetectionOptOutTests
                         It.IsAny<IReadOnlyCollection<string>>()))
                     .ReturnsAsync((string? _, SessionSearchFilter _, int _, string? _, IReadOnlyCollection<string> hidden) =>
                         DetectionOptOutService.Without(BothTenants(), HiddenSet(hidden), s => s.TenantId));
-                var function = new SearchSessionsFunction(NullLogger<SearchSessionsFunction>.Instance, sessions.Object, optOut, NoTelemetry());
+                var function = new SearchSessionsFunction(NullLogger<SearchSessionsFunction>.Instance, sessions.Object, optOut, TelemetryDoubles.None());
                 return TenantIds(await function.RunGlobal(Req(caller, tenantQuery)), "sessions");
             }
             case "global/raw/sessions":
@@ -207,7 +209,7 @@ public class DetectionOptOutTests
                         DetectionOptOutService.Without(
                             new RawPage<IReadOnlyDictionary<string, object?>>(new[] { RawRow(Visible), RawRow(OptedOut) }, null),
                             HiddenSet(hidden), r => r["PartitionKey"] as string));
-                var function = new QueryRawSessionsFunction(NullLogger<QueryRawSessionsFunction>.Instance, sessions.Object, optOut, NoTelemetry());
+                var function = new QueryRawSessionsFunction(NullLogger<QueryRawSessionsFunction>.Instance, sessions.Object, optOut, TelemetryDoubles.None());
                 return TenantIds(await function.RunGlobal(Req(caller, tenantQuery)), "sessions", "PartitionKey");
             }
             case "global/raw/events":
@@ -225,30 +227,41 @@ public class DetectionOptOutTests
             }
             case "global/search/sessions-by-event":
             {
-                sessions.Setup(r => r.SearchSessionsByEventPageAsync(It.IsAny<string?>(), "agent_started", It.IsAny<string?>(), It.IsAny<string?>(),
-                        It.IsAny<string?>(), It.IsAny<int>(), It.IsAny<string?>()))
-                    .ReturnsAsync(BothTenants());
-                var function = new SearchSessionsByEventFunction(NullLogger<SearchSessionsByEventFunction>.Instance, sessions.Object, optOut);
+                // The walk skips the set while it fills the page (SessionIndexJoinFillStorageTests); the double honours it.
+                sessions.Setup(r => r.SearchSessionsByEventPageAsync(It.IsAny<string?>(), "agent_started", It.IsAny<int>(), It.IsAny<string?>(),
+                        It.IsAny<IReadOnlyCollection<string>>()))
+                    .ReturnsAsync((string? _, string _, int _, string? _, IReadOnlyCollection<string> hidden) =>
+                        DetectionOptOutService.Without(BothTenants(), HiddenSet(hidden), s => s.TenantId));
+                var function = new SearchSessionsByEventFunction(NullLogger<SearchSessionsByEventFunction>.Instance, sessions.Object, optOut, TelemetryDoubles.None());
                 var query = string.Join("&", new[] { "eventType=agent_started", tenantQuery }.Where(p => p.Length > 0));
                 return TenantIds(await function.RunGlobal(Req(caller, query)), "sessions");
             }
             case "global/search/sessions-by-cve":
             {
                 sessions.Setup(r => r.SearchSessionsByCvePageAsync(It.IsAny<string?>(), "CVE-2024-12345", It.IsAny<double?>(), It.IsAny<string?>(),
-                        It.IsAny<int>(), It.IsAny<string?>()))
-                    .ReturnsAsync(new RawPage<CveSessionHit>(
-                        BothTenants().Items.Select(s => new CveSessionHit(s, new CveSessionExposure { CvssScore = 7.5 })).ToList(), null));
-                var function = new SearchSessionsByCveFunction(NullLogger<SearchSessionsByCveFunction>.Instance, sessions.Object, optOut);
+                        It.IsAny<int>(), It.IsAny<string?>(), It.IsAny<IReadOnlyCollection<string>>()))
+                    .ReturnsAsync((string? _, string _, double? _, string? _, int _, string? _, IReadOnlyCollection<string> hidden) =>
+                        DetectionOptOutService.Without(
+                            new RawPage<CveSessionHit>(
+                                BothTenants().Items.Select(s => new CveSessionHit(s, new CveSessionExposure { CvssScore = 7.5 })).ToList(), null),
+                            HiddenSet(hidden), h => h.Session.TenantId));
+                var function = new SearchSessionsByCveFunction(NullLogger<SearchSessionsByCveFunction>.Instance, sessions.Object, optOut, TelemetryDoubles.None());
                 var query = string.Join("&", new[] { "cveId=CVE-2024-12345", tenantQuery }.Where(p => p.Length > 0));
                 return TenantIds(await function.RunGlobal(Req(caller, query)), "sessions");
             }
             case "global/session-annotations":
             {
                 var annotations = new Mock<ISessionAnnotationRepository>();
+                // The scan skips the set while it fills the page (SessionAnnotationFillStorageTests); the double honours it.
                 annotations.Setup(r => r.QueryPageAsync(It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(),
-                        It.IsAny<string?>(), It.IsAny<DateTime?>(), It.IsAny<DateTime?>(), It.IsAny<int>(), It.IsAny<string?>(), It.IsAny<bool>()))
-                    .ReturnsAsync((new List<SessionAnnotation> { Annotation(Visible), Annotation(OptedOut) }, (string?)null));
-                var function = new ListSessionAnnotationsFunction(NullLogger<ListSessionAnnotationsFunction>.Instance, annotations.Object, optOut);
+                        It.IsAny<string?>(), It.IsAny<DateTime?>(), It.IsAny<DateTime?>(), It.IsAny<int>(), It.IsAny<string?>(),
+                        It.IsAny<IReadOnlyCollection<string>>(), It.IsAny<bool>()))
+                    .ReturnsAsync((string? _, string? _, string? _, string? _, string? _, DateTime? _, DateTime? _, int _, string? _,
+                            IReadOnlyCollection<string> hidden, bool _) =>
+                        DetectionOptOutService.Without(
+                            new RawPage<SessionAnnotation>(new List<SessionAnnotation> { Annotation(Visible), Annotation(OptedOut) }, null),
+                            HiddenSet(hidden), a => a.TenantId));
+                var function = new ListSessionAnnotationsFunction(NullLogger<ListSessionAnnotationsFunction>.Instance, annotations.Object, optOut, TelemetryDoubles.None());
                 return TenantIds(await function.Run(Req(caller, tenantQuery)), "annotations");
             }
             case "global/metrics/geographic/sessions":
@@ -399,8 +412,6 @@ public class DetectionOptOutTests
 
     private static IReadOnlySet<string> HiddenSet(IReadOnlyCollection<string> hidden)
         => new HashSet<string>(hidden, StringComparer.OrdinalIgnoreCase);
-
-    private static TelemetryClient NoTelemetry() => new(new TelemetryConfiguration { DisableTelemetry = true });
 
     private static IReadOnlyDictionary<string, object?> RawRow(string tenantId)
         => new Dictionary<string, object?> { ["PartitionKey"] = tenantId, ["RowKey"] = "row", ["TenantId"] = tenantId };

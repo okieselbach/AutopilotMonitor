@@ -3,7 +3,28 @@
  * default of the event, CVE and location searches, and the marker a lean page carries, so a
  * left-out column is announced, never silent.
  */
+import { nextLinkParam } from '../client.js';
 import { InvalidArgumentsError } from './shared.js';
+
+/**
+ * Characters one session row takes, measured 2026-12-20 on production pages and rounded up past the
+ * largest page average seen: full rows 1,766-1,823 (SessionsIndex rows of format="raw" 1,788), lean
+ * by="event" rows 509, lean by="cve" rows 706, full by="cve" rows 1,804 (the full row plus this CVE).
+ * A request without fields= has its pageSize lowered by these before the call (capPageSize), so its
+ * page fits the response cap on the first try.
+ */
+export const SESSION_ROW_CHARS = { full: 1_900, lean: 600, leanCve: 800, fullCve: 2_100 } as const;
+
+/**
+ * The row estimate of the projection a request path carries: the full rows without fields=, the
+ * lean default by its key list, none for a projection the caller named (its rows are as small as the
+ * caller made them).
+ */
+export function rowCharsOf(path: string, full: number, lean?: { keys: readonly string[]; chars: number }): number | undefined {
+  const fields = nextLinkParam(path, 'fields');
+  if (!fields) return full;
+  return lean !== undefined && fields === lean.keys.join(',') ? lean.chars : undefined;
+}
 
 /**
  * Keys a session row can be projected to, in the order of the backend's SessionFieldProjection,

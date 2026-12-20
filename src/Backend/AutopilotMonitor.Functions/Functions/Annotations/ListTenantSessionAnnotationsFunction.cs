@@ -5,6 +5,7 @@ using AutopilotMonitor.Functions.Helpers;
 using AutopilotMonitor.Functions.Pagination;
 using AutopilotMonitor.Shared.DataAccess;
 using AutopilotMonitor.Shared.Models;
+using Microsoft.ApplicationInsights;
 using Microsoft.Azure.Functions.Worker;
 using Microsoft.Azure.Functions.Worker.Http;
 using Microsoft.Extensions.Logging;
@@ -22,13 +23,16 @@ namespace AutopilotMonitor.Functions.Functions.Annotations
     {
         private readonly ILogger<ListTenantSessionAnnotationsFunction> _logger;
         private readonly ISessionAnnotationRepository _annotationRepo;
+        private readonly TelemetryClient _telemetry;
 
         public ListTenantSessionAnnotationsFunction(
             ILogger<ListTenantSessionAnnotationsFunction> logger,
-            ISessionAnnotationRepository annotationRepo)
+            ISessionAnnotationRepository annotationRepo,
+            TelemetryClient telemetry)
         {
             _logger = logger;
             _annotationRepo = annotationRepo;
+            _telemetry = telemetry;
         }
 
         // Route lives under the /api/sessions prefix so the platform cert-exclusion list
@@ -80,16 +84,20 @@ namespace AutopilotMonitor.Functions.Functions.Annotations
                     }
                 }
 
-                var (items, nextRawToken) = await _annotationRepo.QueryPageAsync(
+                // One named tenant: the detection-improvement opt-out never applies here.
+                var page = await _annotationRepo.QueryPageAsync(
                     parsed.FilterTenantId, parsed.Lane, parsed.Verdict, parsed.RuleId, parsed.Query,
-                    parsed.DateFrom, parsed.DateTo, parsed.PageSize, azureToken,
+                    parsed.DateFrom, parsed.DateTo, parsed.PageSize, azureToken, Array.Empty<string>(),
                     excludeGlobalAdminLane: !requestCtx.HasGlobalScope);
+                ScanPageTelemetry.TrackPartial(
+                    _telemetry, SessionAnnotationsPagination.TenantBasePath, "annotations:tenant", parsed.PageSize,
+                    freeText: parsed.Query != null, page);
 
                 string? nextLink = null;
-                if (!string.IsNullOrEmpty(nextRawToken))
+                if (!string.IsNullOrEmpty(page.NextRawToken))
                 {
                     var wireToken = SessionAnnotationsPagination.EncodeContinuation(
-                        parsed, callerTenantId, nextRawToken!);
+                        parsed, callerTenantId, page.NextRawToken!);
                     nextLink = SessionAnnotationsPagination.BuildNextLink(
                         parsed, wireToken, SessionAnnotationsPagination.TenantBasePath);
                 }
@@ -97,9 +105,10 @@ namespace AutopilotMonitor.Functions.Functions.Annotations
                 return await req.OkAsync(new SessionAnnotationListResponse
                 {
                     Success = true,
-                    Count = items.Count,
-                    Annotations = items.Select(AnnotationWire.ToWireWithScope).ToList(),
+                    Count = page.Items.Count,
+                    Annotations = page.Items.Select(AnnotationWire.ToWireWithScope).ToList(),
                     NextLink = nextLink,
+                    Partial = page.Partial ? true : null,
                 });
             }
             catch (Exception ex)

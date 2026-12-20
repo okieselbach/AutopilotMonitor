@@ -6,6 +6,7 @@ using AutopilotMonitor.Functions.Pagination;
 using AutopilotMonitor.Functions.Services;
 using AutopilotMonitor.Shared.DataAccess;
 using AutopilotMonitor.Shared.Models;
+using Microsoft.ApplicationInsights;
 using Microsoft.Azure.Functions.Worker;
 using Microsoft.Azure.Functions.Worker.Http;
 using Microsoft.Extensions.Logging;
@@ -23,15 +24,18 @@ namespace AutopilotMonitor.Functions.Functions.Annotations
         private readonly ILogger<ListSessionAnnotationsFunction> _logger;
         private readonly ISessionAnnotationRepository _annotationRepo;
         private readonly DetectionOptOutService _optOut;
+        private readonly TelemetryClient _telemetry;
 
         public ListSessionAnnotationsFunction(
             ILogger<ListSessionAnnotationsFunction> logger,
             ISessionAnnotationRepository annotationRepo,
-            DetectionOptOutService optOut)
+            DetectionOptOutService optOut,
+            TelemetryClient telemetry)
         {
             _logger = logger;
             _annotationRepo = annotationRepo;
             _optOut = optOut;
+            _telemetry = telemetry;
         }
 
         [Function("ListSessionAnnotations")]
@@ -65,27 +69,30 @@ namespace AutopilotMonitor.Functions.Functions.Annotations
                 // Not only GA/Reader reach this route: the delegated ("MSP") read rescue admits a
                 // delegated caller on its managed ?tenantId= path. The platform-internal globaladmin
                 // lane stays global-scope-only, so it is excluded for everyone else.
-                var (items, nextRawToken) = await _annotationRepo.QueryPageAsync(
-                    parsed.FilterTenantId, parsed.Lane, parsed.Verdict, parsed.RuleId, parsed.Query,
-                    parsed.DateFrom, parsed.DateTo, parsed.PageSize, azureToken,
-                    excludeGlobalAdminLane: !requestCtx.HasGlobalScope);
                 var hidden = await _optOut.HiddenTenantsAsync(requestCtx, parsed.FilterTenantId);
-                items = DetectionOptOutService.Without(items, hidden, a => a.TenantId);
+                var page = await _annotationRepo.QueryPageAsync(
+                    parsed.FilterTenantId, parsed.Lane, parsed.Verdict, parsed.RuleId, parsed.Query,
+                    parsed.DateFrom, parsed.DateTo, parsed.PageSize, azureToken, hidden,
+                    excludeGlobalAdminLane: !requestCtx.HasGlobalScope);
+                ScanPageTelemetry.TrackPartial(
+                    _telemetry, SessionAnnotationsPagination.GlobalBasePath, "annotations:global", parsed.PageSize,
+                    freeText: parsed.Query != null, page);
 
                 string? nextLink = null;
-                if (!string.IsNullOrEmpty(nextRawToken))
+                if (!string.IsNullOrEmpty(page.NextRawToken))
                 {
                     var wireToken = SessionAnnotationsPagination.EncodeContinuation(
-                        parsed, callerTenantId, nextRawToken!);
+                        parsed, callerTenantId, page.NextRawToken!);
                     nextLink = SessionAnnotationsPagination.BuildNextLink(parsed, wireToken);
                 }
 
                 return await req.OkAsync(new SessionAnnotationListResponse
                 {
                     Success = true,
-                    Count = items.Count,
-                    Annotations = items.Select(AnnotationWire.ToWireWithScope).ToList(),
+                    Count = page.Items.Count,
+                    Annotations = page.Items.Select(AnnotationWire.ToWireWithScope).ToList(),
                     NextLink = nextLink,
+                    Partial = page.Partial ? true : null,
                 });
             }
             catch (Exception ex)

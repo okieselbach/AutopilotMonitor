@@ -6,7 +6,7 @@ namespace AutopilotMonitor.Functions.Tests;
 
 /// <summary>
 /// Cover for the ConnectionType predicate used on the search path that does NOT push the
-/// filter to OData — the deviceProperties batch-get (<c>ApplyBasicFilters</c>). Sessions that
+/// filter to OData — the deviceProperties batch-get (<c>MatchesBasicFilters</c>). Sessions that
 /// predate the projection (null ConnectionType) must never match
 /// a set filter; an unset filter matches everything.
 /// </summary>

@@ -39,22 +39,42 @@ public class SearchSessionsByCvePaginationTests
         Assert.NotNull(parsed.Error);
     }
 
+    private static readonly string ScanToken = new ScanCursor("store-token", "pk", "rk", RowsBefore: 2).Encode();
+
     [Fact]
     public void TryAcceptContinuation_round_trips_for_matching_caller_and_filters()
     {
         var fp = SearchSessionsByCvePagination.Fingerprint(
             "search-by-cve:tenant", TenantA, filterTenantId: null,
             cveId: CveA, minCvssScore: 7.0, overallRisk: "high");
-        var encoded = ContinuationToken.Encode("rawAzure", TenantA, fp);
+        var encoded = ContinuationToken.Encode(ScanToken, TenantA, fp);
 
         var ok = SearchSessionsByCvePagination.TryAcceptContinuation(
             encoded, "search-by-cve:tenant", TenantA, filterTenantId: null,
             cveId: CveA, minCvssScore: 7.0, overallRisk: "high",
-            out var azure, out var reason);
+            out var cursor, out var reason);
 
         Assert.True(ok);
         Assert.Null(reason);
-        Assert.Equal("rawAzure", azure);
+        Assert.Equal(ScanToken, cursor);
+    }
+
+    [Fact]
+    public void TryAcceptContinuation_refuses_a_store_token_of_the_pagination_before_the_fill_as_legacy()
+    {
+        var fp = SearchSessionsByCvePagination.Fingerprint(
+            "search-by-cve:tenant", TenantA, filterTenantId: null,
+            cveId: CveA, minCvssScore: null, overallRisk: null);
+        var encoded = ContinuationToken.Encode("rawAzure", TenantA, fp);
+
+        var ok = SearchSessionsByCvePagination.TryAcceptContinuation(
+            encoded, "search-by-cve:tenant", TenantA, filterTenantId: null,
+            cveId: CveA, minCvssScore: null, overallRisk: null,
+            out var cursor, out var reason);
+
+        Assert.False(ok);
+        Assert.Equal("legacy_cursor", reason);
+        Assert.Equal(string.Empty, cursor);
     }
 
     [Fact]
