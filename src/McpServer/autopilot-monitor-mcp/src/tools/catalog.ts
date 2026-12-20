@@ -494,10 +494,16 @@ function metricsSpec(ctx: CatalogContext, tenantId: z.ZodType, continuation: z.Z
       geography: {
         line: 'enrollments per location: success, duration, API latency, outliers; find_sessions(by="location") drills in.',
         notes:
-          'medianApiLatencyMs is the robust distance measure (apiLatencyVsGlobalPct compares it with the global ' +
-          'median); avgApiLatencyMs is request-weighted and one corrupt session can inflate it. Cloud PCs come apart in ' +
-          'cloudPcLocations (location = Azure region; first page only); locations, globalAverages and outliers are ' +
-          'physical devices only.',
+          'globalAverages is the typical location, not the average enrollment: its duration figures ' +
+          '(stdDevDurationMinutes = the spread between locations) are taken over the per-location averages of ' +
+          'locations with 3+ sessions, avgMinutesPerApp and avgThroughputBytesPerSec over every location with a value, ' +
+          'each location counting once, so they shift with groupBy. durationVsGlobalPct, throughputVsGlobalPct and the ' +
+          'outliers (3+ sessions, more than 2 stdDev off) compare a location with that typical location; appLoadScore ' +
+          '100 = the median location\'s minutesPerApp. Fleet-wide enrollment durations: metric="enrollments" or "time". ' +
+          'medianApiLatencyMs is the robust distance measure (apiLatencyVsGlobalPct compares it with the median over ' +
+          'all sessions); avgApiLatencyMs is request-weighted and one corrupt session can inflate it; ' +
+          'avgDoPercentPeerCaching weighs bytes. Cloud PCs come apart in cloudPcLocations (location = Azure region; ' +
+          'first page only); locations, globalAverages and outliers are physical devices only.',
       },
       rules: {
         line: 'rule fire counts and hit rates per rule; tenant scope adds frequency regressions.',
