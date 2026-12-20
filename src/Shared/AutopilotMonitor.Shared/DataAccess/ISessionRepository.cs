@@ -372,16 +372,12 @@ namespace AutopilotMonitor.Shared.DataAccess
         Task<RawPage<SessionSummary>> SearchSessionsByEventPageAsync(
             string? tenantId, string eventType, string? source, string? severity, string? phase,
             int pageSize, string? continuation);
-        Task<List<SessionSummary>> SearchSessionsByCveAsync(
-            string? tenantId, string cveId, double? minCvssScore, string? overallRisk, int limit = 50);
-
         /// <summary>
-        /// Paged variant of <see cref="SearchSessionsByCveAsync"/>. Walks the
-        /// CveIndex partition page-by-page so callers can drain every device
-        /// affected by a CVE — the legacy unpaged variant capped at <c>limit*2</c>
-        /// candidates and silently dropped the rest.
+        /// Sessions whose inventory reported a CVE, each with the CVE's exposure on it as the
+        /// CveIndex recorded it. Walks the CveIndex page by page so callers can drain every
+        /// device affected by a CVE.
         /// </summary>
-        Task<RawPage<SessionSummary>> SearchSessionsByCvePageAsync(
+        Task<RawPage<CveSessionHit>> SearchSessionsByCvePageAsync(
             string? tenantId, string cveId, double? minCvssScore, string? overallRisk,
             int pageSize, string? continuation);
 

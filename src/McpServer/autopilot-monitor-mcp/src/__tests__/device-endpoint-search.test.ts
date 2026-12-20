@@ -1,16 +1,13 @@
 /**
  * The address a device reported to is read through MCP only, so find_sessions(by="filters") carries
- * it end to end in both formats: summary and raw send the `deviceEndpoint` filter to the backend,
- * and the `fields` description names every key the backend can project (an AI client asks only for
- * a key it is told about).
+ * it end to end in both formats: summary and raw send the `deviceEndpoint` filter to the backend
+ * (the `fields` keys are pinned to the backend in session-fields.test.ts).
  *
  * Pure unit tests: fetch is stubbed. The arguments pass the registered wire schema before the
  * registered handler runs, as in a real call: an argument the schema does not name is dropped
  * there and never reaches the handler.
  */
-import { readFileSync } from 'node:fs';
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { z } from 'zod';
 import { runWithCaller } from '../client.js';
 import { captureTools, ROLES } from './helpers/catalog-harness.js';
 
@@ -53,22 +50,5 @@ describe.each([
 
     expect(request.query.get('status')).toBe('Failed'); // the captured query is the real one
     expect(request.query.has('deviceEndpoint')).toBe(false);
-  });
-});
-
-describe('find_sessions(by="filters") fields', () => {
-  it('names exactly the keys the backend can project', () => {
-    const backend = readFileSync(
-      new URL('../../../../Backend/AutopilotMonitor.Functions/Functions/Sessions/SearchSessionsFunction.cs', import.meta.url),
-      'utf8',
-    );
-    const projected = [...backend.matchAll(/fields\.Contains\("([A-Za-z]+)"\)/g)].map((match) => match[1]);
-    expect(projected).toContain('sessionId'); // the pattern still finds the projection
-
-    const description = z.globalRegistry.get(captureTools(ROLES.globalAdmin).find_sessions.inputSchema.shape.fields)?.description ?? '';
-    const list = /projection keys: (.+?)\. /s.exec(description)?.[1] ?? '';
-    const named = list.split(',').map((item) => item.trim().split(/[\s(]/)[0]);
-
-    expect([...named].sort()).toEqual([...projected].sort());
   });
 });

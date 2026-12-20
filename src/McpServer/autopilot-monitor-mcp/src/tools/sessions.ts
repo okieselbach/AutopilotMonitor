@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { ApiError, apiFetch, buildQuery, jsonBody, DEFAULT_FIRST_PAGE_SIZE, effectivePageSize, enforceDelegatedTenant, enforceDelegatedTenantForPage, followNextLink, nextLinkPathArg, pageSizeForCall, pickGlobalOrTenantPath, scanWithTimeoutFallback } from '../client.js';
 import { defineOp, type OperationRegistry } from './operation-tool.js';
 import type { CatalogContext } from './catalog.js';
+import { ALL_FIELDS, CVE_ROW_KEY, LEAN_CVE_FIELDS, LEAN_CVE_NOTE, LEAN_SESSION_FIELDS, SESSION_FIELDS_DESCRIPTION, leanRowsOmission, parseSessionFields, projectionFor, withoutProjection } from './session-fields.js';
 import { InvalidArgumentsError, READ_ONLY, MAX_RESULT_SIZE_CHARS, LEAN_EVENT_FIELDS, LEAN_EVENT_OMISSION, leanFieldSelection, SUMMARY_EVENT_FIELDS, toolResultText, SessionIdSchema, isBenignHealthDetectionReport, foreignSuccessRunIds, isCorrectedForeignFailure, tenantIdDescription, pageSizeDescription, CONTINUATION_DESCRIPTION, ContinuationSchema, supportOnlyNotice, boundedWindowInput, trailingWindow, windowBounds } from './shared.js';
 import { lookupErrorCode } from '../error-code-catalog.js';
 import { withEventTypeNote, assertKnownDevicePropertyKeys } from '../resource-catalog.js';
@@ -25,7 +26,7 @@ import type {
   MetricsSummaryResponse,
   MetricsSummaryTenantItem,
   SessionExportTicketResponse,
-  SessionListResponse,
+  CveSessionListResponse,
 } from '../generated/wire-types.generated.js';
 // Generated vocabularies (values, not just types) — see wire-vocabularies.generated.ts.
 import { EVENT_SEVERITIES, SESSION_STATUSES } from '../generated/wire-vocabularies.generated.js';
@@ -200,14 +201,7 @@ export function addSessionOperations(reg: OperationRegistry, ctx: CatalogContext
                   'switches media reports the most recent state). Sessions predating the column are excluded.'),
       groupTag: z.string().optional().describe('Autopilot group tag (exact, case-insensitive)'),
       deviceEndpoint: z.string().optional().describe('Backend host the device reported to (exact, case-insensitive)'),
-      fields: z.string().optional()
-        .describe('Comma-separated projection keys: sessionId, tenantId, status, serialNumber, manufacturer, model, ' +
-                  'deviceName, osBuild, osName, startedAt, completedAt, durationSeconds, currentPhase, failureReason, ' +
-                  'eventCount, enrollmentType, isPreProvisioned, isUserDriven, isHybridJoin, isSelfDeployingProfile, ' +
-                  'isCloudPc, agentVersion, imeAgentVersion, geoCountry, geoAsn, geoAsOrg (network operator), rebootCount, ' +
-                  'connectionType, deviceEndpoint, endpointFallbackReason, avgApiLatencyMs, ' +
-                  'apiRequestCount (weight avgApiLatencyMs by it), autopilotGroupTag, autopilotPurchaseOrderId, ' +
-                  'autopilotDisplayName, autopilotDeviceId, autopilotUserAssigned. A key newer than the recording agent is null.'),
+      fields: z.string().optional().describe(SESSION_FIELDS_DESCRIPTION),
       format: z.enum(['summary', 'raw']).optional().default('summary')
         .describe('summary: curated camelCase rows. raw: the literal stored SessionsIndex rows, every column verbatim in PascalCase (OsEdition, GeoCity, FailureSource, LastEventAt, …); no deviceProperties or rebootCount filters.'),
       deviceProperties: z.record(z.string(), z.string()).optional().describe(
@@ -228,9 +222,12 @@ export function addSessionOperations(reg: OperationRegistry, ctx: CatalogContext
       format: 'plain', deviceProperties: 'shape',
     },
     run: async (args) => {
-      const { format, deviceProperties, tenantId: rawTenantId, pageSize: explicitPageSize, continuation, days, from, to, ...filters } = args;
+      const { format, deviceProperties, tenantId: rawTenantId, pageSize: explicitPageSize, continuation, days, from, to, fields: rawFields, ...filters } = args;
       const { from: startedAfter, to: startedBefore } = windowBounds({ days, from, to });
-      const rest = { ...filters, startedAfter, startedBefore };
+      // The summary rows take the checked session keys; format="raw" projects literal PascalCase columns.
+      const requested = format === 'raw' ? undefined : parseSessionFields(rawFields);
+      const fields = format === 'raw' ? rawFields : projectionFor(requested, continuation, []).fields;
+      const rest = { ...filters, fields, startedAfter, startedBefore };
       const pageSize = pageSizeForCall(explicitPageSize, continuation, DEFAULT_FIRST_PAGE_SIZE);
       // Delegated (MSP): require a managed tenantId (no aggregate); a page-2 call carries it inside the
       // continuation nextLink. No-op for GA/Reader/tenant users.
@@ -260,7 +257,8 @@ export function addSessionOperations(reg: OperationRegistry, ctx: CatalogContext
           queryParams[`prop.${key}`] = value;
         }
       }
-      const path = followNextLink(basePath, queryParams, continuation, { pageSize });
+      const followed = followNextLink(basePath, queryParams, continuation, { pageSize, fields });
+      const path = requested === ALL_FIELDS ? withoutProjection(followed) : followed;
       // deviceProperties + scan-path filters (serial, geo, time, …) are post-filtered
       // in-memory by the backend, so a page can be empty yet still carry a nextLink.
       // Auto-exhaust forward so the model never sees a misleading empty-but-continuable page;
@@ -276,13 +274,16 @@ export function addSessionOperations(reg: OperationRegistry, ctx: CatalogContext
     input: {
       eventType: z.string().optional().describe('Event type from get_resource(name="event_types") (e.g. "app_install_failed", "enrollment_failed"), or a gather rule\'s own outputEventType'),
       tenantId: z.string().optional().describe(tenantIdDescription(ga, delegated)),
+      fields: z.string().optional().describe(SESSION_FIELDS_DESCRIPTION),
       pageSize: z.coerce.number().int().min(1).max(1000).optional()
         .describe(pageSizeDescription(DEFAULT_FIRST_PAGE_SIZE, 1000, 'Raise it for full sweeps.')),
       continuation: ContinuationSchema.optional().describe(CONTINUATION_DESCRIPTION),
     },
-    argPolicy: { eventType: 'plain' },
+    argPolicy: { eventType: 'plain', fields: 'plain' },
     run: async (args) => {
       const { eventType, tenantId: rawTenantId, continuation } = args;
+      const requested = parseSessionFields(args.fields);
+      const { fields, leanDefaultApplied } = projectionFor(requested, continuation, LEAN_SESSION_FIELDS);
       // The backend nextLink carries the eventType, so a follow-up page may come without it.
       if (eventType === undefined && !continuation?.startsWith('/api/')) {
         throw new InvalidArgumentsError('eventType is required unless continuation is the nextLink of a previous by="event" page.');
@@ -295,14 +296,15 @@ export function addSessionOperations(reg: OperationRegistry, ctx: CatalogContext
       // find_sessions(by="filters"). An empty result for an uncatalogued type says so, so a typo does not
       // read as "no such sessions".
       const basePath = pickGlobalOrTenantPath('/api/global/search/sessions-by-event', '/api/search/sessions-by-event', tenantId);
-      const path = followNextLink(
+      const followed = followNextLink(
         basePath,
-        { eventType, tenantId, pageSize },
+        { eventType, tenantId, pageSize, fields },
         continuation,
-        { pageSize },
+        { pageSize, fields },
       );
-      const data = await scanWithTimeoutFallback(path, basePath, effectivePageSize(pageSize, continuation));
-      return toolResultText(withEventTypeNote(data, eventType, !continuation), MAX_RESULT_SIZE_CHARS.indexSessions);
+      const path = requested === ALL_FIELDS ? withoutProjection(followed) : followed;
+      const data = withEventTypeNote(await scanWithTimeoutFallback(path, basePath, effectivePageSize(pageSize, continuation)), eventType, !continuation);
+      return toolResultText(leanDefaultApplied ? { ...data, ...leanRowsOmission(LEAN_SESSION_FIELDS) } : data, MAX_RESULT_SIZE_CHARS.indexSessions);
     },
   }));
 
@@ -771,13 +773,16 @@ export function addSessionOperations(reg: OperationRegistry, ctx: CatalogContext
       tenantId: z.string().optional().describe(tenantIdDescription(ga, delegated)),
       minCvssScore: z.coerce.number().min(0).max(10).optional().describe('Minimum CVSS score filter (e.g. 7.0 for high+critical)'),
       overallRisk: z.enum(['low', 'medium', 'high', 'critical']).optional(),
+      fields: z.string().optional().describe(SESSION_FIELDS_DESCRIPTION),
       pageSize: z.coerce.number().int().min(1).max(1000).optional()
         .describe(pageSizeDescription(DEFAULT_FIRST_PAGE_SIZE, 1000, 'Raise it for a full exposure audit.')),
       continuation: ContinuationSchema.optional().describe(CONTINUATION_DESCRIPTION),
     },
-    argPolicy: { cveId: 'plain', minCvssScore: 'plain', overallRisk: 'plain' },
+    argPolicy: { cveId: 'plain', minCvssScore: 'plain', overallRisk: 'plain', fields: 'plain' },
     run: async (args) => {
       const { cveId, tenantId: rawTenantId, minCvssScore, overallRisk, continuation } = args;
+      const requested = parseSessionFields(args.fields, [CVE_ROW_KEY]);
+      const { fields, leanDefaultApplied } = projectionFor(requested, continuation, LEAN_CVE_FIELDS);
       // The backend nextLink carries the cveId and its filters, so a follow-up page may come without them.
       if (cveId === undefined && !continuation?.startsWith('/api/')) {
         throw new InvalidArgumentsError('cveId is required unless continuation is the nextLink of a previous by="cve" page.');
@@ -785,16 +790,17 @@ export function addSessionOperations(reg: OperationRegistry, ctx: CatalogContext
       const pageSize = pageSizeForCall(args.pageSize, continuation, DEFAULT_FIRST_PAGE_SIZE);
       const tenantId = enforceDelegatedTenantForPage(rawTenantId, continuation);
       const basePath = pickGlobalOrTenantPath('/api/global/search/sessions-by-cve', '/api/search/sessions-by-cve', tenantId);
-      const path = followNextLink(
+      const followed = followNextLink(
         basePath,
         // Canonical upper-case form (the schema accepts any case).
-        { cveId: cveId?.toUpperCase(), tenantId, minCvssScore, overallRisk, pageSize },
+        { cveId: cveId?.toUpperCase(), tenantId, minCvssScore, overallRisk, pageSize, fields },
         continuation,
-        { pageSize },
+        { pageSize, fields },
       );
+      const path = requested === ALL_FIELDS ? withoutProjection(followed) : followed;
       // Rows of opted-out tenants leave after the page is cut, so a page can be empty with a nextLink.
-      const data = await scanWithTimeoutFallback<SessionListResponse>(path, basePath, effectivePageSize(pageSize, continuation));
-      return toolResultText(data, MAX_RESULT_SIZE_CHARS.indexSessions);
+      const data = await scanWithTimeoutFallback<CveSessionListResponse>(path, basePath, effectivePageSize(pageSize, continuation));
+      return toolResultText(leanDefaultApplied ? { ...data, ...leanRowsOmission(LEAN_SESSION_FIELDS, LEAN_CVE_NOTE) } : data, MAX_RESULT_SIZE_CHARS.indexSessions);
     },
   }));
 

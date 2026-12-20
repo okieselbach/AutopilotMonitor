@@ -275,11 +275,7 @@ namespace AutopilotMonitor.Functions.DataAccess.TableStorage
             int pageSize, string? continuation)
             => _storage.SearchSessionsByEventPageAsync(tenantId, eventType, source, severity, phase, pageSize, continuation);
 
-        public Task<List<SessionSummary>> SearchSessionsByCveAsync(
-            string? tenantId, string cveId, double? minCvssScore, string? overallRisk, int limit = 50)
-            => _storage.SearchSessionsByCveAsync(tenantId, cveId, minCvssScore, overallRisk, limit);
-
-        public Task<RawPage<SessionSummary>> SearchSessionsByCvePageAsync(
+        public Task<RawPage<CveSessionHit>> SearchSessionsByCvePageAsync(
             string? tenantId, string cveId, double? minCvssScore, string? overallRisk,
             int pageSize, string? continuation)
             => _storage.SearchSessionsByCvePageAsync(tenantId, cveId, minCvssScore, overallRisk, pageSize, continuation);

@@ -865,8 +865,7 @@ namespace AutopilotMonitor.Shared.Models
     // -------------------------------------------------------------------------------------
 
     /// <summary>
-    /// Paged session listing envelope shared by GetSessions, GetAllSessions,
-    /// SearchSessionsByCve and SearchSessionsByEvent (identical wire shape).
+    /// Paged session listing envelope shared by GetSessions and GetAllSessions (identical wire shape).
     /// </summary>
     // Declaration order == wire order.
     public class SessionListResponse : IApiResponse
@@ -879,11 +878,30 @@ namespace AutopilotMonitor.Shared.Models
     }
 
     /// <summary>
-    /// SearchSessions envelope. <see cref="Sessions"/> carries full <see cref="SessionSummary"/>
-    /// items, or dictionary projections of them when the caller passed a <c>fields=</c> subset.
+    /// SearchSessions and SearchSessionsByEvent envelope. <see cref="Sessions"/> carries full
+    /// <see cref="SessionSummary"/> items, or dictionary projections of them when the caller passed
+    /// a <c>fields=</c> subset.
     /// </summary>
     // Declaration order == wire order.
     public class SearchSessionsResponse : IApiResponse
+    {
+        public bool Success { get; set; }
+        public int Count { get; set; }
+        [ProjectedItems(typeof(SessionSummary))]
+        public IReadOnlyList<object> Sessions { get; set; } = default!;
+        /// <summary>Absent when there is no further page.</summary>
+        public string? NextLink { get; set; }
+    }
+
+    /// <summary>
+    /// SearchSessionsByCve envelope. Each <see cref="Sessions"/> item is a session row plus the key
+    /// <c>cve</c> (a <see cref="Vulnerability.CveSessionExposure"/>: this CVE on that session as the
+    /// CVE index recorded it): the full <see cref="SessionSummary"/> with <c>cve</c> appended, or a
+    /// dictionary projection when the caller passed a <c>fields=</c> subset, which carries
+    /// <c>cve</c> only when the subset names it.
+    /// </summary>
+    // Declaration order == wire order.
+    public class CveSessionListResponse : IApiResponse
     {
         public bool Success { get; set; }
         public int Count { get; set; }

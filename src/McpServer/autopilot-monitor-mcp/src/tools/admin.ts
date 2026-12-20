@@ -3,6 +3,7 @@ import { ApiError, apiFetch, buildQuery, DEFAULT_FIRST_PAGE_SIZE, effectivePageS
 import { defineOp, type OperationRegistry } from './operation-tool.js';
 import type { CatalogContext } from './catalog.js';
 import { getResourceContent, withEventTypeNote, RESOURCE_NAMES } from '../resource-catalog.js';
+import { ALL_FIELDS, LEAN_LOCATION_ROW_KEYS, LOCATION_NOTE, LOCATION_ROW_KEYS, SESSION_FIELDS_DESCRIPTION, leanRowsOmission, locationProjection, parseSessionFields, projectRow, withProjection } from './session-fields.js';
 import { InvalidArgumentsError, READ_ONLY, READ_ONLY_OPEN, MUTATING, MAX_RESULT_SIZE_CHARS, LEAN_RAW_EVENT_FIELDS, LEAN_RAW_EVENT_OMISSION, leanFieldSelection, toolResultText, SessionIdSchema, TenantGuidSchema, ObjectIdSchema, tenantIdDescription, pageSizeDescription, CONTINUATION_DESCRIPTION, ContinuationSchema, trailingWindow, boundedWindowInput, windowBounds, windowDates, windowTimespan, offsetPageRequest, offsetNextLink, type OffsetPage } from './shared.js';
 import { API_BASE_URL } from '../config.js';
 import { collectDeploymentState } from '../deployment-state.js';
@@ -107,6 +108,7 @@ import type {
   DiagnosticsDownloadTicketResponse,
   DownloadTicketRequest,
   GeographicLocationSessionsLeanResponse,
+  GeographicLocationSessionsResponse,
   GeographicMetricsResponse,
   GetAllTenantConfigurationsResponse,
   GetDeviceHistoryResponse,
@@ -590,40 +592,50 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
       cloudPc: z.boolean().optional()
         .describe('true = only Cloud PCs (a cloudPcLocations row), false = only physical devices; omit for both.'),
       tenantId: z.string().optional().describe(tenantIdDescription(ga, delegated)),
+      fields: z.string().optional().describe(SESSION_FIELDS_DESCRIPTION),
       ...locationWindow.input,
       pageSize: z.coerce.number().int().min(1).max(1000).optional()
         .describe(pageSizeDescription(50)),
       continuation: ContinuationSchema.optional()
         .describe(CONTINUATION_DESCRIPTION),
     },
-    argPolicy: { locationKey: 'shape', country: 'plain', region: 'plain', city: 'shape', cloudPc: 'plain' },
+    argPolicy: { locationKey: 'shape', country: 'plain', region: 'plain', city: 'shape', cloudPc: 'plain', fields: 'plain' },
     run: async (args) => {
       const { tenantId: rawTenantId, locationKey, country, region, city, cloudPc, continuation } = args;
       // Delegated (MSP): require a managed tenantId; a follow-up page carries it in its nextLink.
       const tenantId = enforceDelegatedTenantForPage(rawTenantId, continuation);
       const prefix = pickGlobalOrTenantPath('/api/global/metrics', '/api/metrics', tenantId);
+      const requested = parseSessionFields(args.fields, LOCATION_ROW_KEYS);
       // The location-sessions endpoint filters in memory and answers the whole set at once (no
       // server cursor); a busy location exceeds the inline budget, so the tool slices it. Each page
-      // re-reads the set: raise pageSize to amortize. Lean rows (the tool never passes ?full=1),
-      // pinned by the wire contract.
-      const page = offsetPageRequest(`${prefix}/geographic/sessions`, {
+      // re-reads the set: raise pageSize to amortize. Without fields the rows are the route's lean
+      // rows; fields is projected here and rides in the nextLink (with full=1 for a key beyond them).
+      const firstPage = offsetPageRequest(`${prefix}/geographic/sessions`, {
         days: locationWindow.days(args),
         ...buildGeoLocationParams({ locationKey, country, region, city }),
         cloudPc: cloudPc === undefined ? undefined : cloudPc ? '1' : '0',
         tenantId,
+        ...locationProjection(requested),
       }, continuation, args.pageSize, 50);
-      const data = await apiFetch<GeographicLocationSessionsLeanResponse>(page.path, { signal: AbortSignal.timeout(GEO_TIMEOUT_MS) });
-      const all = Array.isArray(data?.sessions) ? data.sessions : [];
+      const page = continuation && requested !== undefined
+        ? { ...firstPage, path: withProjection(firstPage.path, locationProjection(requested)) }
+        : firstPage;
+      const shown = nextLinkParam(page.path, 'fields');
+      const data = await apiFetch<GeographicLocationSessionsLeanResponse | GeographicLocationSessionsResponse>(
+        page.path, { signal: AbortSignal.timeout(GEO_TIMEOUT_MS) });
+      const all: ReadonlyArray<object> = Array.isArray(data?.sessions) ? data.sessions : [];
       const slice = all.slice(page.offset, page.offset + page.pageSize);
+      const keys = shown === undefined || shown === ALL_FIELDS ? undefined : shown.split(',');
+      const result = {
+        success: data?.success ?? true,
+        totalCount: data?.totalCount ?? all.length,
+        count: slice.length,
+        offset: page.offset,
+        sessions: keys ? slice.map((row) => projectRow(row as Record<string, unknown>, keys)) : slice,
+        nextLink: offsetNextLink(page, all.length),
+      };
       return toolResultText(
-        {
-          success: data?.success ?? true,
-          totalCount: data?.totalCount ?? all.length,
-          count: slice.length,
-          offset: page.offset,
-          sessions: slice,
-          nextLink: offsetNextLink(page, all.length),
-        },
+        shown === undefined && !continuation ? { ...result, ...leanRowsOmission(LEAN_LOCATION_ROW_KEYS, LOCATION_NOTE) } : result,
         MAX_RESULT_SIZE_CHARS.sessions);
     },
   }));

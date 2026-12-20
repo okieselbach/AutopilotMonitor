@@ -1263,62 +1263,11 @@ namespace AutopilotMonitor.Functions.Services
         }
 
         /// <summary>
-        /// Searches sessions affected by a specific CVE using the CveIndex.
+        /// Sessions whose inventory reported a CVE, with the CVE's exposure on each as its CveIndex
+        /// row recorded it. Walks the CveIndex page by page so callers can drain every device
+        /// affected by a CVE.
         /// </summary>
-        public async Task<List<SessionSummary>> SearchSessionsByCveAsync(
-            string? tenantId, string cveId, double? minCvssScore, string? overallRisk, int limit = 50)
-        {
-            var tableClient = _tableServiceClient.GetTableClient(Constants.TableNames.CveIndex);
-
-            string oDataFilter;
-            if (!string.IsNullOrEmpty(tenantId))
-                oDataFilter = $"PartitionKey eq '{ODataSanitizer.EscapeValue(tenantId)}_{ODataSanitizer.EscapeValue(cveId)}'";
-            else
-            {
-                var safeCveId = ODataSanitizer.EscapeValue(cveId);
-                oDataFilter = $"PartitionKey ge '{safeCveId}' and PartitionKey lt '{safeCveId}~'";
-            }
-
-            var keys = new List<(string TenantId, string SessionId)>();
-            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            await foreach (var entity in tableClient.QueryAsync<TableEntity>(filter: oDataFilter))
-            {
-                if (minCvssScore.HasValue)
-                {
-                    var score = entity.GetDouble("CvssScore");
-                    if (score == null || score < minCvssScore.Value) continue;
-                }
-                if (!string.IsNullOrEmpty(overallRisk))
-                {
-                    var risk = entity.GetString("OverallRisk");
-                    if (!string.Equals(risk, overallRisk, StringComparison.OrdinalIgnoreCase)) continue;
-                }
-
-                var sessionId = entity.GetString("SessionId") ?? entity.RowKey;
-                if (string.IsNullOrEmpty(sessionId) || !Guid.TryParse(sessionId, out _)) continue;
-                var rowTenantId = IndexRowKeys.ResolveTenantId(entity.PartitionKey, cveId, entity.GetString("TenantId"));
-                if (string.IsNullOrEmpty(rowTenantId) || !Guid.TryParse(rowTenantId, out _)) continue;
-                if (!seen.Add(sessionId)) continue;
-                keys.Add((rowTenantId!, sessionId));
-
-                if (keys.Count >= limit * 2) break;
-            }
-
-            if (keys.Count == 0) return new List<SessionSummary>();
-
-            var sessions = await BatchGetSessionsByKeyAsync(keys);
-            return sessions.Take(limit).ToList();
-        }
-
-        /// <summary>
-        /// Paged variant of <see cref="SearchSessionsByCveAsync"/>. Walks the
-        /// CveIndex partition page-by-page so callers can drain the full set of
-        /// devices affected by a CVE — the legacy unpaged variant capped at
-        /// limit*2 candidate sessions and silently dropped the rest, which made
-        /// "how many of my devices are exposed to CVE-X" impossible to answer
-        /// truthfully on large tenants.
-        /// </summary>
-        public async Task<RawPage<SessionSummary>> SearchSessionsByCvePageAsync(
+        public async Task<RawPage<CveSessionHit>> SearchSessionsByCvePageAsync(
             string? tenantId, string cveId, double? minCvssScore, string? overallRisk,
             int pageSize, string? continuation)
         {
@@ -1335,7 +1284,7 @@ namespace AutopilotMonitor.Functions.Services
                 continuation: continuation);
 
             var keys = new List<(string TenantId, string SessionId)>();
-            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var exposures = new Dictionary<string, CveSessionExposure>(StringComparer.OrdinalIgnoreCase);
             foreach (var entity in entities)
             {
                 if (minCvssScore.HasValue)
@@ -1355,16 +1304,39 @@ namespace AutopilotMonitor.Functions.Services
                 // never from a SessionsIndex scan per session.
                 var rowTenantId = IndexRowKeys.ResolveTenantId(entity.PartitionKey, cveId, entity.GetString("TenantId"));
                 if (string.IsNullOrEmpty(rowTenantId) || !Guid.TryParse(rowTenantId, out _)) continue;
-                if (!seen.Add(sessionId)) continue;
+                if (exposures.ContainsKey(sessionId)) continue;
+                exposures[sessionId] = ToCveSessionExposure(entity);
                 keys.Add((rowTenantId!, sessionId));
             }
 
             if (keys.Count == 0)
-                return new RawPage<SessionSummary>(Array.Empty<SessionSummary>(), nextRawToken);
+                return new RawPage<CveSessionHit>(Array.Empty<CveSessionHit>(), nextRawToken);
 
+            // A session deleted since its index row was written has no row to join: it drops out.
             var sessions = await BatchGetSessionsByKeyAsync(keys);
-            return new RawPage<SessionSummary>(sessions, nextRawToken);
+            return new RawPage<CveSessionHit>(
+                sessions.Select(session => new CveSessionHit(session, exposures[session.SessionId])).ToList(), nextRawToken);
         }
+
+        /// <summary>
+        /// The <c>cve</c> key of a sessions-by-cve row from the CveIndex row the writer
+        /// (<see cref="BuildCveIndexEntities"/>) stored. An empty or missing column stays null so
+        /// the wire leaves the key out instead of showing an empty string.
+        /// </summary>
+        internal static CveSessionExposure ToCveSessionExposure(TableEntity entity) => new()
+        {
+            SoftwareName = NullIfEmpty(entity.GetString("SoftwareName")),
+            Product = NullIfEmpty(entity.GetString("Product")),
+            CvssScore = entity.GetDouble("CvssScore") ?? 0,
+            CvssSeverity = NullIfEmpty(entity.GetString("CvssSeverity")),
+            IsKev = entity.GetBoolean("IsKev") ?? false,
+            EpssScore = entity.GetDouble("EpssScore"),
+            Priority = NullIfEmpty(entity.GetString("Priority")),
+            OverallRisk = NullIfEmpty(entity.GetString("OverallRisk")),
+            DetectedAt = entity.GetDateTime("DetectedAt"),
+        };
+
+        private static string? NullIfEmpty(string? value) => string.IsNullOrEmpty(value) ? null : value;
 
         /// <summary>
         /// Builds the CveIndex OData filter for the per-CVE session search.

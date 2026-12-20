@@ -1,9 +1,11 @@
 using System.Net;
+using System.Text.Json;
 using AutopilotMonitor.Functions.Helpers;
 using AutopilotMonitor.Functions.Pagination;
 using AutopilotMonitor.Functions.Services;
 using AutopilotMonitor.Shared.DataAccess;
 using AutopilotMonitor.Shared.Models;
+using AutopilotMonitor.Shared.Models.Vulnerability;
 using AutopilotMonitor.Shared.Pagination;
 using Microsoft.Azure.Functions.Worker;
 using Microsoft.Azure.Functions.Worker.Http;
@@ -92,7 +94,7 @@ public class SearchSessionsByCveFunction
             var page = await _sessionRepo.SearchSessionsByCvePageAsync(
                 tenantId, cveId, minCvssScore, overallRisk, pagination.PageSize, azureToken);
             var hidden = await _optOut.HiddenTenantsAsync(req.GetRequestContext(), tenantId);
-            page = DetectionOptOutService.Without(page, hidden, s => s.TenantId);
+            page = DetectionOptOutService.Without(page, hidden, h => h.Session.TenantId);
 
             string? nextLink = null;
             if (!string.IsNullOrEmpty(page.NextRawToken))
@@ -103,11 +105,11 @@ public class SearchSessionsByCveFunction
                 nextLink = SearchSessionsByCvePagination.BuildNextLink(basePath, pagination.PageSize, wireToken, query);
             }
 
-            return await req.OkAsync(new SessionListResponse
+            return await req.OkAsync(new CveSessionListResponse
             {
                 Success = true,
                 Count = page.Items.Count,
-                Sessions = page.Items,
+                Sessions = BuildRows(page.Items, query["fields"]),
                 NextLink = nextLink,
             });
         }
@@ -115,5 +117,35 @@ public class SearchSessionsByCveFunction
         {
             return await req.InternalServerErrorAsync(_logger, ex, "Search sessions by CVE");
         }
+    }
+
+    /// <summary>The row key that carries the CVE's exposure on the session.</summary>
+    internal const string CveKey = "cve";
+
+    // The worker writes with exactly these settings (Program.cs), so a row built here reads like
+    // any SessionSummary on the wire.
+    private static readonly JsonSerializerOptions WireOptions = ApiJsonOptions.Create();
+
+    /// <summary>
+    /// The rows of one page: without fields= the full SessionSummary with cve appended; with
+    /// fields= the projection of search/sessions, which carries cve only when the subset names it.
+    /// The nextLink echoes fields=, so every page keeps the shape.
+    /// </summary>
+    internal static IReadOnlyList<object> BuildRows(IReadOnlyList<CveSessionHit> hits, string? fieldsParam)
+    {
+        if (string.IsNullOrEmpty(fieldsParam))
+        {
+            return hits.Select(hit =>
+            {
+                var row = JsonSerializer.SerializeToNode(hit.Session, WireOptions)!.AsObject();
+                row[CveKey] = JsonSerializer.SerializeToNode(hit.Exposure, WireOptions);
+                return (object)row;
+            }).ToList();
+        }
+
+        var fields = SessionFieldProjection.ParseKeys(fieldsParam);
+        var withCve = fields.Contains(CveKey);
+        return hits.Select(hit => (object)SessionFieldProjection.ProjectRow(
+            hit.Session, fields, withCve ? row => row[CveKey] = hit.Exposure : null)).ToList();
     }
 }

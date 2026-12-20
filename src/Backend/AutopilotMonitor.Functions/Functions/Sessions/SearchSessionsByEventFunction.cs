@@ -91,6 +91,13 @@ public class SearchSessionsByEventFunction
             var hidden = await _optOut.HiddenTenantsAsync(req.GetRequestContext(), tenantId);
             page = DetectionOptOutService.Without(page, hidden, s => s.TenantId);
 
+            // fields= keeps the named SessionSummary keys (the keys of search/sessions); the nextLink
+            // echoes it, so every page keeps the projection.
+            var fieldsParam = query["fields"];
+            IReadOnlyList<object> sessionsPayload = !string.IsNullOrEmpty(fieldsParam)
+                ? SessionFieldProjection.Project(page.Items, fieldsParam!)
+                : page.Items;
+
             string? nextLink = null;
             if (!string.IsNullOrEmpty(page.NextRawToken))
             {
@@ -99,11 +106,11 @@ public class SearchSessionsByEventFunction
                 nextLink = SearchSessionsByEventPagination.BuildNextLink(basePath, pagination.PageSize, wireToken, query);
             }
 
-            return await req.OkAsync(new SessionListResponse
+            return await req.OkAsync(new SearchSessionsResponse
             {
                 Success = true,
                 Count = page.Items.Count,
-                Sessions = page.Items,
+                Sessions = sessionsPayload,
                 NextLink = nextLink,
             });
         }

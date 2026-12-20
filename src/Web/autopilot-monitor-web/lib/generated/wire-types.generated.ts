@@ -1378,6 +1378,37 @@ export interface CveExposureSummary {
   selfUpdatingAffectedSessions: number;
 }
 
+/** One CVE on one session as the CVE index recorded it: the cve key of a sessions-by-cve row. Text the index row lacks (legacy rows) is absent, never an empty string. When several installed programs carry the CVE, the row names the first and keeps the highest priority, EPSS and risk of all of them. */
+export interface CveSessionExposure {
+  /** Display name of the installed software the CVE matched, as the inventory reported it. */
+  softwareName?: string;
+  /** CPE "vendor:product" of the match; absent on legacy rows and findings without a CPE. */
+  product?: string;
+  /** CVSS v3 base score from NVD; 0 with cvssSeverity "UNKNOWN" while NVD has not scored the CVE. */
+  cvssScore: number;
+  /** NVD base severity (CRITICAL, HIGH, MEDIUM, LOW, NONE) or UNKNOWN while unscored. */
+  cvssSeverity?: string;
+  /** True when the CVE is on the CISA list of known exploited vulnerabilities. */
+  isKev: boolean;
+  /** FIRST EPSS probability (0..1) at correlation time; absent when FIRST has no score for the CVE. */
+  epssScore?: number;
+  /** Remediation priority (act / attend / track); absent on legacy rows. */
+  priority?: string;
+  /** Risk level of the software finding that names the CVE (the highest when several do). */
+  overallRisk?: string;
+  /** When the index first recorded the CVE on this session. */
+  detectedAt?: string;
+}
+
+/** SearchSessionsByCve envelope. Each Sessions item is a session row plus the key cve (a CveSessionExposure: this CVE on that session as the CVE index recorded it): the full SessionSummary with cve appended, or a dictionary projection when the caller passed a fields= subset, which carries cve only when the subset names it. */
+export interface CveSessionListResponse {
+  success: boolean;
+  count: number;
+  sessions: Partial<SessionSummary>[];
+  /** Absent when there is no further page. */
+  nextLink?: string;
+}
+
 /** One delegated-admin assignment: UPN X may access tenant Y at role Role. The "scoped global" tier (subset of tenants) between a single-tenant member and a platform GlobalAdmin. Surfaced as "MSP mode". */
 export interface DelegatedAdminEntry {
   upn: string;
@@ -5167,7 +5198,7 @@ export interface ScriptDisplayNamesRequest {
   retry?: boolean | null;
 }
 
-/** SearchSessions envelope. Sessions carries full SessionSummary items, or dictionary projections of them when the caller passed a fields= subset. */
+/** SearchSessions and SearchSessionsByEvent envelope. Sessions carries full SessionSummary items, or dictionary projections of them when the caller passed a fields= subset. */
 export interface SearchSessionsResponse {
   success: boolean;
   count: number;
@@ -5458,7 +5489,7 @@ export interface SessionExportTicketResponse {
   fileName: string;
 }
 
-/** Paged session listing envelope shared by GetSessions, GetAllSessions, SearchSessionsByCve and SearchSessionsByEvent (identical wire shape). */
+/** Paged session listing envelope shared by GetSessions and GetAllSessions (identical wire shape). */
 export interface SessionListResponse {
   success: boolean;
   count: number;

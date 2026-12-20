@@ -10,6 +10,7 @@ using AutopilotMonitor.Functions.Services;
 using AutopilotMonitor.Shared;
 using AutopilotMonitor.Shared.DataAccess;
 using AutopilotMonitor.Shared.Models;
+using AutopilotMonitor.Shared.Models.Vulnerability;
 using AutopilotMonitor.Shared.Pagination;
 using Azure.Data.Tables;
 using Microsoft.Azure.Functions.Worker.Http;
@@ -225,7 +226,8 @@ public class DetectionOptOutTests
             {
                 sessions.Setup(r => r.SearchSessionsByCvePageAsync(It.IsAny<string?>(), "CVE-2024-12345", It.IsAny<double?>(), It.IsAny<string?>(),
                         It.IsAny<int>(), It.IsAny<string?>()))
-                    .ReturnsAsync(BothTenants());
+                    .ReturnsAsync(new RawPage<CveSessionHit>(
+                        BothTenants().Items.Select(s => new CveSessionHit(s, new CveSessionExposure { CvssScore = 7.5 })).ToList(), null));
                 var function = new SearchSessionsByCveFunction(NullLogger<SearchSessionsByCveFunction>.Instance, sessions.Object, optOut);
                 var query = string.Join("&", new[] { "cveId=CVE-2024-12345", tenantQuery }.Where(p => p.Length > 0));
                 return TenantIds(await function.RunGlobal(Req(caller, query)), "sessions");

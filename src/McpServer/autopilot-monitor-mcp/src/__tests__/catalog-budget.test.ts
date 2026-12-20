@@ -57,11 +57,14 @@ const ROLES: Role[] = [
   // the verdict text no longer restates the rule its operation line carries.
   // Platform roles raised 2026-12-20 by 23 chars: get_metrics(metric="tenant_activity", view="ranking") pages (a 210-tenant
   // ranking was 51 KB in one answer and went to a file), and the pageSize text names its default and maximum.
-  { label: 'global-admin', isGlobalAdmin: true, isGlobalReader: false, maxCatalogChars: 44_644 },
-  { label: 'global-reader', isGlobalAdmin: false, isGlobalReader: true, maxCatalogChars: 32_021 },
-  { label: 'tenant-admin', isGlobalAdmin: false, isGlobalReader: false, tenantRole: 'Admin', maxCatalogChars: 23_027 },
-  { label: 'tenant-user', isGlobalAdmin: false, isGlobalReader: false, maxCatalogChars: 22_116 },
-  { label: 'delegated', isGlobalAdmin: false, isGlobalReader: false, delegatedTenantIds: ['11111111-1111-4111-8111-111111111111'], maxCatalogChars: 23_996 },
+  // Raised 2026-12-20 by 308 chars per role: find_sessions(by="event"|"cve"|"location") take fields too (lean rows
+  // by default; a by="event" page of 183 full rows measured 271,642 chars), so the one fields description names cve,
+  // the location keys, "all" and which searches answer lean rows.
+  { label: 'global-admin', isGlobalAdmin: true, isGlobalReader: false, maxCatalogChars: 44_952 },
+  { label: 'global-reader', isGlobalAdmin: false, isGlobalReader: true, maxCatalogChars: 32_329 },
+  { label: 'tenant-admin', isGlobalAdmin: false, isGlobalReader: false, tenantRole: 'Admin', maxCatalogChars: 23_335 },
+  { label: 'tenant-user', isGlobalAdmin: false, isGlobalReader: false, maxCatalogChars: 22_424 },
+  { label: 'delegated', isGlobalAdmin: false, isGlobalReader: false, delegatedTenantIds: ['11111111-1111-4111-8111-111111111111'], maxCatalogChars: 24_304 },
 ];
 
 /**

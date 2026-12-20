@@ -28,7 +28,7 @@ public class SessionsWireParityTests
         FailureReason = string.Empty,
     };
 
-    // ---- GetSessions / GetAllSessions / SearchSessionsByCve / SearchSessionsByEvent ------
+    // ---- GetSessions / GetAllSessions -----------------------------------------------------
 
     [Fact]
     public void SessionListResponse_matches_the_paged_listing_shape()
