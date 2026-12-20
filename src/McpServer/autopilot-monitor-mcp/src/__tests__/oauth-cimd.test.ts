@@ -63,6 +63,13 @@ describe('RFC 8414 metadata', () => {
     expect(json.client_id_metadata_document_supported).toBe(true);
     expect(json.registration_endpoint).toBe(`${baseUrl}/oauth/register`);
   });
+
+  it('lists the one protected resource it issues tokens for, the resource its protected resource metadata names', async () => {
+    const json = (await (await fetch(`${baseUrl}/.well-known/oauth-authorization-server`)).json()) as Record<string, unknown>;
+    const resource = (await (await fetch(`${baseUrl}/.well-known/oauth-protected-resource/mcp`)).json()) as Record<string, unknown>;
+    expect(json.protected_resources).toEqual([`${baseUrl}/mcp`]);
+    expect(json.protected_resources).toEqual([resource.resource]);
+  });
 });
 
 describe('/oauth/authorize with a metadata-document client_id', () => {

@@ -127,8 +127,13 @@ describe('the confirmation page', () => {
     expect(page.html).toContain('<title>Connect Claude to Autopilot Monitor</title>');
     expect(page.html).toContain('<h1>Connect Claude to Autopilot Monitor?</h1>');
     expect(page.html).toContain('<div><dt>Assistant</dt><dd>Claude</dd></div>');
+    // The address the user added in the assistant: what tells this sign-in apart from one a foreign server started.
+    expect(page.html).toContain(`<div><dt>MCP server</dt><dd>${new URL(baseUrl).host}/<wbr>mcp</dd></div>`);
     expect(page.html).toContain('<dd>claude.ai/<wbr>api/<wbr>mcp/<wbr>auth_callback</dd>');
-    expect(page.html).toContain('Only continue if you just started this connection yourself in Claude.');
+    expect(page.html).toContain(
+      '<p class="warn">Only continue if you just started this connection yourself in Claude. Choose Cancel if someone ' +
+        'sent you a link to this page, or if the server you added in Claude has a different address.</p>',
+    );
     expect(page.html).toContain('<form method="post" action="/oauth/authorize/confirm">');
     expect(page.html).toContain('<button type="submit">Continue to sign-in</button>');
     // The assistant's name is the list entry's. What the client calls itself is not on the page.
@@ -145,7 +150,12 @@ describe('the confirmation page', () => {
     expect(page.html).toContain(`<h1>Connect &ldquo;${encoded}&rdquo; to Autopilot Monitor?</h1>`);
     expect(page.html).toContain(`<div><dt>Client</dt><dd>${encoded}<span class="note">Registered by your organization</span></dd></div>`);
     expect(page.html).toContain('<dd>chat.contoso.example/<wbr>api/<wbr>mcp/<wbr>oauth/<wbr>callback</dd>');
-    expect(page.html).toContain('yourself in that client.');
+    expect(page.html).toContain(`<div><dt>MCP server</dt><dd>${new URL(baseUrl).host}/<wbr>mcp</dd></div>`);
+    // Its user added no server: the admin who registered the client set it up for this one.
+    expect(page.html).toContain(
+      '<p class="warn">Only continue if you just started this connection yourself in that client. If someone sent you ' +
+        'a link to this page, choose Cancel.</p>',
+    );
     expect(page.html).not.toContain('<img');
     expect(page.html).not.toContain('<dt>Assistant</dt>');
   });

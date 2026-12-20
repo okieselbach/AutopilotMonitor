@@ -2,7 +2,8 @@
  * The confirmation page of the OAuth proxy: what a browser sees before a sign-in whose result goes to
  * an address on the web (a vendor's callback or a tenant registration's own), never for a loopback
  * address. Every client of this proxy signs in through one Entra app, so Entra's own consent names
- * that app and never the client. This page names it, and says where the result goes (D-466).
+ * that app and never the client. This page names it, the MCP server the sign-in is for, and where the
+ * result goes (D-466).
  *
  * The page is text and one form. It runs no script and loads nothing, its only style is the sheet
  * below, admitted by hash. What it shows comes from the redirect list or from the registration and is
@@ -15,6 +16,8 @@ export interface ConfirmationPage {
   name: string;
   /** A tenant registration: the page says who registered the client instead of vouching for the name. */
   registered: boolean;
+  /** The MCP server this sign-in grants access through: this server's own address, host and path. */
+  server: { host: string; path: string };
   /** Where the sign-in result goes: host and path, never the query. */
   target: { host: string; path: string };
   /** The signed value Continue posts back. */
@@ -76,6 +79,11 @@ function escapeHtml(value: string): string {
   return value.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 }
 
+/** An address as the page shows it, with a break opportunity after every slash so a long path wraps inside a narrow popup. */
+function addressHtml(address: { host: string; path: string }): string {
+  return escapeHtml(`${address.host}${address.path}`).replace(/\//g, '/<wbr>');
+}
+
 /**
  * The name of a tenant registration as the page shows it. Whoever registered the client chose it, so
  * it is the one free text on the page: control and format characters go (a direction override would
@@ -111,14 +119,18 @@ export const CONFIRMATION_PAGE_HEADERS: Readonly<Record<string, string>> = {
 export function renderConfirmationPage(page: ConfirmationPage): string {
   const name = escapeHtml(page.registered ? registeredName(page.name) : page.name);
   const shown = page.registered ? `&ldquo;${name}&rdquo;` : name;
-  // A break opportunity after every slash, so a long path wraps inside a narrow popup.
-  const target = escapeHtml(`${page.target.host}${page.target.path}`).replace(/\//g, '/<wbr>');
   const lead = page.registered
     ? 'This client will be able to use Autopilot Monitor on your behalf.'
     : `${name} will be able to use Autopilot Monitor on your behalf.`;
   const client = page.registered
     ? `<div><dt>Client</dt><dd>${name}<span class="note">Registered by your organization</span></dd></div>`
     : `<div><dt>Assistant</dt><dd>${name}</dd></div>`;
+  // A foreign MCP server that names this one as its authorization server sends its user to this same
+  // page; the server address is what tells the two apart. The user of a tenant registration added no
+  // server: the admin who registered the client set it up for this one.
+  const warn = page.registered
+    ? 'Only continue if you just started this connection yourself in that client. If someone sent you a link to this page, choose Cancel.'
+    : `Only continue if you just started this connection yourself in ${name}. Choose Cancel if someone sent you a link to this page, or if the server you added in ${name} has a different address.`;
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -135,9 +147,10 @@ export function renderConfirmationPage(page: ConfirmationPage): string {
 <p class="lead">${lead} It gets the access of the account you sign in with next.</p>
 <dl class="facts">
 ${client}
-<div><dt>Sign-in result goes to</dt><dd>${target}</dd></div>
+<div><dt>MCP server</dt><dd>${addressHtml(page.server)}</dd></div>
+<div><dt>Sign-in result goes to</dt><dd>${addressHtml(page.target)}</dd></div>
 </dl>
-<p class="warn">Only continue if you just started this connection yourself in ${page.registered ? 'that client' : name}. If someone sent you a link to this page, choose Cancel.</p>
+<p class="warn">${warn}</p>
 <form method="post" action="${CONFIRM_PATH}">
 <input type="hidden" name="t" value="${escapeHtml(page.ticket)}">
 <div class="actions">

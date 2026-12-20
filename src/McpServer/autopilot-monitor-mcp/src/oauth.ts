@@ -929,9 +929,26 @@ function checkResource(value: unknown, baseUrl: string): ResourceCheck {
   return foreign === undefined ? { state: 'own' } : { state: 'foreign', host: hostAndPath(foreign).host };
 }
 
+/**
+ * This server's resource identifier: its MCP endpoint. The protected resource metadata publishes it,
+ * the authorization server metadata lists it, and the confirmation page shows it; they agree only
+ * while all of them take it from here.
+ */
+const mcpResource = (baseUrl: string) => `${baseUrl}/mcp`;
+
+/**
+ * This server's resource as the confirmation page names it: host and path, like the address the result
+ * goes to. The user compares it with the server they added in the assistant, so a port other than the
+ * default stays in.
+ */
+function serverShown(baseUrl: string): { host: string; path: string } {
+  const url = new URL(mcpResource(baseUrl));
+  return { host: url.host, path: url.pathname };
+}
+
 /** Names the address this server expects, so a client that merely uses another name for it can be told apart. */
 const resourceForeignText = (baseUrl: string) =>
-  `resource names another server; this sign-in issues tokens for ${baseUrl}/mcp only`;
+  `resource names another server; this sign-in issues tokens for ${mcpResource(baseUrl)} only`;
 const RESOURCE_MISSING_TEXT = 'resource is required for this client: send the URL of this MCP server (RFC 8707)';
 /**
  * At the callback only a proxy state signed before the state carried the check lacks it: a sign-in
@@ -1204,7 +1221,7 @@ export function createOAuthRouter(): Router {
   const protectedResource = (req: import('express').Request, res: import('express').Response) => {
     const baseUrl = getPublicBaseUrl(req);
     res.json({
-      resource: `${baseUrl}/mcp`,
+      resource: mcpResource(baseUrl),
       authorization_servers: [baseUrl],
       bearer_methods_supported: ['header'],
       scopes_supported: ['openid', 'profile', 'offline_access', `api://${CLIENT_ID}/access_as_user`],
@@ -1240,6 +1257,10 @@ export function createOAuthRouter(): Router {
       // MUST validate it against this document's `issuer` before redeeming
       // the code — the mix-up defense MCP spec 2026-07-28 made mandatory.
       authorization_response_iss_parameter_supported: true,
+      // RFC 9728 §4: the one protected resource this server issues tokens for. A client can check the
+      // MCP server it connects to against it, so a foreign server that names this one as its
+      // authorization server does not pass.
+      protected_resources: [mcpResource(baseUrl)],
       scopes_supported: ['openid', 'profile', 'offline_access', `api://${CLIENT_ID}/access_as_user`],
     });
   });
@@ -1471,6 +1492,7 @@ export function createOAuthRouter(): Router {
       // The assistant's name is this server's own. A name a client gives itself is never shown as one.
       name: listed ? assistantName(listed) : registered.name,
       registered: !listed,
+      server: serverShown(baseUrl),
       target: shown,
       ticket,
       // Cancel is the OAuth refusal at the checked address (RFC 6749 §4.1.2.1), with the issuer like every answer.
