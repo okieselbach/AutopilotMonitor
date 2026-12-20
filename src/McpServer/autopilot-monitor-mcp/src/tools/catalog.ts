@@ -417,8 +417,9 @@ export function catalogSpecs(ctx: CatalogContext): ToolSpec[] {
       operations: {
         annotate: {
           line:
-            'set the platform team\'s annotation (globaladmin lane, invisible to tenants): verdict and/or note; both ' +
-            'null clears it. The backend stamps the author and snapshots the fired rule ids.',
+            'set the platform team\'s annotation (globaladmin lane, invisible to tenants): verdict and/or note; an ' +
+            'omitted one stays, null clears it, both cleared delete it. The backend stamps the author and snapshots ' +
+            'the fired rule ids.',
         },
         copy: {
           line:

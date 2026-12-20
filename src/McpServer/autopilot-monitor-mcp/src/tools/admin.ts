@@ -113,6 +113,7 @@ import type {
   GetGlobalMcpUsageOverviewResponse,
   GetMcpOrganizationUsageResponse,
   GetMcpUserUsageResponse,
+  GetSessionAnnotationsResponse,
   GetSessionTimeAttributionResponse,
   GetTenantActivityResponse,
   GetTenantConfigFieldsSchemaResponse,
@@ -172,6 +173,7 @@ import {
   RULE_SUBMISSION_KINDS,
   RULE_SUBMISSION_STATUSES,
   TENANT_ACTIVITY_STAGES,
+  type AnnotationLane,
   type ApiErrorCode,
 } from '../generated/wire-vocabularies.generated.js';
 
@@ -415,6 +417,9 @@ export function paginateInventory(data: unknown, page: OffsetPage): Record<strin
 
 /** The cross-tenant list of software without a CPE mapping; the backend pages it (skip/take). */
 const UNMATCHED_SOFTWARE_PATH = '/api/vulnerability/unmatched-software';
+
+/** The platform team's annotation lane, the one manage_session(action="annotate") writes; tenants never see it. */
+const PLATFORM_ANNOTATION_LANE = 'globaladmin' satisfies AnnotationLane;
 
 export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext): void {
   const { ga, strictGa, delegated } = ctx;
@@ -1271,18 +1276,33 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
       tenantId: TenantGuidSchema.optional()
         .describe('Optional — the session\'s tenant. If omitted, auto-resolved from the session.'),
       verdict: z.enum(ANNOTATION_VERDICTS).nullable().optional()
-        .describe('Structured verdict, or null. At least one of verdict/note must be non-null unless clearing.'),
+        .describe('Structured verdict, or null to clear it.'),
       note: z.string().max(4096).nullable().optional()
         .describe('Free-text note (max 4096 chars), or null.'),
     },
     argPolicy: { verdict: 'plain', note: 'shape' },
     run: async (args) => {
       const { sessionId, tenantId, verdict, note } = args;
+      if (verdict === undefined && note === undefined) {
+        throw new InvalidArgumentsError(
+          'Pass verdict and/or note: an omitted one stays, null clears it, and both cleared delete the annotation. ' +
+          'get_platform(view="annotations") reads the current one.');
+      }
       const query = tenantId ? `?tenantId=${encodeURIComponent(tenantId)}` : '';
-      const data = await apiFetch<UpsertSessionAnnotationResponse | UpsertSessionAnnotationDeletedResponse>(`/api/sessions/${sessionId}/annotations/globaladmin${query}`, {
-        method: 'PUT',
-        body: jsonBody<UpsertSessionAnnotationRequest>({ verdict: verdict ?? undefined, note: note ?? undefined }),
-      });
+      // The backend replaces the whole lane and deletes it when both fields are empty (the portal's form
+      // always sends both). A call that names one field reads the current annotation first, so the
+      // other one stays instead of being wiped.
+      const current = verdict === undefined || note === undefined
+        ? (await apiFetch<GetSessionAnnotationsResponse>(`/api/sessions/${sessionId}/annotations${query}`))
+          .annotations.find((a) => a.lane === PLATFORM_ANNOTATION_LANE)
+        : undefined;
+      const body: UpsertSessionAnnotationRequest = {
+        verdict: (verdict === undefined ? current?.verdict : verdict) ?? undefined,
+        note: (note === undefined ? current?.note : note) ?? undefined,
+      };
+      const data = await apiFetch<UpsertSessionAnnotationResponse | UpsertSessionAnnotationDeletedResponse>(
+        `/api/sessions/${sessionId}/annotations/${PLATFORM_ANNOTATION_LANE}${query}`,
+        { method: 'PUT', body: jsonBody<UpsertSessionAnnotationRequest>(body) });
       return toolResultText(data, MAX_RESULT_SIZE_CHARS.small);
     },
   }));

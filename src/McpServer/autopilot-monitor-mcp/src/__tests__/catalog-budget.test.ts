@@ -53,7 +53,9 @@ const ROLES: Role[] = [
   // platform roles another 232 chars for get_metrics(metric="ime_patterns") imeAgentVersion and patternId (same reason).
   // Lowered 2026-12-20 by 47 chars per role (platform roles 59): every list pages with its nextLink alone, so the
   // by=location hint to re-send the filters left find_sessions (and the software scope its schema default).
-  { label: 'global-admin', isGlobalAdmin: true, isGlobalReader: false, maxCatalogChars: 44_631 },
+  // Global Admin lowered 2026-12-20 by another 10 chars: manage_session(action="annotate") keeps an omitted field, and
+  // the verdict text no longer restates the rule its operation line carries.
+  { label: 'global-admin', isGlobalAdmin: true, isGlobalReader: false, maxCatalogChars: 44_621 },
   { label: 'global-reader', isGlobalAdmin: false, isGlobalReader: true, maxCatalogChars: 31_998 },
   { label: 'tenant-admin', isGlobalAdmin: false, isGlobalReader: false, tenantRole: 'Admin', maxCatalogChars: 23_027 },
   { label: 'tenant-user', isGlobalAdmin: false, isGlobalReader: false, maxCatalogChars: 22_116 },
