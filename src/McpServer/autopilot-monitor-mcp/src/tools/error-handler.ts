@@ -38,9 +38,9 @@ function timeoutAdvice(args: Record<string, unknown>): string {
       '(it overrides the value embedded in the nextLink; the cursor stays valid), or narrow the date window.';
   }
   if (operation === undefined) return 'Try narrowing the query (smaller date range, smaller pageSize, more specific filters).';
-  return paged
-    ? `Narrow the query (${narrowingHint(operation)}) or retry with a smaller pageSize.`
-    : `Narrow the query: ${narrowingHint(operation)}.`;
+  const hint = narrowingHint(operation);
+  if (paged) return hint ? `Narrow the query (${hint}) or retry with a smaller pageSize.` : 'Retry with a smaller pageSize.';
+  return hint ? `Narrow the query: ${hint}.` : 'Retry in a minute; no argument narrows this operation.';
 }
 
 /** Machine-readable code of the error envelope (`code`); `errorCode` is the pre-envelope spelling. */

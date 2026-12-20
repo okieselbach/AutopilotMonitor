@@ -5,6 +5,7 @@
  * rows), and the telemetry marker carries the size the page would have had.
  */
 import { describe, it, expect } from 'vitest';
+import { createToolCallContext, runWithToolCallContext } from '../client.js';
 import { toolResultText, OVERFLOW_META_KEY } from '../tools/shared.js';
 
 const CAP = 10_000;
@@ -79,5 +80,27 @@ describe('toolResultText — hard cap', () => {
     const body = bodyOf(toolResultText({ warnings: ['a', 'b'], sessions: rows(60, 400) }, CAP));
     expect(body.rowsField).toBe('sessions');
     expect(body.rowsFetched).toBe(60);
+  });
+});
+
+describe('toolResultText: advice inside an operation', () => {
+  const blob = { blob: 'x'.repeat(CAP + 1) };
+  const adviceIn = async (declared: string[], args: Record<string, unknown>) =>
+    bodyOf(await runWithToolCallContext(
+      createToolCallContext('demo', 'cid', undefined, { declared: new Set(declared), args }),
+      () => toolResultText(blob, CAP),
+    )).advice;
+
+  it('names the arguments that narrow an operation without pageSize', async () => {
+    expect(await adviceIn(['tenantId'], {})).toBe('This operation has no pageSize: narrow it with tenantId (one tenant).');
+  });
+
+  it('sends the overflow to the operator when no argument narrows the operation', async () => {
+    expect(await adviceIn(['view'], { view: 'list' }))
+      .toBe('This operation has no pageSize: no argument narrows it either, so report the overflow to the operator.');
+  });
+
+  it('names only a smaller page when nothing else narrows a paged operation', async () => {
+    expect(await adviceIn(['pageSize'], {})).toBe('Send a smaller pageSize.');
   });
 });

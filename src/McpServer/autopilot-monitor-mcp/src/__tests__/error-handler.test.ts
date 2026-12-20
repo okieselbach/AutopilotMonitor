@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { toolError } from '../tools/error-handler.js';
-import { ApiError } from '../client.js';
+import { ApiError, createToolCallContext, runWithToolCallContext } from '../client.js';
 
 describe('toolError', () => {
   it('names the correlation id from the response header on an unstructured 404 (no body id)', () => {
@@ -195,5 +195,26 @@ describe('toolError', () => {
     expect(text).not.toContain('7aa20c11-0002-4b7c-a1d2-52f3aaaa0002');
     expect(text).not.toContain('managed tenant');
     expect(text).not.toContain('larger usage plan');
+  });
+});
+
+describe('toolError: timeout advice inside an operation', () => {
+  const timeout = new DOMException('The operation was aborted due to timeout', 'TimeoutError');
+  const adviceIn = async (declared: string[], args: Record<string, unknown>) =>
+    (await runWithToolCallContext(
+      createToolCallContext('demo', 'cid', undefined, { declared: new Set(declared), args }),
+      () => toolError('demo', args, timeout),
+    )).content[0].text;
+
+  it('names the arguments that narrow the operation', async () => {
+    expect(await adviceIn(['tenantId'], {})).toContain('**Suggestion**: Narrow the query: tenantId (one tenant).');
+  });
+
+  it('asks for a later retry when no argument narrows the operation', async () => {
+    expect(await adviceIn(['view'], { view: 'list' })).toContain('**Suggestion**: Retry in a minute; no argument narrows this operation.');
+  });
+
+  it('names only a smaller page when nothing else narrows a paged operation', async () => {
+    expect(await adviceIn(['pageSize'], {})).toContain('**Suggestion**: Retry with a smaller pageSize.');
   });
 });

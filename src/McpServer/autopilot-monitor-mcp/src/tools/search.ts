@@ -1169,6 +1169,7 @@ export function addSearchOperations(reg: OperationRegistry, ctx: CatalogContext)
       guaranteedTopRanked: z.coerce.number().min(0).max(50).optional().default(3)
         .describe('How many top hits (by pure score) stay at the head in rank order, exempt from cross-session diversification (default 3). Set =topK to disable diversification, 0 for maximum session spread. Ignored with sessionId.'),
     },
+    argPolicy: { query: 'text', depth: 'plain', topK: 'plain', minScore: 'plain', keywords: 'text', guaranteedTopRanked: 'plain' },
     run: async (args) => {
       const { query, sessionId, tenantId: rawTenantId, depth, keywords, guaranteedTopRanked } = args;
       // Delegated (MSP): require a managed tenantId (no cross-tenant aggregate); no-op for others.
@@ -1258,6 +1259,7 @@ export function addSearchOperations(reg: OperationRegistry, ctx: CatalogContext)
         .describe('Minimum similarity (0-1, default 0.25). Short keyword queries score low on all-MiniLM embeddings ' +
           '(a relevant-but-marginal hit lands ~0.25-0.35), so the default keeps that band; error-code hits bypass it.'),
     },
+    argPolicy: { query: 'text', topK: 'plain', type: 'plain', minScore: 'plain' },
     run: async (args) => {
       const { query, topK, type, minScore } = args;
       if (!knowledgeBase || knowledgeBase.size === 0) {
@@ -1336,6 +1338,7 @@ export function addSearchOperations(reg: OperationRegistry, ctx: CatalogContext)
     input: {
       query: z.string().min(1).max(80).describe('The code, symbol or enforcement state to explain (one value).'),
     },
+    argPolicy: { query: 'text' },
     run: async (args) => {
       const result = lookupErrorCode(args.query);
       if (!result.found) logSearchZeroHit('search_knowledge.error_code', args.query, { normalizedHex: result.normalizedHex });
@@ -1364,6 +1367,7 @@ export function addSearchOperations(reg: OperationRegistry, ctx: CatalogContext)
           .describe('Minimum similarity (0-1, default 0.25). Short keyword queries score low on all-MiniLM ' +
             'embeddings, so the default keeps the relevant-but-marginal band.'),
       },
+    argPolicy: { query: 'text', topK: 'plain', section: 'plain', minScore: 'plain' },
     run: async (args) => {
         const { query, topK, section, minScore } = args;
 

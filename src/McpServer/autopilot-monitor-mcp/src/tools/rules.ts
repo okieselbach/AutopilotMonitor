@@ -29,6 +29,7 @@ export function addRuleOperations(reg: OperationRegistry, ctx: CatalogContext): 
     input: {
       rule: z.record(z.string(), z.unknown()).describe('The draft rule JSON object (gather or analyze — detected automatically)'),
     },
+    argPolicy: { rule: 'text' },
     run: async (args) => {
       const result = validateRuleDraft(args.rule as Record<string, unknown>);
       return toolResultText(
@@ -64,6 +65,7 @@ export function addRuleOperations(reg: OperationRegistry, ctx: CatalogContext): 
       format: z.enum(['cmtrace', 'text']).optional()
         .describe('Log format, exactly like the rule\'s parameters.format: "cmtrace" (default, IME/SCCM style) or "text" (plain lines)'),
     },
+    argPolicy: { pattern: 'text', sampleLines: 'shape', format: 'plain' },
     run: async (args) => {
       const data = await apiFetch<TestLogPatternResponse>('/api/rules/gather/test-pattern', {
         method: 'POST',
@@ -82,6 +84,7 @@ export function addRuleOperations(reg: OperationRegistry, ctx: CatalogContext): 
       sessionId: SessionIdSchema.describe('Session UUID to evaluate the draft against'),
       rule: z.record(z.string(), z.unknown()).describe('The draft analyze rule JSON object. Condition shapes, including the allowed condition `source` values, come from get_resource(name="rule_schemas"); run test_rule(mode="validate") first if not yet validated'),
     },
+    argPolicy: { rule: 'text' },
     run: async (args) => {
       const data = await apiFetch<DryRunAnalyzeRuleResponse>('/api/rules/analyze/dryrun', {
         method: 'POST',

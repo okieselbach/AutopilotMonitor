@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { ProtocolErrorCode } from '@modelcontextprotocol/server';
 import {
   createToolCallContext, runWithToolCallContext, hasGlobalScope, isDelegated, getCallerUpn, getCallerSignal,
-  type ArgPolicy, type OperationCall,
+  type ArgClass, type ArgPolicy, type OperationCall,
 } from './client.js';
 import { InvalidArgumentsError, OVERFLOW_META_KEY } from './tools/shared.js';
 
@@ -32,27 +32,62 @@ function cap(s: string, max: number): string {
 }
 
 /**
- * Per-argument echo policy (see client.ts ArgPolicy), declared at the tool's
- * withToolTelemetry call site so schema, handler and policy are reviewed
- * together. It travels in the tool-call context, so the SAME policy governs the
- * `tool_call` log line and the "Parameters used" block toolError appends to an
- * error result. For manage_tenant_config(action="update").fields this keeps the useful signal
- * (which fields a Global Admin changes) while the clear-text values (webhook
- * URLs, SAS URLs, custom headers) never reach the container log stream — the
- * backend keeps them in the backup snapshot and the audit log, both GA-gated.
+ * Per-argument echo policy (see client.ts ArgClass): every operation declares a class for each
+ * argument it takes next to its schema, and operation-tool.ts refuses a gap at registration. It
+ * travels in the tool-call context, so the SAME policy governs the `tool_call` log line and the
+ * "Parameters used" block toolError appends to an error result. For
+ * manage_tenant_config(action="update").fields this keeps the useful signal (which fields a
+ * Global Admin changes) while the clear-text values (webhook URLs, SAS URLs, custom headers)
+ * never reach the container log stream — the backend keeps them in the backup snapshot and the
+ * audit log, both GA-gated.
  */
 export type { ArgPolicy };
 
-function renderKeysOnly(value: unknown): string {
+/** An e-mail address: the local part goes, the domain stays (the agent redacts account names the same way). */
+const EMAIL_ADDRESS = /[A-Za-z0-9._%+'-]+@((?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,})/g;
+/** A user or domain SID (S-1-5-21-…, Entra S-1-12-1-…): the authority stays, the sub-authorities go. */
+const USER_SID = /\b(S-1-(?:5-21|12-1))(?:-\d+){2,}/gi;
+/** The cursor of a server-side offset pager (geo-offset:50): a position, nothing else. */
+const OFFSET_CURSOR = /^[a-z]+(?:-[a-z]+)*:\d+$/;
+
+/** Free text with e-mail addresses and user SIDs replaced; every other word stays. */
+export function scrubFreeText(text: string): string {
+  return text.replace(EMAIL_ADDRESS, '[redacted]@$1').replace(USER_SID, '$1-[redacted]');
+}
+
+function renderShape(value: unknown): string {
+  if (typeof value === 'string') return `[string:${value.length}]`;
   if (Array.isArray(value)) return `[array:${value.length}]`;
-  if (typeof value === 'object' && value !== null) return Object.keys(value).join(',');
+  if (typeof value === 'object' && value !== null) return scrubFreeText(Object.keys(value).join(','));
   return `[${typeof value}]`;
+}
+
+/** A continuation without the values its link repeats: path and parameter names of a nextLink. */
+function renderLink(value: unknown): string {
+  if (typeof value !== 'string') return renderShape(value);
+  if (OFFSET_CURSOR.test(value)) return value;
+  // An opaque token encodes the backend cursor, whose row keys can name a person.
+  if (!value.startsWith('/api/')) return renderShape(value);
+  const query = value.indexOf('?');
+  if (query === -1) return value;
+  const names = new Set(new URLSearchParams(value.slice(query + 1)).keys());
+  return `${value.slice(0, query)}?${[...names].join(',')}`;
+}
+
+function renderArg(value: unknown, argClass: ArgClass): string {
+  switch (argClass) {
+    case 'plain': return typeof value === 'string' ? value : JSON.stringify(value) ?? '';
+    case 'text': return scrubFreeText(typeof value === 'string' ? value : JSON.stringify(value) ?? '');
+    case 'link': return renderLink(value);
+    default: return renderShape(value);
+  }
 }
 
 /**
  * Compact, size-bounded view of the tool arguments for the log line. Values are
  * individually capped and the whole summary is bounded, so a pathological arg
- * object can never bloat a log line. Null/undefined entries are dropped.
+ * object can never bloat a log line. Null/undefined entries are dropped. An
+ * argument without a class shows only its shape.
  */
 export function summarizeArgs(
   args: Record<string, unknown>,
@@ -62,12 +97,9 @@ export function summarizeArgs(
   let total = 0;
   for (const [key, value] of Object.entries(args)) {
     if (value === null || value === undefined) continue;
-    const mode = policy?.[key];
-    if (mode === 'drop') continue;
-    const rendered =
-      mode === 'keys' ? cap(renderKeysOnly(value), ARG_VALUE_CAP)
-      : typeof value === 'string' ? cap(value, ARG_VALUE_CAP)
-      : cap(JSON.stringify(value) ?? '', ARG_VALUE_CAP);
+    const argClass = policy?.[key] ?? 'shape';
+    if (argClass === 'drop') continue;
+    const rendered = cap(renderArg(value, argClass), ARG_VALUE_CAP);
     total += key.length + rendered.length;
     if (total > ARGS_TOTAL_CAP) {
       out['…'] = 'args summary truncated';
@@ -151,9 +183,10 @@ export async function withToolTelemetry<T>(
         // What actually failed — without this every error drilldown ends at
         // guessing from args. Soft errors carry the toolError text (its first
         // lines name the error class: HTTP status / timeout / auth / not found).
+        // Scrubbed like free text: a backend message can quote what the call looked up.
         const errorMessage = !isError
           ? undefined
-          : cap(thrownMessage ?? r?.content?.find((c) => c.type === 'text')?.text ?? '', ERROR_MESSAGE_CAP);
+          : cap(scrubFreeText(thrownMessage ?? r?.content?.find((c) => c.type === 'text')?.text ?? ''), ERROR_MESSAGE_CAP);
         console.error(JSON.stringify({
           type: 'tool_call',
           tool: toolName,
@@ -192,7 +225,7 @@ export function logSearchZeroHit(tool: string, query: string, detail?: Record<st
     console.error(JSON.stringify({
       type: 'search_zero_hit',
       tool,
-      query: cap(query, QUERY_CAP),
+      query: cap(scrubFreeText(query), QUERY_CAP),
       ...detail,
       timestamp: new Date().toISOString(),
     }));

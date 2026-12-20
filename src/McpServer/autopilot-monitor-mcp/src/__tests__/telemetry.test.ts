@@ -28,20 +28,20 @@ afterEach(() => {
 describe('summarizeArgs', () => {
   it('drops null/undefined entries and keeps scalars', async () => {
     const { summarizeArgs } = await loadTelemetry(false);
-    const out = summarizeArgs({ a: 'x', b: 42, c: true, d: null, e: undefined });
+    const out = summarizeArgs({ a: 'x', b: 42, c: true, d: null, e: undefined }, { a: 'plain', b: 'plain', c: 'plain', d: 'plain', e: 'plain' });
     expect(out).toEqual({ a: 'x', b: '42', c: 'true' });
   });
 
   it('caps long string values and annotates the cut', async () => {
     const { summarizeArgs } = await loadTelemetry(false);
-    const out = summarizeArgs({ q: 'y'.repeat(500) })!;
+    const out = summarizeArgs({ q: 'y'.repeat(500) }, { q: 'text' })!;
     expect(out.q.length).toBeLessThan(230);
     expect(out.q).toContain('…(+300)');
   });
 
   it('stringifies and caps object values (test_rule sends whole rule objects)', async () => {
     const { summarizeArgs } = await loadTelemetry(false);
-    const out = summarizeArgs({ rule: { name: 'r', conditions: 'z'.repeat(400) } })!;
+    const out = summarizeArgs({ rule: { name: 'r', conditions: 'z'.repeat(400) } }, { rule: 'text' })!;
     expect(out.rule.length).toBeLessThan(230);
     expect(out.rule).toContain('"name":"r"');
   });
@@ -50,7 +50,7 @@ describe('summarizeArgs', () => {
     const { summarizeArgs } = await loadTelemetry(false);
     const args: Record<string, unknown> = {};
     for (let i = 0; i < 50; i++) args[`k${i}`] = 'v'.repeat(100);
-    const out = summarizeArgs(args)!;
+    const out = summarizeArgs(args, Object.fromEntries(Object.keys(args).map((k) => [k, 'plain' as const])))!;
     expect(out['…']).toBe('args summary truncated');
     expect(JSON.stringify(out).length).toBeLessThan(2500);
   });
@@ -60,12 +60,12 @@ describe('summarizeArgs', () => {
     expect(summarizeArgs({})).toBeUndefined();
   });
 
-  it("policy 'keys' renders only the property names of an object argument", async () => {
+  it("class 'shape' renders only the property names of an object argument", async () => {
     const { summarizeArgs } = await loadTelemetry(false);
     const secret = 'https://example.invalid/webhook/AAAA-BBBB-SECRET';
     const out = summarizeArgs(
       { tenantId: 't1', fields: { teamsWebhookUrl: secret, dataRetentionDays: 90 }, reason: 'rotate' },
-      { fields: 'keys' },
+      { tenantId: 'plain', fields: 'shape', reason: 'plain' },
     )!;
     expect(out.fields).toBe('teamsWebhookUrl,dataRetentionDays');
     expect(JSON.stringify(out)).not.toContain('SECRET');
@@ -74,16 +74,40 @@ describe('summarizeArgs', () => {
     expect(out.reason).toBe('rotate');
   });
 
-  it("policy 'keys' never leaks a non-object value", async () => {
+  it("class 'shape' keeps a string's length and an array's count, never a value", async () => {
     const { summarizeArgs } = await loadTelemetry(false);
-    const out = summarizeArgs({ s: 'top-secret', a: [1, 2] }, { s: 'keys', a: 'keys' })!;
-    expect(out.s).toBe('[string]');
-    expect(out.a).toBe('[array:2]');
+    const out = summarizeArgs({ s: 'top-secret', a: [1, 2], n: 7 }, { s: 'shape', a: 'shape', n: 'shape' })!;
+    expect(out).toEqual({ s: '[string:10]', a: '[array:2]', n: '[number]' });
+  });
+
+  it('renders an argument without a class by its shape only', async () => {
+    const { summarizeArgs } = await loadTelemetry(false);
+    expect(summarizeArgs({ serialNumber: 'SN-1234', days: 7 }, { days: 'plain' })).toEqual({ serialNumber: '[string:7]', days: '7' });
+    expect(summarizeArgs({ serialNumber: 'SN-1234' })).toEqual({ serialNumber: '[string:7]' });
+  });
+
+  it("class 'text' keeps the wording and replaces e-mail addresses and user SIDs", async () => {
+    const { summarizeArgs } = await loadTelemetry(false);
+    const out = summarizeArgs(
+      { query: 'traces | where UserId == "alice.smith@contoso.example" and Sid == "S-1-12-1-111-222-333-444"', keywords: ['bob@fabrikam.example', 'esp'] },
+      { query: 'text', keywords: 'text' },
+    )!;
+    expect(out.query).toBe('traces | where UserId == "[redacted]@contoso.example" and Sid == "S-1-12-1-[redacted]"');
+    expect(out.keywords).toBe('["[redacted]@fabrikam.example","esp"]');
+  });
+
+  it("class 'link' keeps a nextLink's path and parameter names, an offset cursor as is, an opaque token as its length", async () => {
+    const { summarizeArgs } = await loadTelemetry(false);
+    const out = summarizeArgs(
+      { a: '/api/global/search/sessions?serialNumber=SN-1&pageSize=50&continuation=eyJ4IjoxfQ', b: 'geo-offset:150', c: 'eyJyb3dLZXkiOiJhbGljZSJ9' },
+      { a: 'link', b: 'link', c: 'link' },
+    )!;
+    expect(out).toEqual({ a: '/api/global/search/sessions?serialNumber,pageSize,continuation', b: 'geo-offset:150', c: '[string:24]' });
   });
 
   it("policy 'drop' omits the argument entirely", async () => {
     const { summarizeArgs } = await loadTelemetry(false);
-    const out = summarizeArgs({ token: 'abc', days: 7 }, { token: 'drop' })!;
+    const out = summarizeArgs({ token: 'abc', days: 7 }, { token: 'drop', days: 'plain' })!;
     expect(out).toEqual({ days: '7' });
   });
 });
@@ -104,7 +128,7 @@ describe('withToolTelemetry', () => {
       content: [{ type: 'text', text: '{"data":1}' }],
       _meta: { 'anthropic/maxResultSizeChars': 50_000 },
     };
-    await withToolTelemetry('find_sessions.filters', { tenantId: 't1', days: 7 }, () => toolResult);
+    await withToolTelemetry('find_sessions.filters', { tenantId: 't1', days: 7 }, () => toolResult, { tenantId: 'plain', days: 'plain' });
     const line = lastLoggedJson(spy);
     expect(line.type).toBe('tool_call');
     expect(line.tool).toBe('find_sessions.filters');
@@ -122,7 +146,7 @@ describe('withToolTelemetry', () => {
     const spy = vi.spyOn(console, 'error').mockImplementation(() => {});
     const secret = 'https://example.invalid/webhook/AAAA-BBBB-SECRET?sig=abc';
     const args = { tenantId: 't1', fields: { teamsWebhookUrl: secret }, reason: 'rotate' };
-    await withToolTelemetry('manage_tenant_config.update', args, () => ({ content: [{ type: 'text', text: 'ok' }] }), { fields: 'keys' });
+    await withToolTelemetry('manage_tenant_config.update', args, () => ({ content: [{ type: 'text', text: 'ok' }] }), { tenantId: 'plain', fields: 'shape', reason: 'shape' });
     const raw = String(spy.mock.calls.at(-1)?.[0]);
     expect(raw).toContain('teamsWebhookUrl');
     expect(raw).not.toContain('SECRET');
@@ -133,7 +157,7 @@ describe('withToolTelemetry', () => {
     const { withToolTelemetry } = await loadTelemetry(true);
     const spy = vi.spyOn(console, 'error').mockImplementation(() => {});
     const args = { tenantId: 't1', fields: { diagnosticsSasUrl: 'https://example.invalid/c?sv=SECRETSAS' }, reason: 'r' };
-    await withToolTelemetry('manage_tenant_config.update', args, () => ({ isError: true, content: [{ type: 'text', text: 'Error: field not writable' }] }), { fields: 'keys' });
+    await withToolTelemetry('manage_tenant_config.update', args, () => ({ isError: true, content: [{ type: 'text', text: 'Error: field not writable' }] }), { tenantId: 'plain', fields: 'shape', reason: 'shape' });
     const raw = String(spy.mock.calls.at(-1)?.[0]);
     expect(raw).toContain('diagnosticsSasUrl');
     expect(raw).not.toContain('SECRETSAS');
@@ -182,11 +206,32 @@ describe('withToolTelemetry', () => {
     expect(line.errorMessage).toBe('boom');
   });
 
+  it('scrubs e-mail addresses and user SIDs from errorMessage, as from free text', async () => {
+    const { withToolTelemetry } = await loadTelemetry(true);
+    const spy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    await withToolTelemetry('query_logs.audit', {}, () => ({
+      isError: true,
+      content: [{ type: 'text', text: '**Error in query_logs**: no entries for carol@contoso.example (S-1-5-21-1-2-3-1001)' }],
+    }));
+    expect(lastLoggedJson(spy).errorMessage).toBe('**Error in query_logs**: no entries for [redacted]@contoso.example (S-1-5-21-[redacted])');
+  });
+
   it('omits errorMessage entirely on success', async () => {
     const { withToolTelemetry } = await loadTelemetry(true);
     const spy = vi.spyOn(console, 'error').mockImplementation(() => {});
     await withToolTelemetry('get_metrics', {}, () => ({ content: [{ type: 'text', text: 'ok' }] }));
     expect('errorMessage' in lastLoggedJson(spy)).toBe(false);
+  });
+});
+
+describe('scrubFreeText', () => {
+  it('replaces e-mail addresses and user SIDs, and nothing else', async () => {
+    const { scrubFreeText } = await loadTelemetry(false);
+    expect(scrubFreeText('a.b@x.example, c@sub.y.example')).toBe('[redacted]@x.example, [redacted]@sub.y.example');
+    expect(scrubFreeText('S-1-5-21-1004336348-1177238915-682003330-512 or s-1-12-1-1-2-3-4'))
+      .toBe('S-1-5-21-[redacted] or s-1-12-1-[redacted]');
+    const kept = 'S-1-5-18 in tenant 1f2e3d4c-0000-4000-8000-000000000001, @timestamp, 0x80070005, DESKTOP-ABC';
+    expect(scrubFreeText(kept)).toBe(kept);
   });
 });
 
@@ -207,6 +252,13 @@ describe('logSearchZeroHit', () => {
     expect(line.tool).toBe('query_events.search');
     expect((line.query as string).length).toBeLessThan(330);
     expect(line.eventsFetched).toBe(12);
+  });
+
+  it('scrubs the query like any free text', async () => {
+    const { logSearchZeroHit } = await loadTelemetry(true);
+    const spy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    logSearchZeroHit('search_knowledge.docs', 'why did dave@fabrikam.example fail');
+    expect(lastLoggedJson(spy).query).toBe('why did [redacted]@fabrikam.example fail');
   });
 });
 

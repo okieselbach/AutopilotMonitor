@@ -16,23 +16,24 @@ function errorText(result: unknown): string {
 }
 
 describe('toolError — parameter echo honours the call\'s ArgPolicy', () => {
-  it("renders only the field NAMES of a 'keys' argument, so no config value enters the error text", () => {
+  it("renders only the field NAMES of a 'shape' object, so no config value enters the error text", () => {
     const args = { tenantId: TENANT, fields: { teamsWebhookUrl: SECRET, dataRetentionDays: 4242 }, reason: 'rotate' };
     const result = runWithToolCallContext(
-      createToolCallContext('manage_tenant_config.update', 'cid', { fields: 'keys' }),
+      createToolCallContext('manage_tenant_config.update', 'cid', { tenantId: 'plain', fields: 'shape', reason: 'shape' }),
       () => toolError('manage_tenant_config(action="update")', args, new Error('boom')),
     );
     const text = errorText(result);
     expect(text).toContain('**Parameters used**');
+    expect(text).toContain(`tenantId: ${TENANT}`);
     expect(text).toContain('fields: teamsWebhookUrl,dataRetentionDays');
-    expect(text).toContain('reason: rotate');
+    expect(text).toContain('reason: [string:6]');
     expect(text).not.toContain(SECRET);
     expect(text).not.toContain('4242');
   });
 
   it("omits a 'drop' argument entirely", () => {
     const result = runWithToolCallContext(
-      createToolCallContext('t', 'cid', { secret: 'drop' }),
+      createToolCallContext('t', 'cid', { secret: 'drop', q: 'text' }),
       () => toolError('t', { secret: 'hunter2', q: 'x' }, new Error('boom')),
     );
     expect(errorText(result)).not.toContain('hunter2');
@@ -40,10 +41,11 @@ describe('toolError — parameter echo honours the call\'s ArgPolicy', () => {
     expect(errorText(result)).toContain('q: x');
   });
 
-  it('renders values verbatim (size-capped) without a policy — the pre-existing behaviour', () => {
-    const text = errorText(toolError('find_sessions(by="filters")', { status: 'failed', pageSize: 50, days: null }, new Error('boom')));
-    expect(text).toContain('status: failed');
-    expect(text).toContain('pageSize: 50');
+  it('renders only the shape of arguments without a class, outside a tool call too', () => {
+    const text = errorText(toolError('find_sessions(by="filters")', { serialNumber: 'SN-0042', pageSize: 50, days: null }, new Error('boom')));
+    expect(text).toContain('serialNumber: [string:7]');
+    expect(text).toContain('pageSize: [number]');
+    expect(text).not.toContain('SN-0042');
     expect(text).not.toContain('days');
   });
 });

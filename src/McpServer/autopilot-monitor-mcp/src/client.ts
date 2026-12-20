@@ -374,11 +374,24 @@ export interface OperationCall {
 }
 
 /**
- * Per-argument echo policy: 'keys' renders only the property NAMES of an object-valued argument
- * (manage_tenant_config(action="update").fields — which fields changed, never their values), 'drop' omits the
- * argument entirely. Arguments without a policy are rendered verbatim, size-capped.
+ * How one argument is rendered wherever a call's arguments are echoed (the `tool_call` log line
+ * and the "Parameters used" block of an error result, which the log quotes):
+ *  - 'plain': a technical value (id, enum, bound, date, flag, version, projection, rule
+ *    definition), verbatim and size-capped.
+ *  - 'text': free text that steers the tool (search text, KQL, OData filter, pattern): verbatim
+ *    and size-capped, with e-mail addresses and user SIDs replaced. The wording stays because
+ *    the zero-hit and failed-query analysis reads it.
+ *  - 'shape': names a person, a device or a place below region level, or is content someone wrote
+ *    (note, comment, reason, log lines) or a secret: only its shape — a string's length, an
+ *    array's count, an object's property names.
+ *  - 'link': a continuation: a nextLink's path and parameter names, an offset cursor as is.
+ *    A nextLink repeats the first page's arguments, the shape-only ones included.
+ *  - 'drop': not rendered at all.
  */
-export type ArgPolicy = Record<string, 'keys' | 'drop'>;
+export type ArgClass = 'plain' | 'text' | 'shape' | 'link' | 'drop';
+
+/** The class of every argument an operation takes (operation-tool.ts refuses a gap). */
+export type ArgPolicy = Readonly<Record<string, ArgClass>>;
 
 const toolCallStore = new AsyncLocalStorage<ToolCallContext>();
 
@@ -589,6 +602,25 @@ function followNextLink(
   return `${basePath}${buildQuery({ ...extraParams, continuation: continuationOrNextLink })}`;
 }
 
+/**
+ * The argument a server nextLink carries in its path (`/api/sessions/{sessionId}/events`), so a
+ * follow-up call may send the nextLink alone, the way the server instructions describe paging.
+ * Undefined for an opaque token, a link of another path or a segment that is not one path step.
+ */
+export function nextLinkPathArg(continuation: string | undefined, prefix: string, suffix = ''): string | undefined {
+  if (!continuation?.startsWith(prefix)) return undefined;
+  const queryStart = continuation.indexOf('?');
+  const path = queryStart === -1 ? continuation : continuation.slice(0, queryStart);
+  if (!path.endsWith(suffix)) return undefined;
+  const segment = path.slice(prefix.length, path.length - suffix.length);
+  if (segment.length === 0 || segment.includes('/')) return undefined;
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    return undefined;
+  }
+}
+
 /** Query params a caller may set on top of a server-emitted nextLink (null/undefined = leave as is). */
 export type QueryOverrides = Record<string, string | number | undefined | null>;
 
@@ -706,7 +738,7 @@ export type PageFetcher = (path: string) => Promise<Record<string, unknown>>;
 const defaultPageFetcher: PageFetcher = (path) => apiFetch<Record<string, unknown>>(path);
 
 /** Item-array keys that backend list envelopes use, in detection priority order. */
-const ITEM_ARRAY_KEYS = ['events', 'sessions', 'items', 'results'] as const;
+const ITEM_ARRAY_KEYS = ['events', 'sessions', 'items', 'results', 'annotations'] as const;
 
 /** Find the first array-valued envelope field — the page's item list. */
 export function extractItems(page: Record<string, unknown>): unknown[] | undefined {
@@ -789,6 +821,15 @@ export async function scanUntilMatch(
 
 // ── Timeout fallback for budgeted scans ─────────────────────────────────
 
+/** What a scan adds to the page it returns: an operation that reshapes the page carries these on. */
+export interface ScanMarks {
+  scannedPages?: number;
+  moreToScan?: boolean;
+  recallNote?: string;
+  retriedWithPageSize?: number;
+  retryNote?: string;
+}
+
 /** Smallest pageSize the timeout fallback will retry with. */
 export const MIN_FALLBACK_PAGE_SIZE = 25;
 
@@ -805,14 +846,14 @@ export const MIN_FALLBACK_PAGE_SIZE = 25;
  * knows why the page is smaller than requested; its `nextLink` continues at the reduced
  * size until the caller passes an explicit pageSize again.
  */
-export async function scanWithTimeoutFallback(
+export async function scanWithTimeoutFallback<T extends object = Record<string, unknown>>(
   firstPath: string,
   basePath: string,
   pageSize: number,
   scan: (path: string) => Promise<Record<string, unknown>> = (p) => scanUntilMatch(p, basePath, scanBudgetForPageSize(pageSize)),
-): Promise<Record<string, unknown>> {
+): Promise<T & ScanMarks> {
   try {
-    return await scan(firstPath);
+    return await scan(firstPath) as T & ScanMarks;
   } catch (error: unknown) {
     // A caller-cancelled fetch surfaces as the same abort shape as a timeout; never re-fetch for
     // a client that has already gone away.
@@ -825,6 +866,6 @@ export async function scanWithTimeoutFallback(
       retryNote:
         `The first attempt (pageSize=${pageSize}) timed out; this page was fetched with pageSize=${reduced} ` +
         'on the same cursor. Follow nextLink as usual — pass an explicit pageSize to change it again.',
-    };
+    } as T & ScanMarks;
   }
 }

@@ -56,6 +56,7 @@ function demoRegistry(options: { list?: boolean; one?: boolean; oneRun?: () => P
     reg.add('demo', 'one', defineOp({
       annotations: READ_ONLY,
       input: { id: z.string().min(1).describe('The row id.') },
+      argPolicy: { id: 'plain' },
       run: options.oneRun ?? (async (args) => toolResultText({ op: 'one', args }, 10_000)),
     }));
   }
@@ -106,7 +107,7 @@ describe('wire definition', () => {
 describe('registration refuses an inconsistent catalog', () => {
   it('an argument declared differently by two operations needs its wire form in the spec', () => {
     const reg = demoRegistry();
-    reg.add('demo', 'other', defineOp({ annotations: READ_ONLY, input: { id: z.string().max(5) }, run: async () => toolResultText({}, 100) }));
+    reg.add('demo', 'other', defineOp({ annotations: READ_ONLY, input: { id: z.string().max(5) }, argPolicy: { id: 'plain' }, run: async () => toolResultText({}, 100) }));
     const spec: ToolSpec = { ...SPEC, operations: { ...SPEC.operations, other: { line: 'other.' } } };
     expect(() => capture(spec, reg)).toThrow('demo: argument "id" differs between operations one, other; declare its wire form in the spec args');
     const withOverride = capture({ ...spec, args: { id: z.string().describe('Row id (other: at most 5 characters).') } }, reg)!;
@@ -120,7 +121,7 @@ describe('registration refuses an inconsistent catalog', () => {
     expect(() => capture(SPEC, reg)).toThrow('Operation demo.hidden has no text in the tool spec');
 
     const clash = new OperationRegistry();
-    clash.add('demo', 'list', defineOp({ annotations: READ_ONLY, input: { view: z.string() }, run: async () => toolResultText({}, 100) }));
+    clash.add('demo', 'list', defineOp({ annotations: READ_ONLY, input: { view: z.string() }, argPolicy: { view: 'plain' }, run: async () => toolResultText({}, 100) }));
     expect(() => capture(SPEC, clash)).toThrow('demo.list declares the discriminator "view" as an argument');
 
     const { discriminator: _omit, ...noDisc } = SPEC;
@@ -253,5 +254,39 @@ describe('telemetry', () => {
     const inRun = await tool.handler({});
     expect(inRun.content[0].text).toBe('MCP error -32602: Input validation error: Invalid arguments for tool demo(view="list"): refused inside the operation.');
     expect(lines).toEqual([]);
+  });
+});
+
+describe('argument classes', () => {
+  it('refuses an operation whose argument has no class, naming both', () => {
+    const reg = new OperationRegistry();
+    reg.add('demo', 'list', defineOp({ annotations: READ_ONLY, input: { serialNumber: z.string().optional() }, run: async () => toolResultText({}, 100) }));
+    expect(() => capture(SPEC, reg)).toThrow('demo(view="list"): argument serialNumber has no class');
+  });
+
+  it('takes the shared mechanics arguments from SHARED_ARG_CLASSES', () => {
+    // The list operation declares only pageSize and continuation, and no argPolicy.
+    expect(capture(SPEC, demoRegistry({ one: false }))).toBeDefined();
+  });
+
+  it('echoes every argument by its class when the operation fails', async () => {
+    const reg = new OperationRegistry();
+    reg.add('demo', 'list', defineOp({
+      annotations: READ_ONLY,
+      input: { serialNumber: z.string().optional(), query: z.string().optional(), continuation: z.string().optional() },
+      argPolicy: { serialNumber: 'shape', query: 'text' },
+      run: async () => { throw new Error('boom'); },
+    }));
+    const result = await capture(SPEC, reg)!.handler({
+      serialNumber: 'SN-0042-XYZ',
+      query: 'errors for alice@contoso.example',
+      continuation: '/api/demo?serialNumber=SN-0042-XYZ&pageSize=50',
+    });
+    const text = result.content[0].text;
+    expect(text).toContain('serialNumber: [string:11]');
+    expect(text).toContain('query: errors for [redacted]@contoso.example');
+    expect(text).toContain('continuation: /api/demo?serialNumber,pageSize');
+    expect(text).not.toContain('SN-0042');
+    expect(text).not.toContain('alice');
   });
 });

@@ -379,10 +379,15 @@ function overflowResult(data: unknown, responseChars: number, maxResultSizeChars
     advice =
       `${held}${rowsThatFit} rows fit the cap. Re-send the SAME call (same filters, same continuation if any) with ` +
       `pageSize=${rowsThatFit} and follow its nextLink for the rest — nothing is skipped.`;
-  } else if (paged) {
-    advice = `Narrow the query (${narrowingHint(operation)}) or send a smaller pageSize.`;
   } else {
-    advice = `${held}${held ? 'this' : 'This'} operation has no pageSize: narrow it with ${narrowingHint(operation)}.`;
+    const hint = narrowingHint(operation);
+    if (paged) {
+      advice = hint ? `Narrow the query (${hint}) or send a smaller pageSize.` : 'Send a smaller pageSize.';
+    } else {
+      // Nothing to narrow means the result outgrew the cap on its own: only the operator can change that.
+      advice = `${held}${held ? 'this' : 'This'} operation has no pageSize: ` +
+        (hint ? `narrow it with ${hint}.` : 'no argument narrows it either, so report the overflow to the operator.');
+    }
   }
   const body = {
     overflow: true,
@@ -441,7 +446,11 @@ const NARROWING_ARGS: ReadonlyArray<readonly [arg: string, advice: string, when:
   ['days', 'a shorter window (days or from)', 'always'],
   ['fields', 'a leaner fields projection', 'always'],
   ['section', 'one section', 'unset'],
+  ['enrollmentClass', 'one enrollmentClass', 'unset'],
+  ['imeAgentVersion', 'one imeAgentVersion', 'unset'],
+  ['patternId', 'one patternId', 'unset'],
   ['includeTrends', 'no includeTrends', 'set'],
+  ['includeDaily', 'no includeDaily', 'set'],
   ['includeTenants', 'no includeTenants', 'set'],
   ['top', 'a smaller top', 'always'],
   ['topN', 'a smaller topN', 'always'],
@@ -449,14 +458,14 @@ const NARROWING_ARGS: ReadonlyArray<readonly [arg: string, advice: string, when:
   ['maxSessions', 'a smaller maxSessions', 'always'],
 ];
 
-/** The arguments that would narrow this call of the operation, as advice text. */
-export function narrowingHint(operation: OperationCall): string {
+/** The arguments that would narrow this call of the operation, as advice text; undefined when none would. */
+export function narrowingHint(operation: OperationCall): string | undefined {
   const isSet = (v: unknown) => v !== undefined && v !== false;
   const named = NARROWING_ARGS
     .filter(([arg, , when]) => operation.declared.has(arg)
       && (when === 'always' || (when === 'set') === isSet(operation.args[arg])))
     .map(([, advice]) => advice);
-  return named.length > 0 ? named.join(', ') : 'tighter filters';
+  return named.length > 0 ? named.join(', ') : undefined;
 }
 
 // ---------------------------------------------------------------------------

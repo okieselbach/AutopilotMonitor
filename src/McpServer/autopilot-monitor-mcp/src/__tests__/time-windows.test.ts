@@ -317,12 +317,12 @@ describe('advice that fits the running operation', () => {
   const adviceOf = (result: ToolCallResult) => (JSON.parse(resultText(result)) as { advice: string; rowsThatFit?: number });
 
   it('an overflow without pageSize names the arguments that narrow the operation', async () => {
-    stubFetch(huge('segments'));
-    const result = await call(ROLES.globalAdmin, GA, 'get_metrics', { metric: 'time' });
+    stubFetch({ success: true, windowDays: 30, classes: [], daily: huge('daily').daily });
+    const result = await call(ROLES.globalAdmin, GA, 'get_metrics', { metric: 'time', includeDaily: true });
 
     expect(result.isError).toBe(true);
     const body = adviceOf(result);
-    expect(body.advice).toContain('this operation has no pageSize: narrow it with tenantId (one tenant).');
+    expect(body.advice).toContain('this operation has no pageSize: narrow it with tenantId (one tenant), one enrollmentClass, no includeDaily.');
     expect(body.advice).not.toContain('pageSize=');
     expect(body.rowsThatFit).toBeUndefined();
   });

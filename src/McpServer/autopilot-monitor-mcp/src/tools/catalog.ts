@@ -123,7 +123,7 @@ export function catalogSpecs(ctx: CatalogContext): ToolSpec[] {
         query: z.string().max(MAX_SEARCH_QUERY_CHARS)
           .describe('search: what to find, in natural language (e.g. "machine restarted unexpectedly", "app download stuck").'),
         sessionId: SessionIdSchema.optional()
-          .describe('timeline: required. search: scan this one session completely (every field). raw: filter to it.'),
+          .describe('timeline: required on the first page. search: scan this one session completely (every field). raw: filter to it.'),
         tenantId: z.string().optional().describe(tenantIdDescription(ga, delegated,
           'Scope to one tenant; omit for cross-tenant, or to resolve it from sessionId.', 'Optional; defaults to your tenant.')),
         eventType: z.string().optional()

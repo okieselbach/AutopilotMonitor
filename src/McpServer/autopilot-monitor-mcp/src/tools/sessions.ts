@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { ApiError, apiFetch, buildQuery, jsonBody, DEFAULT_FIRST_PAGE_SIZE, effectivePageSize, enforceDelegatedTenant, enforceDelegatedTenantForPage, followNextLink, pageSizeForCall, pickGlobalOrTenantPath, scanWithTimeoutFallback } from '../client.js';
+import { ApiError, apiFetch, buildQuery, jsonBody, DEFAULT_FIRST_PAGE_SIZE, effectivePageSize, enforceDelegatedTenant, enforceDelegatedTenantForPage, followNextLink, nextLinkPathArg, pageSizeForCall, pickGlobalOrTenantPath, scanWithTimeoutFallback } from '../client.js';
 import { defineOp, type OperationRegistry } from './operation-tool.js';
 import type { CatalogContext } from './catalog.js';
 import { InvalidArgumentsError, READ_ONLY, MAX_RESULT_SIZE_CHARS, LEAN_EVENT_FIELDS, LEAN_EVENT_OMISSION, leanFieldSelection, SUMMARY_EVENT_FIELDS, toolResultText, SessionIdSchema, isBenignHealthDetectionReport, foreignSuccessRunIds, isCorrectedForeignFailure, tenantIdDescription, pageSizeDescription, CONTINUATION_DESCRIPTION, ContinuationSchema, supportOnlyNotice, boundedWindowInput, trailingWindow, windowBounds } from './shared.js';
@@ -164,6 +164,14 @@ export function addSessionOperations(reg: OperationRegistry, ctx: CatalogContext
         .describe(pageSizeDescription(DEFAULT_FIRST_PAGE_SIZE, 1000, 'Raise it for full sweeps.')),
       continuation: ContinuationSchema.optional().describe(CONTINUATION_DESCRIPTION),
     },
+    argPolicy: {
+      status: 'plain', serialNumber: 'shape', deviceName: 'shape', manufacturer: 'plain', model: 'plain',
+      osBuild: 'plain', enrollmentType: 'plain', isPreProvisioned: 'plain', isHybridJoin: 'plain',
+      isSelfDeployingProfile: 'plain', isCloudPc: 'plain', geoCountry: 'plain', agentVersion: 'plain',
+      agentVersionPrefix: 'plain', imeAgentVersion: 'plain', imeAgentVersionPrefix: 'plain', rebootCountMin: 'plain',
+      rebootCountMax: 'plain', connectionType: 'plain', groupTag: 'plain', deviceEndpoint: 'plain', fields: 'plain',
+      format: 'plain', deviceProperties: 'shape',
+    },
     run: async (args) => {
       const { format, deviceProperties, tenantId: rawTenantId, pageSize: explicitPageSize, continuation, days, from, to, ...filters } = args;
       const { from: startedAfter, to: startedBefore } = windowBounds({ days, from, to });
@@ -179,7 +187,8 @@ export function addSessionOperations(reg: OperationRegistry, ctx: CatalogContext
         // The literal SessionsIndex rows; the backend projects fields= (PascalCase columns) and echoes it in its nextLink.
         const rawBase = pickGlobalOrTenantPath('/api/global/raw/sessions', '/api/raw/sessions', tenantId);
         const rawPath = followNextLink(rawBase, { ...rest, tenantId, pageSize }, continuation, { pageSize, fields: rest.fields });
-        return toolResultText(await apiFetch<QueryRawSessionsResponse>(rawPath), MAX_RESULT_SIZE_CHARS.sessions);
+        // Rows of opted-out tenants leave after the page is cut, so a page can be empty with a nextLink: scan on like the summary.
+        return toolResultText(await scanWithTimeoutFallback<QueryRawSessionsResponse>(rawPath, rawBase, effectivePageSize(pageSize, continuation)), MAX_RESULT_SIZE_CHARS.sessions);
       }
       // GA → /api/global/search/sessions (tenantId is filter); Tenant-Admin → /api/search/sessions (JWT-bound).
       const basePath = pickGlobalOrTenantPath('/api/global/search/sessions', '/api/search/sessions', tenantId);
@@ -216,6 +225,7 @@ export function addSessionOperations(reg: OperationRegistry, ctx: CatalogContext
         .describe(pageSizeDescription(DEFAULT_FIRST_PAGE_SIZE, 1000, 'Raise it for full sweeps.')),
       continuation: ContinuationSchema.optional().describe(CONTINUATION_DESCRIPTION),
     },
+    argPolicy: { eventType: 'plain' },
     run: async (args) => {
       const { eventType, tenantId: rawTenantId, continuation } = args;
       const pageSize = pageSizeForCall(args.pageSize, continuation, DEFAULT_FIRST_PAGE_SIZE);
@@ -245,6 +255,7 @@ export function addSessionOperations(reg: OperationRegistry, ctx: CatalogContext
       tenantId: z.string().optional().describe(sessionTenantIdDescription),
       includeAnalysis: z.boolean().optional().default(false).describe('Include rule analysis results (failure explanations and remediation steps)'),
     },
+    argPolicy: { includeAnalysis: 'plain' },
     run: async (args) => {
       const { sessionId, tenantId: rawTenantId, includeAnalysis } = args;
       // Delegated (MSP): the session lives in a managed tenant — require + validate it (the backend
@@ -374,7 +385,7 @@ export function addSessionOperations(reg: OperationRegistry, ctx: CatalogContext
   reg.add('query_events', 'timeline', defineOp({
     annotations: READ_ONLY,
     input: {
-      sessionId: SessionIdSchema.describe('Session UUID'),
+      sessionId: SessionIdSchema.optional().describe('Session UUID; a follow-up page takes it from the nextLink'),
       tenantId: z.string().optional().describe(sessionTenantIdDescription),
       eventType: z.string().optional().describe('Only events of this type: a value from get_resource(name="event_types"), or a gather rule\'s own outputEventType'),
       severity: z.enum(EVENT_SEVERITIES).optional(),
@@ -385,8 +396,14 @@ export function addSessionOperations(reg: OperationRegistry, ctx: CatalogContext
         .describe(pageSizeDescription(DEFAULT_FIRST_PAGE_SIZE)),
       continuation: ContinuationSchema.optional().describe(CONTINUATION_DESCRIPTION),
     },
+    argPolicy: { eventType: 'plain', severity: 'plain', source: 'plain', fields: 'plain' },
     run: async (args) => {
-      const { sessionId, tenantId: rawTenantId, continuation, eventType, severity, source, fields: explicitFields } = args;
+      const { tenantId: rawTenantId, continuation, eventType, severity, source, fields: explicitFields } = args;
+      // The nextLink names the session in its path, so a follow-up page may come without sessionId.
+      const sessionId = args.sessionId ?? nextLinkPathArg(continuation, '/api/sessions/', '/events');
+      if (sessionId === undefined || !SessionIdSchema.safeParse(sessionId).success) {
+        throw new InvalidArgumentsError('sessionId is required unless continuation is the nextLink of a previous timeline page.');
+      }
       const pageSize = pageSizeForCall(args.pageSize, continuation, DEFAULT_FIRST_PAGE_SIZE);
       // Default projection follows intent — see leanFieldSelection.
       const { fields, leanDefaultApplied } = leanFieldSelection(explicitFields, continuation, Boolean(eventType || severity || source), LEAN_EVENT_FIELDS);
@@ -691,6 +708,7 @@ export function addSessionOperations(reg: OperationRegistry, ctx: CatalogContext
         .describe(pageSizeDescription(DEFAULT_FIRST_PAGE_SIZE, 1000, 'Raise it for a full exposure audit.')),
       continuation: ContinuationSchema.optional().describe(CONTINUATION_DESCRIPTION),
     },
+    argPolicy: { cveId: 'plain', minCvssScore: 'plain', overallRisk: 'plain' },
     run: async (args) => {
       const { cveId, tenantId: rawTenantId, minCvssScore, overallRisk, continuation } = args;
       const pageSize = pageSizeForCall(args.pageSize, continuation, DEFAULT_FIRST_PAGE_SIZE);
@@ -704,7 +722,8 @@ export function addSessionOperations(reg: OperationRegistry, ctx: CatalogContext
         continuation,
         { pageSize },
       );
-      const data = await apiFetch<SessionListResponse>(path);
+      // Rows of opted-out tenants leave after the page is cut, so a page can be empty with a nextLink.
+      const data = await scanWithTimeoutFallback<SessionListResponse>(path, basePath, effectivePageSize(pageSize, continuation));
       return toolResultText(data, MAX_RESULT_SIZE_CHARS.indexSessions);
     },
   }));
@@ -732,10 +751,14 @@ export function addSessionOperations(reg: OperationRegistry, ctx: CatalogContext
   // version, the fleet baseline, and the open ImePatternDriftSuspected alerts.
   if (ga) reg.add('get_metrics', 'ime_patterns', defineOp({
     annotations: READ_ONLY,
-    input: {},
-    run: async () => {
+    input: {
+      imeAgentVersion: z.string().optional().describe('One IME version: its hit rate per pattern.'),
+      patternId: z.string().optional().describe('One pattern: its hit rate per IME version.'),
+    },
+    argPolicy: { imeAgentVersion: 'plain', patternId: 'plain' },
+    run: async (args) => {
       const data = await apiFetch<ImePatternHealthResponse>('/api/metrics/ime-pattern-health');
-      return toolResultText(data, MAX_RESULT_SIZE_CHARS.adminStream);
+      return toolResultText(shapeImePatternHealth(data, args), MAX_RESULT_SIZE_CHARS.adminStream);
     },
   }));
 
@@ -751,6 +774,27 @@ export function addSessionOperations(reg: OperationRegistry, ctx: CatalogContext
       return toolResultText(data, MAX_RESULT_SIZE_CHARS.small);
     },
   }));
+}
+
+/**
+ * get_metrics(metric="ime_patterns") with the hit-rate matrix (one cell per IME version and pattern,
+ * 1,344 cells and 179k characters measured) only for one version or one pattern. Versions, patterns
+ * and the open drift alerts always come.
+ */
+export function shapeImePatternHealth(
+  data: ImePatternHealthResponse,
+  filter: { imeAgentVersion?: string; patternId?: string },
+): Record<string, unknown> {
+  const { imeAgentVersion, patternId } = filter;
+  const { cells: allCells = [], ...rest } = data;
+  if (imeAgentVersion === undefined && patternId === undefined) {
+    return { ...rest, cellsNote: `${allCells.length} cells (hit rate per IME version and pattern) omitted: pass imeAgentVersion or patternId.` };
+  }
+  const cells = allCells.filter((cell) =>
+    (imeAgentVersion === undefined || cell.version === imeAgentVersion) && (patternId === undefined || cell.patternId === patternId));
+  return cells.length > 0
+    ? { ...rest, cells }
+    : { ...rest, cells, cellsNote: 'No cell matches: take the version from versions[] and the patternId from patterns[].' };
 }
 
 /** Payload keys that carry an error code, in the order a reader wants them explained. */

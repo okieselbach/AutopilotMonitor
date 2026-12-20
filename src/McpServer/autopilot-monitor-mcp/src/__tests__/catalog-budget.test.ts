@@ -48,11 +48,14 @@ const ROLES: Role[] = [
   // days on query_events (raw) and query_logs (164 to 173 chars per role). Global Admin another 380 chars: the
   // telemetry stores and tables moved from every telemetry result's notes (509 → 133 chars as rendered) into the
   // store and query descriptions, where they help before the first call.
-  { label: 'global-admin', isGlobalAdmin: true, isGlobalReader: false, maxCatalogChars: 44_242 },
-  { label: 'global-reader', isGlobalAdmin: false, isGlobalReader: true, maxCatalogChars: 31_609 },
-  { label: 'tenant-admin', isGlobalAdmin: false, isGlobalReader: false, tenantRole: 'Admin', maxCatalogChars: 22_858 },
-  { label: 'tenant-user', isGlobalAdmin: false, isGlobalReader: false, maxCatalogChars: 21_947 },
-  { label: 'delegated', isGlobalAdmin: false, isGlobalReader: false, delegatedTenantIds: ['11111111-1111-4111-8111-111111111111'], maxCatalogChars: 23_827 },
+  // Raised 2026-12-20 by 216 chars per role for get_metrics(metric="time") enrollmentClass and includeDaily (the
+  // platform-wide call was over the response cap on every call) and "timeline: required on the first page"; the
+  // platform roles another 232 chars for get_metrics(metric="ime_patterns") imeAgentVersion and patternId (same reason).
+  { label: 'global-admin', isGlobalAdmin: true, isGlobalReader: false, maxCatalogChars: 44_690 },
+  { label: 'global-reader', isGlobalAdmin: false, isGlobalReader: true, maxCatalogChars: 32_057 },
+  { label: 'tenant-admin', isGlobalAdmin: false, isGlobalReader: false, tenantRole: 'Admin', maxCatalogChars: 23_074 },
+  { label: 'tenant-user', isGlobalAdmin: false, isGlobalReader: false, maxCatalogChars: 22_163 },
+  { label: 'delegated', isGlobalAdmin: false, isGlobalReader: false, delegatedTenantIds: ['11111111-1111-4111-8111-111111111111'], maxCatalogChars: 24_043 },
 ];
 
 /**

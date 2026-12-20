@@ -19,10 +19,14 @@
  *    `tool.operation`, and errors name `tool(discriminator="operation")`.
  *  - Read and write never share a tool: hosts approve per tool name and read the annotations
  *    per tool, so registration refuses a tool whose operations differ in readOnlyHint.
+ *  - Every argument has a class (client.ts ArgClass) that decides how the log line and the
+ *    error echo render it: the operation declares it next to its schema, the mechanics
+ *    arguments every tool shares have theirs in SHARED_ARG_CLASSES, and registration refuses
+ *    an argument without one.
  */
 import { z } from 'zod';
 import type { McpServer, ToolAnnotations } from '@modelcontextprotocol/server';
-import type { ArgPolicy } from '../client.js';
+import type { ArgClass, ArgPolicy } from '../client.js';
 import { withToolTelemetry } from '../telemetry.js';
 import { toolError } from './error-handler.js';
 import { InvalidArgumentsError, type ToolResult } from './shared.js';
@@ -36,8 +40,45 @@ export interface Operation {
   readonly input: z.ZodRawShape;
   readonly run: (args: Record<string, unknown>) => Promise<OperationResult>;
   readonly annotations: ToolAnnotations;
-  /** How arguments are rendered in logs and error echoes (see ArgPolicy). */
+  /**
+   * The class of every argument outside SHARED_ARG_CLASSES (see ArgClass): how the log line
+   * and the error echo render it. Registration refuses an argument without one.
+   */
   readonly argPolicy?: ArgPolicy;
+}
+
+/**
+ * Classes of the mechanics arguments whose meaning is the same in every operation; an
+ * operation's own argPolicy overrides them. Anything an operation adds is classified there.
+ */
+export const SHARED_ARG_CLASSES: ArgPolicy = {
+  tenantId: 'plain',
+  sessionId: 'plain',
+  days: 'plain',
+  from: 'plain',
+  to: 'plain',
+  pageSize: 'plain',
+  continuation: 'link',
+};
+
+/**
+ * The class of every argument of an operation; throws for an argument without one. A class for an
+ * argument the operation does not take is no error here: some inputs depend on the caller's role
+ * (arg-policy.test.ts checks the classes against every role's inputs).
+ */
+export function resolveArgPolicy(label: string, op: Operation): ArgPolicy {
+  const declared = op.argPolicy ?? {};
+  const policy: Record<string, ArgClass> = {};
+  const missing: string[] = [];
+  for (const arg of Object.keys(op.input)) {
+    const argClass = declared[arg] ?? SHARED_ARG_CLASSES[arg];
+    if (argClass) policy[arg] = argClass;
+    else missing.push(arg);
+  }
+  if (missing.length > 0) {
+    throw new Error(`${label}: argument ${missing.join(', ')} has no class; add it to argPolicy (plain | text | shape | link | drop)`);
+  }
+  return policy;
 }
 
 /** Types `run`'s arguments from `input`, the way McpServer.registerTool types a handler. */
@@ -268,6 +309,7 @@ export function registerOperationTool(server: McpServer, spec: ToolSpec, registr
   }
   const visibleKeys = visible.map(([k]) => k);
   const opsByKey = new Map(visible);
+  const argPolicies = new Map(visible.map(([k, o]) => [k, resolveArgPolicy(operationLabel(spec, k), o)]));
   const declaredArgs = new Map(visible.map(([k, o]) => [k, new Set(Object.keys(o.input)) as ReadonlySet<string>]));
   const discName = spec.discriminator?.name;
 
@@ -308,7 +350,7 @@ export function registerOperationTool(server: McpServer, spec: ToolSpec, registr
           if (error instanceof InvalidArgumentsError) throw error;
           return toolError(label, args, error);
         }
-      }, op.argPolicy, { declared: declaredArgs.get(opKey)!, args });
+      }, argPolicies.get(opKey), { declared: declaredArgs.get(opKey)!, args });
     } catch (error: unknown) {
       if (error instanceof InvalidArgumentsError) return invalidArguments(label, error.message);
       throw error;

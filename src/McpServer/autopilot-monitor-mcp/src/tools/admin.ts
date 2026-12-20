@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { ApiError, apiFetch, buildQuery, DEFAULT_FIRST_PAGE_SIZE, effectivePageSize, enforceDelegatedTenant, enforceDelegatedTenantForPage, followNextLink, getCallerUpnDomain, getDelegatedTenantIds, getHomeTenantId, pageSizeForCall, pickGlobalOrTenantPath, scanWithTimeoutFallback, jsonBody } from '../client.js';
+import { ApiError, apiFetch, buildQuery, DEFAULT_FIRST_PAGE_SIZE, effectivePageSize, enforceDelegatedTenant, enforceDelegatedTenantForPage, followNextLink, getCallerUpnDomain, getDelegatedTenantIds, getHomeTenantId, nextLinkPathArg, pageSizeForCall, pickGlobalOrTenantPath, scanWithTimeoutFallback, jsonBody, type ScanMarks } from '../client.js';
 import { defineOp, type OperationRegistry } from './operation-tool.js';
 import type { CatalogContext } from './catalog.js';
 import { getResourceContent, withEventTypeNote, RESOURCE_NAMES } from '../resource-catalog.js';
@@ -15,6 +15,7 @@ const SESSION_DATA_TIMEOUT_MS = 120_000;
 
 /** Default first-page size of get_metrics(metric="fleet")'s session list (a fleet snapshot, not a sweep). */
 const FLEET_OVERVIEW_PAGE_SIZE = 25;
+const FLEET_SESSIONS_PATH = '/api/global/sessions';
 
 /**
  * Pages of get_metrics(metric="geography"). A location row is about 870 characters; 120 rows plus the
@@ -75,11 +76,12 @@ function assertPayloadPageSize(pageSize: number): void {
  * organization (the budget follows the delegating tenant), so no managed tenant's budget can drop it.
  */
 export function buildFleetOverview(
-  sessions: SessionListResponse,
+  sessions: SessionListResponse & ScanMarks,
   stats: SessionStatsResponse | undefined,
   days: number,
   managedTenants: string[] | undefined,
 ): Record<string, unknown> {
+  const { scannedPages, moreToScan, recallNote, retriedWithPageSize, retryNote } = sessions;
   return {
     days,
     ...(managedTenants ? { managedTenants } : {}),
@@ -87,6 +89,10 @@ export function buildFleetOverview(
     count: sessions.count,
     sessions: sessions.sessions,
     ...(sessions.nextLink ? { nextLink: sessions.nextLink } : {}),
+    // How the scan found the page: an empty page with a nextLink is only honest with moreToScan.
+    ...(scannedPages !== undefined ? { scannedPages } : {}),
+    ...(moreToScan ? { moreToScan, recallNote } : {}),
+    ...(retriedWithPageSize !== undefined ? { retriedWithPageSize, retryNote } : {}),
   };
 }
 import { shapeVerdictCalibration } from '../verdict-calibration-shape.js';
@@ -142,6 +148,7 @@ import type {
   SoftwareInventoryResponse,
   TenantConfigPatchOutcomeResponse,
   TenantConfiguration,
+  TimeAttributionDailyAggregate,
   TimeAttributionMetricsResponse,
   TriggerMaintenanceRequest,
   TriggerMaintenanceResponse,
@@ -167,6 +174,36 @@ import {
   TENANT_ACTIVITY_STAGES,
   type ApiErrorCode,
 } from '../generated/wire-vocabularies.generated.js';
+
+/**
+ * get_metrics(metric="time") narrowed to what the call asks for: one enrollment class, and the daily
+ * rows (the size driver: one per day and class) only with includeDaily. A class the rows do not name
+ * returns empty lists plus the names that have data, since the classes are the backend's to define.
+ */
+export function shapeTimeAttribution(
+  data: TimeAttributionMetricsResponse,
+  options: { enrollmentClass?: string; includeDaily: boolean; platformWide: boolean },
+): Record<string, unknown> {
+  const { enrollmentClass, includeDaily, platformWide } = options;
+  const { classes: allClasses = [], daily: allDaily = [], ...rest } = data;
+  const inClass = (row: TimeAttributionDailyAggregate) => enrollmentClass === undefined || row.enrollmentClass === enrollmentClass;
+  const classes = allClasses.filter(inClass);
+  const daily = allDaily.filter(inClass);
+  const named = [...new Set([...allClasses, ...allDaily].map((row) => row.enrollmentClass))];
+  return {
+    ...rest,
+    classes,
+    ...(includeDaily
+      ? { daily }
+      : {
+        dailyNote: `${daily.length} daily rows omitted: includeDaily=true returns them` +
+          (platformWide && enrollmentClass === undefined ? ', with one enrollmentClass to stay under the response cap.' : '.'),
+      }),
+    ...(enrollmentClass !== undefined && classes.length === 0 && daily.length === 0
+      ? { enrollmentClassNote: `No rows of enrollmentClass "${enrollmentClass}"; classes with data: ${named.join(', ') || 'none'}.` }
+      : {}),
+  };
+}
 
 /** The backend's answer for a caller who does not see the peer benchmark of the tenant. */
 const PEER_BENCHMARK_NOT_AVAILABLE: ApiErrorCode = 'PeerBenchmarkNotAvailable';
@@ -413,6 +450,7 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
       tenantId: TenantGuidSchema.optional().describe('The tenant of view=organization.'),
       userId: ObjectIdSchema.optional().describe('The account of view=account: its Entra object id (view=tenants lists them).'),
     },
+    argPolicy: { view: 'plain', includePlatformAdmins: 'plain', userId: 'shape' },
     run: async (args) => {
       const view = args.view;
       const days = mcpUsageWindow.days(args);
@@ -457,6 +495,7 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
       continuation: ContinuationSchema.optional()
         .describe(CONTINUATION_DESCRIPTION),
     },
+    argPolicy: { groupBy: 'plain' },
     run: async (args) => {
       const { tenantId: rawTenantId, continuation } = args;
       // Delegated (MSP): require a managed tenantId (no aggregate); a follow-up page carries it in its
@@ -491,6 +530,7 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
       continuation: ContinuationSchema.optional()
         .describe(CONTINUATION_DESCRIPTION + ' Offset cursor: re-send the same filters with it.'),
     },
+    argPolicy: { locationKey: 'shape', country: 'plain', region: 'plain', city: 'shape', cloudPc: 'plain' },
     run: async (args) => {
       const { tenantId: rawTenantId, locationKey, country, region, city, cloudPc, pageSize, continuation } = args;
       // Offset-based client-side pager (geo-offset:N carries no tenantId), so the explicit tenantId is
@@ -541,6 +581,7 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
       maxSessions: z.coerce.number().int().min(1).max(2000).optional().default(100)
         .describe('Newest N sessions in the window to analyze (1-2000, default 100). Raise for a wider sample on busy installs.'),
     },
+    argPolicy: { maxSessions: 'plain' },
     run: async (args) => {
       // Backend fans out one storage query per session (bounded to 32 concurrent), so
       // 2000-session windows take longer than the default 30s client timeout — same
@@ -642,6 +683,7 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
       tenantId: z.string().optional()
         .describe(tenantIdDescription(ga, delegated)),
     },
+    argPolicy: { maxSessions: 'plain' },
     run: async (args) => {
       // Server-side aggregation is the point of this endpoint — pass the payload through.
       // Cold 2000-session windows fan out one filtered storage query per session backend-side,
@@ -694,10 +736,11 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
       const { pageSize: explicitPageSize, continuation } = args;
       const days = fleetWindow.days(args);
       const pageSize = pageSizeForCall(explicitPageSize, continuation, FLEET_OVERVIEW_PAGE_SIZE);
-      const sessionsPath = followNextLink('/api/global/sessions', { days, pageSize }, continuation, { pageSize });
+      const sessionsPath = followNextLink(FLEET_SESSIONS_PATH, { days, pageSize }, continuation, { pageSize });
       const firstPage = !continuation;
       const [sessions, stats] = await Promise.all([
-        apiFetch<SessionListResponse>(sessionsPath),
+        // Rows of opted-out tenants leave after the page is cut, so a page can be empty with a nextLink.
+        scanWithTimeoutFallback<SessionListResponse>(sessionsPath, FLEET_SESSIONS_PATH, effectivePageSize(pageSize, continuation)),
         firstPage
           ? (apiFetch<SessionStatsResponse>(`/api/global/stats/sessions${buildQuery({ days })}`))
           : Promise.resolve(undefined),
@@ -734,6 +777,7 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
       continuation: ContinuationSchema.optional()
         .describe(CONTINUATION_DESCRIPTION + ' Ignored in filter mode.'),
     },
+    argPolicy: { query: 'text', fields: 'plain' },
     run: async (args) => {
       const { query, tenantId, fields, pageSize, continuation } = args;
 
@@ -824,6 +868,7 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
       continuation: ContinuationSchema.optional()
         .describe(CONTINUATION_DESCRIPTION),
     },
+    argPolicy: { action: 'plain', performedBy: 'shape', entityType: 'plain', entityId: 'shape' },
     run: async (args) => {
       const { tenantId: rawTenantId, action, performedBy, entityType, entityId, continuation } = args;
       const pageSize = pageSizeForCall(args.pageSize, continuation, DEFAULT_FIRST_PAGE_SIZE);
@@ -859,6 +904,7 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
       continuation: ContinuationSchema.optional()
         .describe(CONTINUATION_DESCRIPTION),
     },
+    argPolicy: { category: 'plain', eventType: 'plain', severity: 'plain', minSeverity: 'plain' },
     run: async (args) => {
       const { category, eventType, severity, minSeverity, tenantId, continuation } = args;
       const pageSize = pageSizeForCall(args.pageSize, continuation, DEFAULT_FIRST_PAGE_SIZE);
@@ -887,6 +933,7 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
       top: z.coerce.number().int().min(1).max(100).optional()
         .describe('Keep only the N largest paths by session count. Paths with overrides are always kept.'),
     },
+    argPolicy: { minSharePct: 'plain', top: 'plain' },
     run: async (args) => {
       const { tenantId, minSharePct, top } = args;
       const days = verdictsWindow.days(args);
@@ -909,6 +956,7 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
       excludeTenantIds: z.array(z.string().max(64)).max(20).optional()
         .describe('Own and test tenants to leave out of every figure; `excludedTenants` counts the matches.'),
     },
+    argPolicy: { timeZone: 'plain', includeTenants: 'plain', excludeTenantIds: 'plain' },
     run: async (args) => {
       const { timeZone, includeTenants, excludeTenantIds } = args;
       const query = buildQuery({ days: growthWindow.days(args), timeZone, includeTenants, excludeTenantIds: excludeTenantIds?.join(',') });
@@ -929,6 +977,7 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
       stage: z.enum(TENANT_ACTIVITY_STAGES).optional()
         .describe(`view=lifecycle only: that one stage, up to ${TENANT_ACTIVITY_CAPS.oneStage} rows (active and quiet too).`),
     },
+    argPolicy: { view: 'plain', stage: 'plain' },
     run: async (args) => {
       const { view, stage } = args;
       if (stage && view !== 'lifecycle') {
@@ -983,6 +1032,7 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
       continuation: ContinuationSchema.optional()
         .describe(CONTINUATION_DESCRIPTION),
     },
+    argPolicy: { submissionId: 'plain', status: 'plain' },
     run: async (args) => {
       if (args.submissionId) {
         const extra = (['tenantId', 'status', 'pageSize', 'continuation'] as const).filter((k) => args[k] !== undefined);
@@ -1023,6 +1073,7 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
       publishedRuleId: z.string().trim().optional()
         .describe('approve only — the reserved id the rule ships under; must be free in catalog, global partition and other approvals.'),
     },
+    argPolicy: { submissionId: 'plain', decision: 'plain', reviewComment: 'shape', willBeAdapted: 'plain', publishedRuleId: 'plain' },
     run: async (args) => {
       const { submissionId, decision, reviewComment, willBeAdapted, publishedRuleId } = args;
       const data = await apiFetch<ReviewRuleSubmissionResponse>(
@@ -1042,6 +1093,7 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
     input: {
       submissionId: z.string().trim().regex(/^[0-9a-f]{12}$/i).describe('The 12-character submission id.'),
     },
+    argPolicy: { submissionId: 'plain' },
     run: async (args) => {
       const data = await apiFetch<SuccessMessageResponse>(
         `/api/global/rule-submissions/${encodeURIComponent(args.submissionId)}`,
@@ -1057,6 +1109,7 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
     input: {
       type: z.enum(RULE_SUBMISSION_KINDS).describe('Which catalog to reseed: analyze or gather.'),
     },
+    argPolicy: { type: 'plain' },
     run: async (args) => {
       const data = await apiFetch<ReseedFromGitHubResponse>(
         `/api/rules/reseed-from-github?type=${encodeURIComponent(args.type)}`,
@@ -1088,6 +1141,7 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
       date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional()
         .describe('yyyy-MM-dd, at most yesterday (UTC): the day the date-taking tasks work on.'),
     },
+    argPolicy: { tasks: 'plain', all: 'plain', date: 'plain' },
     run: async (args) => {
       const queued = await apiFetch<TriggerMaintenanceResponse>('/api/maintenance/trigger', {
         method: 'POST',
@@ -1123,7 +1177,10 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
       planToken: z.string().optional().describe('Token of a clean dry run; only with it is anything written.'),
     },
     // replacements, namePool and note name the source's people and domains: the tool log keeps their count only.
-    argPolicy: { replacements: 'keys', namePool: 'keys', note: 'drop', geo: 'keys' },
+    argPolicy: {
+      targetTenantId: 'plain', sourceTenantId: 'plain', replacements: 'shape', scrub: 'plain', namePool: 'shape',
+      timeShiftDays: 'plain', startDate: 'plain', allowFuture: 'plain', geo: 'shape', note: 'drop', planToken: 'plain',
+    },
     run: async (args) => {
       const { sessionId, ...body } = args;
       const data = await apiFetch<SessionCopyResponse>(`/api/global/sessions/${encodeURIComponent(sessionId)}/copy`, {
@@ -1155,6 +1212,7 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
         'Flat blob name from get_platform(view="session_reports"): `blobName` (report ZIP, …_diag_request_….zip), ' +
         '`diagnosticsBlobName` (preserved diagnostics copy, …_diag_archive_….zip) or a diag-files report (…_diag_files_….zip).'),
     },
+    argPolicy: { blobName: 'plain' },
     run: async (args) => {
       const { blobName } = args;
       const ticket = await apiFetch<DiagnosticsDownloadTicketResponse>('/api/global/session-reports/download-ticket', {
@@ -1208,17 +1266,20 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
       continuation: ContinuationSchema.optional()
         .describe(CONTINUATION_DESCRIPTION),
     },
+    argPolicy: { lane: 'plain', verdict: 'plain', ruleId: 'plain', query: 'text' },
     run: async (args) => {
       const { tenantId, lane, verdict, ruleId, query, continuation } = args;
       const pageSize = pageSizeForCall(args.pageSize, continuation, DEFAULT_FIRST_PAGE_SIZE);
       const { from: dateFrom, to: dateTo } = windowBounds(args);
+      const basePath = '/api/global/session-annotations';
       const path = followNextLink(
-        '/api/global/session-annotations',
+        basePath,
         { tenantId, lane, verdict, ruleId, q: query, dateFrom, dateTo, pageSize },
         continuation,
         { pageSize },
       );
-      const data = await apiFetch<SessionAnnotationListResponse>(path);
+      // Rows of opted-out tenants leave after the page is cut, so a page can be empty with a nextLink.
+      const data = await scanWithTimeoutFallback<SessionAnnotationListResponse>(path, basePath, effectivePageSize(pageSize, continuation));
       return toolResultText(data, MAX_RESULT_SIZE_CHARS.adminStream);
     },
   }));
@@ -1235,6 +1296,7 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
       note: z.string().max(4096).nullable().optional()
         .describe('Free-text note (max 4096 chars), or null.'),
     },
+    argPolicy: { verdict: 'plain', note: 'shape' },
     run: async (args) => {
       const { sessionId, tenantId, verdict, note } = args;
       const query = tenantId ? `?tenantId=${encodeURIComponent(tenantId)}` : '';
@@ -1265,6 +1327,7 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
       continuation: ContinuationSchema.optional()
         .describe(CONTINUATION_DESCRIPTION),
     },
+    argPolicy: { eventType: 'plain', severity: 'plain', source: 'plain', fields: 'plain' },
     run: async (args) => {
       const { tenantId: rawTenantId, sessionId, eventType, severity, source, fields: explicitFields, continuation } = args;
       const { from: startedAfter, to: startedBefore } = windowBounds(args);
@@ -1325,8 +1388,11 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
       continuation: ContinuationSchema.optional()
         .describe(CONTINUATION_DESCRIPTION),
     },
+    argPolicy: { tableName: 'plain', partitionKey: 'text', rowKeyPrefix: 'text', filter: 'text', fields: 'plain' },
     run: async (args) => {
-      const { tableName, partitionKey, rowKeyPrefix, filter, fields, continuation } = args;
+      const { partitionKey, rowKeyPrefix, filter, fields, continuation } = args;
+      // The nextLink names the table in its path, so a follow-up page may come without tableName.
+      const tableName = args.tableName ?? nextLinkPathArg(continuation, '/api/global/raw/tables/');
       if (!tableName) {
         const extra = Object.entries({ partitionKey, rowKeyPrefix, filter, fields, pageSize: args.pageSize, continuation })
           .filter(([, v]) => v !== undefined).map(([k]) => k);
@@ -1368,6 +1434,7 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
       budgetSeconds: z.coerce.number().int().min(5).max(180).optional().default(30)
         .describe('Server-side wall-clock budget for the query (5-180, default 30). Raise it for multi-day summarize scans instead of retrying a timeout.'),
     },
+    argPolicy: { query: 'text', timespan: 'plain', store: 'plain', budgetSeconds: 'plain' },
     run: async (args) => {
       const budget = args.budgetSeconds ?? 30;
       const data = await apiFetch<QueryBackendLogsResponse>('/api/global/raw/logs', {
@@ -1434,7 +1501,7 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
     // `fields` carries the REAL clear-text values (webhook/SAS URLs, custom
     // headers). Tool logging records only the field names — values live in the
     // GA-gated backup snapshot and audit log, never in the container log stream.
-    argPolicy: { fields: 'keys' },
+    argPolicy: { fields: 'shape', reason: 'shape' },
     run: async (args) => {
       const data = await apiFetch<TenantConfigPatchOutcomeResponse>(`/api/config/${encodeURIComponent(args.tenantId)}/fields`, {
         method: 'PATCH',
@@ -1451,6 +1518,7 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
       max: z.coerce.number().int().min(1).max(25).optional()
         .describe('Maximum snapshots to return (default 25 — pruning keeps only the newest 2 anyway).'),
     },
+    argPolicy: { max: 'plain' },
     run: async (args) => {
       const query = args.max != null ? `?max=${encodeURIComponent(String(args.max))}` : '';
       const data = await apiFetch<ListTenantConfigBackupsResponse>(`/api/config/${encodeURIComponent(args.tenantId)}/backups${query}`);
@@ -1471,6 +1539,7 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
       reason: z.string().min(1)
         .describe('REQUIRED: why this revert is being made. Stored with the new backup and the audit log entry.'),
     },
+    argPolicy: { backupId: 'plain', includeProtectedFields: 'plain', reason: 'shape' },
     run: async (args) => {
       const data = await apiFetch<TenantConfigPatchOutcomeResponse>(`/api/config/${encodeURIComponent(args.tenantId)}/revert`, {
         method: 'POST',
@@ -1495,6 +1564,7 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
         'Default false: include per-rule daily trend rows (date/fireCount/evaluationCount). ' +
         'Combine with a narrow date window to stay under the response cap.'),
     },
+    argPolicy: { ruleType: 'plain', includeTrends: 'plain' },
     run: async (args) => {
       const tenantId = enforceDelegatedTenant(args.tenantId);
       // The rows are keyed by UTC day: the backend compares these dates with the key, so only the date goes out.
@@ -1528,6 +1598,7 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
       includeSelfUpdating: z.boolean().optional().default(false)
         .describe('Count self-updating software too.'),
     },
+    argPolicy: { topN: 'plain', includeSelfUpdating: 'plain' },
     run: async (args) => {
       const { tenantId: rawTenantId, topN, includeSelfUpdating } = args;
       const tenantId = enforceDelegatedTenant(rawTenantId);
@@ -1568,12 +1639,22 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
     annotations: READ_ONLY,
     input: {
       tenantId: z.string().optional().describe(tenantIdDescription(ga, delegated, undefined, 'Ignored — data is scoped to your tenant.')),
+      enrollmentClass: z.string().optional().describe('One enrollment class as the rows name it, e.g. "whiteglove".'),
+      includeDaily: z.boolean().optional()
+        .describe(ga ? 'Daily trend rows (default only with tenantId; without one, add enrollmentClass).' : 'Daily trend rows (default true).'),
     },
+    argPolicy: { enrollmentClass: 'plain', includeDaily: 'plain' },
     run: async (args) => {
       const tenantId = enforceDelegatedTenant(args.tenantId);
       const path = pickGlobalOrTenantPath('/api/global/metrics/time-attribution', '/api/metrics/time-attribution', tenantId);
       const data = await apiFetch<TimeAttributionMetricsResponse>(`${path}${buildQuery({ tenantId })}`);
-      return toolResultText(data, MAX_RESULT_SIZE_CHARS.adminStream);
+      // Across all tenants the daily rows (one per day and class) measured 300k+ characters, over the
+      // cap on every call; one tenant's stay far below it, so only the platform-wide default drops them.
+      const platformWide = ga && !tenantId;
+      return toolResultText(
+        shapeTimeAttribution(data, { enrollmentClass: args.enrollmentClass, includeDaily: args.includeDaily ?? !platformWide, platformWide }),
+        MAX_RESULT_SIZE_CHARS.adminStream,
+      );
     },
   }));
 
@@ -1607,6 +1688,7 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
         'Device mode: the device\'s tenant. Fleet mode: scope to one tenant; omit for cross-tenant.',
         'Ignored — data is scoped to your tenant.')),
     },
+    argPolicy: { serialNumber: 'shape' },
     run: async (args) => {
       const { serialNumber, tenantId: rawTenantId } = args;
       const tenantId = enforceDelegatedTenant(rawTenantId);
@@ -1682,6 +1764,7 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
       continuation: ContinuationSchema.optional()
         .describe(CONTINUATION_DESCRIPTION + ' Offset cursor: re-send the same filters with it.'),
     },
+    argPolicy: { scope: 'plain' },
     run: async (args) => {
       const { tenantId: rawTenantId, scope, pageSize, continuation } = args as {
         tenantId?: string; scope?: 'inventory' | 'unmatched'; pageSize: number; continuation?: string;
@@ -1740,6 +1823,7 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
       section: z.string().trim().min(1).max(64).optional()
         .describe('One top-level key of the resource (' + describeResourceSections() + '). Omit for the whole resource.'),
     },
+    argPolicy: { name: 'plain', section: 'plain' },
     run: async (args) => {
       const data = getResourceContent(args.name);
       if (!args.section) return toolResultText(data, MAX_RESULT_SIZE_CHARS.small);
