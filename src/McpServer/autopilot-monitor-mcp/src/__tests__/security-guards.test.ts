@@ -272,7 +272,7 @@ describe('H1 — OAuth redirect_uri allowlist (default = exact vendor callback U
     expect(cursor).toMatchObject({
       ok: true,
       loopback: false,
-      entry: { label: 'Cursor / Grok Build', requireResource: true, standalone: true },
+      entry: { label: 'Cursor / Grok Build', standalone: true },
     });
   });
 
@@ -340,10 +340,9 @@ describe('H1 — OAuth allowlist via MCP_ALLOWED_REDIRECT_HOSTS env override', (
     expect(r.entries.every((e) => e.path !== null && !e.wildcard)).toBe(true);
   });
 
-  it('every built-in entry names its assistant; only the newest one requires `resource` and stands alone', () => {
-    const r = parseAllowedHosts(undefined) as { entries: Array<{ host: string; label?: string; requireResource?: boolean; standalone?: boolean }> };
+  it('every built-in entry names its assistant; only the newest one stands alone', () => {
+    const r = parseAllowedHosts(undefined) as { entries: Array<{ host: string; label?: string; standalone?: boolean }> };
     expect(r.entries.every((e) => typeof e.label === 'string' && e.label.length > 0)).toBe(true);
-    expect(r.entries.filter((e) => e.requireResource).map((e) => e.host)).toEqual(['www.cursor.com']);
     expect(r.entries.filter((e) => e.standalone).map((e) => e.host)).toEqual(['www.cursor.com']);
   });
 
@@ -356,12 +355,12 @@ describe('H1 — OAuth allowlist via MCP_ALLOWED_REDIRECT_HOSTS env override', (
     const r = parseAllowedHosts('WWW.Cursor.com/agents/mcp/oauth/callback/, claude.ai/api/mcp/auth_callback, mycompany.example.com/cb');
     expect(find(r, 'www.cursor.com')).toEqual({
       host: 'www.cursor.com', wildcard: false, path: '/agents/mcp/oauth/callback',
-      label: 'Cursor / Grok Build', requireResource: true, standalone: true,
+      label: 'Cursor / Grok Build', standalone: true,
     });
     expect(find(r, 'claude.ai')).toMatchObject({ label: 'Claude' });
     expect(find(r, 'mycompany.example.com')).toEqual({ host: 'mycompany.example.com', wildcard: false, path: '/cb' });
     expect(matchRedirectUri('https://www.cursor.com/agents/mcp/oauth/callback', r)).toMatchObject({
-      ok: true, entry: { requireResource: true, standalone: true },
+      ok: true, entry: { standalone: true },
     });
     // Another path, the whole host or a wildcard is another address: a plain entry of the operator's own.
     for (const other of ['www.cursor.com/agents/mcp/oauth/Callback', 'www.cursor.com', '*.cursor.com/agents/mcp/oauth/callback']) {

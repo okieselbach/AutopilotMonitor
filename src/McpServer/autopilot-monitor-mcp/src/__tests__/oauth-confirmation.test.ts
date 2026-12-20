@@ -86,8 +86,11 @@ function stubRegistration(registration: { name?: string | null; redirectUri?: st
   return lookups;
 }
 
+/** A sign-in that names this server as its resource, as every client but a tenant registration must. */
 function authorizeUrl(clientId: string, redirectUri: string, extra: Record<string, string> = { state: 'client state' }): string {
-  const q = new URLSearchParams({ client_id: clientId, redirect_uri: redirectUri, code_challenge: CHALLENGE, code_challenge_method: 'S256', ...extra });
+  const q = new URLSearchParams({
+    client_id: clientId, redirect_uri: redirectUri, code_challenge: CHALLENGE, code_challenge_method: 'S256', resource: `${baseUrl}/mcp`, ...extra,
+  });
   return `${baseUrl}/oauth/authorize?${q}`;
 }
 
@@ -489,7 +492,7 @@ describe('/oauth/callback — the browser that confirmed', () => {
     ];
     for (const { redirectUri, clientId } of unconfirmed) {
       // Signed by this server, as a sign-in under way during its update still is; a cookie does not help it.
-      const back = await callback(signState({ redirectUri, clientId }), (await claudePage()).cookie);
+      const back = await callback(signState({ redirectUri, clientId, resource: 'own' }), (await claudePage()).cookie);
       expect(back.status).toBe(400);
       expect(back.location).toBeNull();
       expect(refusal(back.text).error).toBe('access_denied');
@@ -497,6 +500,19 @@ describe('/oauth/callback — the browser that confirmed', () => {
     expect(logLines('oauth_confirm_refused')).toEqual(unconfirmed.map(({ client, host, path }) => (
       { type: 'oauth_confirm_refused', stage: 'callback', host, path, client, reason: 'unbound' }
     )));
+  });
+
+  it('forwards no code of a confirmed sign-in whose state does not record that it named this server', async () => {
+    // Confirmed before this server was updated: the cookie is right, the record of the check is missing.
+    const bound = confirmedState(oauth, { redirectUri: CLAUDE, clientId: signClientId([CLAUDE], 'Some client'), resource: undefined });
+    const back = await callback(bound.state, bound.cookie);
+    expect(back.status).toBe(400);
+    expect(back.location).toBeNull();
+    expect(refusal(back.text).error).toBe('invalid_target');
+    expect(back.setCookie).toEqual([]);
+    expect(logLines('oauth_resource_refused')).toEqual([
+      { type: 'oauth_resource_refused', stage: 'callback', resourceHost: '', client: 'Some client', reason: 'missing' },
+    ]);
   });
 
   it('checks the browser before it looks anything up', async () => {

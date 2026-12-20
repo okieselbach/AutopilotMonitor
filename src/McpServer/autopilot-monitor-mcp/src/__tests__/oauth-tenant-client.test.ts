@@ -173,10 +173,14 @@ const token = (form: Record<string, string>, headers: Record<string, string> = {
 
 /**
  * The proxy's answer to Entra's redirect, for a sign-in of the registration unless `state` says
- * otherwise, in the browser that passed the confirmation page.
+ * otherwise, in the browser that passed the confirmation page. Like Microsoft 365 Copilot, the
+ * registration's client names no resource.
  */
-async function callback(query: string, state: { originalState?: string; redirectUri?: string; clientId?: string } = {}) {
-  const confirmed = confirmedState(oauth, { originalState: 's1', redirectUri: CALLBACK, clientId: CLIENT_ID, ...state });
+async function callback(
+  query: string,
+  state: { originalState?: string; redirectUri?: string; clientId?: string; resource?: 'own' | 'absent' } = {},
+) {
+  const confirmed = confirmedState(oauth, { originalState: 's1', redirectUri: CALLBACK, clientId: CLIENT_ID, resource: 'absent', ...state });
   const res = await fetch(`${baseUrl}/oauth/callback?${query}&state=${encodeURIComponent(confirmed.state)}`, {
     redirect: 'manual',
     headers: { Cookie: confirmed.cookie },
@@ -447,7 +451,7 @@ describe('/oauth/callback with a tenant client', () => {
   it('leaves the code of every other client as Entra issued it, and its address without a fragment', async () => {
     for (const redirectUri of ['http://127.0.0.1:53682/callback', 'https://claude.ai/api/mcp/auth_callback']) {
       stubOutbound({ lookup: 'found' });
-      const r = await callback(`code=${ENTRA_CODE}`, { redirectUri, clientId: signClientId([redirectUri], 'x') });
+      const r = await callback(`code=${ENTRA_CODE}`, { redirectUri, clientId: signClientId([redirectUri], 'x'), resource: 'own' });
       expect(r.status).toBe(302);
       expect(r.target!.searchParams.get('code')).toBe(ENTRA_CODE);
       // A vendor's callback and a local one are no address a caller chose; they stay as they were.

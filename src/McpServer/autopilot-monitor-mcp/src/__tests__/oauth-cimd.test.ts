@@ -51,8 +51,9 @@ beforeEach(() => {
   setClientMetadataDepsForTests({ fetchImpl });
 });
 
+/** A sign-in that names this server as its resource, as every client but a tenant registration must. */
 function authorize(params: Record<string, string>) {
-  const q = new URLSearchParams({ response_type: 'code', code_challenge: CHALLENGE, code_challenge_method: 'S256', ...params });
+  const q = new URLSearchParams({ response_type: 'code', code_challenge: CHALLENGE, code_challenge_method: 'S256', resource: `${baseUrl}/mcp`, ...params });
   return fetch(`${baseUrl}/oauth/authorize?${q}`, { redirect: 'manual' });
 }
 
@@ -163,7 +164,7 @@ describe('/oauth/authorize with a metadata-document client_id', () => {
 describe('/oauth/callback with a metadata-document client_id in the signed state', () => {
   it('re-checks the document (cache) and forwards code + iss to the registered redirect_uri', async () => {
     fetchImpl.mockResolvedValue(doc(['http://127.0.0.1:3000/callback']));
-    const state = signState({ originalState: 'orig', redirectUri: 'http://127.0.0.1:3000/callback', clientId: CLIENT_ID });
+    const state = signState({ originalState: 'orig', redirectUri: 'http://127.0.0.1:3000/callback', clientId: CLIENT_ID, resource: 'own' });
     const res = await fetch(`${baseUrl}/oauth/callback?code=abc&state=${encodeURIComponent(state)}`, { redirect: 'manual' });
     expect(res.status).toBe(302);
     const location = new URL(res.headers.get('location') ?? '');
@@ -175,7 +176,7 @@ describe('/oauth/callback with a metadata-document client_id in the signed state
 
   it('fails closed when the document no longer lists the redirect_uri', async () => {
     fetchImpl.mockResolvedValue(doc(['http://127.0.0.1:3000/elsewhere']));
-    const state = signState({ redirectUri: 'http://127.0.0.1:3000/callback', clientId: CLIENT_ID });
+    const state = signState({ redirectUri: 'http://127.0.0.1:3000/callback', clientId: CLIENT_ID, resource: 'own' });
     const res = await fetch(`${baseUrl}/oauth/callback?code=abc&state=${encodeURIComponent(state)}`, { redirect: 'manual' });
     expect(res.status).toBe(400);
     expect(((await res.json()) as { error: string }).error).toBe('invalid_request');

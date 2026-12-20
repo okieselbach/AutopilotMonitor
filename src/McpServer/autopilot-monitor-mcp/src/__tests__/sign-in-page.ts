@@ -50,11 +50,14 @@ export function pressContinue(baseUrl: string, ticket: string, cookie?: string):
   });
 }
 
-/** The proxy state of a sign-in that passed the confirmation step, and the cookie of the browser that confirmed it. */
+/**
+ * The proxy state of a sign-in that passed the confirmation step, and the cookie of the browser that
+ * confirmed it. Such a sign-in named this server as its resource unless the payload says otherwise.
+ */
 export function confirmedState(
   oauth: OAuth,
   payload: Omit<Parameters<OAuth['signState']>[0], 'browser'>,
 ): { state: string; cookie: string } {
   const { cookieName, cookieValue, browser } = oauth.newBrowserBinding();
-  return { state: oauth.signState({ ...payload, browser }), cookie: `${cookieName}=${cookieValue}` };
+  return { state: oauth.signState({ resource: 'own', ...payload, browser }), cookie: `${cookieName}=${cookieValue}` };
 }

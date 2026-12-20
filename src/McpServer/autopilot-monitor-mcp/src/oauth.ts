@@ -215,6 +215,11 @@ interface ProxyStatePayload {
    * that passed the confirmation page carries it and no loopback sign-in does (see newBrowserBinding).
    */
   browser?: string;
+  /**
+   * What the sign-in named as `resource`, as /oauth/authorize checked it. The callback forwards a code
+   * only for `own`, or for a tenant registration (see checkResource); a state without it is refused.
+   */
+  resource?: 'own' | 'absent';
   iat: number; // unix seconds
 }
 
@@ -396,8 +401,6 @@ interface ListedRedirect {
   pattern: string;
   /** The assistant as this server names it. A name a client sends about itself never stands in for it. */
   label: string;
-  /** The sign-in must name this server as `resource`. */
-  requireResource?: boolean;
   /**
    * A dynamic registration may carry this address only on its own. A desktop app that registers it
    * next to its loopback address is refused and stays on loopback, where the code never leaves the machine.
@@ -435,8 +438,9 @@ interface ListedRedirect {
  *   1. The code is redeemed at the token endpoint this server's own metadata
  *      names. Nobody on the vendor's side — the developer of an agent, the author
  *      of a connector — can enter another endpoint.
- *   2. The client names this server as `resource` (RFC 8707). Required of every
- *      new entry.
+ *   2. The client names this server as `resource` (RFC 8707). /oauth/authorize
+ *      refuses a sign-in without it over every entry (see checkResource), so a
+ *      client that leaves it out cannot use its entry at all.
  *   3. Someone asked for the client.
  * A vendor that fails the first point connects through a tenant registration
  * instead (the `amc_` client ids below), which confines the sign-in to the
@@ -460,12 +464,7 @@ const DEFAULT_REDIRECT_LIST: readonly ListedRedirect[] = [
   // Cursor / Grok Build — the callback of its web app and its cloud agents. The
   // desktop app signs in over loopback. The vendor's bot callback is another
   // path and is not listed.
-  {
-    pattern: 'www.cursor.com/agents/mcp/oauth/callback',
-    label: 'Cursor / Grok Build',
-    requireResource: true,
-    standalone: true,
-  },
+  { pattern: 'www.cursor.com/agents/mcp/oauth/callback', label: 'Cursor / Grok Build', standalone: true },
   // Google Gemini has no documented hosted-web MCP callback; Gemini CLI uses
   // loopback redirects, which are always allowed. No entry needed.
 ];
@@ -476,7 +475,6 @@ export interface AllowedRedirectEntry {
   path: string | null; // null → any path; else exact pathname (case-sensitive, trailing-slash tolerant)
   /** Set on the built-in entries. An entry of the env override carries them only when it repeats a built-in address. */
   label?: string;
-  requireResource?: boolean;
   standalone?: boolean;
 }
 
@@ -886,9 +884,19 @@ function redirectRefusalText(uri: unknown, reason: RedirectRefusal): string {
  * for. A client that follows the MCP specification sends the URL of the MCP server it connects to. A
  * foreign server that passes this proxy off as its own authorization server therefore shows up here
  * and is refused, instead of its user signing in and the client carrying the token to that server.
- * Compared by origin; several values must all match. A request without the parameter is admitted as
- * before, unless the redirect list entry of the sign-in requires it — which only the authorize step
- * can tell: the token endpoint has no state to know the entry by. Both steps refuse a foreign value.
+ * Compared by origin; several values must all match.
+ *
+ * A sign-in must name this server, because a client that leaves the parameter out may have been sent
+ * here by a foreign server just the same, and would carry the token there. /oauth/authorize refuses
+ * such a sign-in before the confirmation page and before Entra; the proxy state carries the result,
+ * and the callback forwards no code without it. The token endpoint needs no copy of that decision:
+ * Entra redeems a code only together with the callback address it was issued for, so every code a
+ * client holds has passed the callback. It refuses a foreign value and admits a missing one.
+ *
+ * The one exception is a tenant registration. A Tenant Admin created it for the exact callback of one
+ * assistant and entered its id there, so its code reaches that assistant only, and its sign-in is
+ * confined to the registering organization. Microsoft 365 Copilot signs in this way and sends no
+ * `resource`.
  */
 type ResourceCheck = { state: 'own' | 'absent' } | { state: 'foreign'; host: string };
 
@@ -925,6 +933,11 @@ function checkResource(value: unknown, baseUrl: string): ResourceCheck {
 const resourceForeignText = (baseUrl: string) =>
   `resource names another server; this sign-in issues tokens for ${baseUrl}/mcp only`;
 const RESOURCE_MISSING_TEXT = 'resource is required for this client: send the URL of this MCP server (RFC 8707)';
+/**
+ * At the callback only a proxy state signed before the state carried the check lacks it: a sign-in
+ * under way during an update of this server.
+ */
+const RESOURCE_UNCHECKED_TEXT = 'This sign-in began before an update of this server. Start the connection again in your AI assistant.';
 
 function logResourceRefused(stage: OAuthStage, client: string, reason: 'foreign' | 'missing', resourceHost = ''): void {
   logOAuthLine('oauth_resource_refused', { stage, resourceHost, client, reason });
@@ -944,9 +957,9 @@ const assistantName = (entry: AllowedRedirectEntry) => entry.label ?? entry.host
 /**
  * The line of a sign-in that passed every check of its step: at authorize, at the confirmation step
  * and at the callback. Next to the refusal lines it shows which clients sign in over which address,
- * whether they name this server as `resource` — the data that decides when the parameter becomes
- * required of every list entry — and how far each sign-in got: `page` is `shown` at authorize,
- * `confirmed` at the two steps after it, and `none` for a loopback sign-in, which has no page.
+ * whether they name this server as `resource` (only a tenant registration may sign in without it),
+ * and how far each sign-in got: `page` is `shown` at authorize, `confirmed` at the two steps after
+ * it, and `none` for a loopback sign-in, which has no page.
  */
 function logSignIn(
   stage: OAuthStage,
@@ -1394,7 +1407,8 @@ export function createOAuthRouter(): Router {
       });
       return;
     }
-    if (!tenantClient && target.ok && !target.loopback && target.entry.requireResource && resource.state === 'absent') {
+    // After the address check, so a client no list admits still shows up as that (D-468).
+    if (!tenantClient && resource.state === 'absent') {
       logResourceRefused('authorize', clientHint(client_id), 'missing');
       res.status(400).json({ error: 'invalid_target', error_description: RESOURCE_MISSING_TEXT });
       return;
@@ -1421,7 +1435,7 @@ export function createOAuthRouter(): Router {
       // HMAC-signed state: tampering or replay (>10 min) fails verification at
       // /oauth/callback. The original client state is preserved inside the
       // signed payload and re-emitted to the client unchanged.
-      const proxyState = signState({ originalState: state, redirectUri: redirect_uri, clientId: client_id });
+      const proxyState = signState({ originalState: state, redirectUri: redirect_uri, clientId: client_id, resource: resource.state });
       res.redirect(entraAuthorizeUrl(baseUrl, proxyState, code_challenge, registered.tenantId));
       return;
     }
@@ -1483,7 +1497,7 @@ export function createOAuthRouter(): Router {
     }
     logSignIn('confirm', client, redirectUri, matchRedirectUri(redirectUri), 'confirmed', resource);
     // The proxy state of a confirmed sign-in carries the hash, and the callback asks for the cookie.
-    const proxyState = signState({ originalState, redirectUri, clientId, browser });
+    const proxyState = signState({ originalState, redirectUri, clientId, browser, resource });
     res.redirect(303, entraAuthorizeUrl(baseUrl, proxyState, codeChallenge, tenantId));
   });
 
@@ -1535,6 +1549,14 @@ export function createOAuthRouter(): Router {
         error: 'invalid_request',
         error_description: redirectRefusalText(redirectUri, target.reason),
       });
+      return;
+    }
+    // A code goes back only for a sign-in that named this server, or a tenant registration's (see
+    // checkResource). /oauth/authorize admits no other, so this ends only a sign-in under way while
+    // this server was updated, whose state does not carry the check yet.
+    if (boundRegistrationId === null && decoded.resource !== 'own') {
+      logResourceRefused('callback', clientHint(clientId), 'missing');
+      res.status(400).json({ error: 'invalid_target', error_description: RESOURCE_UNCHECKED_TEXT });
       return;
     }
     // The browser check, before anything is looked up or sent on: a sign-in whose result goes to an
@@ -1653,7 +1675,9 @@ export function createOAuthRouter(): Router {
     const clientId = tokenClientId(field('client_id'), req.headers.authorization);
 
     // The token request names the resource again (RFC 8707 §2.2). A foreign one is refused here,
-    // before the grant is opened and before anything goes out to Entra under this app's secret.
+    // before the grant is opened and before anything goes out to Entra under this app's secret. A
+    // missing one is admitted: the code passed the callback, which forwards none of a sign-in that did
+    // not name this server (see checkResource).
     const resource = checkResource(form.resource, baseUrl);
     if (resource.state === 'foreign') {
       logResourceRefused('token', clientHint(clientId), 'foreign', resource.host);

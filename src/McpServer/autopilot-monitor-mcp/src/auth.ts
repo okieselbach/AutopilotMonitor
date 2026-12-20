@@ -11,10 +11,11 @@
  * server to accept only tokens issued for itself and never to transit them downstream. The
  * compensations: the backend validates signature, issuer, audience and lifetime on EVERY
  * forwarded call (this server never treats a token as valid on its own), /api/auth/mcp decides
- * MCP eligibility per principal, and every tool reaches only its own backend path (followNextLink
- * basePath pinning). Audience separation would need a second app registration with consent in
- * every customer tenant plus an on-behalf-of exchange, and would break the app-only
- * service-principal path — not built until a reviewer requires it.
+ * MCP eligibility per principal, every tool reaches only its own backend path (followNextLink
+ * basePath pinning), and the OAuth proxy completes only a sign-in that named this server as its
+ * `resource`, or a tenant registration's (oauth.ts, checkResource). Audience separation would need
+ * a second app registration with consent in every customer tenant plus an on-behalf-of exchange,
+ * and would break the app-only service-principal path — not built until a reviewer requires it.
  */
 
 import { createDecoder } from './jwt-decode.js';
