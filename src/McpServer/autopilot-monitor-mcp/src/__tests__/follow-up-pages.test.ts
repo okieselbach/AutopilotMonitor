@@ -181,6 +181,9 @@ function listBackend(url: URL): unknown {
     return { success: true, total: rows.length, software: rows.slice(skip, skip + Number(url.searchParams.get('take'))) };
   }
   if (SLICED_PATHS.has(url.pathname)) return { success: true, totalCount: rows.length, total: rows.length, sessions: rows, inventory: rows };
+  if (url.pathname === '/api/global/metrics/tenant-activity') {
+    return { windowDays: 30, totals: {}, daily: [], tenants: rows.map((r) => ({ ...r, stage: 'active', enrollments: 10 - r.n })) };
+  }
   const page = { success: true, count: rows.length, sessions: rows, events: rows, entities: rows, tenants: rows, submissions: rows, annotations: rows, items: rows, stats: {} };
   if (url.searchParams.get('continuation') === 'c2') return page;
   const echo = new URLSearchParams(url.searchParams);
@@ -205,6 +208,7 @@ const PAGED_LISTS: Array<{ op: string; tool: string; args: Record<string, unknow
   { op: 'get_metrics.fleet', tool: 'get_metrics', args: { metric: 'fleet', days: 30 }, path: '/api/global/sessions' },
   { op: 'get_metrics.software', tool: 'get_metrics', args: { metric: 'software', tenantId: TENANT, pageSize: 1 }, path: '/api/vulnerability/software-inventory' },
   { op: 'get_metrics.software', tool: 'get_metrics', args: { metric: 'software', scope: 'unmatched', pageSize: 1 }, path: '/api/vulnerability/unmatched-software' },
+  { op: 'get_metrics.tenant_activity', tool: 'get_metrics', args: { metric: 'tenant_activity', view: 'ranking', days: 30, pageSize: 1 }, path: '/api/global/metrics/tenant-activity' },
   { op: 'get_tenants.list', tool: 'get_tenants', args: { view: 'list', fields: 'tenantId,domainName' }, path: '/api/config/all' },
   { op: 'query_logs.audit', tool: 'query_logs', args: { source: 'audit', action: 'config_updated', days: 7 }, path: '/api/global/audit/logs' },
   { op: 'query_logs.ops', tool: 'query_logs', args: { source: 'ops', category: 'Maintenance', days: 7 }, path: '/api/global/ops-events' },

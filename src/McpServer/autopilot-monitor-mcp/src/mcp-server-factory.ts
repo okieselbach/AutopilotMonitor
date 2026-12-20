@@ -52,7 +52,8 @@ export function buildInstructions(deps: ServerDeps, ga: boolean, strictGa: boole
   // also a member of their own home tenant may name it too (routed to the member path), so surface it.
   const scopeLine = ga
     ? 'Scope: omit tenantId for cross-tenant queries (platform scope); pass tenantId to scope to one tenant. ' +
-      'Platform scope omits tenants flagged detectionImprovementOptOut (get_tenants); support use only.'
+      'Platform scope omits tenants flagged detectionImprovementOptOut (get_tenants) from session, event and device ' +
+      'lists, not from counts; support use only.'
     : delegated
       ? 'Scope: delegated (MSP) administrator — every call MUST name a tenantId (only ' +
         'get_metrics(metric="fleet") spans all your managed tenants). ' +

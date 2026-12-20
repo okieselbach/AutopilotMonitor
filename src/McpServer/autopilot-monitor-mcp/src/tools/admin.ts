@@ -139,7 +139,6 @@ import type {
   RuleSubmissionListResponse,
   SuccessMessageResponse,
   RuleStatsResponse,
-  RuleStatsRuleAggregate,
   SessionAnnotationListResponse,
   SessionCopyRequest,
   SessionCopyResponse,
@@ -177,10 +176,36 @@ import {
   type ApiErrorCode,
 } from '../generated/wire-vocabularies.generated.js';
 
+/** The columns of a time-attribution segment: segmentKey -> these values, in seconds. */
+export const TIME_SEGMENT_COLUMNS = ['medianSeconds', 'p75Seconds', 'p90Seconds'] as const;
+/** The columns of a blocking-app row; `app` is a key of appIds. */
+export const TIME_APP_COLUMNS = ['app', 'sessionCount', 'medianSeconds', 'p75Seconds', 'medianSavingSeconds', 'p75SavingSeconds'] as const;
+
+/**
+ * One time-attribution row in table form, without loss: the segments as segmentKey -> [median, p75, p90] and the
+ * blocking apps as rows of TIME_APP_COLUMNS whose first cell is the app's label. The appId of a label stands once
+ * in `appIds`; a name that two app ids share gets the id in its label, so no row loses which app it was. The
+ * object form repeated every key and the 36-character app id on every app of every day: 111,742 characters for
+ * 30 WhiteGlove days across all tenants (2026-12-20), 46,251 in this form.
+ */
+function timeRowAsTable(
+  row: TimeAttributionDailyAggregate,
+  labelOf: (app: TimeAttributionDailyAggregate['topBlockingApps'][number]) => string,
+): Record<string, unknown> {
+  const { segmentStats = [], topBlockingApps = [], ...rest } = row;
+  return {
+    ...rest,
+    segments: Object.fromEntries(segmentStats.map((s) => [s.segmentKey, [s.medianSeconds, s.p75Seconds, s.p90Seconds]])),
+    topBlockingApps: topBlockingApps.map((a) =>
+      [labelOf(a), a.sessionCount, a.medianSeconds, a.p75Seconds, a.medianSavingSeconds, a.p75SavingSeconds]),
+  };
+}
+
 /**
  * get_metrics(metric="time") narrowed to what the call asks for: one enrollment class, and the daily
  * rows (the size driver: one per day and class) only with includeDaily. A class the rows do not name
  * returns empty lists plus the names that have data, since the classes are the backend's to define.
+ * Every row comes in table form (timeRowAsTable), with the column names once at the top.
  */
 export function shapeTimeAttribution(
   data: TimeAttributionMetricsResponse,
@@ -192,11 +217,24 @@ export function shapeTimeAttribution(
   const classes = allClasses.filter(inClass);
   const daily = allDaily.filter(inClass);
   const named = [...new Set([...allClasses, ...allDaily].map((row) => row.enrollmentClass))];
-  return {
+  const shown = includeDaily ? [...classes, ...daily] : classes;
+  const idsByName = new Map<string, Set<string>>();
+  for (const app of shown.flatMap((row) => row.topBlockingApps ?? [])) {
+    idsByName.set(app.appName, (idsByName.get(app.appName) ?? new Set()).add(app.appId));
+  }
+  const appIds: Record<string, string> = {};
+  const labelOf = (app: TimeAttributionDailyAggregate['topBlockingApps'][number]): string => {
+    const label = (idsByName.get(app.appName)?.size ?? 0) > 1 ? `${app.appName} [${app.appId}]` : app.appName;
+    appIds[label] = app.appId;
+    return label;
+  };
+  const shaped = {
     ...rest,
-    classes,
+    segmentColumns: TIME_SEGMENT_COLUMNS,
+    appColumns: TIME_APP_COLUMNS,
+    classes: classes.map((row) => timeRowAsTable(row, labelOf)),
     ...(includeDaily
-      ? { daily }
+      ? { daily: daily.map((row) => timeRowAsTable(row, labelOf)) }
       : {
         dailyNote: `${daily.length} daily rows omitted: includeDaily=true returns them` +
           (platformWide && enrollmentClass === undefined ? ', with one enrollmentClass to stay under the response cap.' : '.'),
@@ -204,6 +242,46 @@ export function shapeTimeAttribution(
     ...(enrollmentClass !== undefined && classes.length === 0 && daily.length === 0
       ? { enrollmentClassNote: `No rows of enrollmentClass "${enrollmentClass}"; classes with data: ${named.join(', ') || 'none'}.` }
       : {}),
+  };
+  return { ...shaped, appIds };
+}
+
+/**
+ * get_metrics(metric="rules") without loss and with the rules that fired apart from the rest: `rules` holds the
+ * rules that fired (most fires first), `silentRules` the rules evaluated in the window that never fired, without
+ * the fire count, hit rate and confidence they have at 0 (most evaluations first). A single list ranked them
+ * together, so a tie at 0 fires hid behind dozens of identical rows. With includeTrends each rule keeps the days it
+ * was evaluated or fired (a silent rule: date and evaluationCount); without it the daily rows (the size driver)
+ * stay out, with a note. topRuleByFireCount is left out when no rule fired: it named a rule with 0 fires.
+ */
+export function shapeRuleStats(data: RuleStatsResponse, includeTrends: boolean): Record<string, unknown> {
+  const { rules = [], summary, regressions, ...rest } = data;
+  const fired = rules
+    .filter((r) => r.fireCount > 0)
+    .sort((a, b) => b.fireCount - a.fireCount || a.ruleId.localeCompare(b.ruleId))
+    .map(({ trend, ...r }) => ({
+      ...r,
+      ...(includeTrends ? { trend: (trend ?? []).filter((p) => p.evaluationCount > 0 || p.fireCount > 0) } : {}),
+    }));
+  const silent = rules
+    .filter((r) => r.fireCount <= 0)
+    .sort((a, b) => b.evaluationCount - a.evaluationCount || a.ruleId.localeCompare(b.ruleId))
+    .map(({ trend, fireCount: _fires, hitRate: _rate, avgConfidenceScore: _confidence, ...r }) => ({
+      ...r,
+      ...(includeTrends
+        ? { trend: (trend ?? []).filter((p) => p.evaluationCount > 0).map((p) => ({ date: p.date, evaluationCount: p.evaluationCount })) }
+        : {}),
+    }));
+  const { topRuleByFireCount, ...summaryRest } = summary ?? ({} as RuleStatsResponse['summary']);
+  return {
+    ...rest,
+    ...(summary ? { summary: fired.length > 0 && topRuleByFireCount !== undefined ? { ...summaryRest, topRuleByFireCount } : summaryRest } : {}),
+    regressions,
+    rules: fired,
+    silentRules: silent,
+    ...(includeTrends
+      ? {}
+      : { trendsNote: 'Per-rule daily trend rows omitted. Re-call with includeTrends=true (plus a narrow from/to window) to include them.' }),
   };
 }
 
@@ -952,21 +1030,38 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
     annotations: READ_ONLY,
     input: {
       ...tenantActivityWindow.input,
-      view: z.enum(TENANT_ACTIVITY_VIEWS).optional().default('summary')
+      view: z.enum(TENANT_ACTIVITY_VIEWS).optional()
         .describe('Default summary.'),
       stage: z.enum(TENANT_ACTIVITY_STAGES).optional()
         .describe(`view=lifecycle only: that one stage, up to ${TENANT_ACTIVITY_CAPS.oneStage} rows (active and quiet too).`),
+      pageSize: z.coerce.number().int().min(1).max(TENANT_ACTIVITY_CAPS.rankingPageMax).optional()
+        .describe(pageSizeDescription(TENANT_ACTIVITY_CAPS.rankingPage, TENANT_ACTIVITY_CAPS.rankingPageMax)),
+      continuation: ContinuationSchema.optional()
+        .describe(CONTINUATION_DESCRIPTION),
     },
     argPolicy: { view: 'plain', stage: 'plain' },
     run: async (args) => {
-      const { view, stage } = args;
+      const { stage, continuation } = args;
+      // Only view=ranking pages; its nextLink names the view, so a follow-up sent with the nextLink alone stays on it.
+      const view = args.view ?? (continuation ? TENANT_ACTIVITY_VIEWS.find((v) => v === nextLinkParam(continuation, 'view')) : undefined) ?? 'summary';
       if (stage && view !== 'lifecycle') {
         throw new InvalidArgumentsError(
           `stage applies to view=lifecycle only; re-send with view=lifecycle and stage=${stage}.`);
       }
-      const days = tenantActivityWindow.days(args);
-      const data = await apiFetch<GetTenantActivityResponse>(`/api/global/metrics/tenant-activity${buildQuery({ days })}`);
-      return toolResultText(shapeTenantActivity(data, view, stage), MAX_RESULT_SIZE_CHARS.adminStream);
+      if ((args.pageSize !== undefined || continuation) && view !== 'ranking') {
+        throw new InvalidArgumentsError('pageSize and continuation apply to view=ranking only.');
+      }
+      if (view !== 'ranking') {
+        const days = tenantActivityWindow.days(args);
+        const data = await apiFetch<GetTenantActivityResponse>(`/api/global/metrics/tenant-activity${buildQuery({ days })}`);
+        return toolResultText(shapeTenantActivity(data, view, stage), MAX_RESULT_SIZE_CHARS.adminStream);
+      }
+      // The backend answers the whole ranking at once; the tool cuts the page, and its nextLink carries the window.
+      const page = offsetPageRequest('/api/global/metrics/tenant-activity', { days: tenantActivityWindow.days(args), view },
+        continuation, args.pageSize, TENANT_ACTIVITY_CAPS.rankingPage);
+      const data = await apiFetch<GetTenantActivityResponse>(page.path);
+      const shaped = shapeTenantActivity(data, view, undefined, page);
+      return toolResultText({ ...shaped, nextLink: offsetNextLink(page, Number(shaped.total)) }, MAX_RESULT_SIZE_CHARS.adminStream);
     },
   }));
 
@@ -1571,17 +1666,8 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
       const params: Record<string, string | undefined> = { startDate, endDate, ruleType: args.ruleType };
       if (tenantId) params.tenantId = tenantId;
       const prefix = pickGlobalOrTenantPath('/api/global/metrics', '/api/metrics', tenantId);
-      const data = await apiFetch<RuleStatsResponse & { trendsNote?: string }>(`${prefix}/rule-stats${buildQuery(params)}`);
-      // The per-rule daily trend arrays are the size driver (one row per rule
-      // per day; a 30-day platform-scope response reaches 150k+ chars and gets
-      // host-truncated). Aggregates stay intact — trends only on request.
-      // (Dropping `trend` and adding `trendsNote` is this tool's OUTPUT contract,
-      // layered on the wire type — hence the Partial view for the delete.)
-      if (!args.includeTrends && Array.isArray(data?.rules)) {
-        for (const rule of data.rules) delete (rule as Partial<RuleStatsRuleAggregate>).trend;
-        data.trendsNote = 'Per-rule daily trend rows omitted. Re-call with includeTrends=true (plus a narrow from/to window) to include them.';
-      }
-      return toolResultText(data, MAX_RESULT_SIZE_CHARS.small);
+      const data = await apiFetch<RuleStatsResponse>(`${prefix}/rule-stats${buildQuery(params)}`);
+      return toolResultText(shapeRuleStats(data, args.includeTrends === true), MAX_RESULT_SIZE_CHARS.small);
     },
   }));
 

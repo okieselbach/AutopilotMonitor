@@ -23,6 +23,7 @@ import type {
   ImeVersionHistoryEntry,
   ImeVersionHistoryLeanEntry,
   MetricsSummaryResponse,
+  MetricsSummaryTenantItem,
   SessionExportTicketResponse,
   SessionListResponse,
 } from '../generated/wire-types.generated.js';
@@ -60,6 +61,60 @@ export const PHASE_EVENT_TYPES = new Set([
   'phase_transition', 'esp_phase_changed', 'enrollment_type_detected',
   'enrollment_complete', 'enrollment_failed', 'desktop_arrived',
 ]);
+// Info-level key events that carry an outcome. When the timeline is cut they outrank the info-level
+// starts: ranked equal, the earliest events won and the end of a long session vanished from the timeline.
+export const INFO_OUTCOME_EVENT_TYPES = new Set([
+  'app_install_completed', 'app_install_skipped', 'script_completed', 'app_tracking_summary',
+]);
+// Where a cumulative app summary stops being superseded by the next one (foldableKeyEvents).
+const PHASE_BOUNDARY_EVENT_TYPES = new Set(['phase_transition', 'esp_phase_changed']);
+const APP_OUTCOME_EVENT_TYPES = new Set(['app_install_completed', 'app_install_failed', 'app_install_skipped']);
+
+/**
+ * Key events that only repeat what the timeline already says, folded out before the cap:
+ * - an Info `app_tracking_summary` is a cumulative snapshot (the agent counts every app it has seen), so
+ *   the next one supersedes it; the last one before each phase boundary and the last one overall stay;
+ * - an `app_install_started` with the same message as the previous one and no app outcome in between is
+ *   the same install going on after its download (IME reports Installing before and after Downloading).
+ * A Warning or Error event is never folded. Exported for the unit tests.
+ */
+export function foldableKeyEvents<E extends Partial<EnrollmentEvent>>(events: readonly E[]): Set<E> {
+  const folded = new Set<E>();
+  const chronological = [...events].sort((a, b) => String(a.timestamp ?? '').localeCompare(String(b.timestamp ?? '')));
+  let openSummary: E | undefined;
+  let lastStartMessage: string | undefined;
+  for (const e of chronological) {
+    const type = String(e.eventType ?? '');
+    const info = String(e.severity ?? '') === 'Info';
+    if (PHASE_BOUNDARY_EVENT_TYPES.has(type)) openSummary = undefined;
+    if (APP_OUTCOME_EVENT_TYPES.has(type)) lastStartMessage = undefined;
+    if (type === 'app_tracking_summary' && info) {
+      if (openSummary) folded.add(openSummary);
+      openSummary = e;
+    }
+    if (type === 'app_install_started') {
+      const message = String(e.message ?? '');
+      if (info && message !== '' && message === lastStartMessage) folded.add(e);
+      lastStartMessage = message;
+    }
+  }
+  return folded;
+}
+
+/** What the cap left out of the timeline: how many per event type, and their time span. */
+export function droppedKeyEvents(dropped: ReadonlyArray<Partial<EnrollmentEvent>>): Record<string, unknown> | undefined {
+  if (dropped.length === 0) return undefined;
+  const byType: Record<string, number> = {};
+  for (const e of dropped) {
+    const type = String(e.eventType ?? '');
+    byType[type] = (byType[type] ?? 0) + 1;
+  }
+  const times = dropped.map((e) => String(e.timestamp ?? '')).filter((t) => t !== '').sort();
+  return {
+    byType: Object.fromEntries(Object.entries(byType).sort(([a, x], [b, y]) => y - x || a.localeCompare(b))),
+    ...(times.length > 0 ? { from: times[0], to: times[times.length - 1] } : {}),
+  };
+}
 
 // Mirrors the agent's 24 h source-timestamp staleness clamp (session eaf3d8c4).
 const HISTORIC_REPLAY_THRESHOLD_MS = 24 * 60 * 60 * 1000;
@@ -561,12 +616,14 @@ export function addSessionOperations(reg: OperationRegistry, ctx: CatalogContext
       // root cause of the previous 80 KB+ responses; callers needing full payloads
       // pull them via query_events(mode="timeline") with the same sessionId.
       const KEY_EVENTS_CAP = 50;
-      const allKey = allEvents.filter((e) => {
+      const keyCandidates = allEvents.filter((e) => {
         const et = String(e.eventType ?? '');
         if (EXCLUDED_EVENT_TYPES.has(et)) return false;
         if (KEY_EVENT_TYPES.has(et)) return true;
         return (SEVERITY_RANK[String(e.severity ?? '')] ?? -1) >= 2;
       });
+      const folded = foldableKeyEvents(keyCandidates);
+      const allKey = keyCandidates.filter((e) => !folded.has(e));
 
       const relevanceScore = (e: Partial<EnrollmentEvent>): number => {
         // Benign compliant detection mis-stamped Error → rank as info-level, not top.
@@ -577,6 +634,7 @@ export function addSessionOperations(reg: OperationRegistry, ctx: CatalogContext
         if (sev >= 3) return 100;                        // Error/Critical
         if (PHASE_EVENT_TYPES.has(String(e.eventType ?? ''))) return 60;
         if (sev === 2) return 30;                        // Warning
+        if (INFO_OUTCOME_EVENT_TYPES.has(String(e.eventType ?? ''))) return 15; // info-level outcome
         return 10;                                       // info-level key event
       };
 
@@ -588,6 +646,7 @@ export function addSessionOperations(reg: OperationRegistry, ctx: CatalogContext
 
       const truncated = sortedKey.length > KEY_EVENTS_CAP;
       const cappedKey = truncated ? sortedKey.slice(0, KEY_EVENTS_CAP) : sortedKey;
+      const dropped = droppedKeyEvents(sortedKey.slice(KEY_EVENTS_CAP));
 
       // Re-sort the displayed slice chronologically — easier to read as a timeline.
       cappedKey.sort((a, b) => String(a.timestamp ?? '').localeCompare(String(b.timestamp ?? '')));
@@ -596,7 +655,8 @@ export function addSessionOperations(reg: OperationRegistry, ctx: CatalogContext
         timestamp: e.timestamp,
         eventType: e.eventType,
         severity: e.severity,
-        phase: phaseName(e.phase, s.enrollmentType),
+        // Most agent events carry no phase; "Unknown" on them was noise, so the key stays out (the notes say so).
+        ...(phaseName(e.phase, s.enrollmentType) === 'Unknown' ? {} : { phase: phaseName(e.phase, s.enrollmentType) }),
         message: e.message,
         source: e.source,
         // The exit code on a corrected run was another script's: no catalog text for it.
@@ -660,6 +720,8 @@ export function addSessionOperations(reg: OperationRegistry, ctx: CatalogContext
           keyEventsTotal: sortedKey.length,
           keyEventsShown: mappedEvents.length,
           keyEventsTruncated: truncated,
+          ...(dropped ? { keyEventsDropped: dropped } : {}),
+          keyEventsFolded: folded.size,
           errorCount,
           warningCount,
           // `started` events can under-count vs terminal ones (dependencies and
@@ -694,7 +756,7 @@ export function addSessionOperations(reg: OperationRegistry, ctx: CatalogContext
       const days = outcomesWindow.days(args);
       const prefix = pickGlobalOrTenantPath('/api/global/metrics', '/api/metrics', tenantId);
       const data = await apiFetch<MetricsSummaryResponse>(`${prefix}/summary${buildQuery({ tenantId, days })}`);
-      return toolResultText(data, MAX_RESULT_SIZE_CHARS.fleetAggregate);
+      return toolResultText(shapeOutcomes(data), MAX_RESULT_SIZE_CHARS.fleetAggregate);
     },
   }));
 
@@ -784,25 +846,70 @@ export function addSessionOperations(reg: OperationRegistry, ctx: CatalogContext
   }));
 }
 
+/** The status counts of an outcomes row that the answer leaves out at 0 (the notes say a missing count is 0). */
+const OUTCOME_COUNTS_OMITTED_AT_ZERO: ReadonlyArray<Exclude<keyof MetricsSummaryTenantItem, 'windowDays'>> =
+  ['succeeded', 'inProgress', 'pending', 'stalled', 'awaitingUser', 'incomplete', 'other'];
+
+/**
+ * get_metrics(metric="outcomes") without loss and in the order a question asks for: the tenants with the most
+ * failed sessions first (then the most sessions, then the id), the window once instead of on every row, and the
+ * status counts that are 0 left out. tenantId, totalSessions, failed and failureRate stay on every row.
+ */
+export function shapeOutcomes(data: MetricsSummaryResponse): Record<string, unknown> {
+  const rows = [...(data.summary ?? [])].sort((a, b) =>
+    b.failed - a.failed || b.totalSessions - a.totalSessions || a.tenantId.localeCompare(b.tenantId));
+  return {
+    success: data.success,
+    windowDays: data.windowDays,
+    tenants: rows.length,
+    summary: rows.map(({ windowDays: _windowDays, ...row }) => {
+      const kept: Record<string, unknown> = { ...row };
+      for (const count of OUTCOME_COUNTS_OMITTED_AT_ZERO) if (row[count] === 0) delete kept[count];
+      return kept;
+    }),
+  };
+}
+
 /**
  * get_metrics(metric="ime_patterns") with the hit-rate matrix (one cell per IME version and pattern,
- * 1,344 cells and 179k characters measured) only for one version or one pattern. Versions, patterns
- * and the open drift alerts always come.
+ * 1,344 cells and 179k characters measured) only for one version or one pattern. The open drift alerts
+ * always come. Without a filter every version and pattern comes; a filter keeps of its own axis only the
+ * entry it names (the cells' other axis stays whole, since each cell needs its row) and says how many
+ * entries it left out and which call lists them all. A filter that matches no cell keeps both axes
+ * whole, so the right version or patternId can be taken from them.
  */
 export function shapeImePatternHealth(
   data: ImePatternHealthResponse,
   filter: { imeAgentVersion?: string; patternId?: string },
 ): Record<string, unknown> {
   const { imeAgentVersion, patternId } = filter;
-  const { cells: allCells = [], ...rest } = data;
+  const { cells: allCells = [], versions: allVersions = [], patterns: allPatterns = [], ...rest } = data;
   if (imeAgentVersion === undefined && patternId === undefined) {
-    return { ...rest, cellsNote: `${allCells.length} cells (hit rate per IME version and pattern) omitted: pass imeAgentVersion or patternId.` };
+    return {
+      ...rest,
+      versions: allVersions,
+      patterns: allPatterns,
+      cellsNote: `${allCells.length} cells (hit rate per IME version and pattern) omitted: pass imeAgentVersion or patternId.`,
+    };
   }
   const cells = allCells.filter((cell) =>
     (imeAgentVersion === undefined || cell.version === imeAgentVersion) && (patternId === undefined || cell.patternId === patternId));
-  return cells.length > 0
-    ? { ...rest, cells }
-    : { ...rest, cells, cellsNote: 'No cell matches: take the version from versions[] and the patternId from patterns[].' };
+  if (cells.length === 0) {
+    return { ...rest, versions: allVersions, patterns: allPatterns, cells, cellsNote: 'No cell matches: take the version from versions[] and the patternId from patterns[].' };
+  }
+  const versions = imeAgentVersion === undefined ? allVersions : allVersions.filter((v) => v.version === imeAgentVersion);
+  const patterns = patternId === undefined ? allPatterns : allPatterns.filter((p) => p.patternId === patternId);
+  const left = [
+    ...(versions.length < allVersions.length ? [`${allVersions.length - versions.length} other versions`] : []),
+    ...(patterns.length < allPatterns.length ? [`${allPatterns.length - patterns.length} other patterns`] : []),
+  ];
+  return {
+    ...rest,
+    versions,
+    patterns,
+    cells,
+    ...(left.length > 0 ? { axesNote: `${left.join(' and ')} omitted: the call without the filter lists them all.` } : {}),
+  };
 }
 
 /** Payload keys that carry an error code, in the order a reader wants them explained. */

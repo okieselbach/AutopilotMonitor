@@ -8,9 +8,10 @@
  * which reads as "not applicable").
  *
  * Rows are slim on purpose: a full tenant row is about 500 characters (950 with a 90-day daily series), so the lists in
- * full would pass the adminStream response cap, and the route has no paging to fall back on. A ranking row carries the
- * figures of the ranking columns; a lifecycle row carries the tenant's id, domain and edition plus the figures of its
- * stage.
+ * full would pass the adminStream response cap, and the route has no paging to fall back on. A ranking row carries its
+ * rank and the figures of the ranking columns; a lifecycle row carries the tenant's id, domain and edition plus the
+ * figures of its stage. view=ranking is the one list a question walks by position ("places 51 to 55"), so it comes in
+ * pages the tool cuts from the whole answer.
  */
 
 import type { GetTenantActivityResponse, TenantActivityTenantItem } from './generated/wire-types.generated.js';
@@ -25,8 +26,10 @@ export const TENANT_ACTIVITY_CAPS = {
   mostActive: 15,
   /** summary: the head of each lifecycle list. */
   summaryStage: 10,
-  /** view=ranking: the tenants with enrollments in the window. */
-  ranking: 300,
+  /** view=ranking: the tenants with enrollments in the window, per page (pageSize). */
+  rankingPage: 50,
+  /** view=ranking: the largest page. */
+  rankingPageMax: 300,
   /** view=lifecycle without stage: each lifecycle list. */
   lifecycleStage: 100,
   /** view=lifecycle with stage: that one stage. */
@@ -140,14 +143,22 @@ const SUMMARY_NOTE =
 
 const LIFECYCLE_NOTE = `stage= lists one stage up to ${TENANT_ACTIVITY_CAPS.oneStage} rows, active and quiet included.`;
 
+/** The rows of view=ranking a page shows: its position in the whole list and its length. */
+export interface RankingPage {
+  offset: number;
+  pageSize: number;
+}
+
 /**
  * One view of the tenant activity. `stage` applies to view=lifecycle only (the tool refuses it with another view):
- * that one stage's list instead of the four lifecycle lists.
+ * that one stage's list instead of the four lifecycle lists. view=ranking shows the rows of `page` (the first
+ * page by default), each with its rank in the whole list, and the length of that list.
  */
 export function shapeTenantActivity(
   data: GetTenantActivityResponse,
   view: TenantActivityView,
   stage?: TenantActivityStage,
+  page: RankingPage = { offset: 0, pageSize: TENANT_ACTIVITY_CAPS.rankingPage },
 ): Record<string, unknown> {
   const head = {
     view,
@@ -182,8 +193,16 @@ export function shapeTenantActivity(
         stages: lifecycleLists(data.tenants, TENANT_ACTIVITY_CAPS.summaryStage),
         note: SUMMARY_NOTE,
       };
-    case 'ranking':
-      return { ...head, tenants: cut(enrolled, TENANT_ACTIVITY_CAPS.ranking, rankingRow) };
+    case 'ranking': {
+      const rows = enrolled.slice(page.offset, page.offset + page.pageSize);
+      return {
+        ...head,
+        total: enrolled.length,
+        offset: page.offset,
+        count: rows.length,
+        tenants: rows.map((t, i) => ({ rank: page.offset + i + 1, ...rankingRow(t) })),
+      };
+    }
     case 'lifecycle':
       return stage
         ? { ...head, stages: { [stage]: stageList(data.tenants, stage, TENANT_ACTIVITY_CAPS.oneStage) } }

@@ -5,6 +5,8 @@
  *  - absent wire values become explicit nulls (no previous enrollments, no finished session, no sign-in history);
  *  - every lifecycle list has its own order, and equal keys keep the backend order;
  *  - every list is cut to its cap and states its full length, and a realistic platform stays under the response cap;
+ *  - view=ranking comes in pages: each row carries its rank in the whole list, and the nextLink alone fetches the next
+ *    page of the same window;
  *  - platform roles only; days reaches the backend, view and stage stay in the MCP server.
  *
  * apiFetch is mocked so these run with no backend / token.
@@ -190,7 +192,7 @@ describe('shapeTenantActivity — lifecycle rows', () => {
     expect(summary.portalActivityAvailable).toBe(false);
     expect((summary.mostActive as List).rows[0].portalUsers).toBeNull();
     expect(stagesOf(summary).neverEnrolled.rows[0].lastPortalVisit).toBeNull();
-    expect((shapeTenantActivity(data, 'ranking').tenants as List).rows[0].portalUsers).toBeNull();
+    expect((shapeTenantActivity(data, 'ranking').tenants as Row[])[0].portalUsers).toBeNull();
   });
 
   it('view=lifecycle without stage shows the four lists; with stage only that one', () => {
@@ -266,7 +268,7 @@ describe('shapeTenantActivity — list order', () => {
 // ── Cuts ──────────────────────────────────────────────────────────────────────
 
 describe('shapeTenantActivity — every list is cut to its cap with its full length', () => {
-  it('the ranking: tenants with enrollments only, in the backend order, 15 in the summary and 300 in view=ranking', () => {
+  it('the ranking: tenants with enrollments only, in the backend order, 15 in the summary and pages of 50 in view=ranking', () => {
     const enrolled = Array.from({ length: 320 }, (_, i) => tenant(i, { enrollments: 400 - i }));
     const data = response([...enrolled, tenant(900, { stage: 'neverEnrolled' })]);
 
@@ -275,10 +277,16 @@ describe('shapeTenantActivity — every list is cut to its cap with its full len
     expect(mostActive.rows).toHaveLength(TENANT_ACTIVITY_CAPS.mostActive);
     expect(TENANT_ACTIVITY_CAPS.mostActive).toBe(15);
 
-    const ranking = shapeTenantActivity(data, 'ranking').tenants as List;
-    expect(ranking).toMatchObject({ total: 320, truncated: true });
-    expect(ranking.rows).toHaveLength(300);
-    expect(ids(ranking)).toEqual(enrolled.slice(0, 300).map((t) => t.tenantId));
+    const first = shapeTenantActivity(data, 'ranking');
+    expect(first).toMatchObject({ total: 320, offset: 0, count: 50 });
+    const firstRows = first.tenants as Row[];
+    expect(firstRows.map((r) => r.tenantId)).toEqual(enrolled.slice(0, 50).map((t) => t.tenantId));
+    expect(firstRows.map((r) => r.rank)).toEqual(Array.from({ length: 50 }, (_, i) => i + 1));
+
+    // The rank counts from the head of the whole list, not from the page.
+    const last = shapeTenantActivity(data, 'ranking', undefined, { offset: 300, pageSize: 50 });
+    expect(last).toMatchObject({ total: 320, offset: 300, count: 20 });
+    expect((last.tenants as Row[]).map((r) => [r.rank, r.tenantId])).toEqual(enrolled.slice(300).map((t, i) => [301 + i, t.tenantId]));
   });
 
   it('a lifecycle list: 10 in the summary, 100 in view=lifecycle, 500 with stage', () => {
@@ -365,6 +373,12 @@ describe('shapeTenantActivity — size', () => {
       .filter((s) => s.chars >= MAX_RESULT_SIZE_CHARS.adminStream);
 
     expect(oversized).toEqual([]);
+    // The largest ranking page: the fixture has 220 enrolled tenants, so its rows project a full page of 300.
+    const largestRankingPage = shapeTenantActivity(data, 'ranking', undefined, { offset: 0, pageSize: TENANT_ACTIVITY_CAPS.rankingPageMax });
+    const rows = largestRankingPage.tenants as Row[];
+    expect(rows).toHaveLength(220);
+    const perRow = JSON.stringify(rows).length / rows.length;
+    expect(perRow * TENANT_ACTIVITY_CAPS.rankingPageMax).toBeLessThan(MAX_RESULT_SIZE_CHARS.adminStream);
     // The fixture is big enough to hit the caps it guards.
     expect(stagesOf(shapeTenantActivity(data, 'lifecycle', 'neverEnrolled')).neverEnrolled).toMatchObject({ total: 600, truncated: true });
     expect(stagesOf(shapeTenantActivity(data, 'lifecycle')).dormant).toMatchObject({ total: 150, truncated: true });
@@ -442,6 +456,43 @@ describe('get_metrics(metric="tenant_activity") — request', () => {
 
     expect(result.isError).toBe(true);
     expect(resultText(result)).toMatch(/stage applies to view=lifecycle only/);
+    expect(apiFetchMock).not.toHaveBeenCalled();
+  });
+
+  it('refuses pageSize and continuation with another view than ranking, before any request', async () => {
+    for (const args of [{ view: 'summary', pageSize: 10 }, { view: 'lifecycle', continuation: '/api/global/metrics/tenant-activity?days=30&view=ranking&offset=50&pageSize=50' }]) {
+      const result = await handler()(args);
+      expect(result.isError).toBe(true);
+      expect(resultText(result)).toContain('pageSize and continuation apply to view=ranking only.');
+    }
+    expect(apiFetchMock).not.toHaveBeenCalled();
+  });
+
+  it('pages the ranking: the nextLink alone fetches the next page of the same window', async () => {
+    const enrolled = Array.from({ length: 7 }, (_, i) => tenant(i, { enrollments: 50 - i }));
+    apiFetchMock.mockResolvedValue(response(enrolled));
+
+    const first = JSON.parse(resultText(await handler()({ view: 'ranking', days: 7, pageSize: 3 })));
+    expect(apiFetchMock.mock.calls[0][0]).toBe('/api/global/metrics/tenant-activity?days=7&view=ranking');
+    expect(first).toMatchObject({ view: 'ranking', total: 7, offset: 0, count: 3 });
+    expect(first.nextLink).toBe('/api/global/metrics/tenant-activity?days=7&view=ranking&offset=3&pageSize=3');
+
+    // Sent with the nextLink alone: the view comes from the link, the window and the page size too.
+    const second = JSON.parse(resultText(await handler()({ continuation: first.nextLink })));
+    expect(apiFetchMock.mock.calls[1][0]).toBe('/api/global/metrics/tenant-activity?days=7&view=ranking');
+    expect(second).toMatchObject({ view: 'ranking', total: 7, offset: 3, count: 3 });
+    expect((second.tenants as Row[]).map((r) => r.rank)).toEqual([4, 5, 6]);
+
+    const third = JSON.parse(resultText(await handler()({ continuation: second.nextLink })));
+    expect((third.tenants as Row[]).map((r) => r.rank)).toEqual([7]);
+    expect(third.nextLink).toBeNull();
+  });
+
+  it('refuses a continuation that is not a nextLink of the ranking', async () => {
+    const result = await handler()({ view: 'ranking', continuation: 'offset:50' });
+
+    expect(result.isError).toBe(true);
+    expect(resultText(result)).toContain('continuation is not the nextLink of a previous page of this list');
     expect(apiFetchMock).not.toHaveBeenCalled();
   });
 });

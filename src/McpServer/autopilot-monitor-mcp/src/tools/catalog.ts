@@ -78,10 +78,13 @@ export function catalogSpecs(ctx: CatalogContext): ToolSpec[] {
             'waited for; null when unavailable). coverage says from when the agent actually watched and how healthy its ' +
             'IME log tracker, collectors, upload and diagnostics package were; coverage.gaps lists one line per known ' +
             'blind spot — read it before treating a missing event as proof that something did not happen. The timeline ' +
-            'keeps the 50 most relevant key events (errors, warnings, phase transitions, app installs; noise filtered; ' +
-            'stats.keyEventsTruncated says whether more were dropped); a key event with an error code shows errorCode ' +
-            'and errorText. Event payloads (data) are not included: query_events(mode="timeline") returns them, ' +
-            'view=record the full metadata.',
+            'keeps the 50 most relevant key events: errors, phase transitions, warnings, then outcomes (app installed or ' +
+            'skipped, script completed, app summary) before starts; noise filtered. stats.keyEventsDropped counts per ' +
+            'eventType what the cap left out, with its time span: query_events(mode="timeline", sessionId, eventType) ' +
+            'returns those. stats.keyEventsFolded counts app summaries the next one superseded and an app\'s second ' +
+            'Installing after its download. phase is left out where the event has none. A key event with an error code ' +
+            'shows errorCode and errorText. Event payloads (data) are not included: query_events(mode="timeline") ' +
+            'returns them, view=record the full metadata.',
         },
         record: { line: 'the full stored record with all device metadata; includeAnalysis=true adds the rule analysis.' },
         timing: {
@@ -462,7 +465,8 @@ function metricsSpec(ctx: CatalogContext, tenantId: z.ZodType, continuation: z.Z
       view: z.enum(METRIC_VIEWS)
         .optional().describe('mcp_usage, tenant_activity: which view (default summary).'),
       pageSize: z.coerce.number().int().min(1).max(500).optional()
-        .describe('Rows per page: fleet sessions (default 25, max 200), software (100, max 500), geography (120, max 150).'),
+        .describe('Rows per page: fleet sessions (default 25, max 200), software (100, max 500), geography (120, max 150)' +
+          `${ga ? ', ranking (50, max 300)' : ''}.`),
       continuation,
       maxSessions: z.coerce.number().int().min(1).max(2000).optional()
         .describe('Newest N sessions in the window to analyze (default 100 for agent_performance, 500 for agent_efficiency).'),
@@ -472,7 +476,14 @@ function metricsSpec(ctx: CatalogContext, tenantId: z.ZodType, continuation: z.Z
         line: 'session volumes, success rate, durations, hardware, active users.',
         notes: 'Tenant scope adds sessions.totalAllTime (since signup, unaffected by days); every other count is window-bound. Hardware lists rank by sessions; deviceCount = the distinct devices behind them.',
       },
-      outcomes: { line: 'status counts and failure rate per tenant.' },
+      outcomes: {
+        line: 'status counts and failure rate per tenant.',
+        notes:
+          'Rows run from the most failed sessions (then the most sessions); a status count missing from a row is 0. ' +
+          'failureRate = failed / (succeeded + failed) in percent: Incomplete and the open states (InProgress, ' +
+          'Pending, Stalled, AwaitingUser) are not in it. The window is rolling: sessions started in the last ' +
+          'windowDays x 24 h. Tenant names: get_tenants(view="list").',
+      },
       apps: {
         line: 'failing and slowest app installs, Delivery Optimization peer/cache share.',
         notes:
@@ -482,7 +493,15 @@ function metricsSpec(ctx: CatalogContext, tenantId: z.ZodType, continuation: z.Z
       },
       time: {
         line: 'where fleet enrollment time goes: median/p75/p90 per segment and enrollment class, top time-consuming apps.',
-        notes: 'Rolling 30 days; enrollment classes are never mixed. The app what-if savings are upper bounds ("up to").',
+        notes:
+          'Rows are tables: segments maps segmentKey to the values of segmentColumns, a topBlockingApps row follows ' +
+          'appColumns, and appIds gives each app label its id. Rolling 30 days; date = the UTC day the sessions ' +
+          'started; enrollment classes are never mixed. Figures ' +
+          'cover clean sessions only: flaggedExcludedCount sessions had untrustworthy segment durations (clock skew, ' +
+          'partial observation, incomplete WhiteGlove anchors, a previous enrollment\'s residue). A segment\'s ' +
+          'figures count 0 for a session without it; segment medians do not add up to the median enrollment ' +
+          'duration, which these rows do not carry. topBlockingApps: apps with 5+ clean sessions in the row, longest ' +
+          'median first, at most 20; the what-if savings are upper bounds ("up to").',
       },
       devices: {
         line: 'first-time-right rollup and repeat devices; serialNumber = one device\'s attempt history.',
@@ -508,8 +527,11 @@ function metricsSpec(ctx: CatalogContext, tenantId: z.ZodType, continuation: z.Z
       rules: {
         line: 'rule fire counts and hit rates per rule; tenant scope adds frequency regressions.',
         notes:
-          'regressions: analyze rules whose 7-day hit rate rose at least 2x over their 28-day baseline (disjoint Wilson ' +
-          'intervals) — correlation, never cause. includeTrends=true adds one row per rule per day: keep the window short.',
+          'silentRules were evaluated but never fired (fireCount, hitRate and avgConfidenceScore 0). hitRate and ' +
+          'overallHitRate are percent: fireCount per evaluationCount. period.start and period.end are UTC days, both ' +
+          'included. regressions: analyze rules whose 7-day hit rate rose at least 2x over their 28-day baseline ' +
+          '(disjoint Wilson intervals) — correlation, never cause. includeTrends=true adds per rule the days it was ' +
+          'evaluated: keep the window short.',
       },
       vulnerabilities: {
         line: 'CVE exposure: affected devices, KEV, priority, top CVEs and most exposed products.',
@@ -564,7 +586,13 @@ function metricsSpec(ctx: CatalogContext, tenantId: z.ZodType, continuation: z.Z
             'get_session(view="diagnostics"), validate the pattern against the real IME log, fix rules/ime-log-patterns.',
         },
         growth: { line: 'signups per day and whether they started enrolling; segments and plans.' },
-        tenant_activity: { line: 'usage and lifecycle stage per customer tenant (view summary | ranking | lifecycle, stage).' },
+        tenant_activity: {
+          line: 'usage and lifecycle stage per customer tenant (view summary | ranking | lifecycle, stage).',
+          notes:
+            'enrollments = sessions started in the window in any status, counted per full UTC day (window.start through ' +
+            'window.through, today not included). The ranking orders by enrollments, then lifetime enrollments, then ' +
+            'tenantId; rank is the place in that whole list, total its length.',
+        },
         mcp_usage: { line: 'MCP calls and quota per tool, tenant and account (view; organization + tenantId, account + userId).' },
       } : {}),
     },

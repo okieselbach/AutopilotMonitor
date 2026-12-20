@@ -55,8 +55,10 @@ const ROLES: Role[] = [
   // by=location hint to re-send the filters left find_sessions (and the software scope its schema default).
   // Global Admin lowered 2026-12-20 by another 10 chars: manage_session(action="annotate") keeps an omitted field, and
   // the verdict text no longer restates the rule its operation line carries.
-  { label: 'global-admin', isGlobalAdmin: true, isGlobalReader: false, maxCatalogChars: 44_621 },
-  { label: 'global-reader', isGlobalAdmin: false, isGlobalReader: true, maxCatalogChars: 31_998 },
+  // Platform roles raised 2026-12-20 by 23 chars: get_metrics(metric="tenant_activity", view="ranking") pages (a 210-tenant
+  // ranking was 51 KB in one answer and went to a file), and the pageSize text names its default and maximum.
+  { label: 'global-admin', isGlobalAdmin: true, isGlobalReader: false, maxCatalogChars: 44_644 },
+  { label: 'global-reader', isGlobalAdmin: false, isGlobalReader: true, maxCatalogChars: 32_021 },
   { label: 'tenant-admin', isGlobalAdmin: false, isGlobalReader: false, tenantRole: 'Admin', maxCatalogChars: 23_027 },
   { label: 'tenant-user', isGlobalAdmin: false, isGlobalReader: false, maxCatalogChars: 22_116 },
   { label: 'delegated', isGlobalAdmin: false, isGlobalReader: false, delegatedTenantIds: ['11111111-1111-4111-8111-111111111111'], maxCatalogChars: 23_996 },
