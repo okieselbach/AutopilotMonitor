@@ -375,16 +375,83 @@ function recallSummary(searchMethod: string, truncated: boolean, entityRecallHin
 }
 
 /**
- * Build a recallNote suffix that names the SPECIFIC event type(s) behind a rare named-entity
- * keyword, so a truncated entity query (e.g. "BitLocker…") points straight at
- * find_sessions(by="event", eventType="bitlocker_status") for exhaustive recall.
+ * What the recall hint weighs besides the query's words. `semanticTypeScores` and `semanticRan` come from
+ * selectEventTypeCandidates; `isGeneric` is genericWordTest over the server's own corpora.
  */
-export function entityRecallHint(keywords: string[], specificity: Map<string, number>): string | undefined {
-  const types = [...new Set(
-    keywords
-      .filter((kw) => !isProblemIntentKeyword(kw) && (specificity.get(kw) ?? Infinity) <= RARE_THRESHOLD)
-      .flatMap((kw) => extractEventTypeCandidates([kw])),
-  )].slice(0, 3);
+export interface EntityEvidence {
+  semanticTypeScores: Map<string, number>;
+  semanticRan: boolean;
+  isGeneric: (keyword: string) => boolean;
+}
+
+/**
+ * Least semantic score (the query against the type, from the search's own type index) for the recall hint to name
+ * a type a rare query word selected. Chosen by measurement (scripts/eval-event-search-hint.ts): the rarity of a word
+ * among the type NAMES alone also selects coincidences ("lid" inside cert_validation, "model" sharing the prefix of
+ * agent_unrestricted_mode_changed); this score sends them away and keeps the types the question is about.
+ */
+export const ENTITY_CONFIRM_SCORE = 0.4;
+
+/**
+ * A word in at least this share of the rule texts or of the documentation chunks is everyday product language, not
+ * a named entity: "device" is in about half of both and in exactly three type names, so on rarity alone every
+ * question with "device" was pointed at device_location, device_registration_event and device_blocked. Chosen by
+ * measurement (scripts/eval-event-search-hint.ts).
+ */
+export const GENERIC_WORD_SHARE = 0.2;
+
+/**
+ * True for a keyword in at least GENERIC_WORD_SHARE of the documents of any of the corpora, which are the server's
+ * own texts (the rules knowledge base, the documentation). A corpus without a literal scan or without documents has
+ * no say. Answers are kept per returned function: build one per search.
+ */
+export function genericWordTest(corpora: Array<SearchProvider | undefined>): (keyword: string) => boolean {
+  const usable = corpora.filter((c): c is SearchProvider & Required<Pick<SearchProvider, 'lexicalMatch'>> =>
+    c !== undefined && c.size > 0 && typeof c.lexicalMatch === 'function');
+  const known = new Map<string, boolean>();
+  return (keyword) => {
+    let generic = known.get(keyword);
+    if (generic === undefined) {
+      generic = usable.some((c) => c.lexicalMatch([keyword]).length / c.size >= GENERIC_WORD_SHARE);
+      known.set(keyword, generic);
+    }
+    return generic;
+  };
+}
+
+/**
+ * Build a recallNote suffix that names the SPECIFIC event type(s) behind a rare named-entity keyword, so a truncated
+ * entity query (e.g. "BitLocker…") points straight at find_sessions(by="event", eventType="bitlocker_status") for
+ * exhaustive recall.
+ *
+ * A type a rare, non-problem keyword selects is named only when (1) not every query word that selects it is
+ * everyday product language (evidence.isGeneric), and (2) the semantic ranking ran and scored it at least
+ * ENTITY_CONFIRM_SCORE, unless a query word is the type's own name. Without a semantic ranking (keyword-only
+ * backend, embedding failure) (2) has nothing to go on and is skipped. Best semantic score first, then the rarest
+ * selecting word, at most three: a word that selects three types can no longer fill every slot ahead of the type
+ * the question names.
+ *
+ * Silence is the cheaper mistake: the walk visits the types a rare word selects first anyway (orderBySelectivity),
+ * while a wrong type sends the caller on an exhaustive scan of a type that cannot hold the answer.
+ */
+export function entityRecallHint(keywords: string[], specificity: Map<string, number>, evidence: EntityEvidence): string | undefined {
+  const typesOf = new Map(keywords.map((kw) => [kw, new Set(extractEventTypeCandidates([kw]))] as const));
+  const rarest = new Map<string, number>();
+  for (const kw of keywords) {
+    const s = specificity.get(kw) ?? Infinity;
+    if (isProblemIntentKeyword(kw) || s > RARE_THRESHOLD) continue;
+    for (const type of typesOf.get(kw) ?? []) rarest.set(type, Math.min(rarest.get(type) ?? Infinity, s));
+  }
+  const score = (type: string): number => evidence.semanticTypeScores.get(type) ?? 0;
+  const types = [...rarest.keys()]
+    .filter((type) => {
+      const selecting = keywords.filter((kw) => typesOf.get(kw)?.has(type));
+      if (selecting.every(evidence.isGeneric)) return false;
+      if (selecting.includes(type) || !evidence.semanticRan) return true;
+      return score(type) >= ENTITY_CONFIRM_SCORE;
+    })
+    .sort((a, b) => score(b) - score(a) || (rarest.get(a) ?? Infinity) - (rarest.get(b) ?? Infinity))
+    .slice(0, 3);
   if (types.length === 0) return undefined;
   return `For the named entity, scan its exact type(s) exhaustively: ` +
     `find_sessions(by="event", eventType="${types.join('" / "')}").`;
@@ -393,9 +460,11 @@ export function entityRecallHint(keywords: string[], specificity: Map<string, nu
 /**
  * Result of event-type candidate selection: the ordered candidate list for the index walk,
  * plus the per-type semantic cosine scores (eventType → score) so the per-event scorer can
- * apply a semantic floor. `semanticTypeScores` is empty when no vector index is available.
+ * apply a semantic floor. `semanticTypeScores` is empty when no vector index is available,
+ * and also when the ranking ran but no type reached SEMANTIC_TYPE_MIN_SCORE: `semanticRan`
+ * tells the two apart.
  */
-export type EventTypeCandidates = { candidates: string[]; semanticTypeScores: Map<string, number> };
+export type EventTypeCandidates = { candidates: string[]; semanticTypeScores: Map<string, number>; semanticRan: boolean };
 
 /**
  * Pick event-type candidates for the cross-session index walk by BLENDING lexical and
@@ -421,7 +490,7 @@ export async function selectEventTypeCandidates(
   const keywordCandidates = extractEventTypeCandidates(keywords);
   const semanticTypeScores = new Map<string, number>();
   if (!eventTypeIndex || !eventTypeIndex.semanticCapable || eventTypeIndex.size === 0) {
-    return { candidates: keywordCandidates, semanticTypeScores };
+    return { candidates: keywordCandidates, semanticTypeScores, semanticRan: false };
   }
 
   const semantic: string[] = [];
@@ -439,10 +508,10 @@ export async function selectEventTypeCandidates(
       }
     }
   } catch {
-    return { candidates: keywordCandidates, semanticTypeScores: new Map() }; // embedding failure must never break search
+    return { candidates: keywordCandidates, semanticTypeScores: new Map(), semanticRan: false }; // embedding failure must never break search
   }
   // Keyword (precise) first, then semantic-only additions (recall). Caller caps to top-N.
-  return { candidates: [...new Set([...keywordCandidates, ...semantic])], semanticTypeScores };
+  return { candidates: [...new Set([...keywordCandidates, ...semantic])], semanticTypeScores, semanticRan: true };
 }
 
 /** Fetch events for a single session, or across sessions via the paginated index walk. */
@@ -454,7 +523,7 @@ async function fetchSessionEvents(
   query = '',
   eventTypeIndex?: SearchProvider,
   keywordSpecificity: Map<string, number> = new Map(),
-): Promise<{ events: EventEntry[]; sessionIds: string[]; searchMethod: string; truncated: boolean; semanticTypeScores: Map<string, number> }> {
+): Promise<{ events: EventEntry[]; sessionIds: string[]; searchMethod: string; truncated: boolean; semanticTypeScores: Map<string, number>; semanticRan: boolean }> {
   const noSemanticScores = new Map<string, number>();
 
   // Single-session: direct fetch. The backend returns the full (unpaginated)
@@ -463,12 +532,12 @@ async function fetchSessionEvents(
   if (sessionId) {
     const q = buildQuery({ tenantId } as Record<string, string | undefined>);
     const data = await apiFetch<GetSessionEventsResponse>(`/api/sessions/${sessionId}/events${q}`);
-    return { events: data?.events ?? [], sessionIds: [sessionId], searchMethod: 'direct-session', truncated: false, semanticTypeScores: noSemanticScores };
+    return { events: data?.events ?? [], sessionIds: [sessionId], searchMethod: 'direct-session', truncated: false, semanticTypeScores: noSemanticScores, semanticRan: false };
   }
 
   // Multi-session: paginated index walk per candidate event type.
   if (queryKeywords && queryKeywords.length > 0) {
-    const { candidates: ranked, semanticTypeScores } = await selectEventTypeCandidates(query, queryKeywords, eventTypeIndex);
+    const { candidates: ranked, semanticTypeScores, semanticRan } = await selectEventTypeCandidates(query, queryKeywords, eventTypeIndex);
     if (ranked.length > 0) {
       // Walk the type selected by the RAREST query keyword first, so the specific type the user
       // named (bitlocker_status, app_download_started) is fetched before a high-volume generic
@@ -486,7 +555,7 @@ async function fetchSessionEvents(
         // No event appears in more than one single-type walk, so the only
         // overlap across walks is sessions — union them.
         const sessionIds = [...new Set(events.map((e) => e._sessionId).filter(Boolean) as string[])];
-        return { events, sessionIds, searchMethod: 'index-paginated', truncated: truncated || candidatesDropped, semanticTypeScores };
+        return { events, sessionIds, searchMethod: 'index-paginated', truncated: truncated || candidatesDropped, semanticTypeScores, semanticRan };
       }
       // Every type errored before returning a page → fall through to legacy.
     }
@@ -515,7 +584,7 @@ async function fetchSessionEvents(
       } catch { return [] as EventEntry[]; }
     }),
   );
-  return { events: allEvents.flat(), sessionIds: ids, searchMethod: 'legacy-failed-sessions', truncated: true, semanticTypeScores: noSemanticScores };
+  return { events: allEvents.flat(), sessionIds: ids, searchMethod: 'legacy-failed-sessions', truncated: true, semanticTypeScores: noSemanticScores, semanticRan: false };
 }
 
 const KEYWORD_STOP_WORDS = new Set([
@@ -613,6 +682,34 @@ export function extractErrorCodeNeedles(query: string): string[] {
     if (/[a-f]/i.test(m[1])) needles.add(m[1].toLowerCase());
   }
   return [...needles];
+}
+
+/** Rule and pattern ids one query contributes to the exact-id match. */
+export const MAX_RULE_ID_NEEDLES = 10;
+
+/**
+ * Longest query, in words, whose ids are looked up exactly. A question about one rule is short (the measured ones
+ * had up to 11 words); a longer query describes something, and an id it mentions in passing would push the
+ * described document down: with the rule descriptions as queries (24 words and up), the ids they mention came
+ * first in 64 of 604 calls. The semantic ranking already serves those.
+ */
+export const RULE_ID_LOOKUP_MAX_WORDS = 16;
+
+/**
+ * Tokens of a short query that can be a rule or pattern id ("ANALYZE-DEV-007", "ime-detection-result"): a letter,
+ * then letters and digits, in two or more hyphen-joined parts. Uppercased, the way the corpus writes ids; whether
+ * one is an id is decided by an exact match against the documents' ids, so "Wi-Fi" costs a scan and matches
+ * nothing. An id means nothing to the embedding model: asked for its own id, 83 of 151 documents did not come
+ * first and 25 fell below the default minScore.
+ */
+export function extractRuleIdNeedles(query: string): string[] {
+  if (query.trim().split(/\s+/).length > RULE_ID_LOOKUP_MAX_WORDS) return [];
+  const ids = new Set<string>();
+  for (const m of query.matchAll(/\b[a-z][a-z0-9]*(?:-[a-z0-9]+)+\b/gi)) {
+    if (ids.size >= MAX_RULE_ID_NEEDLES) break;
+    ids.add(m[0].toUpperCase());
+  }
+  return [...ids];
 }
 
 // ── Weighted keyword scoring ────────────────────────────────────────────
@@ -1261,7 +1358,7 @@ export function addSearchOperations(reg: OperationRegistry, ctx: CatalogContext)
       // and the scorer's named-entity boost.
       const keywordSpecificity = computeKeywordSpecificity(queryKeywords);
 
-      const { events, sessionIds, searchMethod, truncated, semanticTypeScores } =
+      const { events, sessionIds, searchMethod, truncated, semanticTypeScores, semanticRan } =
         await fetchSessionEvents(sessionId, tenantId, queryKeywords, preset.budget, query, eventTypeIndex, keywordSpecificity);
 
       const boostFailures = queryHasProblemIntent(queryKeywords);
@@ -1308,7 +1405,11 @@ export function addSearchOperations(reg: OperationRegistry, ctx: CatalogContext)
         resultCount: results.length,
         semanticOnlyCount,
         matchedSessionIds,
-        ...recallSummary(searchMethod, truncated, entityRecallHint(queryKeywords, keywordSpecificity)),
+        ...recallSummary(searchMethod, truncated, truncated
+          ? entityRecallHint(queryKeywords, keywordSpecificity, {
+            semanticTypeScores, semanticRan, isGeneric: genericWordTest([knowledgeBase, docs?.vector]),
+          })
+          : undefined),
         results,
       }, MAX_RESULT_SIZE_CHARS.small);
     },
@@ -1348,22 +1449,34 @@ export function addSearchOperations(reg: OperationRegistry, ctx: CatalogContext)
       // Error-code fallback: opaque HRESULT/Win32 tokens embed poorly, so the semantic score for a
       // query like "0x87D1041C" can fall below minScore even though a rule names the code verbatim.
       // Fold in literal substring matches, exempt from minScore and scored 1.0 so they rank first.
+      // A rule or pattern id the query names exactly is folded in the same way, ahead of everything:
+      // the caller asked for that document.
       const needles = extractErrorCodeNeedles(query);
+      const ruleIds = extractRuleIdNeedles(query);
       const errorCodeHitIds = new Set<string>();
-      if (needles.length > 0) {
+      const idHitIds = new Set<string>();
+      if (needles.length > 0 || ruleIds.length > 0) {
         const byId = new Map(results.map((r) => [r.id, r] as const));
-        // Rules that name the code verbatim, plus the catalog entry for the code itself (the
-        // catalog is lexical-only: it never enters the vector index, see error-code-catalog.ts).
-        const lexicalHits = [
-          ...(knowledgeBase.lexicalMatch ? knowledgeBase.lexicalMatch(needles) : []),
-          ...safeCatalogScan(needles),
-        ];
-        for (const hit of lexicalHits) {
-          errorCodeHitIds.add(hit.id);
-          const existing = byId.get(hit.id);
-          if (!existing || hit.score > existing.score) byId.set(hit.id, hit);
+        const fold = (hits: SearchResult[], marks: Set<string>): void => {
+          for (const hit of hits) {
+            marks.add(hit.id);
+            const existing = byId.get(hit.id);
+            if (!existing || hit.score > existing.score) byId.set(hit.id, hit);
+          }
+        };
+        if (needles.length > 0) {
+          // Rules that name the code verbatim, plus the catalog entry for the code itself (the
+          // catalog is lexical-only: it never enters the vector index, see error-code-catalog.ts).
+          fold([
+            ...(knowledgeBase.lexicalMatch ? knowledgeBase.lexicalMatch(needles) : []),
+            ...safeCatalogScan(needles),
+          ], errorCodeHitIds);
         }
-        results = [...byId.values()].sort((a, b) => b.score - a.score);
+        if (ruleIds.length > 0 && knowledgeBase.lexicalMatch) {
+          // Every document's text starts with "[<id>]"; a text that only mentions the id is no id hit.
+          fold(knowledgeBase.lexicalMatch(ruleIds).filter((hit) => ruleIds.includes(hit.id.toUpperCase())), idHitIds);
+        }
+        results = [...byId.values()].sort((a, b) => Number(idHitIds.has(b.id)) - Number(idHitIds.has(a.id)) || b.score - a.score);
       }
 
       if (type !== 'all') {
@@ -1383,8 +1496,8 @@ export function addSearchOperations(reg: OperationRegistry, ctx: CatalogContext)
           title: r.metadata.title ?? r.metadata.description ?? r.id,
           content: r.text,
           metadata,
-          // Surfaced by literal error-code match rather than (or in addition to) semantic similarity.
-          matchType: errorCodeHitIds.has(r.id) ? ('error-code' as const) : undefined,
+          // Surfaced by an exact id or a literal error-code match rather than (or in addition to) semantic similarity.
+          matchType: idHitIds.has(r.id) ? ('id' as const) : errorCodeHitIds.has(r.id) ? ('error-code' as const) : undefined,
         };
       });
 

@@ -20,6 +20,10 @@ import {
   orderBySelectivity,
   dedupeSynonymConcepts,
   entityRecallHint,
+  ENTITY_CONFIRM_SCORE,
+  type EntityEvidence,
+  GENERIC_WORD_SHARE,
+  genericWordTest,
   resolveQueryKeywords,
 } from '../tools/search.js';
 import { scanLexical } from '../search-provider.js';
@@ -474,10 +478,17 @@ describe('selectEventTypeCandidates (lexical + semantic blend)', () => {
   });
 
   it('keeps lexical matches first, then appends semantic-only additions', async () => {
-    const { candidates } = await selectEventTypeCandidates('bitlocker', ['bitlocker'], provider(['tpm_status', 'secureboot_status']));
+    const { candidates, semanticRan } = await selectEventTypeCandidates('bitlocker', ['bitlocker'], provider(['tpm_status', 'secureboot_status']));
     expect(candidates[0]).toBe('bitlocker_status'); // lexical, precise → first
     expect(candidates).toContain('tpm_status');
     expect(candidates).toContain('secureboot_status');
+    expect(semanticRan).toBe(true);
+  });
+
+  it('reports a ranking that ran without a type above the floor apart from one that never ran', async () => {
+    const ranNothing = await selectEventTypeCandidates('lid closed', ['lid', 'closed'], provider([], { size: 3 }));
+    expect(ranNothing.semanticTypeScores.size).toBe(0);
+    expect(ranNothing.semanticRan).toBe(true);
   });
 
   it('returns the cosine score for each semantically-selected type', async () => {
@@ -499,15 +510,18 @@ describe('selectEventTypeCandidates (lexical + semantic blend)', () => {
     const noIndex = await selectEventTypeCandidates('bitlocker', ['bitlocker'], undefined);
     expect(noIndex.candidates).toEqual(['bitlocker_status']);
     expect(noIndex.semanticTypeScores.size).toBe(0);
+    expect(noIndex.semanticRan).toBe(false);
     const emptyIndex = await selectEventTypeCandidates('bitlocker', ['bitlocker'], provider([], { size: 0 }));
     expect(emptyIndex.candidates).toEqual(['bitlocker_status']);
     expect(emptyIndex.semanticTypeScores.size).toBe(0);
+    expect(emptyIndex.semanticRan).toBe(false);
   });
 
   it('falls back to keyword-only if the embedder throws', async () => {
     const out = await selectEventTypeCandidates('bitlocker', ['bitlocker'], provider(['tpm_status'], { throws: true }));
     expect(out.candidates).toEqual(['bitlocker_status']);
     expect(out.semanticTypeScores.size).toBe(0);
+    expect(out.semanticRan).toBe(false);
   });
 
   it('skips semantic selection for a non-semantic (fuse) backend — its scores are not cosines', async () => {
@@ -516,6 +530,7 @@ describe('selectEventTypeCandidates (lexical + semantic blend)', () => {
     const out = await selectEventTypeCandidates('bitlocker', ['bitlocker'], provider(['tpm_status'], { semanticCapable: false }));
     expect(out.candidates).toEqual(['bitlocker_status']);
     expect(out.semanticTypeScores.size).toBe(0);
+    expect(out.semanticRan).toBe(false);
   });
 });
 
@@ -719,15 +734,82 @@ describe('starvation repro — rare entity is captured within a tight budget onc
 });
 
 describe('entityRecallHint', () => {
+  // No semantic ranking and no generic words: the hint goes by the words alone.
+  const WORDS_ONLY: EntityEvidence = { semanticTypeScores: new Map<string, number>(), semanticRan: false, isGeneric: () => false };
+  const hint = (kws: string[], evidence: Partial<EntityEvidence> = {}) =>
+    entityRecallHint(kws, computeKeywordSpecificity(kws), { ...WORDS_ONLY, ...evidence });
+  const named = (text: string | undefined): string[] => [...(text?.split('eventType=')[1] ?? '').matchAll(/"([a-z0-9_]+)"/g)].map((m) => m[1]);
+
   it('names the entity event type for exhaustive recall', () => {
-    const kws = ['bitlocker', 'failed'];
-    const hint = entityRecallHint(kws, computeKeywordSpecificity(kws));
-    expect(hint).toContain('bitlocker_status');
-    expect(hint).toContain('find_sessions(by="event"');
+    const text = hint(['bitlocker', 'failed']);
+    expect(text).toContain('bitlocker_status');
+    expect(text).toContain('find_sessions(by="event"');
   });
+
   it('returns undefined when no rare named entity is present', () => {
-    const kws = ['enrollment', 'failed'];
-    expect(entityRecallHint(kws, computeKeywordSpecificity(kws))).toBeUndefined();
+    expect(hint(['enrollment', 'failed'])).toBeUndefined();
+  });
+
+  it('leaves out a type that only everyday product words select', () => {
+    // "devices" is in three type names and in a fifth of the product's texts: not the entity of the question.
+    expect(named(hint(['devices', 'bitlocker', 'problems'], { isGeneric: (kw) => kw === 'devices' }))).toEqual(['bitlocker_status']);
+    expect(hint(['device', 'restarted', 'unexpectedly'], { isGeneric: (kw) => kw === 'device' })).toBeUndefined();
+  });
+
+  it('keeps a type that a further, non-generic word of the query also selects', () => {
+    const isGeneric = (kw: string) => kw === 'rules';
+    expect(named(hint(['rules', 'collection'], { isGeneric }))).toEqual(['gather_rules_collection_started', 'gather_rules_collection_completed']);
+    expect(hint(['rules'], { isGeneric })).toBeUndefined();
+  });
+
+  it('needs the semantic ranking to confirm a type when the ranking ran', () => {
+    // "lid" sits inside cert_validation; the question is not about certificates.
+    expect(hint(['lid', 'closed', 'setup'], { semanticRan: true })).toBeUndefined();
+    // Without a ranking there is nothing to confirm with, and the words decide.
+    expect(named(hint(['lid', 'closed', 'setup']))).toEqual(['cert_validation']);
+    const at = new Map([['cert_validation', ENTITY_CONFIRM_SCORE]]);
+    expect(named(hint(['certificate', 'error'], { semanticRan: true, semanticTypeScores: at }))).toEqual(['cert_validation']);
+    const below = new Map([['cert_validation', ENTITY_CONFIRM_SCORE - 0.01]]);
+    expect(hint(['certificate', 'error'], { semanticRan: true, semanticTypeScores: below })).toBeUndefined();
+  });
+
+  it('names a type the query spells out without semantic confirmation', () => {
+    // The domain synonym turns "delivery optimization" into the keyword do_telemetry, the type's own name.
+    expect(named(hint(['do_telemetry', 'delivery', 'optimization'], { semanticRan: true }))).toEqual(['do_telemetry']);
+  });
+
+  it('orders by semantic score, then by the rarest selecting word, and names at most three', () => {
+    const scores = new Map([['download_progress', 0.59], ['app_download_started', 0.69], ['download_progress_throttled', 0.62]]);
+    expect(named(hint(['app', 'stuck', 'downloading'], { semanticRan: true, semanticTypeScores: scores })))
+      .toEqual(['app_download_started', 'download_progress_throttled', 'download_progress']);
+    // Without scores the rarest word goes first: bitlocker (one type) before devices (three), cut at three.
+    expect(named(hint(['devices', 'bitlocker']))).toEqual(['bitlocker_status', 'device_location', 'device_registration_event']);
+  });
+});
+
+describe('genericWordTest', () => {
+  // Five texts each: a word in one of them sits exactly at GENERIC_WORD_SHARE.
+  const corpus = (texts: string[], scan = true) => ({
+    name: 'stub', semanticCapable: false, size: texts.length, index: async () => {}, search: async () => [],
+    ...(scan ? { lexicalMatch: (needles: string[]) => scanLexical(texts.map((text, i) => ({ id: `T${i}`, text, metadata: {} })), needles) } : {}),
+  });
+  const rules = corpus(['Device check', 'device name', 'App timeout', 'TPM state', 'Proxy']);
+  const docs = corpus(['Setup', 'Roles', 'Settings', 'Proxy and network', 'Security']);
+
+  it('counts a word in at least the share of one corpus as generic', () => {
+    expect(GENERIC_WORD_SHARE).toBe(0.2);
+    const isGeneric = genericWordTest([rules, docs]);
+    expect(isGeneric('device')).toBe(true); // 2 of 5 rule texts
+    expect(isGeneric('tpm')).toBe(true); // 1 of 5: exactly the share
+    expect(isGeneric('bitlocker')).toBe(false);
+  });
+
+  it('lets any one corpus decide', () => {
+    expect(genericWordTest([corpus(['a', 'b', 'c', 'd', 'e', 'f']), docs])('proxy')).toBe(true); // docs only
+  });
+
+  it('gives no say to a corpus that is absent, empty or cannot scan', () => {
+    expect(genericWordTest([undefined, corpus([]), corpus(['device'], false)])('device')).toBe(false);
   });
 });
 

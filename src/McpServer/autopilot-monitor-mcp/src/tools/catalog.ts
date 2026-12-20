@@ -229,7 +229,7 @@ export function catalogSpecs(ctx: CatalogContext): ToolSpec[] {
           .describe('Minimum similarity (0-1, default 0.25); short keyword queries score low, so the default keeps the marginal band.'),
       },
       operations: {
-        rules: { line: 'analysis rules, gather rules and IME log patterns: why an enrollment failed and how to fix it; an error code in the query also matches literally.' },
+        rules: { line: 'analysis/gather rules and IME log patterns: why an enrollment failed, how to fix it; error codes, and rule ids in short queries, match literally.' },
         ...(ctx.docs ? { docs: { line: 'the published customer documentation: how the product works (setup, features, roles, settings, security); quote the result url.' } } : {}),
         error_code: { line: 'explain one Windows / MSI / Intune error code (hex, decimal, symbol or IME enforcement state).' },
       },
