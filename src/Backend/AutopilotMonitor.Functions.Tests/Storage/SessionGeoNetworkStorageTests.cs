@@ -134,8 +134,8 @@ public class SessionGeoNetworkStorageTests
             "AS64496", "Example Networks GmbH");
         await storage.UpdateSessionGeoAsync(Tenant, OldAgent, "DE", "Hesse", "Frankfurt am Main", "50.1155,8.6842", null, null);
 
-        var byName = await storage.SearchSessionsPageAsync(Tenant, new SessionSearchFilter { Q = "network:example" }, pageSize: 50, continuation: null);
-        var byNumber = await storage.SearchSessionsPageAsync(Tenant, new SessionSearchFilter { Q = "asn:64496" }, pageSize: 50, continuation: null);
+        var byName = await storage.SearchSessionsPageAsync(Tenant, new SessionSearchFilter { Q = "network:example" }, pageSize: 50, continuation: null, hiddenTenantIds: []);
+        var byNumber = await storage.SearchSessionsPageAsync(Tenant, new SessionSearchFilter { Q = "asn:64496" }, pageSize: 50, continuation: null, hiddenTenantIds: []);
 
         Assert.Equal(Laptop, Assert.Single(byName.Items).SessionId);
         Assert.Equal(Laptop, Assert.Single(byNumber.Items).SessionId);

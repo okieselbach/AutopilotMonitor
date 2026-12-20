@@ -67,8 +67,31 @@ public class SearchSessionsPaginationTests
 
     // ────────── Token round-trip + cross-binding rejections ─────────────────
 
+    private static readonly string ScanToken = new ScanCursor("store-token", "pk", "rk", RowsBefore: 3).Encode();
+
     [Fact]
     public void TryAcceptContinuation_round_trips_for_matching_filter()
+    {
+        var filter = SimpleFilter();
+        var fp = SearchSessionsPagination.Fingerprint("search:tenant", TenantA, filterTenantId: null, filter);
+        var encoded = ContinuationToken.Encode(ScanToken, TenantA, fp);
+
+        var ok = SearchSessionsPagination.TryAcceptContinuation(
+            encoded, "search:tenant", TenantA, filterTenantId: null, filter,
+            out var inner, out var reason);
+
+        Assert.True(ok);
+        Assert.Null(reason);
+        Assert.Equal(ScanToken, inner);
+    }
+
+    /// <summary>
+    /// A signed cursor of the former pagination carries a bare store token. On the scan path it would
+    /// resume at a store page instead of behind the last delivered row, so it is refused by name and
+    /// the caller starts again at the first page.
+    /// </summary>
+    [Fact]
+    public void TryAcceptContinuation_refuses_a_store_token_on_the_scan_path_as_legacy()
     {
         var filter = SimpleFilter();
         var fp = SearchSessionsPagination.Fingerprint("search:tenant", TenantA, filterTenantId: null, filter);
@@ -76,11 +99,27 @@ public class SearchSessionsPaginationTests
 
         var ok = SearchSessionsPagination.TryAcceptContinuation(
             encoded, "search:tenant", TenantA, filterTenantId: null, filter,
-            out var azure, out var reason);
+            out var inner, out var reason);
+
+        Assert.False(ok);
+        Assert.Equal("legacy_cursor", reason);
+        Assert.Equal(string.Empty, inner);
+    }
+
+    [Fact]
+    public void TryAcceptContinuation_keeps_the_store_token_of_the_device_property_path()
+    {
+        var filter = new SessionSearchFilter { DeviceProperties = new Dictionary<string, string> { ["tpm_status.specVersion"] = "2.0" } };
+        var fp = SearchSessionsPagination.Fingerprint("search:tenant", TenantA, filterTenantId: null, filter);
+        var encoded = ContinuationToken.Encode("rawAzure", TenantA, fp);
+
+        var ok = SearchSessionsPagination.TryAcceptContinuation(
+            encoded, "search:tenant", TenantA, filterTenantId: null, filter,
+            out var inner, out var reason);
 
         Assert.True(ok);
         Assert.Null(reason);
-        Assert.Equal("rawAzure", azure);
+        Assert.Equal("rawAzure", inner);
     }
 
     [Fact]
@@ -88,7 +127,7 @@ public class SearchSessionsPaginationTests
     {
         var filter = SimpleFilter();
         var fp = SearchSessionsPagination.Fingerprint("search:tenant", TenantA, filterTenantId: null, filter);
-        var encoded = ContinuationToken.Encode("rawAzure", TenantA, fp);
+        var encoded = ContinuationToken.Encode(ScanToken, TenantA, fp);
 
         var ok = SearchSessionsPagination.TryAcceptContinuation(
             encoded, "search:tenant", TenantB, filterTenantId: null, filter,

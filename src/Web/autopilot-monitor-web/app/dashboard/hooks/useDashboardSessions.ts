@@ -18,8 +18,8 @@ import type { BlockedDeviceListResponse, SearchSessionsResponse, SessionListResp
 import { ApiError, fetchJson, nullOnApiError } from "@/lib/apiClient";
 import { getSessionsFetchPageSize } from "./sessionsPageSize";
 
-// Server-side search sweep bounds: the backend scans up to 10 Azure pages per request
-// (free-text backfill) and returns only matches; the client follows nextLink until it has
+// Server-side search sweep bounds: per request the backend looks at up to ten index rows per
+// requested item (free text) and returns only matches; the client follows nextLink until it has
 // a comfortable result set or the cap is reached — instead of the former loadAll() walk
 // that downloaded the ENTIRE session history to search it client-side.
 const SEARCH_PAGE_SIZE = 100;

@@ -10,6 +10,8 @@ using AutopilotMonitor.Shared;
 using AutopilotMonitor.Shared.DataAccess;
 using AutopilotMonitor.Shared.Models;
 using AutopilotMonitor.Shared.Pagination;
+using Microsoft.ApplicationInsights;
+using Microsoft.ApplicationInsights.Extensibility;
 using Microsoft.Azure.Functions.Worker.Http;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
@@ -130,11 +132,12 @@ public class DeviceEndpointSearchFilterTests
     public void A_cursor_of_one_host_is_refused_for_another_host_and_for_none()
     {
         var fingerprint = SearchSessionsPagination.Fingerprint("search:tenant", Tenant, filterTenantId: null, For(Preferred));
-        var cursor = ContinuationToken.Encode("rawAzure", Tenant, fingerprint);
+        var inner = new ScanCursor("store-token", FromPartitionKey: null, FromRowKey: null, RowsBefore: 0).Encode();
+        var cursor = ContinuationToken.Encode(inner, Tenant, fingerprint);
 
         Assert.True(SearchSessionsPagination.TryAcceptContinuation(
-            cursor, "search:tenant", Tenant, filterTenantId: null, For(Preferred), out var azure, out _));
-        Assert.Equal("rawAzure", azure);
+            cursor, "search:tenant", Tenant, filterTenantId: null, For(Preferred), out var accepted, out _));
+        Assert.Equal(inner, accepted);
 
         Assert.False(SearchSessionsPagination.TryAcceptContinuation(
             cursor, "search:tenant", Tenant, filterTenantId: null, For(Fallback), out _, out var otherHost));
@@ -163,10 +166,12 @@ public class DeviceEndpointSearchFilterTests
     {
         SessionSearchFilter? handed = null;
         var sessions = new Mock<ISessionRepository>();
-        sessions.Setup(r => r.SearchSessionsPageAsync(It.IsAny<string?>(), It.IsAny<SessionSearchFilter>(), It.IsAny<int>(), It.IsAny<string?>()))
-            .Callback((string? _, SessionSearchFilter filter, int _, string? _) => handed = filter)
+        sessions.Setup(r => r.SearchSessionsPageAsync(It.IsAny<string?>(), It.IsAny<SessionSearchFilter>(), It.IsAny<int>(), It.IsAny<string?>(),
+                It.IsAny<IReadOnlyCollection<string>>()))
+            .Callback((string? _, SessionSearchFilter filter, int _, string? _, IReadOnlyCollection<string> _) => handed = filter)
             .ReturnsAsync(new RawPage<SessionSummary>(new List<SessionSummary>(), null));
-        var function = new SearchSessionsFunction(NullLogger<SearchSessionsFunction>.Instance, sessions.Object, OptOutDoubles.None());
+        var function = new SearchSessionsFunction(
+            NullLogger<SearchSessionsFunction>.Instance, sessions.Object, OptOutDoubles.None(), NoTelemetry());
 
         var response = await function.Run(Request(query));
 
@@ -181,10 +186,12 @@ public class DeviceEndpointSearchFilterTests
     {
         SessionSearchFilter? handed = null;
         var sessions = new Mock<ISessionRepository>();
-        sessions.Setup(r => r.SearchSessionsRawPageAsync(It.IsAny<string?>(), It.IsAny<SessionSearchFilter>(), It.IsAny<int>(), It.IsAny<string?>()))
-            .Callback((string? _, SessionSearchFilter filter, int _, string? _) => handed = filter)
+        sessions.Setup(r => r.SearchSessionsRawPageAsync(It.IsAny<string?>(), It.IsAny<SessionSearchFilter>(), It.IsAny<int>(), It.IsAny<string?>(),
+                It.IsAny<IReadOnlyCollection<string>>()))
+            .Callback((string? _, SessionSearchFilter filter, int _, string? _, IReadOnlyCollection<string> _) => handed = filter)
             .ReturnsAsync(new RawPage<IReadOnlyDictionary<string, object?>>(new List<IReadOnlyDictionary<string, object?>>(), null));
-        var function = new QueryRawSessionsFunction(NullLogger<QueryRawSessionsFunction>.Instance, sessions.Object, OptOutDoubles.None());
+        var function = new QueryRawSessionsFunction(
+            NullLogger<QueryRawSessionsFunction>.Instance, sessions.Object, OptOutDoubles.None(), NoTelemetry());
 
         var response = await function.Run(Request(query));
 
@@ -228,9 +235,11 @@ public class DeviceEndpointSearchFilterTests
     private static async Task<List<JsonElement>> ProjectedAsync(string query, params SessionSummary[] found)
     {
         var sessions = new Mock<ISessionRepository>();
-        sessions.Setup(r => r.SearchSessionsPageAsync(It.IsAny<string?>(), It.IsAny<SessionSearchFilter>(), It.IsAny<int>(), It.IsAny<string?>()))
+        sessions.Setup(r => r.SearchSessionsPageAsync(It.IsAny<string?>(), It.IsAny<SessionSearchFilter>(), It.IsAny<int>(), It.IsAny<string?>(),
+                It.IsAny<IReadOnlyCollection<string>>()))
             .ReturnsAsync(new RawPage<SessionSummary>(found.ToList(), null));
-        var function = new SearchSessionsFunction(NullLogger<SearchSessionsFunction>.Instance, sessions.Object, OptOutDoubles.None());
+        var function = new SearchSessionsFunction(
+            NullLogger<SearchSessionsFunction>.Instance, sessions.Object, OptOutDoubles.None(), NoTelemetry());
 
         var response = await function.Run(Request(query));
 
@@ -239,6 +248,8 @@ public class DeviceEndpointSearchFilterTests
         using var doc = JsonDocument.Parse(response.Body);
         return doc.RootElement.GetProperty("sessions").EnumerateArray().Select(e => e.Clone()).ToList();
     }
+
+    private static TelemetryClient NoTelemetry() => new(new TelemetryConfiguration { DisableTelemetry = true });
 
     private static HttpRequestData Request(string query)
         => EndpointHarness.Request(Tenant, queryString: query, requestContext: new RequestContext

@@ -6,7 +6,6 @@ using System.Linq;
 using System.Text;
 using AutopilotMonitor.Shared.Models;
 using AutopilotMonitor.Shared.Pagination;
-using AutopilotMonitor.Functions.Helpers;
 
 namespace AutopilotMonitor.Functions.Pagination
 {
@@ -69,28 +68,14 @@ namespace AutopilotMonitor.Functions.Pagination
             return ContinuationToken.ComputeFingerprint(pairs);
         }
 
-        public sealed class Parsed
-        {
-            public int PageSize { get; init; }
-            public string? Continuation { get; init; }
-            public string? Error { get; init; }
-        }
+        public static PageQuery ParsePagination(NameValueCollection? query) => PageQuery.Parse(query, DefaultPageSize);
 
-        public static Parsed ParsePagination(NameValueCollection? query)
-        {
-            var pageSizeRaw = query?["pageSize"];
-            var continuationRaw = query?["continuation"];
-
-            if (!QueryParams.TryPageSize(pageSizeRaw, out var pageSizeOrNull, out var pageSizeError))
-                return new Parsed { PageSize = DefaultPageSize, Error = pageSizeError };
-            var pageSize = pageSizeOrNull ?? DefaultPageSize;
-            return new Parsed
-            {
-                PageSize = pageSize,
-                Continuation = string.IsNullOrEmpty(continuationRaw) ? null : continuationRaw,
-            };
-        }
-
+        /// <summary>
+        /// Verifies a wire continuation and hands back its inner token: a <see cref="ScanCursor"/> on the
+        /// scan path, a store token on the device-snapshot path. A scan-path token that is not a scan
+        /// cursor comes from the pagination before the pages were filled and is refused as
+        /// <c>legacy_cursor</c>: the caller starts again at the first page.
+        /// </summary>
         public static bool TryAcceptContinuation(
             string raw,
             string scope,
@@ -101,7 +86,15 @@ namespace AutopilotMonitor.Functions.Pagination
             out string? rejectReason)
         {
             var fp = Fingerprint(scope, callerTenantId, filterTenantId, filter);
-            return ContinuationToken.TryDecode(raw, callerTenantId, fp, out azureToken, out rejectReason);
+            if (!ContinuationToken.TryDecode(raw, callerTenantId, fp, out azureToken, out rejectReason))
+                return false;
+            if (!filter.HasDeviceSnapshotFilters && !ScanCursor.TryDecode(azureToken, out _))
+            {
+                azureToken = string.Empty;
+                rejectReason = "legacy_cursor";
+                return false;
+            }
+            return true;
         }
 
         public static string BuildNextLink(

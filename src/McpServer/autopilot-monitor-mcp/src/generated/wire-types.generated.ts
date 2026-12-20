@@ -4453,6 +4453,8 @@ export interface QueryRawSessionsResponse {
   sessions: (Record<string, unknown>)[];
   /** Absent on the last page. */
   nextLink?: string;
+  /** True when the server ended this page early because its scan budget was spent before pageSize matches were found. Nothing is lost: every match up to the cursor is on this page and NextLink resumes exactly where the scan stopped. Absent on a page that filled or drained normally. */
+  partial?: boolean;
 }
 
 /** Success body of GET /api/global/raw/tables/{tableName} (QueryRawTable): raw table rows, PascalCase-verbatim stored columns. */
@@ -5205,6 +5207,8 @@ export interface SearchSessionsResponse {
   sessions: Partial<SessionSummary>[];
   /** Absent when there is no further page. */
   nextLink?: string;
+  /** True when the server ended this page early because its scan budget was spent before pageSize matches were found. Nothing is lost: every match up to the cursor is on this page and NextLink resumes exactly where the scan stopped. Absent on a page that filled or drained normally. */
+  partial?: boolean;
 }
 
 /** Server-issued action that the agent should execute. Delivered piggy-backed on ingest responses — no extra polling required. Actions are queued on the session row (Sessions.PendingActionsJson) by server-side writers (admin endpoints, rule engine, maintenance) and picked up on the agent's next ingest call. Delivery is best-effort at-least-once: the agent must be idempotent for its intended operation. */

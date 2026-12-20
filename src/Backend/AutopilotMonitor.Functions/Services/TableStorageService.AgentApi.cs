@@ -489,9 +489,7 @@ namespace AutopilotMonitor.Functions.Services
         public async Task<List<QuickSearchResult>> QuickSearchSessionsAsync(
             string? tenantId, string query, int limit = 10, IReadOnlyCollection<string>? hiddenTenantIds = null)
         {
-            var hidden = hiddenTenantIds is { Count: > 0 }
-                ? new HashSet<string>(hiddenTenantIds, StringComparer.OrdinalIgnoreCase)
-                : null;
+            var hidden = HiddenTenantSet(hiddenTenantIds);
             var indexTableClient = _tableServiceClient.GetTableClient(Constants.TableNames.SessionsIndex);
             var exactResults = new List<QuickSearchResult>();
             var fuzzyResults = new List<QuickSearchResult>();
@@ -644,106 +642,103 @@ namespace AutopilotMonitor.Functions.Services
         /// <summary>
         /// Session search backing <c>/api/search/sessions</c> + <c>/api/global/search/sessions</c>:
         /// the DeviceSnapshot index for device-property filters, otherwise a SessionsIndex scan
-        /// with OData push-down. Pagination uses <paramref name="pageSize"/> +
-        /// <paramref name="continuation"/>. Both code paths (scan + device-snapshot) emit Azure-Tables raw
-        /// continuation tokens; the caller's filter fingerprint must include
-        /// the filter args so a token from one path can't be replayed into
-        /// the other.
+        /// with OData push-down that fills the page (<see cref="FilledPageScan"/>). The two paths
+        /// emit different continuations; the caller's filter fingerprint names the path, so a token
+        /// from one path can't be replayed into the other.
         /// </summary>
         public async Task<RawPage<SessionSummary>> SearchSessionsPageAsync(
-            string? tenantId, SessionSearchFilter filter, int pageSize, string? continuation)
+            string? tenantId, SessionSearchFilter filter, int pageSize, string? continuation,
+            IReadOnlyCollection<string> hiddenTenantIds)
         {
             if (pageSize < 1) throw new ArgumentOutOfRangeException(nameof(pageSize));
+            var hidden = HiddenTenantSet(hiddenTenantIds);
             return filter.HasDeviceSnapshotFilters
-                ? await SearchSessionsByDeviceSnapshotPageAsync(tenantId, filter, pageSize, continuation)
-                : await SearchSessionsByScanPageAsync(tenantId, filter, pageSize, continuation);
+                ? await SearchSessionsByDeviceSnapshotPageAsync(tenantId, filter, pageSize, continuation, hidden)
+                : await SearchSessionsByScanPageAsync(tenantId, filter, pageSize, continuation, hidden);
         }
 
+        /// <summary>Rows one search call looks at, at most, before it returns what it holds (no free text).</summary>
+        internal const int SearchScanMaxExaminedRows = 5000;
+
         /// <summary>
-        /// Cap on the number of Azure pages one free-text (<c>q=</c>) request may walk while
-        /// backfilling matches. Free-text matches can be very sparse (one serial in a large
-        /// tenant), so without backfill every response would be a near-empty page and the
-        /// client would pay one round-trip per Azure page — the filter-after-pagination trap.
-        /// When the cap is hit the accumulated matches return with a nextLink so the caller
-        /// continues from an exact page boundary (no gaps).
+        /// A free-text (<c>q=</c>) call looks at up to this many rows per requested item: the portal's
+        /// search box asks for 100 items and follows the nextLink itself, so its depth per call stays
+        /// the ten store pages it had before the page was filled.
         /// </summary>
-        internal const int FreeTextBackfillMaxRounds = 10;
+        internal const int FreeTextExaminedRowsPerItem = 10;
+
+        /// <summary>Wall clock of one search call, checked between store pages.</summary>
+        internal static readonly TimeSpan SearchScanBudget = TimeSpan.FromSeconds(8);
+
+        internal static FilledPageScanOptions SearchScanOptions(int pageSize, bool freeText) => new()
+        {
+            PageSize = pageSize,
+            MaxExaminedRows = freeText ? FreeTextExaminedRowsPerItem * pageSize : SearchScanMaxExaminedRows,
+            Budget = SearchScanBudget,
+        };
+
+        private static HashSet<string>? HiddenTenantSet(IReadOnlyCollection<string>? hiddenTenantIds)
+            => hiddenTenantIds is { Count: > 0 }
+                ? new HashSet<string>(hiddenTenantIds, StringComparer.OrdinalIgnoreCase)
+                : null;
+
+        private static StorePageReader SessionsIndexReader(TableClient indexTableClient, string? oDataFilter)
+            => (token, maxRows) => AzureTablesPaginator.FetchPageAsync<TableEntity>(
+                client: indexTableClient, filter: oDataFilter, pageSize: maxRows, continuation: token);
 
         private async Task<RawPage<SessionSummary>> SearchSessionsByScanPageAsync(
-            string? tenantId, SessionSearchFilter filter, int pageSize, string? continuation)
+            string? tenantId, SessionSearchFilter filter, int pageSize, string? continuation, HashSet<string>? hidden)
         {
             var indexTableClient = _tableServiceClient.GetTableClient(Constants.TableNames.SessionsIndex);
-            var oDataFilter = BuildSearchScanFilter(tenantId, filter);
-
-            // Free-text queries backfill whole Azure pages until pageSize matches accumulated
-            // (bounded rounds); non-q queries keep the single-page contract ("consume until
-            // absent" — a page may contain fewer than pageSize items after client filters).
             var query = SessionSearchQuery.Parse(filter.Q);
-            var maxRounds = query.IsEmpty ? 1 : FreeTextBackfillMaxRounds;
 
-            var sessions = new List<SessionSummary>(pageSize);
-            var token = continuation;
-            string? nextRawToken = null;
-            for (var round = 0; round < maxRounds; round++)
-            {
-                var (entities, next) = await AzureTablesPaginator.FetchPageAsync<TableEntity>(
-                    client: indexTableClient,
-                    filter: oDataFilter,
-                    pageSize: pageSize,
-                    continuation: token);
-
-                foreach (var entity in entities)
+            var scan = await FilledPageScan.RunAsync(
+                SessionsIndexReader(indexTableClient, BuildSearchScanFilter(tenantId, filter)),
+                FilledPageScan.PerRow<SessionSummary>(entity =>
                 {
+                    if (hidden != null && hidden.Contains(entity.PartitionKey)) return null;
                     var session = MapIndexEntityToSessionSummary(entity);
-                    if (!MatchesScanClientFilters(session, filter, query)) continue;
-                    sessions.Add(session);
-                }
-
-                nextRawToken = next;
-                token = next;
-                if (token == null || sessions.Count >= pageSize)
-                    break;
-            }
-            return new RawPage<SessionSummary>(sessions, nextRawToken);
+                    return MatchesScanClientFilters(session, filter, query) ? session : null;
+                }),
+                continuation,
+                SearchScanOptions(pageSize, freeText: !query.IsEmpty));
+            return scan.ToRawPage();
         }
 
         /// <summary>
         /// Literal-row variant of <see cref="SearchSessionsByScanPageAsync"/> backing
         /// <c>/api/raw/sessions</c>. Reuses the exact same OData push-down
-        /// (<see cref="BuildSearchScanFilter"/>) and residual client-side predicate
-        /// (<see cref="MatchesScanClientFilters"/>) as the enriched scan path, but emits the raw
+        /// (<see cref="BuildSearchScanFilter"/>), residual client-side predicate
+        /// (<see cref="MatchesScanClientFilters"/>) and page fill as the enriched scan path, but emits the raw
         /// <c>SessionsIndex</c> rows verbatim (every stored column) instead of mapped
         /// <see cref="SessionSummary"/> DTOs. The <see cref="MapIndexEntityToSessionSummary"/> call
         /// is used only to evaluate the keep/drop predicate — the DTO itself is discarded.
         /// </summary>
         public async Task<RawPage<IReadOnlyDictionary<string, object?>>> SearchSessionsRawPageAsync(
-            string? tenantId, SessionSearchFilter filter, int pageSize, string? continuation)
+            string? tenantId, SessionSearchFilter filter, int pageSize, string? continuation,
+            IReadOnlyCollection<string> hiddenTenantIds)
         {
             if (pageSize < 1) throw new ArgumentOutOfRangeException(nameof(pageSize));
 
             var indexTableClient = _tableServiceClient.GetTableClient(Constants.TableNames.SessionsIndex);
-            var oDataFilter = BuildSearchScanFilter(tenantId, filter);
-
-            var (entities, nextRawToken) = await AzureTablesPaginator.FetchPageAsync<TableEntity>(
-                client: indexTableClient,
-                filter: oDataFilter,
-                pageSize: pageSize,
-                continuation: continuation);
-
             var query = SessionSearchQuery.Parse(filter.Q);
-            var rows = new List<IReadOnlyDictionary<string, object?>>(entities.Count);
-            foreach (var entity in entities)
-            {
-                var session = MapIndexEntityToSessionSummary(entity);
-                if (!MatchesScanClientFilters(session, filter, query)) continue;
-                rows.Add(RawEntityProjection.ToDictionary(entity));
-            }
+            var hidden = HiddenTenantSet(hiddenTenantIds);
 
-            return new RawPage<IReadOnlyDictionary<string, object?>>(rows, nextRawToken);
+            var scan = await FilledPageScan.RunAsync(
+                SessionsIndexReader(indexTableClient, BuildSearchScanFilter(tenantId, filter)),
+                FilledPageScan.PerRow<IReadOnlyDictionary<string, object?>>(entity =>
+                {
+                    if (hidden != null && hidden.Contains(entity.PartitionKey)) return null;
+                    var session = MapIndexEntityToSessionSummary(entity);
+                    return MatchesScanClientFilters(session, filter, query) ? RawEntityProjection.ToDictionary(entity) : null;
+                }),
+                continuation,
+                SearchScanOptions(pageSize, freeText: !query.IsEmpty));
+            return scan.ToRawPage();
         }
 
         private async Task<RawPage<SessionSummary>> SearchSessionsByDeviceSnapshotPageAsync(
-            string? tenantId, SessionSearchFilter filter, int pageSize, string? continuation)
+            string? tenantId, SessionSearchFilter filter, int pageSize, string? continuation, HashSet<string>? hidden)
         {
             var snapshotTableClient = _tableServiceClient.GetTableClient(Constants.TableNames.DeviceSnapshot);
             var oDataFilter = BuildDeviceSnapshotTenantFilter(tenantId);
@@ -759,6 +754,7 @@ namespace AutopilotMonitor.Functions.Services
             var keys = new List<(string TenantId, string SessionId)>();
             foreach (var entity in entities)
             {
+                if (hidden != null && hidden.Contains(entity.PartitionKey)) continue;
                 var properties = ReconstructDeviceProperties(entity);
                 if (properties == null || properties.Count == 0) continue;
                 if (!MatchesAllDeviceFilters(properties, filter.DeviceProperties!)) continue;
@@ -782,6 +778,14 @@ namespace AutopilotMonitor.Functions.Services
             var parts = new List<string>();
             if (!string.IsNullOrEmpty(tenantId))
                 parts.Add($"PartitionKey eq '{ODataSanitizer.EscapeValue(tenantId)}'");
+            // The StartedAt window as a RowKey range: the index key begins with the inverted ticks of
+            // StartedAt (newest first), so the store skips the rows outside the window instead of
+            // returning them for the client check to drop. One second wider on each side than the
+            // window; MatchesScanClientFilters keeps the exact bounds.
+            if (filter.StartedAfter.HasValue && filter.StartedAfter.Value > DateTime.MinValue.AddSeconds(1))
+                parts.Add($"RowKey lt '{RowKeyCodec.InvertedTicks(filter.StartedAfter.Value.AddSeconds(-1))}'");
+            if (filter.StartedBefore.HasValue && filter.StartedBefore.Value < DateTime.MaxValue.AddSeconds(-1))
+                parts.Add($"RowKey ge '{RowKeyCodec.InvertedTicks(filter.StartedBefore.Value.AddSeconds(1))}'");
             if (!string.IsNullOrEmpty(filter.Status))
                 parts.Add($"Status eq '{ODataSanitizer.EscapeValue(filter.Status)}'");
             if (!string.IsNullOrEmpty(filter.Manufacturer))

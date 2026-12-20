@@ -239,7 +239,8 @@ export function addSessionOperations(reg: OperationRegistry, ctx: CatalogContext
         // The literal SessionsIndex rows; the backend projects fields= (PascalCase columns) and echoes it in its nextLink.
         const rawBase = pickGlobalOrTenantPath('/api/global/raw/sessions', '/api/raw/sessions', tenantId);
         const rawPath = followNextLink(rawBase, { ...rest, tenantId, pageSize }, continuation, { pageSize, fields: rest.fields });
-        // Rows of opted-out tenants leave after the page is cut, so a page can be empty with a nextLink: scan on like the summary.
+        // The backend fills a page within a budget per call; a sparse filter can spend it before the first match,
+        // which leaves an empty page with a nextLink (`partial`): scan on like the summary.
         return toolResultText(await scanWithTimeoutFallback<QueryRawSessionsResponse>(rawPath, rawBase, effectivePageSize(pageSize, continuation)), MAX_RESULT_SIZE_CHARS.sessions);
       }
       // GA → /api/global/search/sessions (tenantId is filter); Tenant-Admin → /api/search/sessions (JWT-bound).
@@ -259,8 +260,8 @@ export function addSessionOperations(reg: OperationRegistry, ctx: CatalogContext
       }
       const followed = followNextLink(basePath, queryParams, continuation, { pageSize, fields });
       const path = requested === ALL_FIELDS ? withoutProjection(followed) : followed;
-      // deviceProperties + scan-path filters (serial, geo, time, …) are post-filtered
-      // in-memory by the backend, so a page can be empty yet still carry a nextLink.
+      // deviceProperties are post-filtered per store page, and a scan-path page that spends its budget
+      // before the first match comes back empty with `partial`: either way a page can be empty yet still carry a nextLink.
       // Auto-exhaust forward so the model never sees a misleading empty-but-continuable page;
       // a timeout is retried once with a halved pageSize on the same cursor.
       const data = await scanWithTimeoutFallback(path, basePath, effectivePageSize(pageSize, continuation));

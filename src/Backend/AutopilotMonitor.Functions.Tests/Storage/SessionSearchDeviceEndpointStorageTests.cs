@@ -126,9 +126,9 @@ public class SessionSearchDeviceEndpointStorageTests
         await using var tables = await AzuriteTables.CreateAsync(Tables);
         var storage = await FleetAsync(tables);
 
-        var onFallback = await storage.SearchSessionsPageAsync(Tenant, For("Fallback.Example.Net"), pageSize: 50, continuation: null);
-        var onPreferred = await storage.SearchSessionsPageAsync(Tenant, For(Preferred), pageSize: 50, continuation: null);
-        var all = await storage.SearchSessionsPageAsync(Tenant, new SessionSearchFilter(), pageSize: 50, continuation: null);
+        var onFallback = await storage.SearchSessionsPageAsync(Tenant, For("Fallback.Example.Net"), pageSize: 50, continuation: null, hiddenTenantIds: []);
+        var onPreferred = await storage.SearchSessionsPageAsync(Tenant, For(Preferred), pageSize: 50, continuation: null, hiddenTenantIds: []);
+        var all = await storage.SearchSessionsPageAsync(Tenant, new SessionSearchFilter(), pageSize: 50, continuation: null, hiddenTenantIds: []);
 
         var found = Assert.Single(onFallback.Items);
         Assert.Equal(OnFallback, found.SessionId);
@@ -152,7 +152,7 @@ public class SessionSearchDeviceEndpointStorageTests
         await using var tables = await AzuriteTables.CreateAsync(Tables);
         var storage = await FleetAsync(tables);
 
-        var page = await storage.SearchSessionsRawPageAsync(Tenant, For(Fallback), pageSize: 50, continuation: null);
+        var page = await storage.SearchSessionsRawPageAsync(Tenant, For(Fallback), pageSize: 50, continuation: null, hiddenTenantIds: []);
 
         var row = Assert.Single(page.Items);
         Assert.Equal(OnFallback, row["SessionId"]);
@@ -177,9 +177,9 @@ public class SessionSearchDeviceEndpointStorageTests
         var withTpm = new Dictionary<string, string> { ["tpm_status.specVersion"] = "2.0" };
 
         var onPreferred = await storage.SearchSessionsPageAsync(
-            Tenant, new SessionSearchFilter { DeviceEndpoint = Preferred, DeviceProperties = withTpm }, pageSize: 50, continuation: null);
+            Tenant, new SessionSearchFilter { DeviceEndpoint = Preferred, DeviceProperties = withTpm }, pageSize: 50, continuation: null, hiddenTenantIds: []);
         var all = await storage.SearchSessionsPageAsync(
-            Tenant, new SessionSearchFilter { DeviceProperties = withTpm }, pageSize: 50, continuation: null);
+            Tenant, new SessionSearchFilter { DeviceProperties = withTpm }, pageSize: 50, continuation: null, hiddenTenantIds: []);
 
         Assert.Equal(new[] { OnPreferred }, onPreferred.Items.Select(s => s.SessionId));
         Assert.Equal(

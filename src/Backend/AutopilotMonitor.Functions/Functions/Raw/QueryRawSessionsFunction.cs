@@ -5,6 +5,7 @@ using AutopilotMonitor.Functions.Services;
 using AutopilotMonitor.Shared.DataAccess;
 using AutopilotMonitor.Shared.Models;
 using AutopilotMonitor.Shared.Pagination;
+using Microsoft.ApplicationInsights;
 using Microsoft.Azure.Functions.Worker;
 using Microsoft.Azure.Functions.Worker.Http;
 using Microsoft.Extensions.Logging;
@@ -16,12 +17,15 @@ namespace AutopilotMonitor.Functions.Functions.Raw
         private readonly ILogger<QueryRawSessionsFunction> _logger;
         private readonly ISessionRepository _sessionRepo;
         private readonly DetectionOptOutService _optOut;
+        private readonly TelemetryClient _telemetry;
 
-        public QueryRawSessionsFunction(ILogger<QueryRawSessionsFunction> logger, ISessionRepository sessionRepo, DetectionOptOutService optOut)
+        public QueryRawSessionsFunction(
+            ILogger<QueryRawSessionsFunction> logger, ISessionRepository sessionRepo, DetectionOptOutService optOut, TelemetryClient telemetry)
         {
             _logger = logger;
             _sessionRepo = sessionRepo;
             _optOut = optOut;
+            _telemetry = telemetry;
         }
 
         /// <summary>
@@ -150,10 +154,10 @@ namespace AutopilotMonitor.Functions.Functions.Raw
                 }
             }
 
-            var page = await _sessionRepo.SearchSessionsRawPageAsync(tenantId, filter, pagination.PageSize, azureToken);
-            // SessionsIndex rows: PartitionKey = tenant id.
+            // The scan leaves the opted-out tenants out while it fills the page, so the page stays full.
             var hidden = await _optOut.HiddenTenantsAsync(req.GetRequestContext(), tenantId);
-            page = DetectionOptOutService.Without(page, hidden, r => r.TryGetValue("PartitionKey", out var pk) ? pk as string : null);
+            var page = await _sessionRepo.SearchSessionsRawPageAsync(tenantId, filter, pagination.PageSize, azureToken, hidden);
+            ScanPageTelemetry.TrackPartial(_telemetry, basePath, scope, pagination.PageSize, freeText: false, page);
 
             // Raw projection: the rows are the literal SessionsIndex columns. Optional fields= is a
             // pure pass-through (narrow, never silently drop a real column); empty fields= returns
@@ -174,6 +178,7 @@ namespace AutopilotMonitor.Functions.Functions.Raw
                 Count = page.Items.Count,
                 Sessions = sessionsPayload,
                 NextLink = nextLink,
+                Partial = page.Partial ? true : null,
             });
         }
     }

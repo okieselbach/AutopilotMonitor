@@ -5,6 +5,7 @@ using AutopilotMonitor.Functions.Services;
 using AutopilotMonitor.Shared.DataAccess;
 using AutopilotMonitor.Shared.Models;
 using AutopilotMonitor.Shared.Pagination;
+using Microsoft.ApplicationInsights;
 using Microsoft.Azure.Functions.Worker;
 using Microsoft.Azure.Functions.Worker.Http;
 using Microsoft.Extensions.Logging;
@@ -16,12 +17,15 @@ public class SearchSessionsFunction
     private readonly ILogger<SearchSessionsFunction> _logger;
     private readonly ISessionRepository _sessionRepo;
     private readonly DetectionOptOutService _optOut;
+    private readonly TelemetryClient _telemetry;
 
-    public SearchSessionsFunction(ILogger<SearchSessionsFunction> logger, ISessionRepository sessionRepo, DetectionOptOutService optOut)
+    public SearchSessionsFunction(
+        ILogger<SearchSessionsFunction> logger, ISessionRepository sessionRepo, DetectionOptOutService optOut, TelemetryClient telemetry)
     {
         _logger = logger;
         _sessionRepo = sessionRepo;
         _optOut = optOut;
+        _telemetry = telemetry;
     }
 
     [Function("SearchSessions")]
@@ -75,7 +79,7 @@ public class SearchSessionsFunction
             var filter = BuildFilter(query);
 
             // Free-text minimum: a 1-char substring matches nearly every row and turns the
-            // backfill loop into a full scan for nothing (mirrors search/quick's minimum).
+            // page fill into a scan for nothing (mirrors search/quick's minimum).
             if (filter.Q != null && filter.Q.Length < 2)
             {
                 return await req.BadRequestAsync("q must be at least 2 characters");
@@ -99,10 +103,11 @@ public class SearchSessionsFunction
                 }
             }
 
-            var page = await _sessionRepo.SearchSessionsPageAsync(
-                tenantId, filter, pagination.PageSize, azureToken);
+            // The search leaves the opted-out tenants out while it fills the page, so the page stays full.
             var hidden = await _optOut.HiddenTenantsAsync(req.GetRequestContext(), tenantId);
-            page = DetectionOptOutService.Without(page, hidden, s => s.TenantId);
+            var page = await _sessionRepo.SearchSessionsPageAsync(
+                tenantId, filter, pagination.PageSize, azureToken, hidden);
+            ScanPageTelemetry.TrackPartial(_telemetry, basePath, scope, pagination.PageSize, filter.Q != null, page);
 
             // Optional field projection — when the LLM only needs a few columns
             // (e.g. for counting / aggregation), this prunes the wire payload by
@@ -128,6 +133,7 @@ public class SearchSessionsFunction
                 Count = page.Items.Count,
                 Sessions = sessionsPayload,
                 NextLink = nextLink,
+                Partial = page.Partial ? true : null,
             });
         }
         catch (Exception ex)

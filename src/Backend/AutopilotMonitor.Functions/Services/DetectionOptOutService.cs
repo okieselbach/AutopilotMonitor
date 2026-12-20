@@ -53,5 +53,5 @@ public sealed class DetectionOptOutService
 
     /// <summary>Same page minus the hidden tenants' rows; the continuation is kept, so a page may come back short.</summary>
     public static RawPage<T> Without<T>(RawPage<T> page, IReadOnlySet<string> hidden, Func<T, string?> tenantOf)
-        => hidden.Count == 0 ? page : new RawPage<T>(Without(page.Items, hidden, tenantOf), page.NextRawToken);
+        => hidden.Count == 0 ? page : page.WithItems(Without(page.Items, hidden, tenantOf));
 }

@@ -120,6 +120,13 @@ namespace AutopilotMonitor.Shared.Models
         public IReadOnlyList<IReadOnlyDictionary<string, object?>> Sessions { get; set; } = default!;
         /// <summary>Absent on the last page.</summary>
         public string? NextLink { get; set; }
+        /// <summary>
+        /// True when the server ended this page early because its scan budget was spent before
+        /// <c>pageSize</c> matches were found. Nothing is lost: every match up to the cursor is on
+        /// this page and <see cref="NextLink"/> resumes exactly where the scan stopped. Absent on a
+        /// page that filled or drained normally.
+        /// </summary>
+        public bool? Partial { get; set; }
     }
 
     // Declaration order == wire order.

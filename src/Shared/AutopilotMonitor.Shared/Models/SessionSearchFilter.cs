@@ -57,8 +57,8 @@ namespace AutopilotMonitor.Shared.Models
         // applied server-side AFTER the OData scan, across the same field set the web
         // dashboard's client-side filter uses (device name, serial, manufacturer, model,
         // status, sessionId, geo, agent version, OS fields). Cannot be pushed to OData —
-        // Azure Tables has no substring operator — so the scan path backfills pages
-        // until it has pageSize matches (bounded rounds).
+        // Azure Tables has no substring operator — so the scan path reads store pages
+        // until it has pageSize matches (bounded rows per call).
         public string? Q { get; set; }
 
         // Dynamic device property filters (key = "eventType.propertyName", value = filter expression)

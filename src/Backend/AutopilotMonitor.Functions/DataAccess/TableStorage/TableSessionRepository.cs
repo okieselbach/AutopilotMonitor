@@ -249,8 +249,9 @@ namespace AutopilotMonitor.Functions.DataAccess.TableStorage
         public Task<RawPage<EnrollmentEvent>> GetSessionEventsPageAsync(string tenantId, string sessionId, int pageSize, string? continuation)
             => _storage.GetSessionEventsPageAsync(tenantId, sessionId, pageSize, continuation);
 
-        public Task<RawPage<IReadOnlyDictionary<string, object?>>> SearchSessionsRawPageAsync(string? tenantId, SessionSearchFilter filter, int pageSize, string? continuation)
-            => _storage.SearchSessionsRawPageAsync(tenantId, filter, pageSize, continuation);
+        public Task<RawPage<IReadOnlyDictionary<string, object?>>> SearchSessionsRawPageAsync(
+            string? tenantId, SessionSearchFilter filter, int pageSize, string? continuation, IReadOnlyCollection<string> hiddenTenantIds)
+            => _storage.SearchSessionsRawPageAsync(tenantId, filter, pageSize, continuation, hiddenTenantIds);
 
         public Task<RawPage<IReadOnlyDictionary<string, object?>>> GetSessionEventsRawPageAsync(string tenantId, string sessionId, int pageSize, string? continuation)
             => _storage.GetSessionEventsRawPageAsync(tenantId, sessionId, pageSize, continuation);
@@ -267,8 +268,9 @@ namespace AutopilotMonitor.Functions.DataAccess.TableStorage
             string? tenantId, string query, int limit = 10, IReadOnlyCollection<string>? hiddenTenantIds = null)
             => _storage.QuickSearchSessionsAsync(tenantId, query, limit, hiddenTenantIds);
 
-        public Task<RawPage<SessionSummary>> SearchSessionsPageAsync(string? tenantId, SessionSearchFilter filter, int pageSize, string? continuation)
-            => _storage.SearchSessionsPageAsync(tenantId, filter, pageSize, continuation);
+        public Task<RawPage<SessionSummary>> SearchSessionsPageAsync(
+            string? tenantId, SessionSearchFilter filter, int pageSize, string? continuation, IReadOnlyCollection<string> hiddenTenantIds)
+            => _storage.SearchSessionsPageAsync(tenantId, filter, pageSize, continuation, hiddenTenantIds);
 
         public Task<RawPage<SessionSummary>> SearchSessionsByEventPageAsync(
             string? tenantId, string eventType, string? source, string? severity, string? phase,

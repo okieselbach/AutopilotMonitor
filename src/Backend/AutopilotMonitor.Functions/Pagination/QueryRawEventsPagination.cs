@@ -4,7 +4,6 @@ using System.Collections.Specialized;
 using System.Globalization;
 using System.Text;
 using AutopilotMonitor.Shared.Pagination;
-using AutopilotMonitor.Functions.Helpers;
 
 namespace AutopilotMonitor.Functions.Pagination
 {
@@ -76,28 +75,7 @@ namespace AutopilotMonitor.Functions.Pagination
             });
         }
 
-        public sealed class Parsed
-        {
-            public int PageSize { get; init; }
-            public string? Continuation { get; init; }
-            public string? Error { get; init; }
-        }
-
-        public static Parsed ParsePagination(NameValueCollection? query)
-        {
-            var pageSizeRaw = query?["pageSize"];
-            var continuationRaw = query?["continuation"];
-
-            if (!QueryParams.TryPageSize(pageSizeRaw, out var pageSizeOrNull, out var pageSizeError))
-                return new Parsed { PageSize = DefaultPageSize, Error = pageSizeError };
-            var pageSize = pageSizeOrNull ?? DefaultPageSize;
-
-            return new Parsed
-            {
-                PageSize = pageSize,
-                Continuation = string.IsNullOrEmpty(continuationRaw) ? null : continuationRaw,
-            };
-        }
+        public static PageQuery ParsePagination(NameValueCollection? query) => PageQuery.Parse(query, DefaultPageSize);
 
         public static bool TryAcceptContinuation(
             string raw,

@@ -13,6 +13,8 @@ using AutopilotMonitor.Shared.Models;
 using AutopilotMonitor.Shared.Models.Vulnerability;
 using AutopilotMonitor.Shared.Pagination;
 using Azure.Data.Tables;
+using Microsoft.ApplicationInsights;
+using Microsoft.ApplicationInsights.Extensibility;
 using Microsoft.Azure.Functions.Worker.Http;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -188,16 +190,24 @@ public class DetectionOptOutTests
             }
             case "global/search/sessions":
             {
-                sessions.Setup(r => r.SearchSessionsPageAsync(It.IsAny<string?>(), It.IsAny<SessionSearchFilter>(), It.IsAny<int>(), It.IsAny<string?>()))
-                    .ReturnsAsync(BothTenants());
-                var function = new SearchSessionsFunction(NullLogger<SearchSessionsFunction>.Instance, sessions.Object, optOut);
+                // The search skips the set while it fills the page (SessionSearchFillStorageTests); the double
+                // honours it the same way, so what reaches the caller shows the handler handed over the right one.
+                sessions.Setup(r => r.SearchSessionsPageAsync(It.IsAny<string?>(), It.IsAny<SessionSearchFilter>(), It.IsAny<int>(), It.IsAny<string?>(),
+                        It.IsAny<IReadOnlyCollection<string>>()))
+                    .ReturnsAsync((string? _, SessionSearchFilter _, int _, string? _, IReadOnlyCollection<string> hidden) =>
+                        DetectionOptOutService.Without(BothTenants(), HiddenSet(hidden), s => s.TenantId));
+                var function = new SearchSessionsFunction(NullLogger<SearchSessionsFunction>.Instance, sessions.Object, optOut, NoTelemetry());
                 return TenantIds(await function.RunGlobal(Req(caller, tenantQuery)), "sessions");
             }
             case "global/raw/sessions":
             {
-                sessions.Setup(r => r.SearchSessionsRawPageAsync(It.IsAny<string?>(), It.IsAny<SessionSearchFilter>(), It.IsAny<int>(), It.IsAny<string?>()))
-                    .ReturnsAsync(new RawPage<IReadOnlyDictionary<string, object?>>(new[] { RawRow(Visible), RawRow(OptedOut) }, null));
-                var function = new QueryRawSessionsFunction(NullLogger<QueryRawSessionsFunction>.Instance, sessions.Object, optOut);
+                sessions.Setup(r => r.SearchSessionsRawPageAsync(It.IsAny<string?>(), It.IsAny<SessionSearchFilter>(), It.IsAny<int>(), It.IsAny<string?>(),
+                        It.IsAny<IReadOnlyCollection<string>>()))
+                    .ReturnsAsync((string? _, SessionSearchFilter _, int _, string? _, IReadOnlyCollection<string> hidden) =>
+                        DetectionOptOutService.Without(
+                            new RawPage<IReadOnlyDictionary<string, object?>>(new[] { RawRow(Visible), RawRow(OptedOut) }, null),
+                            HiddenSet(hidden), r => r["PartitionKey"] as string));
+                var function = new QueryRawSessionsFunction(NullLogger<QueryRawSessionsFunction>.Instance, sessions.Object, optOut, NoTelemetry());
                 return TenantIds(await function.RunGlobal(Req(caller, tenantQuery)), "sessions", "PartitionKey");
             }
             case "global/raw/events":
@@ -386,6 +396,11 @@ public class DetectionOptOutTests
 
     private static RawPage<SessionSummary> BothTenants()
         => new(new List<SessionSummary> { Session(Visible), Session(OptedOut) }, null);
+
+    private static IReadOnlySet<string> HiddenSet(IReadOnlyCollection<string> hidden)
+        => new HashSet<string>(hidden, StringComparer.OrdinalIgnoreCase);
+
+    private static TelemetryClient NoTelemetry() => new(new TelemetryConfiguration { DisableTelemetry = true });
 
     private static IReadOnlyDictionary<string, object?> RawRow(string tenantId)
         => new Dictionary<string, object?> { ["PartitionKey"] = tenantId, ["RowKey"] = "row", ["TenantId"] = tenantId };

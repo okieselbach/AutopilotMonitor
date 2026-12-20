@@ -318,8 +318,11 @@ namespace AutopilotMonitor.Shared.DataAccess
         /// semantics, but yields the raw <c>SessionsIndex</c> rows (every stored column, PascalCase,
         /// incl. PartitionKey/RowKey/Timestamp) instead of curated <see cref="SessionSummary"/> DTOs.
         /// </summary>
+        /// <param name="hiddenTenantIds">Tenants whose rows the search skips while it fills the page
+        /// (detection-improvement opt-out on a platform-scope read); empty skips none.</param>
         Task<RawPage<IReadOnlyDictionary<string, object?>>> SearchSessionsRawPageAsync(
-            string? tenantId, SessionSearchFilter filter, int pageSize, string? continuation);
+            string? tenantId, SessionSearchFilter filter, int pageSize, string? continuation,
+            IReadOnlyCollection<string> hiddenTenantIds);
 
         /// <summary>
         /// Literal-row sibling of <see cref="GetSessionEventsPageAsync"/>: yields the raw
@@ -360,8 +363,11 @@ namespace AutopilotMonitor.Shared.DataAccess
         /// Session search behind the <c>/api/search/sessions</c> + <c>/api/global/search/sessions</c>
         /// endpoints, paged by <paramref name="pageSize"/> + <paramref name="continuation"/>.
         /// </summary>
+        /// <param name="hiddenTenantIds">Tenants whose rows the search skips while it fills the page
+        /// (detection-improvement opt-out on a platform-scope read); empty skips none.</param>
         Task<RawPage<SessionSummary>> SearchSessionsPageAsync(
-            string? tenantId, SessionSearchFilter filter, int pageSize, string? continuation);
+            string? tenantId, SessionSearchFilter filter, int pageSize, string? continuation,
+            IReadOnlyCollection<string> hiddenTenantIds);
         /// <summary>
         /// Paged walk of the
         /// <c>EventTypeIndex</c> table page-by-page so callers can drain large
