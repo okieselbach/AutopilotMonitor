@@ -3,7 +3,7 @@ import { apiFetch, buildQuery, enforceDelegatedTenant, followNextLink, getCaller
 import { logSearchZeroHit } from '../telemetry.js';
 import { defineOp, type OperationRegistry } from './operation-tool.js';
 import type { CatalogContext } from './catalog.js';
-import type { SearchProvider } from '../search-provider.js';
+import type { SearchProvider, SearchResult } from '../search-provider.js';
 import { READ_ONLY, MAX_RESULT_SIZE_CHARS, toolResultText, SessionIdSchema, isBenignHealthDetectionReport, tenantIdDescription } from './shared.js';
 import type {
   GetSessionEventsResponse,
@@ -1138,6 +1138,73 @@ export function extractDistinctiveTerms(query: string): string[] {
   return [...seen];
 }
 
+/**
+ * The least share of a query's weight a docs keyword-fallback hit must contain in a search of the whole corpus.
+ * Chosen by measurement (scripts/eval-docs-search.ts): with "any two terms", a chunk holding only the common
+ * words of an off-topic question ("deployment", "backend") came back as a hit; with this share, most off-topic
+ * questions get none and no labelled question loses its expected page.
+ */
+export const KEYWORD_MIN_SHARE = 0.5;
+
+/** How a keyword hit's score reads; sent with every answer that carries one. */
+const KEYWORD_SCORING = 'share of the query\'s words found, not a similarity; minScore does not apply';
+
+/**
+ * The literal hits of the docs keyword fallback that count, best first, each scored by the share of the query's
+ * terms it contains.
+ *
+ * `hits` is the provider's ANY-term scan (`lexicalMatch(terms)`): every chunk that contains at least one term,
+ * so each term's document frequency is counted from it. A hit needs two terms (one for a one-term query) and
+ * at least `minShare` of the query's weight, where a term weighs ln((N+1)/(df+1))+1 over the N chunks of the
+ * corpus: a word in every second changelog section counts little, a word the corpus never names counts most,
+ * because a section without it cannot answer the question. `minShare` 0 leaves the two terms as the only
+ * condition. The weight only decides whether a hit counts. The order stays by the number of terms, ties in
+ * corpus order: measured, ordering by the weight let an incidental rare word ("separate") push the right page
+ * out of the answer.
+ */
+export function rankKeywordHits(hits: SearchResult[], terms: string[], corpusSize: number, minShare = KEYWORD_MIN_SHARE): SearchResult[] {
+  if (terms.length === 0) return [];
+  const containing = hits.map((hit) => {
+    const haystack = hit.text.toLowerCase();
+    return { hit, has: terms.map((t) => haystack.includes(t)) };
+  });
+  // df never exceeds the hits the scan returned; the floor keeps every weight >= 1 even for a provider whose
+  // size counts fewer documents than it scans.
+  const n = Math.max(corpusSize, hits.length);
+  const weights = terms.map((_, i) => Math.log((n + 1) / (containing.filter((c) => c.has[i]).length + 1)) + 1);
+  const total = weights.reduce((sum, w) => sum + w, 0);
+  const required = Math.min(2, terms.length);
+  return containing
+    .map(({ hit, has }) => ({
+      hit,
+      matched: has.filter(Boolean).length,
+      share: has.reduce((sum, h, i) => sum + (h ? weights[i] : 0), 0) / total,
+    }))
+    .filter(({ matched, share }) => matched >= required && share >= minShare)
+    .sort((a, b) => b.matched - a.matched)
+    .map(({ hit, matched }) => ({ ...hit, score: matched / terms.length }));
+}
+
+/**
+ * Puts the docs keyword-fallback hits into the semantic result list; scripts/eval-docs-search.ts measures this
+ * function, not a copy. Free slots are filled at the tail, so semantic hits keep the head. With no free slot and
+ * a weak semantic head, the keyword hits take the front, keeping one semantic hit so a weak-but-correct one is
+ * never pushed out entirely.
+ */
+export function mergeKeywordHits(
+  results: SearchResult[], fresh: SearchResult[], topK: number, semanticIsWeak: boolean,
+): { results: SearchResult[]; added: string[] } {
+  if (results.length < topK) {
+    const added = fresh.slice(0, topK - results.length);
+    return { results: [...results, ...added], added: added.map((h) => h.id) };
+  }
+  if (semanticIsWeak && fresh.length > 0) {
+    const front = fresh.slice(0, topK - 1);
+    return { results: [...front, ...results].slice(0, topK), added: front.map((h) => h.id) };
+  }
+  return { results, added: [] };
+}
+
 // ── Registration ────────────────────────────────────────────────────────
 
 /** Catalog scan for the literal fallback; a catalog that failed to load costs the fallback, never the tool. */
@@ -1273,7 +1340,9 @@ export function addSearchOperations(reg: OperationRegistry, ctx: CatalogContext)
         };
       }
 
-      const fetchK = type === 'all' ? topK : topK * 3;
+      // A type filter takes every document above minScore before it filters: an over-fetch of topK*3 dropped
+      // the type's own hits whenever other types scored higher. The provider scores every document either way.
+      const fetchK = type === 'all' ? topK : knowledgeBase.size;
       let results = await knowledgeBase.search(query, { topK: fetchK, minScore });
 
       // Error-code fallback: opaque HRESULT/Win32 tokens embed poorly, so the semantic score for a
@@ -1371,9 +1440,11 @@ export function addSearchOperations(reg: OperationRegistry, ctx: CatalogContext)
     run: async (args) => {
         const { query, topK, section, minScore } = args;
 
-        // Over-fetch before filtering by section, exactly as search_knowledge does
-        // for `type` — filtering a topK-sized result set would otherwise return
-        // fewer than topK hits whenever the top matches sit in other sections.
+        // Over-fetch before filtering by section — filtering a topK-sized result set
+        // would otherwise return fewer than topK hits whenever the top matches sit in
+        // other sections. Unlike source="rules", the cut stays: measured, taking every
+        // chunk of the section let weak semantic hits push an exact heading match out,
+        // because keyword hits only fill free slots.
         const fetchK = section ? topK * 4 : topK;
         let results = await docsIndex.search(query, { topK: fetchK, minScore });
 
@@ -1407,54 +1478,36 @@ export function addSearchOperations(reg: OperationRegistry, ctx: CatalogContext)
         //
         // APPENDED, never merged: these carry no cosine similarity, so semantic hits
         // keep the head of the list and keyword hits fill the tail, flagged for the
-        // caller. Ranked among themselves by how many query terms they contain.
+        // caller. Ranked among themselves by how many query terms they contain; the
+        // share of terms is their score (rankKeywordHits).
         const keywordHitIds = new Set<string>();
         const terms = extractDistinctiveTerms(query);
         // A weak semantic head means "nothing here really matches" — measured, that
         // is where exact matches belong in front. Topping up only when the list is
         // SHORT misses this: a pasted identifier like "WOW6432Node" returns three
         // chunks at 0.29 that do not contain the word, while the one chunk that does
-        // never gets considered. Over 2465 evaluation queries, acting on a weak head
-        // below this threshold fixed 335 and broke 0 (see scripts/eval-docs-search.ts);
-        // raising it to 0.40 fixed more but started demoting hand-written questions,
-        // so it stays here.
+        // never gets considered. Measured with scripts/eval-docs-search.ts, topping up
+        // only short lists loses the page in 1389 of 9813 literal calls; 0.40 finds
+        // more literal pages but starts losing known items.
         const semanticIsWeak = (results[0]?.score ?? 0) < WEAK_SEMANTIC_SCORE;
         if ((results.length < topK || semanticIsWeak) && terms.length > 0 && docsIndex.lexicalMatch) {
           // lexicalMatch is ANY-of-needles, which alone is far too generous: for
           // "how do I bake sourdough bread" the single word "bake" matches "baked
-          // into the image" and a page about LLM providers comes back as a hit.
-          // A multi-term query must therefore corroborate — at least two of its
-          // terms in the same chunk. A single-term query ("RealmJoin") still needs
-          // just that one, which is the case this fallback exists for.
-          const required = Math.min(2, terms.length);
+          // into the image". A hit of a multi-term query needs two of its terms and
+          // half of its weight, rare terms weighing more, so two common words
+          // ("deployment", "backend") do not make a question about Kubernetes a hit.
+          // A single-term query ("RealmJoin") still needs just that one, which is
+          // the case this fallback exists for. minScore is a similarity bound and
+          // leaves keyword hits alone: measured, applying it dropped correct sections.
+          // A section search needs the two terms only: its semantic part is cut
+          // before the section filter, so keyword hits carry much of its answer,
+          // and measured, the share dropped correct sections there.
           const seen = new Set(results.map((r) => r.id));
-          const ranked = docsIndex
-            .lexicalMatch(terms)
-            .map((hit) => {
-              const haystack = hit.text.toLowerCase();
-              return { hit, matched: terms.filter((t) => haystack.includes(t)).length };
-            })
-            .filter(({ matched }) => matched >= required)
-            .sort((a, b) => b.matched - a.matched);
-
-          const fresh = ranked
-            .map(({ hit }) => hit)
+          const fresh = rankKeywordHits(docsIndex.lexicalMatch(terms), terms, docsIndex.size, section ? 0 : KEYWORD_MIN_SHARE)
             .filter((hit) => !seen.has(hit.id) && (!section || hit.metadata.section === section));
-
-          if (results.length < topK) {
-            // Free slots: append, semantic keeps the head.
-            for (const hit of fresh) {
-              if (results.length >= topK) break;
-              keywordHitIds.add(hit.id);
-              results.push(hit);
-            }
-          } else if (semanticIsWeak && fresh.length > 0) {
-            // No free slots, but nothing semantic is convincing. Exact matches go to
-            // the front — while keeping at least one semantic result, so a
-            // weak-but-correct hit is never pushed out entirely.
-            for (const hit of fresh.slice(0, topK - 1)) keywordHitIds.add(hit.id);
-            results = [...fresh.slice(0, topK - 1), ...results].slice(0, topK);
-          }
+          const merged = mergeKeywordHits(results, fresh, topK, semanticIsWeak);
+          results = merged.results;
+          for (const id of merged.added) keywordHitIds.add(id);
         }
 
         const formatted = results.map((r) => ({
@@ -1474,7 +1527,12 @@ export function addSearchOperations(reg: OperationRegistry, ctx: CatalogContext)
               : undefined,
         }));
 
-        if (formatted.length === 0) logSearchZeroHit('search_knowledge.docs', query, section ? { section } : undefined);
+        // Keyword hits alone mean the semantic pass found nothing at minScore: logged like an empty answer and
+        // flagged, so a docs gap stays visible in the zero-hit telemetry although a few words occur somewhere.
+        const keywordOnly = formatted.length > 0 && formatted.every((r) => r.matchType === 'keyword');
+        if (formatted.length === 0 || keywordOnly) {
+          logSearchZeroHit('search_knowledge.docs', query, { ...(section ? { section } : {}), ...(keywordOnly ? { keywordOnly: true } : {}) });
+        }
 
         return toolResultText({
           query,
@@ -1482,7 +1540,7 @@ export function addSearchOperations(reg: OperationRegistry, ctx: CatalogContext)
           ...(section ? { section } : {}),
           resultCount: formatted.length,
           ...(needles.length > 0 ? { errorCodeFallback: { codes: needles, matchedCount: errorCodeHitIds.size } } : {}),
-          ...(keywordHitIds.size > 0 ? { keywordFallback: { used: true, added: keywordHitIds.size } } : {}),
+          ...(keywordHitIds.size > 0 ? { keywordFallback: { used: true, added: keywordHitIds.size, scoring: KEYWORD_SCORING } } : {}),
           results: formatted,
         }, MAX_RESULT_SIZE_CHARS.small);
     },

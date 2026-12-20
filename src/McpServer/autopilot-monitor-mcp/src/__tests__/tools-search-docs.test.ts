@@ -10,10 +10,16 @@
  *
  * The provider is a stub: no model, no backend, no corpus on disk.
  */
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { extractDistinctiveTerms } from '../tools/search.js';
+import { logSearchZeroHit } from '../telemetry.js';
 import type { SearchDocument, SearchProvider, SearchResult } from '../search-provider.js';
 import { captureTools, ROLES, resultText, type ToolHandler } from './helpers/catalog-harness.js';
+
+vi.mock('../telemetry.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../telemetry.js')>()),
+  logSearchZeroHit: vi.fn(),
+}));
 
 const chunk = (id: string, section: string, text = 'body'): SearchResult => ({
   id,
@@ -25,12 +31,13 @@ const chunk = (id: string, section: string, text = 'body'): SearchResult => ({
 /**
  * Provider returning fixed lists, ignoring the query. `lexical` omitted entirely
  * models a provider that cannot expose document text (lexicalMatch is optional).
+ * `size` is the corpus the keyword weights are counted against.
  */
-function stubProvider(semantic: SearchResult[], lexical?: SearchResult[]): SearchProvider {
+function stubProvider(semantic: SearchResult[], lexical?: SearchResult[], size = Math.max(semantic.length, 1)): SearchProvider {
   return {
     name: 'stub',
     semanticCapable: true,
-    size: Math.max(semantic.length, 1),
+    size,
     index: async (_docs: SearchDocument[]) => {},
     search: async () => semantic,
     ...(lexical ? { lexicalMatch: () => lexical } : {}),
@@ -46,10 +53,16 @@ async function run(handler: ToolHandler, args: Record<string, unknown>) {
   const res = await handler(args);
   return JSON.parse(resultText(res)) as {
     resultCount: number;
-    keywordFallback?: { used: boolean; added: number };
-    results: Array<{ id: string; matchType?: string; section: string }>;
+    keywordFallback?: { used: boolean; added: number; scoring: string };
+    results: Array<{ id: string; matchType?: string; section: string; score: number }>;
   };
 }
+
+const keywordFallback = (added: number) => ({ used: true, added, scoring: expect.stringContaining('minScore') });
+
+beforeEach(() => {
+  vi.mocked(logSearchZeroHit).mockClear();
+});
 
 describe('extractDistinctiveTerms', () => {
   it('keeps product and setting names, drops filler', () => {
@@ -95,7 +108,7 @@ describe('search_knowledge(source="docs") keyword fallback', () => {
     const body = await run(handler, { query: 'realmjoin watcher', topK: 3 });
 
     expect(body.resultCount).toBe(3);
-    expect(body.keywordFallback).toEqual({ used: true, added: 2 });
+    expect(body.keywordFallback).toEqual(keywordFallback(2));
     // Semantic keeps the head; keyword fills the tail. Never interleaved — literal
     // hits carry no cosine similarity to sort against.
     expect(body.results.map((r) => r.matchType)).toEqual([undefined, 'keyword', 'keyword']);
@@ -134,7 +147,7 @@ describe('search_knowledge(source="docs") keyword fallback', () => {
     const body = await run(handler, { query: 'realmjoin', topK: 3 });
 
     expect(body.results.map((r) => r.id)).toEqual(['same-doc', 'kw-1']);
-    expect(body.keywordFallback).toEqual({ used: true, added: 1 });
+    expect(body.keywordFallback).toEqual(keywordFallback(1));
   });
 
   it('honours the section filter for fallback hits too', async () => {
@@ -151,7 +164,7 @@ describe('search_knowledge(source="docs") keyword fallback', () => {
   it('lets exact matches take the front when the semantic head is weak', async () => {
     // The WOW6432Node case: semantic fills topK with chunks scoring ~0.29 that do
     // not contain the term, while the one chunk that does never gets considered.
-    // Measured over 2465 queries, acting on a weak head fixed 335 and broke 0.
+    // Without it, 1389 of 9813 literal calls lose their page (scripts/eval-docs-search.ts).
     const weak = (id: string) => ({ ...chunk(id, 'trust'), score: 0.29 });
     const handler = searchDocs(
       stubProvider(
@@ -167,7 +180,7 @@ describe('search_knowledge(source="docs") keyword fallback', () => {
     // At least one semantic result survives — a weak-but-correct hit is never
     // pushed out entirely.
     expect(body.results.map((r) => r.id)).toContain('weak-1');
-    expect(body.keywordFallback).toEqual({ used: true, added: 1 });
+    expect(body.keywordFallback).toEqual(keywordFallback(1));
   });
 
   it('leaves a confident semantic ranking untouched', async () => {
@@ -210,5 +223,90 @@ describe('search_knowledge(source="docs") keyword fallback', () => {
 
     expect(body.resultCount).toBe(1);
     expect(body.keywordFallback).toBeUndefined();
+  });
+});
+
+describe('search_knowledge(source="docs") keyword weight', () => {
+  // A corpus of 100 chunks where 40 name both common words of the question and none
+  // names its distinctive word: the audit case, where any two words made a hit and
+  // an off-topic question got changelog sections back.
+  const common = Array.from({ length: 40 }, (_, i) => chunk(`common-${i}`, 'trust', 'deployment notes for the backend'));
+  const question = 'kubernetes deployment backend';
+
+  it('two common words are not a hit when the distinctive word is missing', async () => {
+    const handler = searchDocs(stubProvider([], common, 100));
+
+    const body = await run(handler, { query: question, topK: 5 });
+
+    expect(body.resultCount).toBe(0);
+    expect(body.keywordFallback).toBeUndefined();
+  });
+
+  it('the distinctive word carries a hit, scored by the share of the words it contains', async () => {
+    const rare = chunk('rare', 'trust', 'kubernetes deployment is not supported');
+    const handler = searchDocs(stubProvider([], [...common, rare], 100));
+
+    const body = await run(handler, { query: question, topK: 5 });
+
+    expect(body.results.map((r) => r.id)).toEqual(['rare']);
+    expect(body.results[0]).toMatchObject({ matchType: 'keyword', score: 0.667 });
+  });
+
+  it('orders hits by how many words they contain, not by their weight', async () => {
+    // Measured on the real corpus: ordering by the weight let an incidental rare word push the
+    // right page out of the answer. 'three-words' holds two common words, 'rare-words' two rare ones.
+    const filler = Array.from({ length: 30 }, (_, i) => chunk(`filler-${i}`, 'trust', 'alpha beta'));
+    const handler = searchDocs(stubProvider([], [
+      chunk('rare-words', 'trust', 'gamma delta'),
+      chunk('three-words', 'trust', 'alpha beta gamma'),
+      ...filler,
+    ], 100));
+
+    const body = await run(handler, { query: 'alpha beta gamma delta', topK: 2 });
+
+    expect(body.results.map((r) => r.id)).toEqual(['three-words', 'rare-words']);
+  });
+
+  it('minScore bounds the similarity only, never a keyword hit', async () => {
+    const rare = chunk('rare', 'trust', 'kubernetes deployment is not supported');
+    const handler = searchDocs(stubProvider([], [...common, rare], 100));
+
+    const body = await run(handler, { query: question, topK: 5, minScore: 0.9 });
+
+    expect(body.results.map((r) => r.id)).toEqual(['rare']);
+  });
+
+  it('a section search still takes any two words: keyword hits carry much of its answer', async () => {
+    const handler = searchDocs(stubProvider([], common, 100));
+
+    const body = await run(handler, { query: question, topK: 5, section: 'trust' });
+
+    expect(body.resultCount).toBe(5);
+    expect(body.results.every((r) => r.matchType === 'keyword')).toBe(true);
+  });
+});
+
+describe('search_knowledge(source="docs") zero-hit log', () => {
+  it('logs an empty answer', async () => {
+    await run(searchDocs(stubProvider([], [])), { query: 'how do I bake sourdough bread', topK: 3 });
+
+    expect(logSearchZeroHit).toHaveBeenCalledWith('search_knowledge.docs', 'how do I bake sourdough bread', {});
+  });
+
+  it('logs an answer of keyword hits alone, flagged keywordOnly', async () => {
+    const handler = searchDocs(stubProvider([], [chunk('kw-1', 'trust', 'realmjoin watcher')]));
+
+    await run(handler, { query: 'realmjoin watcher', topK: 3, section: 'trust' });
+
+    expect(logSearchZeroHit).toHaveBeenCalledWith('search_knowledge.docs', 'realmjoin watcher', { section: 'trust', keywordOnly: true });
+  });
+
+  it('does not log an answer with a semantic hit', async () => {
+    const handler = searchDocs(stubProvider([chunk('sem-1', 'trust')], [chunk('kw-1', 'trust', 'realmjoin watcher')]));
+
+    const body = await run(handler, { query: 'realmjoin watcher', topK: 3 });
+
+    expect(body.results.map((r) => r.matchType)).toEqual([undefined, 'keyword']);
+    expect(logSearchZeroHit).not.toHaveBeenCalled();
   });
 });
