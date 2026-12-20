@@ -1,8 +1,9 @@
 /**
  * The session lists lower a pageSize that their rows cannot fit under the response cap before the
  * call, instead of fetching the page and refusing it: a request without fields= (or with the lean
- * default its nextLink carries) has a size estimate per row, and the page says what it was lowered
- * to. A projection the caller names keeps its pageSize; the overflow refusal stays its guard.
+ * default its nextLink carries) has a size estimate per row, and a page that continues says what it
+ * was lowered to. A projection the caller names keeps its pageSize; the overflow refusal stays its
+ * guard.
  *
  * The handlers run for real against a stubbed fetch; the assertions read the request that went out.
  */
@@ -28,6 +29,11 @@ function stubFetch(answer: (url: URL, n: number) => unknown): URL[] {
 }
 
 const ONE_ROW = { success: true, count: 1, sessions: [{ sessionId: 's1' }] };
+
+/** ONE_ROW on a page that continues: its nextLink echoes the pageSize that went out. */
+function withNext(url: URL): Record<string, unknown> {
+  return { ...ONE_ROW, nextLink: `${url.pathname}?pageSize=${url.searchParams.get('pageSize')}&continuation=c2` };
+}
 
 async function call(tool: string, args: Record<string, unknown>): Promise<ToolCallResult> {
   const { handler, inputSchema } = captureTools(ROLES.globalAdmin)[tool];
@@ -90,7 +96,7 @@ describe('a session list without fields= takes the pageSize that fits', () => {
     { name: 'find_sessions(by="cve"), lean rows', tool: 'find_sessions', args: { by: 'cve', cveId: 'CVE-2025-0411' }, path: '/api/global/search/sessions-by-cve', fits: 225 },
     { name: 'find_sessions(by="cve"), fields="all"', tool: 'find_sessions', args: { by: 'cve', cveId: 'CVE-2025-0411', fields: 'all' }, path: '/api/global/search/sessions-by-cve', fits: 85 },
   ])('$name at pageSize 1000 asks for $fits rows and says so', async ({ tool, args, path, fits }) => {
-    const sent = stubFetch(() => ONE_ROW);
+    const sent = stubFetch(withNext);
 
     const body = bodyOf(await call(tool, { ...args, pageSize: 1000 }));
 
@@ -100,7 +106,7 @@ describe('a session list without fields= takes the pageSize that fits', () => {
   });
 
   it('get_metrics(metric="fleet") at pageSize 200 asks for 142 rows and the overview says so', async () => {
-    const sent = stubFetch((url) => (url.pathname === '/api/global/sessions' ? ONE_ROW : { success: true, stats: {} }));
+    const sent = stubFetch((url) => (url.pathname === '/api/global/sessions' ? withNext(url) : { success: true, stats: {} }));
 
     const body = bodyOf(await call('get_metrics', { metric: 'fleet', pageSize: 200 }));
 
@@ -123,7 +129,7 @@ describe('a session list without fields= takes the pageSize that fits', () => {
   });
 
   it('a follow-up page with the lean projection its nextLink carries is lowered too', async () => {
-    const sent = stubFetch(() => ONE_ROW);
+    const sent = stubFetch(withNext);
     const fields = encodeURIComponent(LEAN_CVE_FIELDS.join(','));
     const nextLink = `/api/global/search/sessions-by-cve?cveId=CVE-2025-0411&pageSize=50&continuation=c2&fields=${fields}`;
 
@@ -138,11 +144,24 @@ describe('a session list without fields= takes the pageSize that fits', () => {
 
   it('a timeout is retried at half the lowered size, not at half the asked one', async () => {
     const timeout = new DOMException('The operation was aborted due to timeout', 'TimeoutError');
-    const sent = stubFetch((_, n) => (n === 1 ? timeout : ONE_ROW));
+    const sent = stubFetch((url, n) => (n === 1 ? timeout : withNext(url)));
 
     const body = bodyOf(await call('find_sessions', { by: 'filters', pageSize: 1000 }));
 
     expect(sent.map((url) => url.searchParams.get('pageSize'))).toEqual(['142', '71']);
     expect(body).toMatchObject({ cappedPageSize: 142, retriedWithPageSize: 71 });
+  });
+
+  it.each([
+    { name: 'find_sessions(by="cve")', tool: 'find_sessions', args: { by: 'cve', cveId: 'CVE-2025-0411', pageSize: 1000 }, path: '/api/global/search/sessions-by-cve', fits: '225' },
+    { name: 'get_metrics(metric="fleet")', tool: 'get_metrics', args: { metric: 'fleet', pageSize: 200 }, path: '/api/global/sessions', fits: '142' },
+  ])('$name on a page that ends the list asks for the lowered size but carries no marker', async ({ tool, args, path, fits }) => {
+    const sent = stubFetch((url) => (url.pathname === path ? ONE_ROW : { success: true, stats: {} }));
+
+    const body = bodyOf(await call(tool, args));
+
+    expect(sentPageSize(sent, path)).toBe(fits);
+    expect(body).not.toHaveProperty('cappedPageSize');
+    expect(body).not.toHaveProperty('capNote');
   });
 });

@@ -418,10 +418,10 @@ export interface PageSizeCapMark {
 
 /**
  * The request path with its pageSize lowered to what fits the response cap at about `rowChars`
- * characters a row, and the marker the page then carries; the path unchanged when its pageSize fits
- * or no estimate applies (`rowChars` undefined: rows of a projection the caller chose). The backend
- * echoes the pageSize into its nextLink, so the following pages keep the lowered size. The overflow
- * refusal stays the guard for a page whose rows are larger than the estimate.
+ * characters a row, and the marker for a page that continues; the path unchanged when its pageSize
+ * fits or no estimate applies (`rowChars` undefined: rows of a projection the caller chose). The
+ * backend echoes the pageSize into its nextLink, so the following pages keep the lowered size. The
+ * overflow refusal stays the guard for a page whose rows are larger than the estimate.
  */
 export function capPageSize(
   path: string,
@@ -446,7 +446,8 @@ export function capPageSize(
 
 /**
  * scanWithTimeoutFallback for a list whose rows have a size estimate: the pageSize lowered to what
- * fits the response cap first (capPageSize), the marker on the page it returns.
+ * fits the response cap first (capPageSize). Only a page with a nextLink carries the marker: a page
+ * that ends the list held no row back, and its note would name a nextLink the page does not have.
  */
 export async function scanCappedPage<T extends object = Record<string, unknown>>(
   path: string,
@@ -457,7 +458,7 @@ export async function scanCappedPage<T extends object = Record<string, unknown>>
 ): Promise<T & ScanMarks & Partial<PageSizeCapMark>> {
   const capped = capPageSize(path, rowChars, maxResultSizeChars);
   const page = await scanWithTimeoutFallback<T>(capped.path, basePath, capped.pageSize ?? pageSize);
-  return { ...page, ...capped.mark };
+  return (page as { nextLink?: unknown }).nextLink ? { ...page, ...capped.mark } : page;
 }
 
 // ---------------------------------------------------------------------------
