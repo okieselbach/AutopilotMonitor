@@ -103,6 +103,7 @@ describe('a session list without fields= takes the pageSize that fits', () => {
     expect(sentPageSize(sent, path)).toBe(String(fits));
     expect(body.cappedPageSize).toBe(fits);
     expect(body.capNote).toContain(`pageSize 1000 was lowered to ${fits}`);
+    expect(body.capNote).toContain('a fields= projection with fewer keys takes larger pages');
   });
 
   it('get_metrics(metric="fleet") at pageSize 200 asks for 142 rows and the overview says so', async () => {
@@ -112,6 +113,9 @@ describe('a session list without fields= takes the pageSize that fits', () => {
 
     expect(sentPageSize(sent, '/api/global/sessions')).toBe('142');
     expect(body).toMatchObject({ cappedPageSize: 142, capNote: expect.stringContaining('pageSize 200 was lowered to 142') });
+    // get_metrics has no fields= argument: the note must not point at one.
+    expect(body.capNote).not.toContain('fields=');
+    expect(body.capNote).toMatch(/nextLink continues at 142\.$/);
   });
 
   it.each([

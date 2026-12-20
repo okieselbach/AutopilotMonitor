@@ -814,7 +814,7 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
         // guard against an empty page with a nextLink and retries a timeout with a halved pageSize.
         scanCappedPage<SessionListResponse>(
           sessionsPath, FLEET_SESSIONS_PATH, effectivePageSize(pageSize, continuation),
-          rowCharsOf(sessionsPath, SESSION_ROW_CHARS.full), MAX_RESULT_SIZE_CHARS.sessions),
+          rowCharsOf(sessionsPath, SESSION_ROW_CHARS.full), MAX_RESULT_SIZE_CHARS.sessions, false),
         firstPage
           ? (apiFetch<SessionStatsResponse>(`/api/global/stats/sessions${buildQuery({ days })}`))
           : Promise.resolve(undefined),

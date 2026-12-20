@@ -422,11 +422,13 @@ export interface PageSizeCapMark {
  * fits or no estimate applies (`rowChars` undefined: rows of a projection the caller chose). The
  * backend echoes the pageSize into its nextLink, so the following pages keep the lowered size. The
  * overflow refusal stays the guard for a page whose rows are larger than the estimate.
+ * `takesFields`: the operation has a fields= argument, so the note may point at a projection.
  */
 export function capPageSize(
   path: string,
   rowChars: number | undefined,
   maxResultSizeChars: number,
+  takesFields = true,
 ): { path: string; pageSize?: number; mark?: PageSizeCapMark } {
   const requested = Number(nextLinkParam(path, 'pageSize'));
   if (rowChars === undefined || !Number.isInteger(requested)) return { path };
@@ -439,7 +441,8 @@ export function capPageSize(
       cappedPageSize: fits,
       capNote:
         `pageSize ${requested} was lowered to ${fits}: about that many of these rows fit the response cap. The ` +
-        `nextLink continues at ${fits}; a fields= projection with fewer keys takes larger pages.`,
+        `nextLink continues at ${fits}` +
+        (takesFields ? '; a fields= projection with fewer keys takes larger pages.' : '.'),
     },
   };
 }
@@ -455,8 +458,9 @@ export async function scanCappedPage<T extends object = Record<string, unknown>>
   pageSize: number,
   rowChars: number | undefined,
   maxResultSizeChars: number,
+  takesFields = true,
 ): Promise<T & ScanMarks & Partial<PageSizeCapMark>> {
-  const capped = capPageSize(path, rowChars, maxResultSizeChars);
+  const capped = capPageSize(path, rowChars, maxResultSizeChars, takesFields);
   const page = await scanWithTimeoutFallback<T>(capped.path, basePath, capped.pageSize ?? pageSize);
   return (page as { nextLink?: unknown }).nextLink ? { ...page, ...capped.mark } : page;
 }
