@@ -12,6 +12,11 @@ export interface SearchDocument {
   id: string;
   text: string;
   metadata: Record<string, unknown>;
+  /**
+   * More texts about the same document, each embedded as vectors of its own: the document then scores by its
+   * best vector, and `primaryScore` keeps the best over `text` alone. Only the vector backend reads them.
+   */
+  alternates?: readonly string[];
 }
 
 export interface SearchResult {
@@ -20,6 +25,8 @@ export interface SearchResult {
   metadata: Record<string, unknown>;
   /** Relevance score — always normalized to 0..1 regardless of backend. */
   score: number;
+  /** For a document with alternates (vector backend): the best score over the vectors of `text` alone. */
+  primaryScore?: number;
 }
 
 export interface SearchOptions {

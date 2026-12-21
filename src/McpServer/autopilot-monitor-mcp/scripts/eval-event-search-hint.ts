@@ -9,14 +9,17 @@
  * docs corpora) and for the rule before it (every word in at most three type names, cut at three in word order).
  *
  * Labels: `ok` lists the types that hold what the question asks for; an empty list means no type does, and the
- * right hint names nothing. Three sets: `own`, written while the hint rule was designed, `independent`, written
- * afterwards in two batches by writers who did not know the rule, and `fresh`, written after the walk order was
- * chosen. The hint thresholds were chosen on `own` with `independent` as the check; the walk order was chosen on
- * `own` and `independent`, with `fresh` as the check.
+ * right hint names nothing. Five sets: `own`, written while the hint rule was designed, `independent`, written
+ * afterwards in two batches by writers who did not know the rule, `fresh`, written after the walk order was chosen,
+ * and `fifth` and `sixth`, written by writers who knew only the type names. The hint thresholds were chosen on `own`
+ * with `independent` as the check; the walk order on `own` and `independent`, with `fresh` as the check; the use
+ * of the type sentences on the first three, with `fifth` and then `sixth` as the checks.
  *
  * Walk order: for each question some type answers, the position of the first right type among the walked types, for
- * the shipped order (orderByRelevance) and the one before it (orderBySelectivity). The first wave is what the walk
- * fetches at the same time (TYPE_WALK_CONCURRENCY); a search that stops at its budget may never reach the later types.
+ * the shipped order (orderByRelevance over the type index as shipped, which embeds each type's name and its sentence),
+ * the same order over an index of the names alone, and the order before both (orderBySelectivity, names alone). The
+ * first wave is what the walk fetches at the same time (TYPE_WALK_CONCURRENCY); a search that stops at its budget may
+ * never reach the later types. The hint confirms a named type by its name alone, so the sentences leave it unchanged.
  *
  * Usage: npx tsx scripts/eval-event-search-hint.ts [docsDir]
  * docsDir defaults to an autopilotmonitor-docs clone next to this repository.
@@ -328,6 +331,190 @@ const FRESH: Labelled[] = [
   ['How many help desk tickets did the new laptops generate in their first week?', []],
 ];
 
+/**
+ * Written by a writer who knew only the type names, before the type sentences existed: the first check for the
+ * sentences.
+ */
+const FIFTH: Labelled[] = [
+  ['windows hello for business policy: enabled or disabled?', [
+    'hello_policy_detected', 'hello_policy_detection_mismatch',
+  ]],
+  ['Users had to sign in twice during setup.', [
+    'hybrid_login_pending', 'system_reboot_detected', 'mdm_policy_reboot_required',
+  ]],
+  ['How long did the pre-provisioned laptops sit on the shelf between the technician\'s reseal and the user\'s first power-on?', [
+    'whiteglove_part1_complete', 'whiteglove_resumed',
+  ]],
+  ['What\'s the LAPS password for the local admin account on this laptop?', []],
+  ['ESP hangs on \'Preparing your device for mobile management\'', [
+    'esp_policy_provider_stalled', 'esp_provisioning_status', 'esp_provisioning_raw',
+  ]],
+  ['This session has a 40-minute gap with no events in the middle. What happened?', [
+    'system_sleep_episode', 'system_reboot_detected', 'power_state_change', 'agent_started',
+  ]],
+  ['Were the laptops on a USB-C dock or an Ethernet dongle during setup?', [
+    'network_adapters', 'network_interface_info',
+  ]],
+  ['bios version on the latitude 7450s', ['hardware_spec']],
+  ['Which group policies applied at the first logon on the hybrid-joined devices?', []],
+  ['Did our enrollments start failing after we changed the ESP settings yesterday?', [
+    'esp_config_detected', 'enrollment_failed', 'enrollment_complete',
+  ]],
+  ['Did the monitoring agent come up too late on some devices and miss the start of setup?', [
+    'agent_late_start', 'agent_started',
+  ]],
+  ['Did the monitoring agent wind down properly once enrollment was done?', ['agent_shutting_down', 'agent_shutdown']],
+  ['The profile says self-deploying, yet someone still had to sign in on these devices.', [
+    'enrollment_type_mismatch', 'autopilot_profile', 'enrollment_type_detected',
+  ]],
+  ['Did Windows Update replace the Wi-Fi or graphics driver while setup was running?', [
+    'windows_update_started', 'windows_update_succeeded', 'windows_update_failed', 'windows_update_history',
+  ]],
+  ['Which of the new hires still haven\'t registered an MFA method?', []],
+  ['m365 apps install stuck at 40%', ['office_install_progress', 'office_install_started']],
+  ['The PIN setup screen came up, but some users never finished it.', [
+    'hello_wizard_started', 'hello_completion_timeout', 'hello_pin_status',
+  ]],
+  ['Did the Company Portal app actually get installed during setup?', [
+    'app_install_completed', 'app_install_failed', 'app_tracking_summary',
+  ]],
+  ['msi error 1603', ['app_install_failed', 'registry_app_state']],
+  ['Pre-provisioned laptops still take ages once the user signs in for the first time.', [
+    'whiteglove_resumed', 'phase_transition', 'esp_phase_changed', 'app_install_started', 'app_install_completed',
+  ]],
+  ['Which apps did users install themselves from the Company Portal in the weeks after setup?', []],
+  ['Which OOBE screens did our Autopilot profile hide: license terms, privacy settings, language?', [
+    'autopilot_profile',
+  ]],
+  ['Is there one error that all of today\'s failed enrollments have in common?', ['enrollment_failed', 'esp_failure']],
+  ['When did each user first land on their desktop?', ['desktop_arrived', 'desktop_real_user_detected']],
+  ['Which Entra account signed in on each laptop during setup?', [
+    'aad_user_joined_observed', 'desktop_real_user_detected',
+  ]],
+  ['Devices restarted in the middle of the Office install, and now Office is broken.', [
+    'office_install_started', 'office_install_progress', 'office_install_failed', 'system_reboot_detected',
+  ]],
+  ['What\'s the per-user device limit in our Intune enrollment restrictions?', []],
+  ['RealmJoin never got through its initial deployment on some laptops', [
+    'realmjoin_first_deployment_incomplete', 'realmjoin_phase_changed', 'realmjoin_timeout',
+  ]],
+  ['The new ARM laptops fail setup while the Intel ones go through fine.', [
+    'hardware_spec', 'enrollment_failed', 'esp_failure', 'app_install_failed',
+  ]],
+  ['List the apps IME had already installed before the monitoring agent started.', [
+    'registry_app_baseline', 'app_state_reconciliation',
+  ]],
+  ['Our onboarding PowerShell script never ran on some of the laptops.', [
+    'script_started', 'script_completed', 'script_failed',
+  ]],
+  ['Has OneDrive Known Folder Move finished for the users of the new laptops?', []],
+  ['Which apps were the biggest downloads during setup?', ['download_progress', 'do_telemetry']],
+  ['ESP error 0x81036502 on several devices', ['esp_failure', 'esp_apps_failure_correlation', 'app_install_failed']],
+  ['app install tally per device: succeeded, failed, still pending', ['app_tracking_summary']],
+  ['What sign-in risk did Entra ID Protection flag for the new users on their first day?', []],
+  ['For the failed sessions, did the device collect and upload a diagnostics package I can download?', [
+    'diagnostics_collecting', 'diagnostics_uploaded', 'diagnostics_upload_failed',
+  ]],
+  ['Every ESP item shows complete, but the screen never moves on.', [
+    'esp_provisioning_status', 'esp_provisioning_raw', 'esp_ui_state',
+  ]],
+  ['When did Windows mark OOBE as finished on each device?', ['oobe_state_completed']],
+  ['Which Intune configuration profiles report a conflict on these devices?', []],
+];
+
+/**
+ * Written the same way after the use of the sentences (a second vector per type; the name alone confirms a named
+ * type) was chosen on `own`, `independent` and `fresh`: the check for that choice.
+ */
+const SIXTH: Labelled[] = [
+  ['esp stuck at security policies', ['esp_provisioning_status', 'esp_provisioning_raw']],
+  ['Did anyone hit \'Continue anyway\' on the ESP error screen and go on to the desktop?', [
+    'esp_failure', 'esp_failure_advisory', 'esp_exiting', 'desktop_arrived',
+  ]],
+  ['Once the user had signed in, when was IME actually done with the user-assigned apps?', [
+    'ime_user_session_completed',
+  ]],
+  ['windows update error 0x800f0922 during setup', ['windows_update_failed', 'windows_update_history']],
+  ['Did the devices use the offline Autopilot JSON we put on the image, or pull their profile from the cloud?', [
+    'autopilot_profile',
+  ]],
+  ['which enrollments used realmjoin', ['realmjoin_detected']],
+  ['platform script run times', ['script_started', 'script_completed', 'script_failed']],
+  ['Did BitLocker encrypt the disk in the background during setup and slow everything down?', [
+    'bitlocker_status', 'performance_snapshot',
+  ]],
+  ['Users got the PIN setup prompt even though we turned Windows Hello for Business off in Intune.', [
+    'hello_policy_detected', 'hello_policy_detection_mismatch', 'hello_wizard_started',
+  ]],
+  ['Which app installer asked for a restart and rebooted the device in the middle of setup?', [
+    'app_install_completed', 'system_reboot_detected',
+  ]],
+  ['A couple of required apps stay \'pending\' the whole time and IME never even starts them.', [
+    'app_install_starved', 'app_tracking_summary',
+  ]],
+  ['Which apps went on during the technician phase of pre-provisioning, and which only after the user signed in?', [
+    'app_install_completed', 'whiteglove_part1_complete', 'whiteglove_resumed',
+  ]],
+  ['vc++ runtime dependency installed before the main app?', [
+    'app_install_started', 'app_install_completed', 'app_install_failed',
+  ]],
+  ['mcafee trial still on the laptops after setup', ['software_inventory_analysis']],
+  ['Did the hybrid devices actually get joined to our on-prem AD domain, or did the domain join step fail?', [
+    'aad_join_status', 'modern_deployment_log', 'modern_deployment_error',
+  ]],
+  ['tpm manufacturer and firmware version', ['tpm_status']],
+  ['The monitor shows an app as failed, but the Win32Apps registry on the device says it installed fine.', [
+    'app_state_reconciliation', 'registry_app_state', 'app_install_failed',
+  ]],
+  ['entra device id of each laptop', ['aad_join_status']],
+  ['Why was the session only marked as failed several minutes after the ESP error screen appeared?', [
+    'esp_failure', 'esp_failure_advisory', 'esp_failure_settle_started', 'enrollment_failed',
+  ]],
+  ['Does the monitoring agent let the laptops sleep normally again once setup is done?', ['keep_awake_released']],
+  ['enrollment success rate by laptop model', ['enrollment_complete', 'enrollment_failed', 'hardware_spec']],
+  ['What\'s a normal enrollment time for us, and how long do the slowest ten percent take?', ['enrollment_complete']],
+  ['All of today\'s enrollments succeeded, but did anything fail quietly along the way?', [
+    'app_install_failed', 'script_failed', 'office_install_failed', 'windows_update_failed',
+    'hello_provisioning_failed', 'modern_deployment_error', 'esp_failure_recovered', 'esp_failure_advisory',
+  ]],
+  ['Did setup get faster after we switched on Delivery Optimization peer caching?', [
+    'enrollment_complete', 'do_telemetry',
+  ]],
+  ['Which devices looked stuck for a long time but then finished on their own?', [
+    'session_stalled', 'stall_probe_result', 'enrollment_complete',
+  ]],
+  ['Do pre-provisioned devices fail less often than user-driven ones?', [
+    'enrollment_complete', 'enrollment_failed', 'enrollment_type_detected', 'whiteglove_classification',
+    'whiteglove_complete',
+  ]],
+  ['Of the 50 laptops we set up yesterday, how many actually made it to the desktop?', [
+    'desktop_arrived', 'enrollment_complete',
+  ]],
+  ['Users saw the device setup screen twice, with a restart in between.', [
+    'system_reboot_detected', 'esp_resumed', 'esp_phase_changed', 'mdm_policy_reboot_required',
+  ]],
+  ['How much of the setup time goes into downloading app content versus actually installing it?', [
+    'app_download_started', 'download_progress', 'do_telemetry', 'app_install_started', 'app_install_completed',
+  ]],
+  ['A few devices never showed the Enrollment Status Page at all and went straight to the desktop.', [
+    'esp_config_detected', 'autopilot_profile_missing', 'enrollment_type_detected', 'desktop_arrived',
+  ]],
+  ['Is our enrollment experience getting better or worse this quarter?', [
+    'enrollment_complete', 'enrollment_failed', 'session_timeout',
+  ]],
+  ['I need one enrollment where nothing went wrong at all, to compare the broken ones against.', [
+    'enrollment_complete',
+  ]],
+  ['Which devices haven\'t synced with Intune in the last 30 days?', []],
+  ['Who on our IT team has the Intune Administrator role?', []],
+  ['Are regular users allowed to join devices to Entra ID in our tenant settings?', []],
+  ['Did the new hires accept our Entra terms of use the first time they signed in?', []],
+  ['Which Autopilot devices did we deregister last month before sending them back to the leasing company?', []],
+  ['Who has rights in the RealmJoin portal to change our package assignments?', []],
+  ['Can I get the vulnerability report emailed to me every Monday?', []],
+  ['What Delivery Optimization settings does Microsoft recommend for a site with 500 devices?', []],
+];
+
 /** The rule before the evidence: every rare, non-problem word's types in word order, cut at three. */
 function wordsOnlyTypes(keywords: string[], specificity: Map<string, number>): string[] {
   return [...new Set(
@@ -357,9 +544,9 @@ async function evaluate(name: string, set: Labelled[], typeIndex: SearchProvider
   for (const [question, ok] of set) {
     const keywords = resolveQueryKeywords(question);
     const specificity = computeKeywordSpecificity(keywords);
-    const { semanticTypeScores, semanticRan } = await selectEventTypeCandidates(question, keywords, typeIndex);
+    const { semanticTypeScores, nameTypeScores, semanticRan } = await selectEventTypeCandidates(question, keywords, typeIndex);
     const before = wordsOnlyTypes(keywords, specificity);
-    const shipped = namedTypes(entityRecallHint(keywords, specificity, { semanticTypeScores, semanticRan, isGeneric }));
+    const shipped = namedTypes(entityRecallHint(keywords, specificity, { semanticTypeScores, nameTypeScores, semanticRan, isGeneric }));
     count(tally.before, before, ok);
     count(tally.shipped, shipped, ok);
     const mark = (types: string[]) => types.map((t) => (ok.includes(t) ? t : `WRONG ${t}`)).join(', ') || '-';
@@ -380,29 +567,37 @@ function blank(): Tally {
 /** Questions whose first right type is walked first, in the first wave, in the first six, at all. */
 interface WalkTally { first: number; firstWave: number; firstSix: number; walked: number }
 
-async function evaluateWalk(name: string, set: Labelled[], typeIndex: SearchProvider, isGeneric: (kw: string) => boolean): Promise<void> {
+async function evaluateWalk(
+  name: string, set: Labelled[], typeIndex: SearchProvider, namesOnly: SearchProvider, isGeneric: (kw: string) => boolean,
+): Promise<void> {
   const answerable = set.filter(([, ok]) => ok.length > 0);
   if (answerable.length === 0) return;
-  const tally: Record<'before' | 'shipped', WalkTally> = { before: walkBlank(), shipped: walkBlank() };
+  const tally: Record<'before' | 'names' | 'shipped', WalkTally> = { before: walkBlank(), names: walkBlank(), shipped: walkBlank() };
   const changes: string[] = [];
   for (const [question, ok] of answerable) {
     const keywords = resolveQueryKeywords(question);
     const specificity = computeKeywordSpecificity(keywords);
-    const { candidates, semanticTypeScores, semanticRan } = await selectEventTypeCandidates(question, keywords, typeIndex);
     const firstRight = (order: string[]) => order.slice(0, MAX_EVENT_TYPE_CANDIDATES).findIndex((t) => ok.includes(t));
-    const before = firstRight(orderBySelectivity(candidates, keywords, specificity));
-    const shipped = firstRight(orderByRelevance(candidates, keywords, specificity, { semanticTypeScores, semanticRan, isGeneric }));
+    const relevance = async (index: SearchProvider) => {
+      const { candidates, semanticTypeScores, nameTypeScores, semanticRan } = await selectEventTypeCandidates(question, keywords, index);
+      return { candidates, order: orderByRelevance(candidates, keywords, specificity, { semanticTypeScores, nameTypeScores, semanticRan, isGeneric }) };
+    };
+    const byName = await relevance(namesOnly);
+    const before = firstRight(orderBySelectivity(byName.candidates, keywords, specificity));
+    const names = firstRight(byName.order);
+    const shipped = firstRight((await relevance(typeIndex)).order);
     countWalk(tally.before, before);
+    countWalk(tally.names, names);
     countWalk(tally.shipped, shipped);
     const at = (i: number) => (i < 0 ? '-' : String(i + 1)).padStart(2);
-    if (before !== shipped) changes.push(`  ${at(before)} -> ${at(shipped)}  ${question}`);
+    if (names !== shipped) changes.push(`  ${at(names)} -> ${at(shipped)}  ${question}`);
   }
   console.log(`\n${name} walk order: ${answerable.length} questions some type answers`);
   console.log(`  ${'order'.padEnd(8)} ${'first'.padStart(5)} ${`first ${TYPE_WALK_CONCURRENCY}`.padStart(8)} ${'first 6'.padStart(8)} ${`in ${MAX_EVENT_TYPE_CANDIDATES}`.padStart(6)}`);
   for (const [order, t] of Object.entries(tally)) {
     console.log(`  ${order.padEnd(8)} ${String(t.first).padStart(5)} ${String(t.firstWave).padStart(8)} ${String(t.firstSix).padStart(8)} ${String(t.walked).padStart(6)}`);
   }
-  console.log(`  position of the first right type, before -> shipped (${changes.length}):\n${changes.join('\n')}`);
+  console.log(`  position of the first right type, names -> shipped (${changes.length}):\n${changes.join('\n')}`);
 }
 
 function walkBlank(): WalkTally {
@@ -430,10 +625,16 @@ function count(t: Tally, named: string[], ok: string[]): void {
 
 const typeIndex = new VectorSearchProvider();
 await typeIndex.index(buildEventTypeSearchDocs());
+const namesOnly = new VectorSearchProvider();
+await namesOnly.index(buildEventTypeSearchDocs().map(({ alternates: _sentence, ...name }) => name));
 const isGeneric = genericWordTest([corpus(await loadKnowledgeDocs(RULES_DIR)), corpus(await loadDocsCorpus(DOCS_DIR))]);
 await evaluate('own', OWN, typeIndex, isGeneric);
 await evaluate('independent', INDEPENDENT, typeIndex, isGeneric);
 await evaluate('fresh', FRESH, typeIndex, isGeneric);
-await evaluateWalk('own', OWN, typeIndex, isGeneric);
-await evaluateWalk('independent', INDEPENDENT, typeIndex, isGeneric);
-await evaluateWalk('fresh', FRESH, typeIndex, isGeneric);
+await evaluate('fifth', FIFTH, typeIndex, isGeneric);
+await evaluate('sixth', SIXTH, typeIndex, isGeneric);
+await evaluateWalk('own', OWN, typeIndex, namesOnly, isGeneric);
+await evaluateWalk('independent', INDEPENDENT, typeIndex, namesOnly, isGeneric);
+await evaluateWalk('fresh', FRESH, typeIndex, namesOnly, isGeneric);
+await evaluateWalk('fifth', FIFTH, typeIndex, namesOnly, isGeneric);
+await evaluateWalk('sixth', SIXTH, typeIndex, namesOnly, isGeneric);

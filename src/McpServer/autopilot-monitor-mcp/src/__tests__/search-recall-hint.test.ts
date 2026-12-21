@@ -5,7 +5,8 @@
  * all three the same evidence; the unit tests of entityRecallHint, orderByRelevance and scoreEvent cannot see that.
  *
  * Stubs stand in for the backend (every raw-events page links a next one, so every walk stops at its budget), the
- * event-type index (fixed cosine scores) and the rules corpus (literal scan over a few texts).
+ * event-type index (fixed cosine scores; a type given as { best, name } scores by its sentence apart from its name)
+ * and the rules corpus (literal scan over a few texts).
  */
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { runWithCaller } from '../client.js';
@@ -14,9 +15,14 @@ import { captureTools, ROLES, resultText } from './helpers/catalog-harness.js';
 
 const GA = { token: 'ga', isGlobalAdmin: true };
 
-function typeIndex(scores: Record<string, number>): SearchProvider {
+type TypeScore = number | { best: number; name: number };
+
+function typeIndex(scores: Record<string, TypeScore>): SearchProvider {
   const hits: SearchResult[] = Object.entries(scores)
-    .map(([eventType, score]) => ({ id: eventType, text: eventType, metadata: { eventType }, score }))
+    .map(([eventType, s]) => ({
+      id: eventType, text: eventType, metadata: { eventType },
+      ...(typeof s === 'number' ? { score: s } : { score: s.best, primaryScore: s.name }),
+    }))
     .sort((a, b) => b.score - a.score);
   return {
     name: 'stub', semanticCapable: true, size: 200, index: async () => {},
@@ -52,7 +58,7 @@ function everyPageLinksAnother(walked: string[] = []): void {
 
 afterEach(() => vi.unstubAllGlobals());
 
-async function search(query: string, scores: Record<string, number>, walked?: string[]): Promise<{ truncated?: boolean; recallNote?: string }> {
+async function search(query: string, scores: Record<string, TypeScore>, walked?: string[]): Promise<{ truncated?: boolean; recallNote?: string }> {
   everyPageLinksAnother(walked);
   const tools = captureTools({ ...ROLES.globalAdmin, knowledgeBase: RULES_CORPUS, eventTypeIndex: typeIndex(scores) });
   const res = await runWithCaller(GA, () => tools.query_events.handler({ mode: 'search', query }));
@@ -64,6 +70,14 @@ describe('query_events(mode="search") recall hint', () => {
     const body = await search('which devices have bitlocker problems', { bitlocker_status: 0.64, device_blocked: 0.48, device_location: 0.42 });
     expect(body.truncated).toBe(true);
     expect(body.recallNote).toContain('eventType="bitlocker_status")');
+  });
+
+  it('confirms the entity by the score of its name, not of its sentence', async () => {
+    const byName = await search('which devices have bitlocker problems', { bitlocker_status: { best: 0.64, name: 0.45 } });
+    expect(byName.recallNote).toContain('eventType="bitlocker_status")');
+    const bySentence = await search('which devices have bitlocker problems', { bitlocker_status: { best: 0.64, name: 0.39 } });
+    expect(bySentence.truncated).toBe(true);
+    expect(bySentence.recallNote).not.toContain('bitlocker_status');
   });
 
   it('names nothing when the ranking ran and confirms none of the types the words select', async () => {
@@ -81,6 +95,16 @@ describe('query_events(mode="search") walk order', () => {
       system_reboot_detected: 0.55, previous_crash_detected: 0.54, device_blocked: 0.48, device_location: 0.34,
     }, walked);
     expect(walked[0]).toBe('system_reboot_detected');
+  });
+
+  it('walks first the type whose name the ranking confirms, before a type only its sentence fits', async () => {
+    // Both words are rare and absent from the corpus (an everyday word confirms nothing either way); confirmed by
+    // the best vectors, both types would count as named and the sentence's higher score would walk first.
+    const walked: string[] = [];
+    await search('bitlocker and secureboot', {
+      secureboot_status: { best: 0.8, name: 0.35 }, bitlocker_status: { best: 0.45, name: 0.45 },
+    }, walked);
+    expect(walked[0]).toBe('bitlocker_status');
   });
 
   it('takes the types of rare words the ranking does not confirm by relevance', async () => {

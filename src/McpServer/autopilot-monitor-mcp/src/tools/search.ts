@@ -375,11 +375,13 @@ function recallSummary(searchMethod: string, truncated: boolean, entityRecallHin
 }
 
 /**
- * What the recall hint weighs besides the query's words. `semanticTypeScores` and `semanticRan` come from
- * selectEventTypeCandidates; `isGeneric` is genericWordTest over the server's own corpora.
+ * What the recall hint weighs besides the query's words. `semanticTypeScores`, `nameTypeScores` and `semanticRan`
+ * come from selectEventTypeCandidates; `isGeneric` is genericWordTest over the server's own corpora.
  */
 export interface EntityEvidence {
   semanticTypeScores: Map<string, number>;
+  /** The query against each type's name alone; without it, semanticTypeScores confirm a named type. */
+  nameTypeScores?: Map<string, number>;
   semanticRan: boolean;
   isGeneric: (keyword: string) => boolean;
 }
@@ -427,9 +429,10 @@ function typesByKeyword(keywords: string[]): Map<string, Set<string>> {
 /**
  * The event types the query names. A type a rare, non-problem keyword selects counts only when (1) not every query
  * word that selects it is everyday product language (evidence.isGeneric), and (2) the semantic ranking ran and
- * scored it at least ENTITY_CONFIRM_SCORE, unless a query word is the type's own name. Without a semantic ranking
- * (keyword-only backend, embedding failure) (2) has nothing to go on and is skipped. Best semantic score first, then
- * the rarest selecting word.
+ * scored the type's name at least ENTITY_CONFIRM_SCORE, unless a query word is the type's own name. Without a
+ * semantic ranking (keyword-only backend, embedding failure) (2) has nothing to go on and is skipped. Best name
+ * score first, then the rarest selecting word. The name alone confirms: a type's sentence matches far more
+ * questions than its name, and confirming by it named wrong types in the hint.
  */
 function confirmedEntityTypes(
   keywords: string[],
@@ -443,7 +446,8 @@ function confirmedEntityTypes(
     if (isProblemIntentKeyword(kw) || s > RARE_THRESHOLD) continue;
     for (const type of typesOf.get(kw) ?? []) rarest.set(type, Math.min(rarest.get(type) ?? Infinity, s));
   }
-  const score = (type: string): number => evidence.semanticTypeScores.get(type) ?? 0;
+  const scores = evidence.nameTypeScores ?? evidence.semanticTypeScores;
+  const score = (type: string): number => scores.get(type) ?? 0;
   return [...rarest.keys()]
     .filter((type) => {
       const selecting = keywords.filter((kw) => typesOf.get(kw)?.has(type));
@@ -530,9 +534,29 @@ export function orderByRelevance(types: string[], keywords: string[], specificit
  * plus the per-type semantic cosine scores (eventType → score) so the per-event scorer can
  * apply a semantic floor. `semanticTypeScores` is empty when no vector index is available,
  * and also when the ranking ran but no type reached SEMANTIC_TYPE_MIN_SCORE: `semanticRan`
- * tells the two apart.
+ * tells the two apart. `nameTypeScores` is the same ranking over each type's name alone
+ * (its primary text), which confirms a type the question names (confirmedEntityTypes).
  */
-export type EventTypeCandidates = { candidates: string[]; semanticTypeScores: Map<string, number>; semanticRan: boolean };
+export type EventTypeCandidates = {
+  candidates: string[];
+  semanticTypeScores: Map<string, number>;
+  nameTypeScores: Map<string, number>;
+  semanticRan: boolean;
+};
+
+/** The best SEMANTIC_TYPE_MIN_SCORE-passing types by one score of the hits, at most MAX_EVENT_TYPE_CANDIDATES. */
+function topTypes(hits: SearchResult[], scoreOf: (hit: SearchResult) => number): Map<string, number> {
+  const top = new Map<string, number>();
+  const ranked = hits.map((h) => ({ et: (h.metadata as { eventType?: string }).eventType, score: scoreOf(h) }))
+    .filter((h) => h.score >= SEMANTIC_TYPE_MIN_SCORE)
+    .sort((a, b) => b.score - a.score)
+    .slice(0, MAX_EVENT_TYPE_CANDIDATES);
+  for (const { et, score } of ranked) {
+    // Keep the best cosine if a type were ever returned twice.
+    if (typeof et === 'string' && score > (top.get(et) ?? 0)) top.set(et, score);
+  }
+  return top;
+}
 
 /**
  * Pick event-type candidates for the cross-session index walk by BLENDING lexical and
@@ -556,30 +580,21 @@ export async function selectEventTypeCandidates(
   eventTypeIndex?: SearchProvider,
 ): Promise<EventTypeCandidates> {
   const keywordCandidates = extractEventTypeCandidates(keywords);
-  const semanticTypeScores = new Map<string, number>();
-  if (!eventTypeIndex || !eventTypeIndex.semanticCapable || eventTypeIndex.size === 0) {
-    return { candidates: keywordCandidates, semanticTypeScores, semanticRan: false };
-  }
+  const none = { candidates: keywordCandidates, semanticTypeScores: new Map<string, number>(), nameTypeScores: new Map<string, number>(), semanticRan: false };
+  if (!eventTypeIndex || !eventTypeIndex.semanticCapable || eventTypeIndex.size === 0) return none;
 
-  const semantic: string[] = [];
+  let hits: SearchResult[];
   try {
-    const hits = await eventTypeIndex.search(query, {
-      topK: MAX_EVENT_TYPE_CANDIDATES,
-      minScore: SEMANTIC_TYPE_MIN_SCORE,
-    });
-    for (const h of hits) {
-      const et = (h.metadata as { eventType?: string }).eventType;
-      if (typeof et === 'string') {
-        semantic.push(et);
-        // Keep the best cosine if a type were ever returned twice.
-        if (h.score > (semanticTypeScores.get(et) ?? 0)) semanticTypeScores.set(et, h.score);
-      }
-    }
+    // Every passing type, not the top N: the name ranking can hold a type the ranking by best vector pushed out.
+    // A score is never below its primaryScore, so the threshold on it keeps every type either ranking needs.
+    hits = await eventTypeIndex.search(query, { topK: eventTypeIndex.size, minScore: SEMANTIC_TYPE_MIN_SCORE });
   } catch {
-    return { candidates: keywordCandidates, semanticTypeScores: new Map(), semanticRan: false }; // embedding failure must never break search
+    return none; // embedding failure must never break search
   }
+  const semanticTypeScores = topTypes(hits, (h) => h.score);
+  const nameTypeScores = topTypes(hits, (h) => h.primaryScore ?? h.score);
   // Keyword (precise) first, then semantic-only additions (recall). Caller caps to top-N.
-  return { candidates: [...new Set([...keywordCandidates, ...semantic])], semanticTypeScores, semanticRan: true };
+  return { candidates: [...new Set([...keywordCandidates, ...semanticTypeScores.keys()])], semanticTypeScores, nameTypeScores, semanticRan: true };
 }
 
 /** Fetch events for a single session, or across sessions via the paginated index walk. */
@@ -592,7 +607,10 @@ async function fetchSessionEvents(
   eventTypeIndex?: SearchProvider,
   keywordSpecificity: Map<string, number> = new Map(),
   isGeneric: (keyword: string) => boolean = () => false,
-): Promise<{ events: EventEntry[]; sessionIds: string[]; searchMethod: string; truncated: boolean; semanticTypeScores: Map<string, number>; semanticRan: boolean }> {
+): Promise<{
+  events: EventEntry[]; sessionIds: string[]; searchMethod: string; truncated: boolean;
+  semanticTypeScores: Map<string, number>; nameTypeScores: Map<string, number>; semanticRan: boolean;
+}> {
   const noSemanticScores = new Map<string, number>();
 
   // Single-session: direct fetch. The backend returns the full (unpaginated)
@@ -601,16 +619,16 @@ async function fetchSessionEvents(
   if (sessionId) {
     const q = buildQuery({ tenantId } as Record<string, string | undefined>);
     const data = await apiFetch<GetSessionEventsResponse>(`/api/sessions/${sessionId}/events${q}`);
-    return { events: data?.events ?? [], sessionIds: [sessionId], searchMethod: 'direct-session', truncated: false, semanticTypeScores: noSemanticScores, semanticRan: false };
+    return { events: data?.events ?? [], sessionIds: [sessionId], searchMethod: 'direct-session', truncated: false, semanticTypeScores: noSemanticScores, nameTypeScores: noSemanticScores, semanticRan: false };
   }
 
   // Multi-session: paginated index walk per candidate event type.
   if (queryKeywords && queryKeywords.length > 0) {
-    const { candidates: ranked, semanticTypeScores, semanticRan } = await selectEventTypeCandidates(query, queryKeywords, eventTypeIndex);
+    const { candidates: ranked, semanticTypeScores, nameTypeScores, semanticRan } = await selectEventTypeCandidates(query, queryKeywords, eventTypeIndex);
     if (ranked.length > 0) {
       // Walk the types the question names first, so the specific type the user named (bitlocker_status,
       // agent_shutdown) is fetched before a high-volume generic type (enrollment_failed) drains the budget.
-      const ordered = orderByRelevance(ranked, queryKeywords, keywordSpecificity, { semanticTypeScores, semanticRan, isGeneric });
+      const ordered = orderByRelevance(ranked, queryKeywords, keywordSpecificity, { semanticTypeScores, nameTypeScores, semanticRan, isGeneric });
       // Cap the per-type fan-out to the most-relevant types. If we dropped any,
       // recall is partial → flag truncated rather than silently narrowing. (Legacy
       // is reserved for the genuine "no keyword maps to any event type" case below.)
@@ -622,7 +640,7 @@ async function fetchSessionEvents(
         // No event appears in more than one single-type walk, so the only
         // overlap across walks is sessions — union them.
         const sessionIds = [...new Set(events.map((e) => e._sessionId).filter(Boolean) as string[])];
-        return { events, sessionIds, searchMethod: 'index-paginated', truncated: truncated || candidatesDropped, semanticTypeScores, semanticRan };
+        return { events, sessionIds, searchMethod: 'index-paginated', truncated: truncated || candidatesDropped, semanticTypeScores, nameTypeScores, semanticRan };
       }
       // Every type errored before returning a page → fall through to legacy.
     }
@@ -651,7 +669,7 @@ async function fetchSessionEvents(
       } catch { return [] as EventEntry[]; }
     }),
   );
-  return { events: allEvents.flat(), sessionIds: ids, searchMethod: 'legacy-failed-sessions', truncated: true, semanticTypeScores: noSemanticScores, semanticRan: false };
+  return { events: allEvents.flat(), sessionIds: ids, searchMethod: 'legacy-failed-sessions', truncated: true, semanticTypeScores: noSemanticScores, nameTypeScores: noSemanticScores, semanticRan: false };
 }
 
 const KEYWORD_STOP_WORDS = new Set([
@@ -1460,7 +1478,7 @@ export function addSearchOperations(reg: OperationRegistry, ctx: CatalogContext)
       const keywordSpecificity = computeKeywordSpecificity(queryKeywords);
       const isGeneric = genericWordTest([knowledgeBase, docs?.vector]);
 
-      const { events, sessionIds, searchMethod, truncated, semanticTypeScores, semanticRan } =
+      const { events, sessionIds, searchMethod, truncated, semanticTypeScores, nameTypeScores, semanticRan } =
         await fetchSessionEvents(sessionId, tenantId, queryKeywords, preset.budget, query, eventTypeIndex, keywordSpecificity, isGeneric);
 
       const boostFailures = queryHasProblemIntent(queryKeywords);
@@ -1508,7 +1526,7 @@ export function addSearchOperations(reg: OperationRegistry, ctx: CatalogContext)
         semanticOnlyCount,
         matchedSessionIds,
         ...recallSummary(searchMethod, truncated, truncated
-          ? entityRecallHint(queryKeywords, keywordSpecificity, { semanticTypeScores, semanticRan, isGeneric })
+          ? entityRecallHint(queryKeywords, keywordSpecificity, { semanticTypeScores, nameTypeScores, semanticRan, isGeneric })
           : undefined),
         results,
       }, MAX_RESULT_SIZE_CHARS.small);

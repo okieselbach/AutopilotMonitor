@@ -56,6 +56,14 @@ describe('hashDocs', () => {
   it('changes when a document is added or removed', () => {
     expect(hashDocs(KB_DOCS)).not.toBe(hashDocs(KB_DOCS.slice(0, 1)));
   });
+
+  it('changes when an alternate text changes, and an empty list adds nothing', () => {
+    const named = doc('et-1', 'bitlocker status', { eventType: 'bitlocker_status' });
+    expect(hashDocs([{ ...named, alternates: ['BitLocker state of each drive.'] }]))
+      .not.toBe(hashDocs([{ ...named, alternates: ['BitLocker state of the system drive.'] }]));
+    expect(hashDocs([{ ...named, alternates: ['BitLocker state of each drive.'] }])).not.toBe(hashDocs([named]));
+    expect(hashDocs([{ ...named, alternates: [] }])).toBe(hashDocs([named]));
+  });
 });
 
 describe('validatePrecomputedIndex', () => {
@@ -106,6 +114,19 @@ describe('validatePrecomputedIndex', () => {
     expect(validatePrecomputedIndex(f, MODEL, KB_DOCS, ET_DOCS)).toMatchObject({
       ok: false, reason: expect.stringContaining('entry count'),
     });
+  });
+
+  it('accepts a primaryCount that leaves vectors for the alternates and rejects any other', () => {
+    const withCount = (primaryCount: number | undefined, vectors = 2) => {
+      const f = validFile();
+      f.eventTypes.entries[0] = { ...f.eventTypes.entries[0], embeddings: Array.from({ length: vectors }, (_, i) => unit([1, i, 0])), primaryCount };
+      return validatePrecomputedIndex(f, MODEL, KB_DOCS, ET_DOCS);
+    };
+    expect(withCount(1).ok).toBe(true);
+    expect(withCount(undefined).ok).toBe(true);
+    for (const bad of [0, 2, 1.5, -1]) {
+      expect(withCount(bad)).toMatchObject({ ok: false, reason: expect.stringContaining('primaryCount') });
+    }
   });
 
   it('rejects inconsistent embedding dimensions', () => {
@@ -185,6 +206,14 @@ describe('VectorSearchProvider serialize/hydrate roundtrip', () => {
     expect(hydrated.size).toBe(2);
     expect(hydrated.serialize()).toEqual(source.serialize());
     expect(hydrated.semanticCapable).toBe(true);
+  });
+
+  it('keeps primaryCount through serialize and hydrate', () => {
+    const source = new VectorSearchProvider();
+    source.indexPrecomputed([{ ...doc('et-1', 'name', { eventType: 'x' }), alternates: ['sentence'], embeddings: [unit([1, 0, 0]), unit([0, 1, 0])], primaryCount: 1 }]);
+    const hydrated = new VectorSearchProvider();
+    hydrated.indexPrecomputed(source.serialize());
+    expect(hydrated.serialize()[0]).toMatchObject({ primaryCount: 1, alternates: ['sentence'] });
   });
 
   it('hydrated provider serves lexicalMatch (error-code fallback) from precomputed docs', () => {

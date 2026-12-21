@@ -29,7 +29,7 @@ import {
   resolveQueryKeywords,
 } from '../tools/search.js';
 import { scanLexical } from '../search-provider.js';
-import type { SearchDocument } from '../search-provider.js';
+import type { SearchDocument, SearchOptions } from '../search-provider.js';
 import { isBenignHealthDetectionReport } from '../tools/shared.js';
 
 describe('isBenignHealthDetectionReport', () => {
@@ -494,10 +494,34 @@ describe('selectEventTypeCandidates (lexical + semantic blend)', () => {
   });
 
   it('returns the cosine score for each semantically-selected type', async () => {
-    const { semanticTypeScores } = await selectEventTypeCandidates('bitlocker', ['bitlocker'], provider(['tpm_status', 'secureboot_status']));
+    const { semanticTypeScores, nameTypeScores } = await selectEventTypeCandidates('bitlocker', ['bitlocker'], provider(['tpm_status', 'secureboot_status']));
     // provider scores are 1 - i*0.01 → tpm_status=1.0, secureboot_status=0.99.
     expect(semanticTypeScores.get('tpm_status')).toBeCloseTo(1.0, 5);
     expect(semanticTypeScores.get('secureboot_status')).toBeCloseTo(0.99, 5);
+    // An index without alternates has one vector per type: its names rank the same.
+    expect(nameTypeScores).toEqual(semanticTypeScores);
+  });
+
+  it('ranks the names apart from the best vectors, over every type above the threshold', async () => {
+    // Sixteen types whose sentence fits the question (best vector 0.9, name 0.2) and one whose name fits.
+    const hits = [
+      ...Array.from({ length: MAX_EVENT_TYPE_CANDIDATES }, (_, i) => ({ et: `sentence_fits_${i}`, score: 0.9, primaryScore: 0.2 })),
+      { et: 'name_fits', score: 0.5, primaryScore: 0.5 },
+    ];
+    let asked: SearchOptions | undefined;
+    const index = {
+      name: 'fake', semanticCapable: true, size: 300, index: async () => {},
+      search: async (_query: string, options?: SearchOptions) => {
+        asked = options;
+        return hits.map((h) => ({ id: h.et, text: h.et, metadata: { eventType: h.et }, score: h.score, primaryScore: h.primaryScore }));
+      },
+    };
+    const out = await selectEventTypeCandidates('question', [], index);
+    expect(asked?.topK).toBe(300);
+    expect([...out.semanticTypeScores.keys()]).toEqual(hits.slice(0, MAX_EVENT_TYPE_CANDIDATES).map((h) => h.et));
+    expect([...out.nameTypeScores]).toEqual([['name_fits', 0.5]]);
+    // The walk takes the best vectors; the name ranking only confirms.
+    expect(out.candidates).not.toContain('name_fits');
   });
 
   it('surfaces semantically-related types even when NO keyword matches lexically', async () => {
@@ -671,6 +695,16 @@ describe('orderByRelevance (cross-session walk order)', () => {
     orderByRelevance(types, kws, computeKeywordSpecificity(kws), {
       semanticTypeScores: new Map<string, number>(), semanticRan: true, isGeneric: () => false, ...evidence,
     });
+
+  it('puts a type first as named only by the score of its name; its sentence only orders it', () => {
+    // Both words are rare; tpm_status fits the question by its sentence, bitlocker_status by its name.
+    const kws = ['bitlocker', 'tpm'];
+    const semanticTypeScores = new Map([['bitlocker_status', 0.45], ['tpm_status', 0.8]]);
+    const nameTypeScores = new Map([['bitlocker_status', 0.45], ['tpm_status', 0.35]]);
+    expect(order(['tpm_status', 'bitlocker_status'], kws, { semanticTypeScores, nameTypeScores })).toEqual(['bitlocker_status', 'tpm_status']);
+    // Confirmed by the best vectors, both would count as named and the sentence would win.
+    expect(order(['tpm_status', 'bitlocker_status'], kws, { semanticTypeScores })).toEqual(['tpm_status', 'bitlocker_status']);
+  });
 
   it('does not walk the types of an everyday word first', () => {
     // "device" is in three type names and in a fifth of the product's texts; the question is about a restart.
@@ -872,6 +906,20 @@ describe('entityRecallHint', () => {
     expect(named(hint(['certificate', 'error'], { semanticRan: true, semanticTypeScores: at }))).toEqual(['cert_validation']);
     const below = new Map([['cert_validation', ENTITY_CONFIRM_SCORE - 0.01]]);
     expect(hint(['certificate', 'error'], { semanticRan: true, semanticTypeScores: below })).toBeUndefined();
+  });
+
+  it('confirms a type by the score of its name, not of its sentence, when the ranking has both', () => {
+    const sentenceFits = new Map([['cert_validation', 0.8]]);
+    const nameBelow = new Map([['cert_validation', ENTITY_CONFIRM_SCORE - 0.01]]);
+    expect(hint(['certificate', 'error'], { semanticRan: true, semanticTypeScores: sentenceFits, nameTypeScores: nameBelow })).toBeUndefined();
+    const nameAt = new Map([['cert_validation', ENTITY_CONFIRM_SCORE]]);
+    expect(named(hint(['certificate', 'error'], { semanticRan: true, semanticTypeScores: new Map(), nameTypeScores: nameAt })))
+      .toEqual(['cert_validation']);
+    // The names also set the order: the sentences would put download_progress first.
+    const best = new Map([['download_progress', 0.9], ['app_download_started', 0.5], ['download_progress_throttled', 0.5]]);
+    const names = new Map([['download_progress', 0.45], ['app_download_started', 0.69], ['download_progress_throttled', 0.62]]);
+    expect(named(hint(['app', 'stuck', 'downloading'], { semanticRan: true, semanticTypeScores: best, nameTypeScores: names })))
+      .toEqual(['app_download_started', 'download_progress_throttled', 'download_progress']);
   });
 
   it('names a type the query spells out without semantic confirmation', () => {

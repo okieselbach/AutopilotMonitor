@@ -181,6 +181,8 @@ function cosineSimilarity(a: number[], b: number[]): number {
  */
 export interface PrecomputedDocument extends SearchDocument {
   embeddings: number[][];
+  /** How many leading embeddings belong to `text`; the rest embed the alternates. Absent: all of them. */
+  primaryCount?: number;
 }
 
 export class VectorSearchProvider implements SearchProvider {
@@ -238,23 +240,27 @@ export class VectorSearchProvider implements SearchProvider {
     const batchSize = 16;
     for (let i = 0; i < docs.length; i += batchSize) {
       const batch = docs.slice(i, i + batchSize);
-      const embeddings = await Promise.all(
+      const embedded = await Promise.all(
         batch.map(async (d) => {
           // One vector per token window: text longer than the model's context would
           // otherwise be truncated to its opening and the rest never ranked at all.
+          // The windows of `text` come first, so primaryCount marks where they end.
           const windows = await splitIntoWindows(d.text);
-          return Promise.all(
-            windows.map(async (window, w) => {
+          const alternateWindows = (await Promise.all((d.alternates ?? []).map((t) => splitIntoWindows(t)))).flat();
+          const embeddings = await Promise.all(
+            [...windows, ...alternateWindows].map(async (window, w) => {
               const out = await model(window, { pooling: 'mean', normalize: true });
               const vec = Array.from(out.data as Float32Array);
               assertUnitNorm(vec, `index:${d.id}#w${w}`);
               return vec;
             })
           );
+          return { embeddings, primaryCount: alternateWindows.length > 0 ? windows.length : undefined };
         })
       );
       for (let j = 0; j < batch.length; j++) {
-        this.documents.push({ ...batch[j], embeddings: embeddings[j] });
+        const { embeddings, primaryCount } = embedded[j];
+        this.documents.push({ ...batch[j], embeddings, ...(primaryCount !== undefined ? { primaryCount } : {}) });
       }
     }
   }
@@ -268,12 +274,16 @@ export class VectorSearchProvider implements SearchProvider {
     // that makes big context windows worse than chunking. Max keeps a document
     // findable by any one of the things it actually talks about.
     const scored = this.documents.map((doc) => {
+      const primaryCount = doc.primaryCount ?? doc.embeddings.length;
       let best = -Infinity;
-      for (const vec of doc.embeddings) {
+      let bestPrimary = -Infinity;
+      doc.embeddings.forEach((vec, i) => {
         const score = cosineSimilarity(queryEmbedding, vec);
         if (score > best) best = score;
-      }
-      return { id: doc.id, text: doc.text, metadata: doc.metadata, score: best };
+        if (i < primaryCount && score > bestPrimary) bestPrimary = score;
+      });
+      const primary = primaryCount < doc.embeddings.length ? { primaryScore: bestPrimary } : {};
+      return { id: doc.id, text: doc.text, metadata: doc.metadata, score: best, ...primary };
     });
 
     return scored

@@ -15,6 +15,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { EVENT_TYPES_CATALOG, INTERNAL_EVENT_TYPES, ALL_EVENT_TYPES } from '../resource-catalog.js';
 import { EXCLUDED_EVENT_TYPES, INFO_OUTCOME_EVENT_TYPES, KEY_EVENT_TYPES, PHASE_EVENT_TYPES } from '../tools/sessions.js';
 import { COVERAGE_EVENT_TYPES } from '../session-coverage.js';
+import { EVENT_TYPE_DESCRIPTIONS } from '../event-type-descriptions.js';
 
 /** Walk up from this test file to the repo root (marked by AutopilotMonitor.sln). */
 function findConstantsCs(): string | null {
@@ -72,6 +73,20 @@ describe('event-type catalog drift vs C# Constants.EventTypes', () => {
       phantomInTs,
       'Event types in the MCP catalog with NO matching Constants.EventTypes const ' +
         '(remove them or add the const — the model is told these are valid when they are not):',
+    ).toEqual([]);
+  });
+
+  itOrSkip('every canonical event type has exactly one search sentence, and every sentence a type', () => {
+    const canonical = canonicalEventTypes(readFileSync(constantsPath!, 'utf8'));
+    const described = new Set(Object.keys(EVENT_TYPE_DESCRIPTIONS));
+    expect(
+      [...canonical].filter((t) => !described.has(t)).sort(),
+      'Event types without a sentence in event-type-descriptions.ts (write one from the code that emits the type — ' +
+        'without it the search finds the type only by its name):',
+    ).toEqual([]);
+    expect(
+      [...described].filter((t) => !canonical.has(t)).sort(),
+      'Sentences for event types that Constants.EventTypes does not define (remove them):',
     ).toEqual([]);
   });
 

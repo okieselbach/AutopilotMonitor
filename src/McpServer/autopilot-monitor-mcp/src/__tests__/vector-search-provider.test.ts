@@ -96,6 +96,39 @@ describe('VectorSearchProvider scoring across windows', () => {
     expect(p.size).toBe(2);
   });
 
+  it('scores a document with alternates by its best vector and keeps the score of its own text apart', async () => {
+    const query = 'agent cpu and memory';
+    const target = await embed(query);
+    const decoy = target.map((_, i) => (i === 0 ? 1 : 0));
+    const p = new VectorSearchProvider();
+    p.indexPrecomputed([
+      { id: 'sentence-fits', text: 'name', metadata: {}, embeddings: [decoy, target], primaryCount: 1 },
+      { id: 'no-alternates', text: 'other', metadata: {}, embeddings: [target] },
+    ]);
+    const results = await p.search(query, { topK: 2, minScore: 0 });
+    const fits = results.find((r) => r.id === 'sentence-fits')!;
+    expect(fits.score).toBeCloseTo(1, 5);
+    expect(fits.primaryScore).toBeCloseTo(target[0], 5); // the decoy is the unit vector on dimension 0
+    expect(results.find((r) => r.id === 'no-alternates')).not.toHaveProperty('primaryScore');
+  });
+
+  it('embeds the alternates after the windows of the text and marks where the text ends', async () => {
+    const p = new VectorSearchProvider();
+    await p.index([
+      { id: 'with', text: 'agent metrics snapshot', alternates: ['CPU and memory use of the monitoring agent itself.'], metadata: {} },
+      { id: 'without', text: 'performance snapshot', metadata: {} },
+    ]);
+    const [withAlt, without] = p.serialize();
+    expect(withAlt.embeddings).toHaveLength(2);
+    expect(withAlt.primaryCount).toBe(1);
+    expect(without.embeddings).toHaveLength(1);
+    expect(without).not.toHaveProperty('primaryCount');
+    const [hit] = await p.search('CPU and memory use of the monitoring agent itself.', { topK: 1, minScore: 0 });
+    expect(hit.id).toBe('with');
+    expect(hit.score).toBeCloseTo(1, 4);
+    expect(hit.primaryScore!).toBeLessThan(hit.score);
+  });
+
   it('counts vectors separately from documents', () => {
     const p = new VectorSearchProvider();
     p.indexPrecomputed([

@@ -52,6 +52,11 @@ export function hashDocs(docs: SearchDocument[]): string {
     h.update('\0');
     h.update(JSON.stringify(d.metadata));
     h.update('\0');
+    // Only when present, so a corpus without alternates keeps the hash it always had.
+    if (d.alternates?.length) {
+      h.update(JSON.stringify(d.alternates));
+      h.update('\0');
+    }
   }
   return h.digest('hex');
 }
@@ -92,6 +97,11 @@ function validateSection(
       if (!Array.isArray(vec) || vec.length !== dims) {
         return `${name}: inconsistent embedding dimensions`;
       }
+    }
+    // A wrong primaryCount would silently score a document's alternates as its own text.
+    if (e.primaryCount !== undefined
+      && !(Number.isInteger(e.primaryCount) && e.primaryCount >= 1 && e.primaryCount < e.embeddings.length)) {
+      return `${name}: entry ${e.id} has a malformed primaryCount`;
     }
   }
   return null;

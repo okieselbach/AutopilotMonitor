@@ -6,6 +6,7 @@
  */
 import { extractItems } from './client.js';
 import { DIAG_ZIP_MAP } from './diag-zip-map.js';
+import { EVENT_TYPE_DESCRIPTIONS } from './event-type-descriptions.js';
 import { RULE_AUTHORING_GUIDE } from './rule-authoring-guide.js';
 import { GATHER_RULE_SCHEMA, ANALYZE_RULE_SCHEMA, RULE_GUARDRAILS } from './rule-authoring.generated.js';
 import {
@@ -260,24 +261,31 @@ export const ALL_EVENT_TYPES: readonly string[] = [
   ...INTERNAL_EVENT_TYPES,
 ];
 
+type EventTypeSearchDoc = { id: string; text: string; alternates?: readonly string[]; metadata: { eventType: string; group: string } };
+
 /**
  * Event-type catalog as search documents for semantic candidate selection. Indexed
  * into a SearchProvider at startup so a query ("app stuck downloading") can map to the
  * closest event types ("download_progress", "do_telemetry") even without lexical overlap.
- * Text is the de-snaked type plus its group, which embeds far better than snake_case.
+ * Text is the de-snaked type plus its group, which embeds far better than snake_case; the
+ * alternate adds the type's sentence (EVENT_TYPE_DESCRIPTIONS) as a second vector. The
+ * search takes the better of the two, and only the name vector confirms a type the
+ * question names (selectEventTypeCandidates). Keep the sentence out of `text`: appended
+ * to the name, it diluted the near-literal match of a short question ("download failed")
+ * with its type.
  */
-export function buildEventTypeSearchDocs(): Array<{ id: string; text: string; metadata: { eventType: string; group: string } }> {
-  const docs: Array<{ id: string; text: string; metadata: { eventType: string; group: string } }> = [];
+export function buildEventTypeSearchDocs(): EventTypeSearchDoc[] {
+  const docs: EventTypeSearchDoc[] = [];
   const deSnake = (s: string) => s.replace(/_/g, ' ');
+  const doc = (t: string, text: string, group: string): EventTypeSearchDoc => {
+    const sentence = EVENT_TYPE_DESCRIPTIONS[t];
+    return { id: t, text, ...(sentence ? { alternates: [`${text}: ${sentence}`] } : {}), metadata: { eventType: t, group } };
+  };
   for (const [group, types] of Object.entries(EVENT_TYPES_CATALOG)) {
     const groupWords = deSnake(group).replace(/ events$/, '');
-    for (const t of types) {
-      docs.push({ id: t, text: `${deSnake(t)} (${groupWords})`, metadata: { eventType: t, group } });
-    }
+    for (const t of types) docs.push(doc(t, `${deSnake(t)} (${groupWords})`, group));
   }
-  for (const t of INTERNAL_EVENT_TYPES) {
-    docs.push({ id: t, text: deSnake(t), metadata: { eventType: t, group: 'internal' } });
-  }
+  for (const t of INTERNAL_EVENT_TYPES) docs.push(doc(t, deSnake(t), 'internal'));
   return docs;
 }
 
