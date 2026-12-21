@@ -1,7 +1,7 @@
 /**
  * Caller-sized input must not decide what one call costs: one MCP process serves every tenant, so a
  * single request may cost no more than a small multiple of its event volume. Pins the compiled concept
- * matcher against the per-keyword rule it replaced (seeded differential test), its keyword-count-free
+ * matcher against the per-keyword rule it implements (seeded differential test), its keyword-count-free
  * per-event cost, the cooperative scoring loop, the keyword and error-code caps, and the schema bounds
  * on query, keywords, section and continuation.
  *
@@ -66,7 +66,7 @@ function makeEvents(n: number, seed = 1): Ev[] {
 /** Distinct keywords that occur in no event. */
 const absent = (n: number): string[] => Array.from({ length: n }, (_, i) => `zq${i.toString(36).padStart(5, '0')}`);
 
-// ── The per-keyword rule the compiled matcher replaced, written out as the oracle ──
+// ── The per-keyword rule the compiled matcher implements, written out as the oracle ──
 
 const GROUP_OF = new Map(KEYWORD_SYNONYM_GROUPS.flatMap((group) => group.map((term) => [term, group] as const)));
 const WEIGHT = { eventType: 3, message: 2, source: 1.5, severity: 1, data: 0.5 } as const;
@@ -80,9 +80,15 @@ function oracleWordPrefix(text: string, term: string): boolean {
   });
 }
 
-/** Keyword as substring or word prefix; its synonyms at word level only. */
+/** A keyword of fewer than four letters and digits: at the start of a word of three, as a whole word below. */
+function oracleShortKeyword(text: string, keyword: string): boolean | undefined {
+  if (keyword.length >= 4 || !/^[\p{L}\p{N}]+$/u.test(keyword)) return undefined;
+  return text.split(/[^\p{L}\p{N}]+/u).some((word) => (keyword.length === 3 ? word.startsWith(keyword) : word === keyword));
+}
+
+/** Keyword as substring or word prefix (a short one at word level only); its synonyms at word level only. */
 function oracleFieldMatch(text: string, keyword: string): boolean {
-  if (text.includes(keyword) || oracleWordPrefix(text, keyword)) return true;
+  if (oracleShortKeyword(text, keyword) ?? (text.includes(keyword) || oracleWordPrefix(text, keyword))) return true;
   return (GROUP_OF.get(keyword) ?? []).some((term) => term !== keyword && oracleWordPrefix(text, term));
 }
 
@@ -105,11 +111,13 @@ function oracleBestFields(e: Ev, concepts: readonly string[]): Array<string | nu
 }
 
 // Stems with prefix collisions at every length around the 4-6 character comparison window, synonyms
-// and the words they hide in ("in[stall]", "c[hang]e"), short keywords below the prefix minimum.
+// and the words they hide in ("in[stall]", "c[hang]e"), short keywords below the prefix minimum, and
+// letters outside ASCII next to them.
 const STEMS = ['abcd', 'abcde', 'abcdef', 'abcdefg', 'abcdx', 'abc', 'ab', 'abce', 'abcdeq', 'xyzw', 'xyz', 'install',
   'installer', 'installation', 'setup', 'setups', 'reboot', 'rebooting', 'restarts', 'reset', 'resetting', 'stuck',
   'stuckness', 'hang', 'hangs', 'change', 'hung', 'timeout', 'timedout', 'stall', 'stalled', 'download', 'downloads',
-  'transfer', 'hello', 'hel', 'whfb', 'failed', 'failure', 'error', 'esp', 'msi', 'auth', 'authentication', 'app', 'do', 'id'];
+  'transfer', 'hello', 'hel', 'whfb', 'failed', 'failure', 'error', 'esp', 'msi', 'auth', 'authentication', 'app', 'do', 'id',
+  'éabc', 'abcé'];
 const ch = String.fromCharCode;
 // The old split's delimiters, Unicode whitespace it also splits on, characters it does not split on,
 // and nothing at all (two stems glued together).
@@ -191,6 +199,39 @@ describe('compiled concept matcher', () => {
       compared += got.length;
     }
     expect(compared).toBeGreaterThan(20_000);
+  });
+
+  it('matches a keyword of three letters only at a word start and one of two only as a whole word', () => {
+    const fieldOf = (keyword: string, message: string, data?: Record<string, unknown>): string | undefined =>
+      SCORED_FIELDS[matchConcepts({ message, ...(data ? { data } : {}) }, compileConcepts([keyword]))[0]]?.name;
+    expect(fieldOf('ime', 'Script timeout after 60 minutes')).toBeUndefined();
+    expect(fieldOf('ime', 'IME agent restarted')).toBe('message');
+    expect(fieldOf('esp', 'No response from the server')).toBeUndefined();
+    expect(fieldOf('app', 'Installing 3 apps')).toBe('message');
+    expect(fieldOf('app', 'Application exited')).toBe('message');
+    expect(fieldOf('ip', 'Platform script finished')).toBeUndefined();
+    expect(fieldOf('ip', 'IP address assigned')).toBe('message');
+    expect(fieldOf('do', 'Download from windows update')).toBeUndefined();
+    expect(fieldOf('do', 'DO mode 99 in use')).toBe('message');
+    // JSON quotes and brackets separate words too; a letter of any script belongs to the word.
+    expect(fieldOf('app', 'nothing here', { appName: 'Teams' })).toBe('data');
+    expect(fieldOf('app', 'Éapp exited')).toBeUndefined();
+    // No word could start with a keyword that has another character in it: it stays a substring.
+    expect(fieldOf('x.y', 'ax.yz')).toBe('message');
+  });
+
+  it('cuts a field into words for the short keywords at most once', () => {
+    const events = makeEvents(200);
+    // Three-letter heads of the vocabulary: most fields hold several of them.
+    const matcher = compileConcepts(['ins', 'app', 'dow', 'pol', 'dev', 'enr', 'pha', 'scr']);
+    const split = vi.spyOn(String.prototype, 'split');
+    try {
+      for (const e of events) matchConcepts(e, matcher);
+      expect(split.mock.calls.length).toBeGreaterThan(0);
+      expect(split.mock.calls.length).toBeLessThanOrEqual(events.length * SCORED_FIELDS.length);
+    } finally {
+      split.mockRestore();
+    }
   });
 
   it('splits each field once per event, however many keywords the query carries', () => {

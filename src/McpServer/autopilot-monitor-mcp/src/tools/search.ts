@@ -100,7 +100,7 @@ type FetchBudget = { maxPagesPerType: number; wallClockMs: number };
 const RAW_EVENTS_PAGE_SIZE = 200;
 
 /** Upper bound on distinct event types to fan out over (keeps the request count sane). */
-const MAX_EVENT_TYPE_CANDIDATES = 16;
+export const MAX_EVENT_TYPE_CANDIDATES = 16;
 
 /** Cosine threshold for accepting a semantically-matched event type as a walk candidate. */
 const SEMANTIC_TYPE_MIN_SCORE = 0.3;
@@ -419,23 +419,24 @@ export function genericWordTest(corpora: Array<SearchProvider | undefined>): (ke
   };
 }
 
+/** Per query keyword, the event types it selects (extractEventTypeCandidates). */
+function typesByKeyword(keywords: string[]): Map<string, Set<string>> {
+  return new Map(keywords.map((kw) => [kw, new Set(extractEventTypeCandidates([kw]))] as const));
+}
+
 /**
- * Build a recallNote suffix that names the SPECIFIC event type(s) behind a rare named-entity keyword, so a truncated
- * entity query (e.g. "BitLocker…") points straight at find_sessions(by="event", eventType="bitlocker_status") for
- * exhaustive recall.
- *
- * A type a rare, non-problem keyword selects is named only when (1) not every query word that selects it is
- * everyday product language (evidence.isGeneric), and (2) the semantic ranking ran and scored it at least
- * ENTITY_CONFIRM_SCORE, unless a query word is the type's own name. Without a semantic ranking (keyword-only
- * backend, embedding failure) (2) has nothing to go on and is skipped. Best semantic score first, then the rarest
- * selecting word, at most three: a word that selects three types can no longer fill every slot ahead of the type
- * the question names.
- *
- * Silence is the cheaper mistake: the walk visits the types a rare word selects first anyway (orderBySelectivity),
- * while a wrong type sends the caller on an exhaustive scan of a type that cannot hold the answer.
+ * The event types the query names. A type a rare, non-problem keyword selects counts only when (1) not every query
+ * word that selects it is everyday product language (evidence.isGeneric), and (2) the semantic ranking ran and
+ * scored it at least ENTITY_CONFIRM_SCORE, unless a query word is the type's own name. Without a semantic ranking
+ * (keyword-only backend, embedding failure) (2) has nothing to go on and is skipped. Best semantic score first, then
+ * the rarest selecting word.
  */
-export function entityRecallHint(keywords: string[], specificity: Map<string, number>, evidence: EntityEvidence): string | undefined {
-  const typesOf = new Map(keywords.map((kw) => [kw, new Set(extractEventTypeCandidates([kw]))] as const));
+function confirmedEntityTypes(
+  keywords: string[],
+  specificity: Map<string, number>,
+  evidence: EntityEvidence,
+  typesOf: Map<string, Set<string>> = typesByKeyword(keywords),
+): string[] {
   const rarest = new Map<string, number>();
   for (const kw of keywords) {
     const s = specificity.get(kw) ?? Infinity;
@@ -443,18 +444,85 @@ export function entityRecallHint(keywords: string[], specificity: Map<string, nu
     for (const type of typesOf.get(kw) ?? []) rarest.set(type, Math.min(rarest.get(type) ?? Infinity, s));
   }
   const score = (type: string): number => evidence.semanticTypeScores.get(type) ?? 0;
-  const types = [...rarest.keys()]
+  return [...rarest.keys()]
     .filter((type) => {
       const selecting = keywords.filter((kw) => typesOf.get(kw)?.has(type));
       if (selecting.every(evidence.isGeneric)) return false;
       if (selecting.includes(type) || !evidence.semanticRan) return true;
       return score(type) >= ENTITY_CONFIRM_SCORE;
     })
-    .sort((a, b) => score(b) - score(a) || (rarest.get(a) ?? Infinity) - (rarest.get(b) ?? Infinity))
-    .slice(0, 3);
+    .sort((a, b) => score(b) - score(a) || (rarest.get(a) ?? Infinity) - (rarest.get(b) ?? Infinity));
+}
+
+/**
+ * Build a recallNote suffix that names the SPECIFIC event type(s) behind a rare named-entity keyword, so a truncated
+ * entity query (e.g. "BitLocker…") points straight at find_sessions(by="event", eventType="bitlocker_status") for
+ * exhaustive recall.
+ *
+ * Names the first three confirmedEntityTypes: a word that selects three types can no longer fill every slot ahead of
+ * the type the question names.
+ *
+ * Silence is the cheaper mistake: the walk visits the types a rare word that is not everyday product language
+ * selects first anyway (orderByRelevance), while a wrong type sends the caller on an exhaustive scan of a type that
+ * cannot hold the answer.
+ */
+export function entityRecallHint(keywords: string[], specificity: Map<string, number>, evidence: EntityEvidence): string | undefined {
+  const types = confirmedEntityTypes(keywords, specificity, evidence).slice(0, 3);
   if (types.length === 0) return undefined;
   return `For the named entity, scan its exact type(s) exhaustively: ` +
     `find_sessions(by="event", eventType="${types.join('" / "')}").`;
+}
+
+/** A query word that selects at most this many event types counts as specific in the walk order (orderByRelevance). */
+const SPECIFIC_WORD_MAX_TYPES = 9;
+/** Walk-order bump over the semantic score for a type a specific word selects that is not everyday product language. */
+const SPECIFIC_WORD_BUMP = 0.1;
+/** Walk-order bump for a type that only other query words select. */
+const OTHER_WORD_BUMP = 0.05;
+/** Additional walk-order bump for a failure type (FAILURE_TYPE_PATTERN) on a problem query. */
+const FAILURE_TYPE_BUMP = 0.05;
+
+/**
+ * Order the candidate types of the cross-session walk, which stops at its page and time budget, so that the types the
+ * question is about are fetched first:
+ *   1. the confirmed entity types (confirmedEntityTypes);
+ *   2. the other types a rare (RARE_THRESHOLD), non-problem word selects that is not everyday product language;
+ *   3. every other type by relevance: its semantic score, plus the bump of the best query word that selects it
+ *      (SPECIFIC_WORD_BUMP or OTHER_WORD_BUMP), plus FAILURE_TYPE_BUMP for a failure type on a problem query.
+ * Ties keep the orderBySelectivity order. Ranking by the rarity of a word among the type names alone walked the
+ * types of an everyday word first ("device restarted unexpectedly" walked device_blocked, device_location and
+ * device_registration_event before system_reboot_detected); ranking by the semantic score alone would walk a
+ * question about agent_shutdown, which the type index scores low, behind sixteen ESP types (the second group keeps
+ * it first).
+ * Chosen by measurement over labelled questions (scripts/eval-event-search-hint.ts); returns the given types, reordered.
+ */
+export function orderByRelevance(types: string[], keywords: string[], specificity: Map<string, number>, evidence: EntityEvidence): string[] {
+  const typesOf = typesByKeyword(keywords);
+  const problem = queryHasProblemIntent(keywords);
+  const relevance = (type: string): number => {
+    let bump = 0;
+    for (const kw of keywords) {
+      if (!typesOf.get(kw)?.has(type)) continue;
+      const specific = !evidence.isGeneric(kw) && (specificity.get(kw) ?? Infinity) <= SPECIFIC_WORD_MAX_TYPES;
+      bump = Math.max(bump, specific ? SPECIFIC_WORD_BUMP : OTHER_WORD_BUMP);
+    }
+    if (problem && FAILURE_TYPE_PATTERN.test(type)) bump += FAILURE_TYPE_BUMP;
+    return (evidence.semanticTypeScores.get(type) ?? 0) + bump;
+  };
+  const byRelevance = orderBySelectivity(types, keywords, specificity)
+    .map((type, at) => ({ type, at, relevance: relevance(type) }))
+    .sort((a, b) => b.relevance - a.relevance || a.at - b.at)
+    .map(({ type }) => type);
+  const rareWordTypes = new Set(keywords
+    .filter((kw) => (specificity.get(kw) ?? Infinity) <= RARE_THRESHOLD && (typesOf.get(kw)?.size ?? 0) > 0
+      && !isProblemIntentKeyword(kw) && !evidence.isGeneric(kw))
+    .flatMap((kw) => [...(typesOf.get(kw) ?? [])]));
+  const given = new Set(types);
+  return [...new Set([
+    ...confirmedEntityTypes(keywords, specificity, evidence, typesOf).filter((type) => given.has(type)),
+    ...byRelevance.filter((type) => rareWordTypes.has(type)),
+    ...byRelevance,
+  ])];
 }
 
 /**
@@ -523,6 +591,7 @@ async function fetchSessionEvents(
   query = '',
   eventTypeIndex?: SearchProvider,
   keywordSpecificity: Map<string, number> = new Map(),
+  isGeneric: (keyword: string) => boolean = () => false,
 ): Promise<{ events: EventEntry[]; sessionIds: string[]; searchMethod: string; truncated: boolean; semanticTypeScores: Map<string, number>; semanticRan: boolean }> {
   const noSemanticScores = new Map<string, number>();
 
@@ -539,11 +608,9 @@ async function fetchSessionEvents(
   if (queryKeywords && queryKeywords.length > 0) {
     const { candidates: ranked, semanticTypeScores, semanticRan } = await selectEventTypeCandidates(query, queryKeywords, eventTypeIndex);
     if (ranked.length > 0) {
-      // Walk the type selected by the RAREST query keyword first, so the specific type the user
-      // named (bitlocker_status, app_download_started) is fetched before a high-volume generic
-      // type (enrollment_failed) drains the budget. Failure-priority is preserved as the within-
-      // selectivity tie-break (see orderBySelectivity / prioritizeFailureTypes).
-      const ordered = orderBySelectivity(ranked, queryKeywords, keywordSpecificity);
+      // Walk the types the question names first, so the specific type the user named (bitlocker_status,
+      // agent_shutdown) is fetched before a high-volume generic type (enrollment_failed) drains the budget.
+      const ordered = orderByRelevance(ranked, queryKeywords, keywordSpecificity, { semanticTypeScores, semanticRan, isGeneric });
       // Cap the per-type fan-out to the most-relevant types. If we dropped any,
       // recall is partial → flag truncated rather than silently narrowing. (Legacy
       // is reserved for the genuine "no keyword maps to any event type" case below.)
@@ -783,7 +850,7 @@ const KNOWN_EVENT_TYPES_SPLIT: ReadonlyArray<{ et: string; words: string[] }> =
  * A keyword that selects FEW event types is far more discriminating than one that selects many:
  * "bitlocker" maps to a single type (bitlocker_status), "failed" to ~7. We use this specificity to
  * (a) walk the rare-keyword type FIRST so it isn't starved out of the budget by a high-volume
- * generic-failure type (orderBySelectivity), and (b) protect a rare named-entity type-match from
+ * generic-failure type (orderByRelevance), and (b) protect a rare named-entity type-match from
  * the problem-intent Info damp (scoreEvent's entity boost). The count is over the full known-type
  * catalog via the same prefix-aware match the candidate selection uses, so it is consistent with
  * which types a keyword would actually fetch.
@@ -835,12 +902,13 @@ function typeSelectivity(eventType: string, keywords: string[], specificity: Map
 }
 
 /**
- * Order candidate event types for the cross-session walk so the type selected by the RAREST query
- * keyword is fetched first. This is the fix for candidate-walk starvation: a depth-first walk that
- * led with a high-volume generic-failure type (enrollment_failed, hello_wait_timeout) drained the
- * page/wall-clock budget before the specific type the user actually named (bitlocker_status,
- * app_download_started) was ever fetched. Ordering rarest-keyword-first lets the cheap specific
- * type drain in one page and be captured before the budget is spent.
+ * Order candidate event types so the type selected by the RAREST query keyword comes first. This is
+ * the tie-break order of orderByRelevance, which orders the cross-session walk; as the walk order it
+ * fixed candidate-walk starvation: a depth-first walk that led with a high-volume generic-failure type
+ * (enrollment_failed, hello_wait_timeout) drained the page/wall-clock budget before the specific type
+ * the user actually named (bitlocker_status, app_download_started) was ever fetched. Ordering
+ * rarest-keyword-first lets the cheap specific type drain in one page and be captured before the
+ * budget is spent.
  *
  * Ties (same selectivity) preserve the old behavior: prioritizeFailureTypes runs WITHIN each
  * selectivity bucket, so among equally-specific types a failure type (app_install_failed) still
@@ -941,12 +1009,33 @@ type PrefixTerm = { concept: number; head: string };
  * the keyword and, for a synonym, its whole group. Synonyms match at word granularity only, never as a
  * mid-word substring: they are short (stall/hang/reset/…), "stall" sits inside "in[stall]" and "hang"
  * inside "c[hang]e", so a substring check would make a "timeout" query match every app_install_* event.
+ *
+ * The same holds for a keyword shorter than MIN_PREFIX_LEN made of letters and digits only (shortConceptRule): as
+ * a substring "ime" matched "t[ime]out", "ip" matched "scr[ip]t" and "do" matched "win[do]ws" and "[do]wnload".
  */
 export type ConceptMatcher = {
   readonly concepts: readonly string[];
   /** Terms by the headKey of their first three characters. */
   readonly termsByKey: ReadonlyMap<number, readonly PrefixTerm[]>;
+  /** Per concept, how its keyword itself matches a field (shortConceptRule). */
+  readonly rules: readonly ConceptRule[];
 };
+
+/** How a concept's keyword matches a field: anywhere, at the start of a field word, or as a whole field word. */
+type ConceptRule = 'substring' | 'wordStart' | 'wholeWord';
+
+/** Field words for the short-keyword rules: runs of letters and digits, so JSON quotes and brackets separate too. */
+const LETTER_DIGIT_RUNS_SPLIT = /[^\p{L}\p{N}]+/u;
+
+/**
+ * A keyword of three letters or digits matches at the start of a field word ("app" keeps matching "apps" and
+ * "application"), one of one or two only as a whole word ("do" matches "DO mode", not "download"). Any other keyword
+ * matches as a substring; so does a short one with another character, which no field word could start with.
+ */
+function shortConceptRule(keyword: string): ConceptRule {
+  if (keyword.length >= MIN_PREFIX_LEN || !/^[\p{L}\p{N}]+$/u.test(keyword)) return 'substring';
+  return keyword.length === MIN_PREFIX_LEN - 1 ? 'wordStart' : 'wholeWord';
+}
 
 /** Map key of a string's first three UTF-16 code units, so a field word is looked up without cutting a substring. */
 function headKey(s: string): number {
@@ -966,24 +1055,30 @@ export function compileConcepts(queryKeywords: string[]): ConceptMatcher {
       else if (!terms.some((t) => t.concept === concept && t.head === head)) terms.push({ concept, head });
     }
   });
-  return { concepts, termsByKey };
+  return { concepts, termsByKey, rules: concepts.map(shortConceptRule) };
 }
 
 /**
  * For each concept, the index into SCORED_FIELDS of the strongest field it matches, or -1. A concept is
- * tested only until it matched, so `data` is serialized only while a concept is still open.
+ * tested only until it matched, so `data` is serialized only while a concept is still open. A field is cut
+ * into letter-and-digit runs only when a short concept occurs in it, at most once.
  */
-export function matchConcepts(e: EventEntry, { concepts, termsByKey }: ConceptMatcher): number[] {
+export function matchConcepts(e: EventEntry, { concepts, termsByKey, rules }: ConceptMatcher): number[] {
   const fieldOf: number[] = new Array(concepts.length).fill(-1);
   let open = concepts.length;
   for (let f = 0; f < SCORED_FIELDS.length && open > 0; f++) {
     const text = SCORED_FIELDS[f].text(e);
     if (!text) continue;
+    let runs: string[] | undefined;
     for (let c = 0; c < concepts.length; c++) {
-      if (fieldOf[c] < 0 && text.includes(concepts[c])) {
-        fieldOf[c] = f;
-        open--;
+      if (fieldOf[c] >= 0 || !text.includes(concepts[c])) continue;
+      if (rules[c] !== 'substring') {
+        runs ??= text.split(LETTER_DIGIT_RUNS_SPLIT);
+        const keyword = concepts[c];
+        if (!runs.some(rules[c] === 'wordStart' ? (w) => w.startsWith(keyword) : (w) => w === keyword)) continue;
       }
+      fieldOf[c] = f;
+      open--;
     }
     if (open === 0 || termsByKey.size === 0) continue;
     for (const word of splitWords(text)) {
@@ -1052,6 +1147,9 @@ function severityIntentFactor(e: EventEntry, boostFailures: boolean, entityTypeM
  *
  * `matcher` is the query compiled by compileConcepts. It is query-invariant, so scoreEvents compiles it
  * once for every fetched event; standalone callers (unit tests) omit it and get it compiled here.
+ *
+ * `isGeneric` (optional, genericWordTest) withholds the entity boost from a keyword that is everyday product
+ * language: "device" is in three type names, but a question about a device is not about device_location.
  */
 export function scoreEvent(
   e: EventEntry,
@@ -1060,6 +1158,7 @@ export function scoreEvent(
   semanticTypeScores?: Map<string, number>,
   keywordSpecificity?: Map<string, number>,
   matcher: ConceptMatcher = compileConcepts(queryKeywords),
+  isGeneric?: (keyword: string) => boolean,
 ): ScoredEvent | null {
   // The concepts are the keywords collapsed to one per synonym group, so two query words expressing ONE
   // idea (e.g. "stuck" + "timeout") don't double-count coverage/score against an off-topic type
@@ -1079,9 +1178,10 @@ export function scoreEvent(
     totalScore += field.weight;
     matched.push(kw);
     bestFields.add(field.name);
-    // A rare, non-problem keyword matching the event TYPE marks this as the named entity.
+    // A rare, non-problem keyword that is not everyday product language, matching the event TYPE, marks this as
+    // the named entity.
     if (field.name === 'eventType' && !isProblemIntentKeyword(kw)
-      && (keywordSpecificity?.get(kw) ?? Infinity) <= RARE_THRESHOLD) {
+      && (keywordSpecificity?.get(kw) ?? Infinity) <= RARE_THRESHOLD && !isGeneric?.(kw)) {
       entityTypeMatch = true;
     }
   }
@@ -1133,6 +1233,7 @@ export async function scoreEvents(
   semanticTypeScores: Map<string, number>,
   keywordSpecificity: Map<string, number>,
   minScore: number,
+  isGeneric?: (keyword: string) => boolean,
 ): Promise<Array<ScoredEvent & { event: EventEntry }>> {
   const matcher = compileConcepts(queryKeywords);
   const scored: Array<ScoredEvent & { event: EventEntry }> = [];
@@ -1141,7 +1242,7 @@ export async function scoreEvents(
       await new Promise<void>((resolve) => setImmediate(resolve));
       getCallerSignal()?.throwIfAborted();
     }
-    const result = scoreEvent(events[i], queryKeywords, boostFailures, semanticTypeScores, keywordSpecificity, matcher);
+    const result = scoreEvent(events[i], queryKeywords, boostFailures, semanticTypeScores, keywordSpecificity, matcher, isGeneric);
     if (result && result.score >= minScore) scored.push({ ...result, index: i, event: events[i] });
   }
   return scored;
@@ -1354,15 +1455,16 @@ export function addSearchOperations(reg: OperationRegistry, ctx: CatalogContext)
           MAX_RESULT_SIZE_CHARS.small);
       }
 
-      // Keyword specificity drives both candidate-walk order (rare type first, no starvation)
-      // and the scorer's named-entity boost.
+      // Keyword specificity and everyday product language drive the candidate-walk order (the named
+      // type first, no starvation), the scorer's named-entity boost and the recall hint.
       const keywordSpecificity = computeKeywordSpecificity(queryKeywords);
+      const isGeneric = genericWordTest([knowledgeBase, docs?.vector]);
 
       const { events, sessionIds, searchMethod, truncated, semanticTypeScores, semanticRan } =
-        await fetchSessionEvents(sessionId, tenantId, queryKeywords, preset.budget, query, eventTypeIndex, keywordSpecificity);
+        await fetchSessionEvents(sessionId, tenantId, queryKeywords, preset.budget, query, eventTypeIndex, keywordSpecificity, isGeneric);
 
       const boostFailures = queryHasProblemIntent(queryKeywords);
-      const scored = await scoreEvents(events, queryKeywords, boostFailures, semanticTypeScores, keywordSpecificity, minScore);
+      const scored = await scoreEvents(events, queryKeywords, boostFailures, semanticTypeScores, keywordSpecificity, minScore, isGeneric);
 
       scored.sort((a, b) => b.score - a.score);
       const results = diversifyBySession(scored, topK, 2, guaranteedTopRanked).map((s) => ({
@@ -1406,9 +1508,7 @@ export function addSearchOperations(reg: OperationRegistry, ctx: CatalogContext)
         semanticOnlyCount,
         matchedSessionIds,
         ...recallSummary(searchMethod, truncated, truncated
-          ? entityRecallHint(queryKeywords, keywordSpecificity, {
-            semanticTypeScores, semanticRan, isGeneric: genericWordTest([knowledgeBase, docs?.vector]),
-          })
+          ? entityRecallHint(queryKeywords, keywordSpecificity, { semanticTypeScores, semanticRan, isGeneric })
           : undefined),
         results,
       }, MAX_RESULT_SIZE_CHARS.small);

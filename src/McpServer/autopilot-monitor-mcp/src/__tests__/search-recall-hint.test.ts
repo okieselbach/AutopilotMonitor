@@ -1,7 +1,8 @@
 /**
- * The recall hint of query_events(mode="search"), through the registered handler: when the cross-session walk
- * stops at its page budget, the hint names the event types to scan exhaustively. The handler has to hand the hint
- * the search's own semantic ranking and the server's corpora; the unit tests of entityRecallHint cannot see that.
+ * What query_events(mode="search") takes from the search's own semantic ranking and the server's corpora, through
+ * the registered handler: the recall hint (when the cross-session walk stops at its page budget, it names the event
+ * types to scan exhaustively), the order of the walk and the entity boost of the scoring. The handler has to hand
+ * all three the same evidence; the unit tests of entityRecallHint, orderByRelevance and scoreEvent cannot see that.
  *
  * Stubs stand in for the backend (every raw-events page links a next one, so every walk stops at its budget), the
  * event-type index (fixed cosine scores) and the rules corpus (literal scan over a few texts).
@@ -34,10 +35,12 @@ const RULES_CORPUS: SearchProvider = (() => {
   };
 })();
 
-function everyPageLinksAnother(): void {
+/** Every raw-events page links another; `walked` receives the event type of every page request, in request order. */
+function everyPageLinksAnother(walked: string[] = []): void {
   vi.stubGlobal('fetch', vi.fn(async (input: string | URL) => {
     const url = new URL(String(input));
     const eventType = url.searchParams.get('eventType') ?? 'unknown';
+    walked.push(eventType);
     const page = Number(url.searchParams.get('continuation') ?? '0');
     const body = {
       events: [{ EventType: eventType, Message: `${eventType} observed`, SessionId: `s-${eventType}-${page}`, Severity: 1 }],
@@ -49,8 +52,8 @@ function everyPageLinksAnother(): void {
 
 afterEach(() => vi.unstubAllGlobals());
 
-async function search(query: string, scores: Record<string, number>): Promise<{ truncated?: boolean; recallNote?: string }> {
-  everyPageLinksAnother();
+async function search(query: string, scores: Record<string, number>, walked?: string[]): Promise<{ truncated?: boolean; recallNote?: string }> {
+  everyPageLinksAnother(walked);
   const tools = captureTools({ ...ROLES.globalAdmin, knowledgeBase: RULES_CORPUS, eventTypeIndex: typeIndex(scores) });
   const res = await runWithCaller(GA, () => tools.query_events.handler({ mode: 'search', query }));
   return JSON.parse(resultText(res)) as { truncated?: boolean; recallNote?: string };
@@ -68,5 +71,39 @@ describe('query_events(mode="search") recall hint', () => {
     const body = await search('lid closed during setup', { session_timeout: 0.25 });
     expect(body.truncated).toBe(true);
     expect(body.recallNote).not.toContain('named entity');
+  });
+});
+
+describe('query_events(mode="search") walk order', () => {
+  it('walks the type the question is about first, not the types an everyday word selects', async () => {
+    const walked: string[] = [];
+    await search('device restarted unexpectedly', {
+      system_reboot_detected: 0.55, previous_crash_detected: 0.54, device_blocked: 0.48, device_location: 0.34,
+    }, walked);
+    expect(walked[0]).toBe('system_reboot_detected');
+  });
+
+  it('takes the types of rare words the ranking does not confirm by relevance', async () => {
+    // Both types score below the confirmation; the failure type of the problem query goes first. Were the ranking
+    // taken as absent, both would count as confirmed and go by their bare score.
+    const walked: string[] = [];
+    await search('ntp or appx failed', { ntp_time_check: 0.38, esp_appx_failure_analysis: 0.35 }, walked);
+    expect(walked[0]).toBe('esp_appx_failure_analysis');
+  });
+});
+
+describe('query_events(mode="search") entity boost', () => {
+  it('withholds the boost on a problem query from a type that only an everyday word names', async () => {
+    const SESSION = 'e259c121-1234-4abc-9def-0123456789ab';
+    const events = [{ eventType: 'device_location', severity: 'Info', message: 'Location resolved' }];
+    vi.stubGlobal('fetch', vi.fn(async () => {
+      const body = { success: true, sessionId: SESSION, count: events.length, events };
+      return { ok: true, status: 200, json: async () => body, text: async () => JSON.stringify(body) } as unknown as Response;
+    }));
+    const tools = captureTools({ ...ROLES.globalAdmin, knowledgeBase: RULES_CORPUS });
+    const res = await runWithCaller(GA, () => tools.query_events.handler({ mode: 'search', query: 'device problems', sessionId: SESSION }));
+    const body = JSON.parse(resultText(res)) as { results: Array<{ eventType: string; score: number }> };
+    // "device" matches the type name, one of two concepts: (3/6 + 1/2 * 0.2), damped as benign Info (0.6), not boosted (1.6).
+    expect(body.results).toEqual([expect.objectContaining({ eventType: 'device_location', score: 0.36 })]);
   });
 });

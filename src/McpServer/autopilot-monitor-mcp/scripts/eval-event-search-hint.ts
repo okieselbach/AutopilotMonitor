@@ -1,6 +1,7 @@
 /**
- * Offline evaluation of the recall hint of query_events(mode="search"): the event types a search that stopped at
- * its budget tells the caller to scan exhaustively.
+ * Offline evaluation of two parts of query_events(mode="search") that depend on which event types a question names:
+ * the recall hint (the event types a search that stopped at its budget tells the caller to scan exhaustively) and
+ * the walk order (which candidate types the budgeted cross-session walk fetches first).
  *
  * A wrong type there costs more than none: the caller scans a type that cannot hold the answer and may conclude
  * there is nothing. So the script counts, over labelled questions, the right and the wrong types the hint names,
@@ -8,9 +9,14 @@
  * docs corpora) and for the rule before it (every word in at most three type names, cut at three in word order).
  *
  * Labels: `ok` lists the types that hold what the question asks for; an empty list means no type does, and the
- * right hint names nothing. Two sets: `own`, written while the rule was designed, and `independent`, written
- * afterwards in two batches by writers who did not know the rule. The thresholds were chosen on `own`;
- * `independent` is the check.
+ * right hint names nothing. Three sets: `own`, written while the hint rule was designed, `independent`, written
+ * afterwards in two batches by writers who did not know the rule, and `fresh`, written after the walk order was
+ * chosen. The hint thresholds were chosen on `own` with `independent` as the check; the walk order was chosen on
+ * `own` and `independent`, with `fresh` as the check.
+ *
+ * Walk order: for each question some type answers, the position of the first right type among the walked types, for
+ * the shipped order (orderByRelevance) and the one before it (orderBySelectivity). The first wave is what the walk
+ * fetches at the same time (TYPE_WALK_CONCURRENCY); a search that stops at its budget may never reach the later types.
  *
  * Usage: npx tsx scripts/eval-event-search-hint.ts [docsDir]
  * docsDir defaults to an autopilotmonitor-docs clone next to this repository.
@@ -28,8 +34,12 @@ import {
   extractEventTypeCandidates,
   genericWordTest,
   isProblemIntentKeyword,
+  MAX_EVENT_TYPE_CANDIDATES,
+  orderByRelevance,
+  orderBySelectivity,
   resolveQueryKeywords,
   selectEventTypeCandidates,
+  TYPE_WALK_CONCURRENCY,
 } from '../src/tools/search.js';
 
 const DOCS_DIR = process.argv[2] ?? fileURLToPath(new URL('../../../../../autopilotmonitor-docs', import.meta.url));
@@ -235,6 +245,89 @@ const INDEPENDENT: Labelled[] = [
   ['List the members of our dynamic Autopilot device group in Entra.', []],
 ];
 
+/**
+ * Written after the walk order (orderByRelevance) was chosen on `own` and `independent`, by a writer who knew
+ * neither rule and was told to avoid the questions above: the check for the walk order.
+ */
+const FRESH: Labelled[] = [
+  ['Are any of the new laptops running Windows 11 Home instead of Pro or Enterprise?', ['os_info']],
+  ['Users say the laptop restarted on its own a few minutes after setup finished.', [
+    'reboot_triggered', 'system_reboot_detected', 'mdm_policy_reboot_required', 'windows_update_reboot_pending',
+  ]],
+  ['When does our Apple MDM push certificate expire?', []],
+  ['Were the devices freshly booted when setup started, or had they been sitting powered on for days?', ['boot_time']],
+  ['Which sessions came from Hyper-V or VMware test VMs instead of real hardware?', ['hardware_spec']],
+  ['The ESP failed even though every app shows as installed. What else could have failed?', [
+    'esp_failure', 'esp_provisioning_status', 'esp_policy_provider_stalled', 'modern_deployment_error',
+  ]],
+  ['What device name template did the Autopilot profile give the machines?', ['autopilot_profile']],
+  ['Which Intune remediation scripts are scheduled to run every day?', []],
+  ['Did these devices go through Autopilot device preparation or the classic Autopilot profile flow?', [
+    'enrollment_type_detected', 'autopilot_profile',
+  ]],
+  ['Pre-provisioning ends with the red screen at the technician step. What broke?', [
+    'esp_failure', 'enrollment_failed', 'app_install_failed', 'esp_apps_failure_correlation',
+    'modern_deployment_error',
+  ]],
+  ['Which devices were still running under the fooUser placeholder account when setup ended?', [
+    'aad_placeholder_user_detected', 'aad_user_joined_observed',
+  ]],
+  ['DO group ID per site - did the laptops land in the right peering group?', ['do_group_id_auto_set']],
+  ['Some laptops come out of Autopilot still on an old Windows build. Did the updates during setup fail or never run?', [
+    'os_info', 'os_build_changed', 'oobe_update_state', 'windows_update_failed', 'windows_update_activity_summary',
+    'windows_update_history',
+  ]],
+  ['Did the new hire sign in during OOBE with a Temporary Access Pass or with their password?', []],
+  ['Were any devices stuck behind a captive portal, like a hotel or guest Wi-Fi login page?', ['network_connectivity_check', 'network_state_change']],
+  ['Get the local IP address and default gateway each device had during enrollment.', ['network_interface_info', 'network_adapters']],
+  ['The portal shows the enrollment as failed, but the user says everything worked fine. Why?', [
+    'enrollment_failed', 'esp_failure', 'decision_process_completion',
+  ]],
+  ['apps that didn\'t install because requirement rules weren\'t met (wrong architecture, too little disk space)', ['app_install_skipped']],
+  ['M365 Apps install failed - which Click-to-Run error code?', ['office_install_failed', 'app_install_failed']],
+  ['Why did the ESP let users through to the desktop before all the required apps were installed?', [
+    'esp_config_detected', 'esp_exiting', 'app_install_completed', 'app_tracking_summary', 'all_apps_completed',
+  ]],
+  ['How many devices does each user have registered in Entra ID?', []],
+  ['Show me what our PowerShell platform script wrote to its output during setup.', [
+    'script_completed', 'script_failed', 'script_output_reconciliation',
+  ]],
+  ['SCEP cert profile never arrives, ESP hangs at \'Certificates\'', ['esp_provisioning_status']],
+  ['The session shows no app installs at all, but the device definitely got its apps.', [
+    'ime_tracker_degraded', 'agent_late_start', 'registry_app_baseline', 'registry_app_state',
+    'app_state_reconciliation',
+  ]],
+  ['Which sessions did someone on our team manually flag as failed or successful in the portal?', ['admin_marked_session']],
+  ['Did users actually get to see the summary window at the end of setup?', ['enrollment_summary_shown']],
+  ['Did Microsoft report an Intune service incident on Monday morning?', []],
+  ['Data from some devices shows up late or not at all. Is something blocking the agent\'s uploads?', [
+    'telemetry_upload_blocked', 'telemetry_upload_poisoned', 'ingress_backpressure', 'spool_pressure_detected',
+    'endpoint_fallback',
+  ]],
+  ['monitoring agent version on the devices - any outdated?', ['agent_version_check', 'agent_started']],
+  ['Did the monitoring agent crash, or switch itself off because something was wrong with it, on any device?', [
+    'previous_crash_detected', 'prior_run_died_with_state', 'agent_emergency_break',
+  ]],
+  ['After the reboot in the middle of setup, the device never picked up the ESP again.', [
+    'system_reboot_detected', 'esp_resumed', 'session_stalled', 'stall_probe_result',
+  ]],
+  ['Why do the CPU and memory charts stop halfway through some sessions?', ['performance_collector_stopped', 'collector_degraded']],
+  ['Who wiped this laptop from the Intune portal?', []],
+  ['Laptops we reset and gave to a new user show app and script results from their previous setup.', [
+    'historic_ime_replay_detected', 'registry_app_baseline',
+  ]],
+  ['A technician signed in with a local admin account during setup. Did the monitor count that as the user reaching the desktop?', [
+    'desktop_excluded_user', 'desktop_real_user_detected', 'desktop_arrived',
+  ]],
+  ['The same app keeps installing again and again during setup.', [
+    'app_install_started', 'app_install_completed', 'app_install_failed', 'app_post_install_detection',
+  ]],
+  ['Until when will Windows 10 22H2 get security updates?', []],
+  ['Did RealmJoin update itself while the enrollment was still running?', ['realmjoin_autoupdate_detected']],
+  ['Account setup sits on \'Joining your organization\'s network\' for ages.', ['device_registration_event', 'aad_join_status']],
+  ['How many help desk tickets did the new laptops generate in their first week?', []],
+];
+
 /** The rule before the evidence: every rare, non-problem word's types in word order, cut at three. */
 function wordsOnlyTypes(keywords: string[], specificity: Map<string, number>): string[] {
   return [...new Set(
@@ -284,6 +377,46 @@ function blank(): Tally {
   return { right: 0, wrong: 0, questionsWithRight: 0, silentWhereNothingFits: 0, nothingFits: 0 };
 }
 
+/** Questions whose first right type is walked first, in the first wave, in the first six, at all. */
+interface WalkTally { first: number; firstWave: number; firstSix: number; walked: number }
+
+async function evaluateWalk(name: string, set: Labelled[], typeIndex: SearchProvider, isGeneric: (kw: string) => boolean): Promise<void> {
+  const answerable = set.filter(([, ok]) => ok.length > 0);
+  if (answerable.length === 0) return;
+  const tally: Record<'before' | 'shipped', WalkTally> = { before: walkBlank(), shipped: walkBlank() };
+  const changes: string[] = [];
+  for (const [question, ok] of answerable) {
+    const keywords = resolveQueryKeywords(question);
+    const specificity = computeKeywordSpecificity(keywords);
+    const { candidates, semanticTypeScores, semanticRan } = await selectEventTypeCandidates(question, keywords, typeIndex);
+    const firstRight = (order: string[]) => order.slice(0, MAX_EVENT_TYPE_CANDIDATES).findIndex((t) => ok.includes(t));
+    const before = firstRight(orderBySelectivity(candidates, keywords, specificity));
+    const shipped = firstRight(orderByRelevance(candidates, keywords, specificity, { semanticTypeScores, semanticRan, isGeneric }));
+    countWalk(tally.before, before);
+    countWalk(tally.shipped, shipped);
+    const at = (i: number) => (i < 0 ? '-' : String(i + 1)).padStart(2);
+    if (before !== shipped) changes.push(`  ${at(before)} -> ${at(shipped)}  ${question}`);
+  }
+  console.log(`\n${name} walk order: ${answerable.length} questions some type answers`);
+  console.log(`  ${'order'.padEnd(8)} ${'first'.padStart(5)} ${`first ${TYPE_WALK_CONCURRENCY}`.padStart(8)} ${'first 6'.padStart(8)} ${`in ${MAX_EVENT_TYPE_CANDIDATES}`.padStart(6)}`);
+  for (const [order, t] of Object.entries(tally)) {
+    console.log(`  ${order.padEnd(8)} ${String(t.first).padStart(5)} ${String(t.firstWave).padStart(8)} ${String(t.firstSix).padStart(8)} ${String(t.walked).padStart(6)}`);
+  }
+  console.log(`  position of the first right type, before -> shipped (${changes.length}):\n${changes.join('\n')}`);
+}
+
+function walkBlank(): WalkTally {
+  return { first: 0, firstWave: 0, firstSix: 0, walked: 0 };
+}
+
+function countWalk(t: WalkTally, at: number): void {
+  if (at < 0) return;
+  t.walked++;
+  if (at < 6) t.firstSix++;
+  if (at < TYPE_WALK_CONCURRENCY) t.firstWave++;
+  if (at === 0) t.first++;
+}
+
 function count(t: Tally, named: string[], ok: string[]): void {
   const right = named.filter((x) => ok.includes(x)).length;
   t.right += right;
@@ -300,3 +433,7 @@ await typeIndex.index(buildEventTypeSearchDocs());
 const isGeneric = genericWordTest([corpus(await loadKnowledgeDocs(RULES_DIR)), corpus(await loadDocsCorpus(DOCS_DIR))]);
 await evaluate('own', OWN, typeIndex, isGeneric);
 await evaluate('independent', INDEPENDENT, typeIndex, isGeneric);
+await evaluate('fresh', FRESH, typeIndex, isGeneric);
+await evaluateWalk('own', OWN, typeIndex, isGeneric);
+await evaluateWalk('independent', INDEPENDENT, typeIndex, isGeneric);
+await evaluateWalk('fresh', FRESH, typeIndex, isGeneric);

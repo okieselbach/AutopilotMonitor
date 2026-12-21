@@ -18,6 +18,8 @@ import {
   extractErrorCodeNeedles,
   computeKeywordSpecificity,
   orderBySelectivity,
+  orderByRelevance,
+  MAX_EVENT_TYPE_CANDIDATES,
   dedupeSynonymConcepts,
   entityRecallHint,
   ENTITY_CONFIRM_SCORE,
@@ -664,6 +666,87 @@ describe('orderBySelectivity (fetch-fairness - rare named entity walked first)',
   });
 });
 
+describe('orderByRelevance (cross-session walk order)', () => {
+  const order = (types: string[], kws: string[], evidence: Partial<EntityEvidence>) =>
+    orderByRelevance(types, kws, computeKeywordSpecificity(kws), {
+      semanticTypeScores: new Map<string, number>(), semanticRan: true, isGeneric: () => false, ...evidence,
+    });
+
+  it('does not walk the types of an everyday word first', () => {
+    // "device" is in three type names and in a fifth of the product's texts; the question is about a restart.
+    const kws = ['device', 'restarted', 'unexpectedly'];
+    const types = ['device_location', 'device_registration_event', 'device_blocked', 'previous_crash_detected', 'system_reboot_detected'];
+    const semanticTypeScores = new Map([
+      ['system_reboot_detected', 0.55], ['previous_crash_detected', 0.54], ['device_blocked', 0.48], ['device_location', 0.34],
+    ]);
+    expect(orderBySelectivity(types, kws, computeKeywordSpecificity(kws))[0]).toBe('device_blocked');
+    expect(order(types, kws, { semanticTypeScores, isGeneric: (kw) => kw === 'device' })).toEqual([
+      'system_reboot_detected', 'previous_crash_detected', 'device_blocked', 'device_location', 'device_registration_event',
+    ]);
+  });
+
+  it('keeps the type a rare word names ahead of many semantically closer types', () => {
+    // The type index scores agent_shutdown low for "shutdown during esp"; on score alone it would fall behind the cap.
+    const kws = ['shutdown', 'esp'];
+    const esp = extractEventTypeCandidates(['esp']);
+    expect(esp.length).toBeGreaterThanOrEqual(MAX_EVENT_TYPE_CANDIDATES);
+    const semanticTypeScores = new Map(esp.map((type, i) => [type, 0.66 - i * 0.01] as const));
+    const ordered = order(['agent_shutdown', ...esp], kws, { semanticTypeScores, isGeneric: (kw) => kw === 'esp' });
+    expect(ordered[0]).toBe('agent_shutdown');
+    expect(ordered.slice(1, 4)).toEqual(esp.slice(0, 3));
+  });
+
+  it('walks a confirmed type before the other types of rare words, whatever their relevance', () => {
+    // esp_appx_failure_analysis has the higher relevance (a failure type on a problem query) but is not confirmed.
+    const kws = ['bitlocker', 'appx', 'failed'];
+    const semanticTypeScores = new Map([
+      ['bitlocker_status', ENTITY_CONFIRM_SCORE], ['esp_appx_failure_analysis', ENTITY_CONFIRM_SCORE - 0.01],
+    ]);
+    expect(order(['enrollment_failed', 'esp_appx_failure_analysis', 'bitlocker_status'], kws, { semanticTypeScores }))
+      .toEqual(['bitlocker_status', 'esp_appx_failure_analysis', 'enrollment_failed']);
+  });
+
+  it('pulls forward only the types of a rare word that names no problem', () => {
+    // "blocked" selects three types, but it names a problem, not an entity.
+    const blocked = new Map([['endpoint_fallback', 0.6], ['device_blocked', 0.2]]);
+    expect(order(['device_blocked', 'endpoint_fallback'], ['blocked'], { semanticTypeScores: blocked }))
+      .toEqual(['endpoint_fallback', 'device_blocked']);
+    // "office" selects five types: not rare.
+    const office = new Map([['app_install_started', 0.7], ['office_install_started', 0.3]]);
+    expect(order(['office_install_started', 'app_install_started'], ['office'], { semanticTypeScores: office }))
+      .toEqual(['app_install_started', 'office_install_started']);
+  });
+
+  it('ranks the rest by semantic score plus the bump of the best word that selects the type', () => {
+    // "office" selects five types: specific. "install" selects eleven: the smaller bump.
+    const kws = ['office', 'install'];
+    const semanticTypeScores = new Map([['app_install_started', 0.52], ['office_install_started', 0.5]]);
+    expect(order(['app_install_started', 'office_install_started'], kws, { semanticTypeScores }))
+      .toEqual(['office_install_started', 'app_install_started']);
+    // An everyday word gives only the smaller bump, however few types it selects.
+    expect(order(['app_install_started', 'office_install_started'], kws, { semanticTypeScores, isGeneric: (kw) => kw === 'office' }))
+      .toEqual(['app_install_started', 'office_install_started']);
+  });
+
+  it('lifts a failure type on a problem query only', () => {
+    const semanticTypeScores = new Map([['script_completed', 0.53], ['script_failed', 0.5]]);
+    expect(order(['script_completed', 'script_failed'], ['script', 'stuck'], { semanticTypeScores }))
+      .toEqual(['script_failed', 'script_completed']);
+    expect(order(['script_failed', 'script_completed'], ['script', 'output'], { semanticTypeScores }))
+      .toEqual(['script_completed', 'script_failed']);
+  });
+
+  it('keeps the selectivity order on a tie', () => {
+    expect(order(['app_install_started', 'app_install_failed'], ['app', 'install'], {}))
+      .toEqual(['app_install_failed', 'app_install_started']);
+  });
+
+  it('returns the given types only', () => {
+    // bitlocker_status is confirmed by the words, but the caller did not offer it.
+    expect(order(['enrollment_failed'], ['bitlocker', 'failed'], { semanticRan: false })).toEqual(['enrollment_failed']);
+  });
+});
+
 describe('scoreEvent — intra-query synonym de-dup', () => {
   it('does not let a doubled timeout concept inflate an off-topic type above the named entity', () => {
     const kws = ['app', 'download', 'stuck', 'timeout'];
@@ -695,6 +778,23 @@ describe('scoreEvent — specificity-gated named-entity boost', () => {
     expect(failure.score).toBeGreaterThan(benign.score);
   });
 
+  it('withholds the boost from a type that only an everyday word names', () => {
+    // "device" selects three types, so it counts as rare, but it is everyday product language.
+    const kws = ['device', 'restarted', 'failed'];
+    const spec = computeKeywordSpecificity(kws);
+    const isGeneric = (kw: string) => kw === 'device';
+    const location = { eventType: 'device_location', severity: 'Info' };
+    const boosted = scoreEvent(location, kws, true, undefined, spec)!;
+    const damped = scoreEvent(location, kws, true, undefined, spec, undefined, isGeneric)!;
+    expect(damped.score).toBeCloseTo(boosted.score * (0.6 / 1.6), 10);
+    // A rare word that is not everyday language keeps it.
+    const bitlocker = { eventType: 'bitlocker_status', severity: 'Info' };
+    const entityKws = ['bitlocker', 'device', 'failed'];
+    const entitySpec = computeKeywordSpecificity(entityKws);
+    expect(scoreEvent(bitlocker, entityKws, true, undefined, entitySpec, undefined, isGeneric)!.score)
+      .toBe(scoreEvent(bitlocker, entityKws, true, undefined, entitySpec)!.score);
+  });
+
   it('is inert without the specificity map (existing callers unaffected)', () => {
     const kws = ['bitlocker', 'failed'];
     const withMap = scoreEvent({ eventType: 'bitlocker_status', severity: 'Info' }, kws, true, undefined, computeKeywordSpecificity(kws))!;
@@ -704,10 +804,11 @@ describe('scoreEvent — specificity-gated named-entity boost', () => {
 });
 
 describe('starvation repro — rare entity is captured within a tight budget once ordered first', () => {
-  it('orderBySelectivity + a 1-type budget fetches bitlocker_status, not the generic flood', async () => {
+  it('orderByRelevance + a 1-type budget fetches bitlocker_status, not the generic flood', async () => {
     const kws = ['bitlocker', 'failed'];
     const spec = computeKeywordSpecificity(kws);
-    const ordered = orderBySelectivity(['enrollment_failed', 'bitlocker_status'], kws, spec);
+    const ordered = orderByRelevance(['enrollment_failed', 'bitlocker_status'], kws, spec,
+      { semanticTypeScores: new Map(), semanticRan: false, isGeneric: () => false });
 
     const pages: Record<string, Page> = {
       [`${BASE}?eventType=bitlocker_status&pageSize=200`]: {
