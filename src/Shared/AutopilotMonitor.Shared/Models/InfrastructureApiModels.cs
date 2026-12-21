@@ -204,7 +204,10 @@ namespace AutopilotMonitor.Shared.Models
         /// A caller that picks an entry matches on this, never on <see cref="Endpoint"/>.
         /// </summary>
         public string Key { get; set; } = string.Empty;
-        /// <summary>The address by its name on the card, e.g. "Device endpoint".</summary>
+        /// <summary>
+        /// The app behind the address by its name in the build list, e.g. "Device endpoint". Not
+        /// always the name of the address's row on the card.
+        /// </summary>
         public string Endpoint { get; set; } = string.Empty;
         public string Version { get; set; } = string.Empty;
         /// <summary>Omitted (WhenWritingNull) when the health body named none.</summary>
@@ -222,8 +225,8 @@ namespace AutopilotMonitor.Shared.Models
         /// <summary>The address devices report to.</summary>
         public const string Device = "device";
 
-        /// <summary>The address every device reported to before that one existed.</summary>
-        public const string Previous = "previous";
+        /// <summary>The legacy device host: the address every device reported to before that one existed.</summary>
+        public const string Legacy = "legacy";
     }
 
     /// <summary>

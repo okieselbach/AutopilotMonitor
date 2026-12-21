@@ -398,7 +398,7 @@ export type TenantActivityStage = (typeof TENANT_ACTIVITY_STAGES)[number];
 /** Which device address a build in GET health/ingest belongs to (C# IngestEndpointKeys). */
 export const INGEST_ENDPOINT_KEYS = [
   "device",
-  "previous",
+  "legacy",
 ] as const;
 export type IngestEndpointKey = (typeof INGEST_ENDPOINT_KEYS)[number];
 

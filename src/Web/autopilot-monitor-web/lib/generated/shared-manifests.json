@@ -1096,7 +1096,7 @@
   ],
   "ingestEndpointKeys": [
     "device",
-    "previous"
+    "legacy"
   ],
   "diagnosis": {
     "outcomes": [
@@ -15158,7 +15158,7 @@
             "kind": "primitive",
             "name": "string"
           },
-          "doc": "The address by its name on the card, e.g. \"Device endpoint\"."
+          "doc": "The app behind the address by its name in the build list, e.g. \"Device endpoint\". Not always the name of the address's row on the card."
         },
         {
           "name": "version",

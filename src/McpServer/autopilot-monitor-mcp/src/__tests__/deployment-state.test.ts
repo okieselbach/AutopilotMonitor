@@ -43,9 +43,9 @@ const ALL_IN_SYNC = {
 };
 
 // GET health/ingest as the backend writes it: one build per device address that sent a health
-// body. The previous address is on another build here, so a build picked from the wrong entry shows.
+// body. The legacy device host is on another build here, so a build picked from the wrong entry shows.
 const DEVICE_BUILD: IngestEndpointBuild = { key: 'device', endpoint: 'Device endpoint', version: '1.5.1200', commitHash: 'abc1234', buildUtc: '2026-09-04T10:00:00Z' };
-const PREVIOUS_BUILD: IngestEndpointBuild = { key: 'previous', endpoint: 'Previous device endpoint', version: '1.5.1199', commitHash: 'old0000', buildUtc: '2026-09-03T10:00:00Z' };
+const LEGACY_BUILD: IngestEndpointBuild = { key: 'legacy', endpoint: 'Jobs & legacy device host', version: '1.5.1199', commitHash: 'old0000', buildUtc: '2026-09-03T10:00:00Z' };
 
 function ingestHealth(builds: IngestEndpointBuild[]): IngestHealthCheckResponse {
   return {
@@ -57,7 +57,7 @@ function ingestHealth(builds: IngestEndpointBuild[]): IngestHealthCheckResponse 
 
 const readsIngest = (builds: IngestEndpointBuild[]) => async () => ingestHealth(builds);
 /** The device build is listed last here; one test lists it first. */
-const BOTH_BUILDS = readsIngest([PREVIOUS_BUILD, DEVICE_BUILD]);
+const BOTH_BUILDS = readsIngest([LEGACY_BUILD, DEVICE_BUILD]);
 
 describe('toStamp', () => {
   it('normalizes the backend commitHash spelling and drops absent keys', () => {
@@ -138,7 +138,7 @@ describe('collectDeploymentState', () => {
   });
 
   it('the device app is judged on the build under its own key, wherever the list holds it', async () => {
-    const state = await collectDeploymentState(readsIngest([DEVICE_BUILD, PREVIOUS_BUILD]), stubFetch(ALL_IN_SYNC) as never);
+    const state = await collectDeploymentState(readsIngest([DEVICE_BUILD, LEGACY_BUILD]), stubFetch(ALL_IN_SYNC) as never);
 
     expect(state.backendDeviceApi.live).toEqual({ version: '1.5.1200', commit: 'abc1234', buildUtc: '2026-09-04T10:00:00Z' });
     expect(state.backendDeviceApi.drift).toBe('in-sync');
@@ -157,7 +157,7 @@ describe('collectDeploymentState', () => {
   });
 
   it('an answer without a build for the device endpoint is unknown with the gap listed', async () => {
-    const state = await collectDeploymentState(readsIngest([PREVIOUS_BUILD]), stubFetch(ALL_IN_SYNC) as never);
+    const state = await collectDeploymentState(readsIngest([LEGACY_BUILD]), stubFetch(ALL_IN_SYNC) as never);
 
     expect(state.backendDeviceApi).toMatchObject({ drift: 'unknown', live: null, manifest: { commit: 'abc1234' } });
     expect(state.partialErrors).toEqual({ backendDeviceLive: 'the portal API listed no build for the device endpoint' });
@@ -214,7 +214,7 @@ describe('get_platform(view="deployment")', () => {
 
   it('reads the device build from the backend as the caller and sends the token to no other source', async () => {
     const ingestUrl = `${API_BASE_URL}/api/health/ingest`;
-    const fetchMock = stubFetch(ALL_IN_SYNC, { [ingestUrl]: ingestHealth([PREVIOUS_BUILD, DEVICE_BUILD]) });
+    const fetchMock = stubFetch(ALL_IN_SYNC, { [ingestUrl]: ingestHealth([LEGACY_BUILD, DEVICE_BUILD]) });
     vi.stubGlobal('fetch', fetchMock);
 
     const result = await runWithCaller({ token: 'ga', isGlobalAdmin: true }, () =>

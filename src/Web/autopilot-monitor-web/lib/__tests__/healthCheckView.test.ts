@@ -208,7 +208,7 @@ describe("ingestEndpointBuilds", () => {
   it("hands out the build of each address in the order the server sent them", () => {
     const builds = [
       { key: "device", endpoint: "Device endpoint", version: "1.5.1371", commitHash: "ea5eece", buildUtc: "2026-12-12T22:10:00Z" },
-      { key: "previous", endpoint: "Previous device endpoint", version: "1.5.1370" },
+      { key: "legacy", endpoint: "Jobs & legacy device host", version: "1.5.1370" },
     ];
     expect(ingestEndpointBuilds({ timestamp: "2026-12-13T10:00:00Z", check, builds })).toEqual(builds);
   });

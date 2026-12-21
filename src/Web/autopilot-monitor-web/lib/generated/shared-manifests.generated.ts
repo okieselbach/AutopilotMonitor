@@ -1100,7 +1100,7 @@ export const SHARED_MANIFEST = {
   ],
   "ingestEndpointKeys": [
     "device",
-    "previous"
+    "legacy"
   ],
   "diagnosis": {
     "outcomes": [

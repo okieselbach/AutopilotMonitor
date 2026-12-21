@@ -423,10 +423,17 @@ public class HealthCheckService
 
     /// <summary>
     /// The card's name for the address every device reported to before the device endpoint
-    /// existed (<see cref="Constants.ApiBaseUrl"/>). A device that cannot use the device endpoint
-    /// reports there.
+    /// existed (<see cref="Constants.ApiBaseUrl"/>). Agents installed before the device endpoint
+    /// still report there, and a device that cannot use the device endpoint falls back to it.
     /// </summary>
-    internal const string PreviousDeviceEndpointLabel = "Previous device endpoint";
+    internal const string LegacyDeviceHostLabel = "Legacy device host";
+
+    /// <summary>
+    /// The name of the app behind <see cref="Constants.ApiBaseUrl"/> in the build list. It is not
+    /// the row name: that app also runs every timer and queue trigger, and keeps them when the
+    /// address retires for devices.
+    /// </summary>
+    internal const string LegacyDeviceHostAppName = "Jobs & legacy device host";
 
     /// <summary>The row of a reachable device address; both arms keep the word "reachable".</summary>
     internal static string DeviceEndpointReachableRow(long elapsedMs) =>
@@ -435,12 +442,12 @@ public class HealthCheckService
     private static readonly string NoAnswerInBudgetRow =
         $"did not answer within {DeviceApiAvailabilityProbe.TimeoutSeconds}s";
 
-    /// <summary>One address on the card: its row, how it rates on its own, and the build it named.</summary>
-    private sealed record DeviceEndpointState(string Key, string Label, string BaseUrl, string Status, string Row, HealthCheckResponse? Build);
+    /// <summary>One address on the card: its row, how it rates on its own, and the build it named under the name of its app.</summary>
+    private sealed record DeviceEndpointState(string Key, string Label, string AppName, string BaseUrl, string Status, string Row, HealthCheckResponse? Build);
 
     /// <summary>
     /// Probes the two addresses enrolling devices report to: the device endpoint
-    /// (<see cref="Constants.DeviceApiBaseUrl"/>) and the previous one
+    /// (<see cref="Constants.DeviceApiBaseUrl"/>) and the legacy device host
     /// (<see cref="Constants.ApiBaseUrl"/>). Each is a Function App of its own, so the app that
     /// answers a portal call says nothing about either.
     /// <para>
@@ -461,8 +468,8 @@ public class HealthCheckService
     internal async Task<TelemetryIngestProbe> CheckTelemetryIngestAsync(bool includeEndpointUrls = false)
     {
         var endpoints = await Task.WhenAll(
-            AskDeviceEndpointAsync(IngestEndpointKeys.Device, DeviceEndpointLabel, Constants.DeviceApiBaseUrl),
-            AskDeviceEndpointAsync(IngestEndpointKeys.Previous, PreviousDeviceEndpointLabel, Constants.ApiBaseUrl));
+            AskDeviceEndpointAsync(IngestEndpointKeys.Device, DeviceEndpointLabel, DeviceEndpointLabel, Constants.DeviceApiBaseUrl),
+            AskDeviceEndpointAsync(IngestEndpointKeys.Legacy, LegacyDeviceHostLabel, LegacyDeviceHostAppName, Constants.ApiBaseUrl));
         var failing = endpoints.Where(e => e.Status != "healthy").ToArray();
 
         var details = new Dictionary<string, object>();
@@ -477,7 +484,7 @@ public class HealthCheckService
         {
             Name = "Telemetry Ingest",
             Description = "Device endpoint availability",
-            Status = RateDeviceEndpoints(device: endpoints[0].Status, previous: endpoints[1].Status),
+            Status = RateDeviceEndpoints(device: endpoints[0].Status, legacy: endpoints[1].Status),
             Message = failing.Length switch
             {
                 0 => "Device endpoints reachable",
@@ -495,7 +502,7 @@ public class HealthCheckService
             .Select(e => new IngestEndpointBuild
             {
                 Key = e.Key,
-                Endpoint = e.Label,
+                Endpoint = e.AppName,
                 Version = e.Build!.Version,
                 CommitHash = e.Build.CommitHash,
                 // A health body without the field deserializes to the default date: omit it.
@@ -508,16 +515,16 @@ public class HealthCheckService
 
     /// <summary>
     /// The card's status from the two addresses. A device that cannot use the device endpoint
-    /// reports to the previous one, so a failing device endpoint is a warning while the previous
-    /// endpoint answers. In every other case the worse of the two counts: behind a failing
-    /// previous endpoint there is nothing.
+    /// falls back to the legacy device host, so a failing device endpoint is a warning while the
+    /// legacy device host answers. In every other case the worse of the two counts: behind a
+    /// failing legacy device host there is nothing.
     /// </summary>
-    private static string RateDeviceEndpoints(string device, string previous)
+    private static string RateDeviceEndpoints(string device, string legacy)
     {
-        if (previous == "healthy")
+        if (legacy == "healthy")
             return device == "healthy" ? "healthy" : "warning";
 
-        return device == "unhealthy" || previous == "unhealthy" ? "unhealthy" : "warning";
+        return device == "unhealthy" || legacy == "unhealthy" ? "unhealthy" : "warning";
     }
 
     /// <summary>
@@ -526,7 +533,7 @@ public class HealthCheckService
     /// a running host); <c>warning</c> = no answer inside the budget, which one slow sample
     /// cannot tell from an outage; <c>unhealthy</c> = anything else.
     /// </summary>
-    private async Task<DeviceEndpointState> AskDeviceEndpointAsync(string key, string label, string baseUrl)
+    private async Task<DeviceEndpointState> AskDeviceEndpointAsync(string key, string label, string appName, string baseUrl)
     {
         try
         {
@@ -545,13 +552,13 @@ public class HealthCheckService
             if (status != "healthy")
                 _logger.LogWarning("Device API health probe: {Host}: {Answer}", answer.Host, answer.Describe());
 
-            return new DeviceEndpointState(key, label, baseUrl, status, row, answer.Build);
+            return new DeviceEndpointState(key, label, appName, baseUrl, status, row, answer.Build);
         }
         catch (Exception ex)
         {
             // ex.Message can carry the host name, so it stays out of the user-visible text.
             _logger.LogError(ex, "Device API health probe failed ({Label})", label);
-            return new DeviceEndpointState(key, label, baseUrl, "unhealthy", "probe failed", Build: null);
+            return new DeviceEndpointState(key, label, appName, baseUrl, "unhealthy", "probe failed", Build: null);
         }
     }
 

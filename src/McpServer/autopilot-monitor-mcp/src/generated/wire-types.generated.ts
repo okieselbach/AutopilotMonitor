@@ -3217,7 +3217,7 @@ export interface ImeVersionHistoryLeanEntry {
 export interface IngestEndpointBuild {
   /** Which address, whatever the card calls it: one of IngestEndpointKeys. A caller that picks an entry matches on this, never on Endpoint. */
   key: string;
-  /** The address by its name on the card, e.g. "Device endpoint". */
+  /** The app behind the address by its name in the build list, e.g. "Device endpoint". Not always the name of the address's row on the card. */
   endpoint: string;
   version: string;
   /** Omitted (WhenWritingNull) when the health body named none. */
