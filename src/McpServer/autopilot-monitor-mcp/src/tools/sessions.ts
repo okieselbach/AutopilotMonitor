@@ -46,7 +46,7 @@ export const EXCLUDED_EVENT_TYPES = new Set([
 export const KEY_EVENT_TYPES = new Set([
   'phase_transition', 'esp_phase_changed', 'enrollment_type_detected',
   'app_install_started', 'app_install_completed', 'app_install_failed', 'app_install_skipped',
-  'app_tracking_summary', 'error_detected',
+  'app_tracking_summary',
   'enrollment_complete', 'enrollment_failed', 'completion_check',
   'desktop_arrived', 'hello_policy_detected', 'waiting_for_hello', 'hello_completion_timeout',
   'agent_started', 'agent_shutdown', 'agent_shutting_down', 'agent_trace',

@@ -779,10 +779,7 @@ namespace AutopilotMonitor.Shared
             public const string EspAppsFailureCorrelation = "esp_apps_failure_correlation";
             public const string NetworkStateChange  = "network_state_change";
             public const string NetworkConnectivityCheck = "network_connectivity_check";
-            public const string ErrorDetected       = "error_detected";
             public const string PerformanceSnapshot = "performance_snapshot";
-            public const string LogEntry            = "log_entry";
-            public const string EspStateChange      = "esp_state_change";
             public const string DownloadProgress    = "download_progress";
             // One per stage change: download_progress is now reported less often per app because the
             // session's progress volume crossed a stage threshold (long downloads, event-limit guard).
@@ -906,7 +903,6 @@ namespace AutopilotMonitor.Shared
             public const string ImePatternHits            = "ime_pattern_hits";          // Debug (operator signal, hidden from the default timeline), once per session at termination: per-pattern match counts for every enabled IME log pattern (zeros included) + tracker health counters. Backend aggregates per IME version (ImePatternStats) — the pattern-drift signal.
             public const string ImeUserSessionCompleted   = "ime_user_session_completed";
             public const string DoTelemetry               = "do_telemetry";
-            public const string AllAppsCompleted          = "all_apps_completed";
             public const string AppTrackingSummary        = "app_tracking_summary";  // Plan §5 Fix 4b — terminal per-session app summary
             // Session-level internet-bandwidth estimate derived PASSIVELY from the DO byte counters
             // the DeliveryOptimizationCollector already polls — no synthetic traffic, no extra load.

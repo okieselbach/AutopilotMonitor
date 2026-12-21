@@ -95,7 +95,7 @@ const OWN: Labelled[] = [
   ['security warning', ['security_warning', 'security_audit']],
   ['detection rule', []],
   ['device restarted unexpectedly', ['system_reboot_detected', 'previous_crash_detected', 'reboot_triggered']],
-  ['device stuck at account setup', ['esp_phase_changed', 'esp_state_change', 'esp_provisioning_status', 'aad_user_joined_observed', 'hybrid_login_pending']],
+  ['device stuck at account setup', ['esp_phase_changed', 'esp_provisioning_status', 'aad_user_joined_observed', 'hybrid_login_pending']],
   ['device model Surface', ['hardware_spec']],
   ['shutdown during esp', ['system_reboot_detected', 'previous_crash_detected', 'agent_shutdown', 'agent_shutting_down', 'prior_run_died_with_state', 'reboot_triggered']],
   ['group tag missing', ['autopilot_profile']],
@@ -151,7 +151,7 @@ const INDEPENDENT: Labelled[] = [
   ['what went wrong on these machines', [
     'enrollment_failed', 'esp_failure', 'esp_failure_advisory', 'esp_apps_failure_correlation',
     'esp_appx_failure_analysis', 'app_install_failed', 'script_failed', 'office_install_failed',
-    'hello_provisioning_failed', 'windows_update_failed', 'modern_deployment_error', 'error_detected',
+    'hello_provisioning_failed', 'windows_update_failed', 'modern_deployment_error',
     'ime_token_failure', 'session_timeout',
   ]],
   ['Devices sit on the Enrollment Status Page for hours and nothing moves.', [
@@ -289,7 +289,7 @@ const FRESH: Labelled[] = [
   ['apps that didn\'t install because requirement rules weren\'t met (wrong architecture, too little disk space)', ['app_install_skipped']],
   ['M365 Apps install failed - which Click-to-Run error code?', ['office_install_failed', 'app_install_failed']],
   ['Why did the ESP let users through to the desktop before all the required apps were installed?', [
-    'esp_config_detected', 'esp_exiting', 'app_install_completed', 'app_tracking_summary', 'all_apps_completed',
+    'esp_config_detected', 'esp_exiting', 'app_install_completed', 'app_tracking_summary',
   ]],
   ['How many devices does each user have registered in Entra ID?', []],
   ['Show me what our PowerShell platform script wrote to its output during setup.', [

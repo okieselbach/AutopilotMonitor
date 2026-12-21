@@ -383,7 +383,7 @@ describe('scoreEvent — severity-intent alignment', () => {
   // Benign success: matches "enrollment" (eventType) + "certificate" (data).
   const benign = { eventType: 'enrollment_complete', severity: 'Info', data: { note: 'certificate ok' } };
   // Real failure: matches "error" (eventType) + "certificate" (data).
-  const failure = { eventType: 'error_detected', severity: 'Error', data: { detail: 'certificate chain failed' } };
+  const failure = { eventType: 'modern_deployment_error', severity: 'Error', data: { detail: 'certificate chain failed' } };
 
   it('scores benign and failure events equally when intent is absent', () => {
     const a = scoreEvent(benign, keywords, false);
@@ -621,10 +621,10 @@ describe('prioritizeFailureTypes', () => {
     // The "app install timeout" trap: app_install_started (benign, high-volume) is walked
     // first and starves app_install_failed of the budget. Reorder → failure first.
     const out = prioritizeFailureTypes([
-      'app_install_started', 'app_install_failed', 'app_install_completed', 'error_detected',
+      'app_install_started', 'app_install_failed', 'app_install_completed', 'modern_deployment_error',
     ]);
     expect(out).toEqual([
-      'app_install_failed', 'error_detected', 'app_install_started', 'app_install_completed',
+      'app_install_failed', 'modern_deployment_error', 'app_install_started', 'app_install_completed',
     ]);
   });
 

@@ -5,7 +5,7 @@
   "description": "An enrollment-blocking error code documented in the Microsoft Autopilot known-issues/troubleshooting pages was observed (0x80180014, 0x80180018, 0xC1036501, 0x801C03F3, 0x80070774). Each has a specific, documented cause and fix. Observability: a blocked MDM enrollment normally means no agent gets installed at all (IME install happens after enrollment) — this rule can realistically only fire for bootstrap-token deployments (pre-MDM reporting) or mixed retry scenarios.",
   "severity": "high",
   "category": "enrollment",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "author": "Autopilot Monitor",
   "enabled": true,
   "evaluateOn": [
@@ -38,15 +38,6 @@
       "signal": "enrl_hresult_modern_deployment",
       "source": "event_type",
       "eventType": "modern_deployment_error",
-      "dataField": "message",
-      "operator": "regex",
-      "value": "(0x)?(80180014|80180018|C1036501|801C03F3|80070774)",
-      "required": false
-    },
-    {
-      "signal": "enrl_hresult_error_detected",
-      "source": "event_type",
-      "eventType": "error_detected",
       "dataField": "message",
       "operator": "regex",
       "value": "(0x)?(80180014|80180018|C1036501|801C03F3|80070774)",

@@ -1141,7 +1141,7 @@ function severityIntentFactor(e: EventEntry, boostFailures: boolean, entityTypeM
   if (entityTypeMatch) return ENTITY_BOOST;
   const sev = (e.severity ?? '').toLowerCase();
   const type = (e.eventType ?? '').toLowerCase();
-  if (sev === 'error' || sev === 'critical' || type.includes('failed') || type === 'error_detected') return 1.5;
+  if (sev === 'error' || sev === 'critical' || type.includes('failed')) return 1.5;
   if (sev === 'warning') return 1.15;
   if (sev === 'info' || sev === 'trace' || sev === 'verbose' || sev === 'debug') return 0.6;
   return 1;

@@ -38,7 +38,6 @@ namespace AutopilotMonitor.Shared.Models
             "download_progress",
             "network_state_change",
             "network_connectivity_check",
-            "log_entry",
             "agent_trace",
             "stall_probe_check",
         };

@@ -1427,7 +1427,7 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
     input: {
       tenantId: z.string().optional().describe(tenantIdDescription(ga, delegated, 'Scope to one tenant; omit for cross-tenant or to auto-resolve from sessionId.')),
       sessionId: SessionIdSchema.optional().describe('Filter to a specific session'),
-      eventType: z.string().optional().describe('Event type filter (e.g. "app_install_failed", "error_detected")'),
+      eventType: z.string().optional().describe('Event type filter (e.g. "app_install_failed", "script_failed")'),
       severity: z.enum(EVENT_SEVERITIES).optional(),
       source: z.string().optional().describe('Filter by event source/app name (substring match)'),
       ...boundedWindowInput(),

@@ -104,8 +104,6 @@ export const KNOWN_EVENT_TYPES: EventTypeEntry[] = [
     description: "ESP phase transition detected via IME log patterns." },
   { value: "esp_provisioning_status", label: "esp_provisioning_status", category: "esp",
     description: "ESP category status update from Windows Provisioning registry." },
-  { value: "esp_state_change", label: "esp_state_change", category: "esp",
-    description: "Generic ESP state change event." },
   { value: "esp_failure_advisory", label: "esp_failure_advisory", category: "esp",
     description: "ESP reported a subcategory failure but the device had already progressed to AccountSetup with ContinueAnyway enabled — non-terminal advisory, the agent continues monitoring." },
   { value: "esp_appx_failure_analysis", label: "esp_appx_failure_analysis", category: "esp",
@@ -166,8 +164,6 @@ export const KNOWN_EVENT_TYPES: EventTypeEntry[] = [
     description: "One-shot per agent run: the IME log contained replayed script and app activity from a previous enrollment (source lines more than 24 h stale, e.g. IME logs surviving a re-enrollment). The historic script_* and app_install_*/download_progress/do_telemetry events were suppressed for this session; carries earliestRejectedSourceTimestamp so the replayed window is datable." },
 
   // -------- Diagnostics / misc --------
-  { value: "error_detected", label: "error_detected", category: "diagnostics",
-    description: "Generic error detected by the agent." },
   { value: "cert_validation", label: "cert_validation", category: "diagnostics",
     description: "Certificate validation result." },
   { value: "network_state_change", label: "network_state_change", category: "diagnostics",

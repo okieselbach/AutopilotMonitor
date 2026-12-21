@@ -395,7 +395,6 @@ export const BLOCKED_INTERIM_TRIGGER_EVENT_TYPES: readonly string[] = [
   "download_progress",
   "network_state_change",
   "network_connectivity_check",
-  "log_entry",
   "agent_trace",
   "stall_probe_check",
 ];

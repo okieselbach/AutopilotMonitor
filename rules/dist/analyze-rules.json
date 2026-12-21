@@ -3020,7 +3020,7 @@
       "description": "A TPM-attestation-related error code documented in the Microsoft Autopilot known-issues list was observed (0x800705B4, 0x801C03EA, 0x81039001, 0x81039023, 0x81039024, 0x80070490). These block self-deploying and pre-provisioning deployments during 'Securing your hardware'. Observability: attestation precedes MDM enrollment, so in the normal deployment model (agent installed via IME after enrollment) these codes are rarely visible — the rule primarily serves bootstrap-token deployments.",
       "severity": "high",
       "category": "enrollment",
-      "version": "1.2.0",
+      "version": "1.2.1",
       "author": "Autopilot Monitor",
       "enabled": true,
       "evaluateOn": [
@@ -3054,15 +3054,6 @@
           "signal": "tpm_hresult_modern_deployment",
           "source": "event_type",
           "eventType": "modern_deployment_error",
-          "dataField": "message",
-          "operator": "regex",
-          "value": "(0x)?(800705B4|801C03EA|81039001|81039023|81039024|80070490)",
-          "required": false
-        },
-        {
-          "signal": "tpm_hresult_error_detected",
-          "source": "event_type",
-          "eventType": "error_detected",
           "dataField": "message",
           "operator": "regex",
           "value": "(0x)?(800705B4|801C03EA|81039001|81039023|81039024|80070490)",
@@ -3131,7 +3122,7 @@
       "description": "An enrollment-blocking error code documented in the Microsoft Autopilot known-issues/troubleshooting pages was observed (0x80180014, 0x80180018, 0xC1036501, 0x801C03F3, 0x80070774). Each has a specific, documented cause and fix. Observability: a blocked MDM enrollment normally means no agent gets installed at all (IME install happens after enrollment) — this rule can realistically only fire for bootstrap-token deployments (pre-MDM reporting) or mixed retry scenarios.",
       "severity": "high",
       "category": "enrollment",
-      "version": "1.2.0",
+      "version": "1.2.1",
       "author": "Autopilot Monitor",
       "enabled": true,
       "evaluateOn": [
@@ -3164,15 +3155,6 @@
           "signal": "enrl_hresult_modern_deployment",
           "source": "event_type",
           "eventType": "modern_deployment_error",
-          "dataField": "message",
-          "operator": "regex",
-          "value": "(0x)?(80180014|80180018|C1036501|801C03F3|80070774)",
-          "required": false
-        },
-        {
-          "signal": "enrl_hresult_error_detected",
-          "source": "event_type",
-          "eventType": "error_detected",
           "dataField": "message",
           "operator": "regex",
           "value": "(0x)?(80180014|80180018|C1036501|801C03F3|80070774)",
@@ -3239,7 +3221,7 @@
       "description": "A Microsoft Entra hybrid join Autopilot deployment hit error 0x80004005 — a documented build-dependent known issue, resolved by KB5065789 (25H2, build >= 26200.6725), KB5065426 (24H2, build >= 26100.6584), and KB5070312 (23H2, build >= 22631.6276).",
       "severity": "high",
       "category": "enrollment",
-      "version": "1.2.0",
+      "version": "1.2.1",
       "author": "Autopilot Monitor",
       "enabled": true,
       "evaluateOn": [
@@ -3285,15 +3267,6 @@
           "operator": "contains",
           "value": "80004005",
           "required": false
-        },
-        {
-          "signal": "e_fail_error_detected",
-          "source": "event_type",
-          "eventType": "error_detected",
-          "dataField": "message",
-          "operator": "contains",
-          "value": "80004005",
-          "required": false
         }
       ],
       "confidenceFactors": [
@@ -3311,11 +3284,6 @@
           "signal": "e_fail_modern_deployment",
           "condition": "exists",
           "weight": 40
-        },
-        {
-          "signal": "e_fail_error_detected",
-          "condition": "exists",
-          "weight": 35
         }
       ],
       "explanation": "This is a **Microsoft Entra hybrid join** deployment that hit error **0x80004005** — a documented, build-dependent Autopilot known issue where hybrid deployments time out.\n\nThe issue is fixed by Windows cumulative updates:\n\n- Windows 11 **25H2**: KB5065789 — fixed from build **26200.6725**\n- Windows 11 **24H2**: KB5065426 — fixed from build **26100.6584**\n- Windows 11 **23H2**: KB5070312 — fixed from build **22631.6276**\n\nCompare this session's OS build (see the Session Info card / os_info event) against the fixed-build threshold for its version. If the device booted with an older build, updating the deployment image (or installing quality updates during OOBE) resolves the timeout. Note that 0x80004005 is a generic failure code (E_FAIL) — if the build is already at or above the fixed threshold, investigate the Intune Connector for Active Directory and domain-controller connectivity instead.",

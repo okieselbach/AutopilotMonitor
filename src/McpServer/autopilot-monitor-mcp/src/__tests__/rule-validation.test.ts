@@ -576,7 +576,7 @@ describe('evaluateOn (interim evaluation) lint', () => {
     // a warning would not stop an end user.
     for (const blocked of [
       'performance_snapshot', 'agent_metrics_snapshot', 'download_progress', 'network_state_change',
-      'network_connectivity_check', 'log_entry', 'agent_trace', 'stall_probe_check',
+      'network_connectivity_check', 'agent_trace', 'stall_probe_check',
     ]) {
       const hot = validAnalyze();
       hot.evaluateOn = ['enrollment_end', `on_event:${blocked}`];

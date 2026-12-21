@@ -11,7 +11,6 @@
 export const EVENT_TYPE_DESCRIPTIONS: Readonly<Record<string, string>> = {
   // phase_events
   phase_transition: 'New enrollment phase on the session timeline: device or user app installation starting during the Enrollment Status Page (ESP), finalizing setup, or enrollment complete.',
-  esp_state_change: 'Generic Enrollment Status Page (ESP) state change, a reserved name: the monitoring agent does not record it, so sessions normally contain no such events.',
   esp_phase_changed: 'Enrollment Status Page (ESP) stage, device setup or account setup, as the Intune Management Extension (IME) log reports it; sent when the stage changes.',
   esp_provisioning_status: 'Enrollment Status Page (ESP) progress from the Windows provisioning registry for device preparation, device setup or account setup, with each item\'s state and error code; sent on every change.',
   esp_ui_state: 'Enrollment Status Page (ESP) state polled from the enrollment registry, with the setup stage and how many blocking apps have completed or failed; older monitoring agent versions only.',
@@ -72,7 +71,6 @@ export const EVENT_TYPE_DESCRIPTIONS: Readonly<Record<string, string>> = {
   download_progress: 'Download progress (bytes, percent) of an Intune app while it downloads, from the Intune Management Extension (IME) log or Delivery Optimization; a last update marks completed or failed.',
   download_progress_throttled: 'The monitoring agent now reports app download progress at a longer interval because the session already sent many progress updates; downloads themselves are unaffected.',
   do_telemetry: 'Delivery Optimization summary of one Intune app\'s finished download: bytes from LAN, group and internet peers, Connected Cache server and HTTP, peer share, download mode and duration.',
-  all_apps_completed: 'Reserved for all tracked Intune apps having finished, but no agent version sends it, so sessions normally contain none.',
   app_tracking_summary: 'Running tally of the session\'s Intune apps by state (installed, failed, skipped, postponed, downloading, installing, pending) with names, sent after each app finishes and at monitoring end.',
   office_install_started: 'Microsoft 365 Apps (Office Click-to-Run) installation started, observed on the device itself rather than through Intune\'s app status, with products, update channel and platform.',
   office_install_progress: 'Progress of a Microsoft 365 Apps (Office Click-to-Run) installation, such as download percent and version reached (older agent versions only).',
@@ -230,8 +228,6 @@ export const EVENT_TYPE_DESCRIPTIONS: Readonly<Record<string, string>> = {
   enrollment_type_mismatch: 'Enrollment type read on the device (classic Autopilot or Autopilot device preparation) disagrees with the backend\'s device validation, so the backend\'s type is used; older agent versions only.',
   decision_process_completion: 'Monitoring agent\'s full decision snapshot before the final enrollment outcome (complete, pre-provisioning complete or failed), with signals, timestamps and decision chain; older agent versions only.',
   // other
-  error_detected: 'Generic error report, a reserved name: the monitoring agent does not record it, though analyze rules still scan its message for known Autopilot error codes.',
-  log_entry: 'Generic log entry, a reserved name: the monitoring agent does not record it, so sessions normally contain no such events.',
   esp_resumed: 'Enrollment Status Page (ESP) stage reappearing in the IME log after the ESP has exited during a hybrid join, meaning setup resumes after the restart; older monitoring agent versions only.',
   esp_provisioning_settle_started: 'Monitoring agent\'s wait of up to 30 seconds for unresolved Enrollment Status Page (ESP) stages in the registry before completing the enrollment; older agent versions only.',
   // internal
