@@ -163,7 +163,10 @@ export function catalogSpecs(ctx: CatalogContext): ToolSpec[] {
             'timeout) lifts failure and Warning events. Only the top topK return: compare resultCount with ' +
             'eventsMatched; matchedSessionIds are the sessions to drill into. Without sessionId, recall is driven by ' +
             'event TYPES: a concept with no related type does not surface even inside another event\'s data — pass a ' +
-            'sessionId for a complete scan. truncated=true means incomplete recall: narrow per recallNote or use depth="deep".',
+            'sessionId for a complete scan. One type\'s events score alike and can fill every result: matchedTypes lists ' +
+            'each type with a hit, strongest first, counted in this scan only; read it before ruling a type out, and list ' +
+            'a type completely with find_sessions(by="event"). truncated=true means incomplete recall: narrow per ' +
+            'recallNote or use depth="deep".',
         },
         timeline: {
           line: 'every event of one session in sequence, filterable by eventType, severity and source.',

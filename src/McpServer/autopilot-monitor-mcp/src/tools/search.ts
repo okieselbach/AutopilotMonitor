@@ -1318,6 +1318,52 @@ export function diversifyBySession<T extends { event: EventEntry }>(
   return picked;
 }
 
+export interface MatchedType {
+  eventType: string;
+  bestScore: number;
+  /** Scored events of the type among the events this search read — not a platform total. */
+  hitsInScan: number;
+  /** Distinct sessions behind `hitsInScan`. */
+  sessionsInScan: number;
+}
+
+/**
+ * Every event type with a scored hit, strongest first. The events of one type score alike, so the
+ * strongest type can fill every result slot (live: all 50 of topK 50) while a weaker but right type
+ * stays out of view; this overview names each type the search scored. Ties on the best score keep the
+ * order of `scored` — the handler passes it score-sorted with a stable sort, so tied types keep the
+ * order the scan met them. Counts cover the scanned events only. At most `limit` entries — as many as the
+ * index walk takes types — the rest are only counted (`matchedTypesOmitted`; the legacy fallback can score more).
+ */
+export function summarizeMatchedTypes<T extends { score: number; event: EventEntry }>(
+  scored: T[],
+  limit = MAX_EVENT_TYPE_CANDIDATES,
+): { matchedTypes: MatchedType[]; omitted: number } {
+  const byType = new Map<string, { best: number; first: number; hits: number; sessions: Set<string> }>();
+  scored.forEach((s, i) => {
+    const type = s.event.eventType ?? 'unknown';
+    let entry = byType.get(type);
+    if (!entry) {
+      entry = { best: s.score, first: i, hits: 0, sessions: new Set() };
+      byType.set(type, entry);
+    }
+    entry.best = Math.max(entry.best, s.score);
+    entry.hits++;
+    const sid = s.event._sessionId ?? s.event.sessionId;
+    if (sid) entry.sessions.add(sid);
+  });
+  const ranked = [...byType.entries()].sort(([, a], [, b]) => b.best - a.best || a.first - b.first);
+  return {
+    matchedTypes: ranked.slice(0, limit).map(([eventType, e]) => ({
+      eventType,
+      bestScore: Math.round(e.best * 1000) / 1000,
+      hitsInScan: e.hits,
+      sessionsInScan: e.sessions.size,
+    })),
+    omitted: Math.max(0, ranked.length - limit),
+  };
+}
+
 /**
  * Terms from a natural-language query that are worth matching literally.
  *
@@ -1503,6 +1549,9 @@ export function addSearchOperations(reg: OperationRegistry, ctx: CatalogContext)
       // Distinct session UUIDs behind the ranked hits — the set to drill into next.
       const matchedSessionIds = [...new Set(results.map((r) => r.sessionId).filter(Boolean))];
       const semanticOnlyCount = results.filter((r) => r.semanticOnly).length;
+      // Across sessions one type's alike-scored events can fill every result; the overview names every type
+      // that scored. A single-session scan reads every event of the session and has no type walk to report.
+      const typeOverview = sessionId ? undefined : summarizeMatchedTypes(scored);
 
       if (results.length === 0) {
         logSearchZeroHit('query_events.search', query, { eventsFetched: events.length, sessionsSearched: sessionIds.length });
@@ -1524,6 +1573,8 @@ export function addSearchOperations(reg: OperationRegistry, ctx: CatalogContext)
         eventsMatched: scored.length,
         resultCount: results.length,
         semanticOnlyCount,
+        ...(typeOverview ? { matchedTypes: typeOverview.matchedTypes } : {}),
+        ...(typeOverview && typeOverview.omitted > 0 ? { matchedTypesOmitted: typeOverview.omitted } : {}),
         matchedSessionIds,
         ...recallSummary(searchMethod, truncated, truncated
           ? entityRecallHint(queryKeywords, keywordSpecificity, { semanticTypeScores, nameTypeScores, semanticRan, isGeneric })

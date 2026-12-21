@@ -14,6 +14,7 @@ import {
   extractEventTypeCandidates,
   selectEventTypeCandidates,
   diversifyBySession,
+  summarizeMatchedTypes,
   prioritizeFailureTypes,
   extractErrorCodeNeedles,
   computeKeywordSpecificity,
@@ -1003,6 +1004,59 @@ describe('diversifyBySession', () => {
     const out = diversifyBySession(scored, 3, 2, 0);
     // No locked head; per-session cap (2) still surfaces B at rank 3.
     expect(out.map((s) => s.event._sessionId)).toEqual(['A', 'A', 'B']);
+  });
+});
+
+describe('summarizeMatchedTypes', () => {
+  const ev = (type: string | undefined, score: number, sid?: string, viaSessionId = false) => ({
+    score,
+    event: { eventType: type, ...(sid ? (viaSessionId ? { sessionId: sid } : { _sessionId: sid }) : {}) },
+  });
+
+  it('names a weaker type that the strongest one keeps out of the result list', () => {
+    // Twelve alike-scored hits of one type fill any topK <= 12; the reboot type is only in the overview.
+    const scored = [
+      ...Array.from({ length: 12 }, (_, i) => ev('hybrid_login_pending', 0.352, `s${i}`)),
+      ev('system_reboot_detected', 0.276, 'r1'), ev('system_reboot_detected', 0.276, 'r2'),
+    ];
+    expect(diversifyBySession(scored, 10).every((s) => s.event.eventType === 'hybrid_login_pending')).toBe(true);
+    expect(summarizeMatchedTypes(scored).matchedTypes).toEqual([
+      { eventType: 'hybrid_login_pending', bestScore: 0.352, hitsInScan: 12, sessionsInScan: 12 },
+      { eventType: 'system_reboot_detected', bestScore: 0.276, hitsInScan: 2, sessionsInScan: 2 },
+    ]);
+  });
+
+  it('ranks by best score even when the input is not sorted, and keeps the input order on ties', () => {
+    const scored = [ev('b', 0.2, 'x'), ev('a', 0.5, 'x'), ev('c', 0.5, 'y'), ev('b', 0.9, 'z')];
+    expect(summarizeMatchedTypes(scored).matchedTypes.map((t) => [t.eventType, t.bestScore])).toEqual([
+      ['b', 0.9], ['a', 0.5], ['c', 0.5],
+    ]);
+  });
+
+  it('counts hits per type and distinct sessions, from _sessionId or sessionId, and skips a missing session', () => {
+    const scored = [ev('a', 0.4, 's1'), ev('a', 0.3, 's1'), ev('a', 0.3, 's2', true), ev('a', 0.2)];
+    expect(summarizeMatchedTypes(scored).matchedTypes).toEqual([
+      { eventType: 'a', bestScore: 0.4, hitsInScan: 4, sessionsInScan: 2 },
+    ]);
+  });
+
+  it('files an event without a type under "unknown" and rounds the score to three decimals', () => {
+    expect(summarizeMatchedTypes([ev(undefined, 0.12345, 's')]).matchedTypes)
+      .toEqual([{ eventType: 'unknown', bestScore: 0.123, hitsInScan: 1, sessionsInScan: 1 }]);
+  });
+
+  it('keeps the strongest types up to the limit and counts the rest', () => {
+    const scored = Array.from({ length: MAX_EVENT_TYPE_CANDIDATES + 3 }, (_, i) => ev(`t${i}`, 1 - i / 100, `s${i}`));
+    const { matchedTypes, omitted } = summarizeMatchedTypes(scored);
+    expect(matchedTypes).toHaveLength(MAX_EVENT_TYPE_CANDIDATES);
+    expect(matchedTypes[0].eventType).toBe('t0');
+    expect(matchedTypes.at(-1)?.eventType).toBe(`t${MAX_EVENT_TYPE_CANDIDATES - 1}`);
+    expect(omitted).toBe(3);
+    expect(summarizeMatchedTypes(scored.slice(0, MAX_EVENT_TYPE_CANDIDATES)).omitted).toBe(0);
+  });
+
+  it('returns nothing for no hits', () => {
+    expect(summarizeMatchedTypes([])).toEqual({ matchedTypes: [], omitted: 0 });
   });
 });
 
