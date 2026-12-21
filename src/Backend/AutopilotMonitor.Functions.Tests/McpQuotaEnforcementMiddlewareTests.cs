@@ -23,7 +23,18 @@ public class McpQuotaEnforcementMiddlewareTests
     public void GlobalAdmin_IsExempt_EvenOnAForeignTarget()
     {
         // Platform operations must never be blocked by a budget; Invoke still counts the GA on home.
-        var ctx = new RequestContext { TenantId = Home, TargetTenantId = TenantB, IsGlobalAdmin = true };
+        var ctx = new RequestContext
+        {
+            TenantId = Home, TargetTenantId = TenantB, IsGlobalAdmin = true, CallerIsGlobalAdmin = true,
+        };
+        Assert.True(McpQuotaEnforcementMiddleware.IsExempt(ctx));
+    }
+
+    [Fact]
+    public void GlobalAdmin_IsExempt_OnARouteWhoseTierResolvesNoRole()
+    {
+        // Plain AuthenticatedUser (the health routes, the MCP access check) admits the GA as "Authenticated".
+        var ctx = new RequestContext { TenantId = Home, TargetTenantId = Home, IsGlobalAdmin = false, CallerIsGlobalAdmin = true };
         Assert.True(McpQuotaEnforcementMiddleware.IsExempt(ctx));
     }
 

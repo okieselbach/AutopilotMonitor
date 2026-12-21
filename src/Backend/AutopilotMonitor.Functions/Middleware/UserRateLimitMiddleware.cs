@@ -4,6 +4,7 @@ using AutopilotMonitor.Functions.Helpers;
 using AutopilotMonitor.Functions.Security;
 using AutopilotMonitor.Functions.Services;
 using AutopilotMonitor.Shared;
+using AutopilotMonitor.Shared.Models;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Azure.Functions.Worker;
 using Microsoft.Azure.Functions.Worker.Middleware;
@@ -13,7 +14,7 @@ namespace AutopilotMonitor.Functions.Middleware;
 
 /// <summary>
 /// Per-caller rate limiting for authenticated (JWT) requests.
-/// Runs after PolicyEnforcementMiddleware so RequestContext (CallerId, IsGlobalAdmin) is already resolved.
+/// Runs after PolicyEnforcementMiddleware so RequestContext (CallerId, CallerIsGlobalAdmin) is already resolved.
 /// Buckets on RequestContext.CallerId — the throttle identity, which is the Entra object id for a human caller
 /// (unique per account, so identical UPN strings from different tenants never share a bucket) and the
 /// UPN / token subject (sub/appid) for a token that carries none. Device/bootstrap and anonymous
@@ -55,6 +56,25 @@ public class UserRateLimitMiddleware : IFunctionsWorkerMiddleware
         _entitlementService = entitlementService;
         _logger = logger;
     }
+
+    /// <summary>
+    /// Pure: the per-minute limit of an admitted caller. Global Admins get the GA budget on every surface; a portal
+    /// session gets the portal default; everyone else (standard users AND read-only Global Readers) gets the
+    /// integration default (tenant override for tenant-scoped callers, raised to the edition floor when no override
+    /// is set). The GA budget keys on <see cref="RequestContext.CallerIsGlobalAdmin"/>: all routes of a surface share
+    /// one bucket, so a route that resolves no role (the MCP access check) must not judge that bucket by the
+    /// customer limit.
+    /// </summary>
+    internal static int ResolveLimit(
+        RequestContext requestContext, ThrottleSurface surface, AdminConfiguration config, int? tenantOverride, int? entitlementFloor)
+        => RateLimitResolver.ResolveUserLimit(
+            surface,
+            requestContext.CallerIsGlobalAdmin,
+            tenantOverride,
+            config.UserRateLimitRequestsPerMinute,
+            config.PortalUserRateLimitRequestsPerMinute,
+            config.GlobalAdminRateLimitRequestsPerMinute,
+            entitlementFloor);
 
     public async Task Invoke(FunctionContext context, FunctionExecutionDelegate next)
     {
@@ -123,18 +143,7 @@ public class UserRateLimitMiddleware : IFunctionsWorkerMiddleware
                 }
             }
 
-            // Base limit: Global Admins get the GA budget on every surface; a portal session gets the
-            // portal default; everyone else (standard users AND read-only Global Readers) gets the
-            // integration default (tenant override for tenant-scoped callers, raised to the edition
-            // floor when no override is set).
-            var limit = RateLimitResolver.ResolveUserLimit(
-                surface,
-                requestContext.IsGlobalAdmin,
-                tenantOverride,
-                config.UserRateLimitRequestsPerMinute,
-                config.PortalUserRateLimitRequestsPerMinute,
-                config.GlobalAdminRateLimitRequestsPerMinute,
-                entitlementFloor);
+            var limit = ResolveLimit(requestContext, surface, config, tenantOverride, entitlementFloor);
 
             // One bucket per surface: a user's portal tabs and their MCP session never count against
             // each other.

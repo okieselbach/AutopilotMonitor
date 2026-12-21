@@ -419,6 +419,63 @@ describe('accessGuard — delegated (MSP) scope', () => {
   });
 });
 
+describe('accessGuard — the backend throttles or fails the access check', () => {
+  // The backend's per-minute budget of an account counts its tool calls too, so the access check itself can be
+  // the request that gets the 429. That is throttling, not a verdict.
+  const backend429 = {
+    status: 429,
+    body: { error: 'Rate limit exceeded: 150 requests per minute', code: 'RateLimited', correlationId: 'c-9', retryAfterSeconds: 23 },
+  };
+
+  it('answers a backend 429 as a rate limit with its retry time, never as "not enabled"', async () => {
+    const logSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const upn = uniqueUpn();
+    stubBackend(backend429);
+
+    const out = await runGuard(mockReq(`Bearer ${validToken(upn)}`));
+
+    expect(out.nextCalled).toBe(false);
+    expect(out.status).toBe(429);
+    expect(out.headers['Retry-After']).toBe('23');
+    const body = out.body as { error: string; retryAfterSeconds: number; message: string };
+    expect(body.error).toBe('Rate limit exceeded');
+    expect(body.retryAfterSeconds).toBe(23);
+    expect(body.message).toContain('~23s');
+    // Its own kind: the usage overview counts the backend's THROTTLED line for it, not this server's refusal line.
+    const lines = logSpy.mock.calls.map((c) => String(c[0])).filter((l) => l.startsWith('[mcp-auth] 429'));
+    expect(lines).toEqual([`[mcp-auth] 429 kind=backend key=${upn} method=?`]);
+    expect(lines[0].startsWith(refusalLinePrefix())).toBe(false);
+  });
+
+  it('does not cache a backend 429: the next request asks the backend again', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const token = validToken(uniqueUpn());
+    stubBackend(backend429);
+    await runGuard(mockReq(`Bearer ${token}`));
+
+    const fetchFn = stubBackend({ body: { allowed: true } });
+    const out = await runGuard(mockReq(`Bearer ${token}`));
+
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+    expect(out.nextCalled).toBe(true);
+  });
+
+  it('answers a backend failure (5xx) as an unavailable check, uncached', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const token = validToken(uniqueUpn());
+    stubBackend({ status: 500, body: { error: 'Internal server error', code: 'InternalError', correlationId: 'c-5' } });
+    const failed = await runGuard(mockReq(`Bearer ${token}`));
+
+    const fetchFn = stubBackend({ body: { allowed: true } });
+    const out = await runGuard(mockReq(`Bearer ${token}`));
+
+    expect(failed.status).toBe(403);
+    expect((failed.body as { error: string }).error).toBe('MCP access check unavailable');
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+    expect(out.nextCalled).toBe(true);
+  });
+});
+
 describe('accessGuard — 429 (rate limit) and caching', () => {
   it('429s once the per-minute budget is exhausted (cap=2)', async () => {
     const upn = uniqueUpn();

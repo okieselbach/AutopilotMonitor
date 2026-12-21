@@ -1,5 +1,8 @@
+using AutopilotMonitor.Functions.Helpers;
+using AutopilotMonitor.Functions.Middleware;
 using AutopilotMonitor.Functions.Security;
 using AutopilotMonitor.Functions.Services;
+using AutopilotMonitor.Shared.Models;
 using Xunit;
 
 namespace AutopilotMonitor.Functions.Tests;
@@ -53,5 +56,29 @@ public class RateLimitResolverTests
     {
         Assert.Equal(expected, RateLimitResolver.ResolveUserLimit(
             ThrottleSurface.Portal, isGlobalAdmin, tenantUserOverride, globalUserDefault, portalUserDefault, globalAdminDefault, entitlementFloor));
+    }
+
+    // ── UserRateLimitMiddleware: the GA budget keys on the throttle role, not on the admitting tier ──
+    //    One bucket per surface counts every route; a route whose tier resolves no role (the MCP access check)
+    //    must still judge it by the GA budget, or the operator's own tool calls lock it out there.
+    [Theory]
+    [InlineData(false, true, 600)]    // GA on an AuthenticatedUser route (admitted as "Authenticated")
+    [InlineData(true, true, 600)]     // GA on a role tier
+    [InlineData(false, false, 150)]   // customer: the edition floor over the integration default
+    public void UserRateLimitMiddleware_ResolveLimit_follows_CallerIsGlobalAdmin(bool isGlobalAdmin, bool callerIsGlobalAdmin, int expected)
+    {
+        var config = new AdminConfiguration
+        {
+            UserRateLimitRequestsPerMinute = 120,
+            PortalUserRateLimitRequestsPerMinute = 300,
+            GlobalAdminRateLimitRequestsPerMinute = 600,
+        };
+        var ctx = new RequestContext
+        {
+            CallerId = "caller", IsGlobalAdmin = isGlobalAdmin, CallerIsGlobalAdmin = callerIsGlobalAdmin,
+        };
+
+        Assert.Equal(expected, UserRateLimitMiddleware.ResolveLimit(
+            ctx, ThrottleSurface.Integration, config, tenantOverride: null, entitlementFloor: 150));
     }
 }

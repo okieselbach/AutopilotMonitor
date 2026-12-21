@@ -138,10 +138,12 @@ interface AccessCheckResult {
   // The backend's code for a genuine denial (C# Constants.McpAccessDenials, or the error envelope's
   // `code` when a gate answered before the handler), for the 403 log line only; the user reads `reason`.
   denialCode?: string;
-  // Set when the per-source-IP pre-auth budget was exhausted on a cache-miss:
-  // the middleware maps this to 429 (not 403), since it is throttling, not a
-  // verdict. Never set on a cache hit (a hit consumes no pre-auth budget).
-  rateLimited?: boolean;
+  // Set when the request was throttled, not judged — the middleware maps it to 429 (not 403), and it is
+  // never cached: 'pre-auth' = this server's per-source-IP budget (cache miss, or a cached deny);
+  // 'backend' = the backend's per-minute budget of the account, which counts its tool calls too.
+  rateLimited?: 'pre-auth' | 'backend';
+  // The backend's retry time for a 'backend' rate limit.
+  retryAfterSeconds?: number;
 }
 
 export function buildCacheKey(upn: string, token: string): string {
@@ -175,7 +177,7 @@ async function checkAccess(upn: string, token: string, clientIp: string): Promis
     // once it is exhausted. Cached ALLOWs stay free, so a legitimate user never
     // burns the pre-auth budget on their cached fast-path.
     if (!cached.allowed && isPreAuthRateLimited(clientIp)) {
-      return { allowed: false, reason: 'Pre-auth rate limit exceeded', isGlobalAdmin: false, isGlobalReader: false, infraError: false, rateLimited: true };
+      return { allowed: false, reason: 'Pre-auth rate limit exceeded', isGlobalAdmin: false, isGlobalReader: false, infraError: false, rateLimited: 'pre-auth' };
     }
     return {
       allowed: cached.allowed,
@@ -199,7 +201,7 @@ async function checkAccess(upn: string, token: string, clientIp: string): Promis
   // well-formed token). Keyed on IP, not UPN, so it never burns a victim's
   // per-UPN budget.
   if (isPreAuthRateLimited(clientIp)) {
-    return { allowed: false, reason: 'Pre-auth rate limit exceeded', isGlobalAdmin: false, isGlobalReader: false, infraError: false, rateLimited: true };
+    return { allowed: false, reason: 'Pre-auth rate limit exceeded', isGlobalAdmin: false, isGlobalReader: false, infraError: false, rateLimited: 'pre-auth' };
   }
 
   try {
@@ -225,9 +227,20 @@ async function checkAccess(upn: string, token: string, clientIp: string): Promis
       }, MAX_ACCESS_CACHE_ENTRIES);
       return { allowed: false, reason, isGlobalAdmin: false, isGlobalReader: false, infraError: false, unauthenticated: true };
     }
-    if (!text) {
-      console.error(`[access-guard] Backend returned empty body for ${upn} (status=${res.status})`);
-      return { allowed: false, reason: `Backend returned ${res.status} with empty body`, isGlobalAdmin: false, isGlobalReader: false, infraError: true };
+    if (res.status === 429) {
+      // Throttled, not judged: the account's per-minute budget at the backend counts its tool calls too. Never
+      // cached, or the account would be refused for the whole TTL after its budget has come back.
+      return {
+        allowed: false, reason: 'Backend rate limit exceeded', isGlobalAdmin: false, isGlobalReader: false,
+        infraError: false, rateLimited: 'backend', retryAfterSeconds: retryAfterSecondsOf(text),
+      };
+    }
+    if (!text || (res.status !== 200 && res.status !== 403)) {
+      // Only 200 and 403 carry a verdict (the handler's, or the envelope of a gate that answered first, such as a
+      // suspended tenant); anything else is the backend failing, which is neither the user's fault nor cached.
+      const reason = text ? `Backend answered ${res.status}` : `Backend returned ${res.status} with empty body`;
+      console.error(`[access-guard] ${reason} for ${upn}`);
+      return { allowed: false, reason, isGlobalAdmin: false, isGlobalReader: false, infraError: true };
     }
 
     // Wire type is generated from the backend DTO (CheckMcpAccessResponse). The read-only
@@ -376,17 +389,20 @@ function isRateLimited(upn: string): boolean {
 /**
  * Emit a 429 with the conventional Retry-After header, a structured + greppable
  * log line, and an actionable message. `kind` distinguishes the throttles
- * (per-source-IP pre-auth, per-UPN, per-IP /oauth/*) so a Log Analytics alert
- * can break them out and so an unexpected false-positive surfaces to the user
- * (who is told to contact the administrator).
+ * (per-source-IP pre-auth, per-UPN, the backend's per-account budget, per-IP
+ * /oauth/*) so a Log Analytics alert can break them out and so an unexpected
+ * false-positive surfaces to the user (who is told to contact the administrator).
  */
-type RateLimitKind = 'pre-auth' | 'upn' | 'oauth' | 'oauth-token';
+type RateLimitKind = 'pre-auth' | 'upn' | 'backend' | 'oauth' | 'oauth-token';
 
-function rateLimitMessage(kind: RateLimitKind): string {
+function rateLimitMessage(kind: RateLimitKind, retryAfterSeconds: number): string {
   switch (kind) {
     case 'upn':
       return 'You are sending requests faster than the per-user limit. Wait ~60s and retry. If this keeps ' +
         'happening unexpectedly, contact the MCP server administrator.';
+    case 'backend':
+      return 'Your account has reached its per-minute request limit at the Autopilot Monitor API; every tool ' +
+        `call of the account counts. Wait ~${retryAfterSeconds}s and retry.`;
     case 'oauth':
     case 'oauth-token':
       return 'Too many authentication requests from your network in a short window. Wait ~60s and retry. ' +
@@ -399,14 +415,27 @@ function rateLimitMessage(kind: RateLimitKind): string {
   }
 }
 
-function respondRateLimited(res: Response, kind: RateLimitKind, key: string, rpcMethod: string): void {
+function respondRateLimited(
+  res: Response, kind: RateLimitKind, key: string, rpcMethod: string, retryAfterSeconds = 60,
+): void {
   console.error(`[mcp-auth] 429 kind=${kind} key=${key} method=${rpcMethod}`);
-  res.setHeader('Retry-After', '60');
+  res.setHeader('Retry-After', String(retryAfterSeconds));
   res.status(429).json({
     error: 'Rate limit exceeded',
-    retryAfterSeconds: 60,
-    message: rateLimitMessage(kind),
+    retryAfterSeconds,
+    message: rateLimitMessage(kind, retryAfterSeconds),
   });
+}
+
+/** The retry time of the backend's 429 envelope (`retryAfterSeconds`); 60 when it carries none. */
+function retryAfterSecondsOf(text: string): number {
+  try {
+    const seconds = (JSON.parse(text) as Partial<ApiErrorResponse>).retryAfterSeconds;
+    if (typeof seconds === 'number' && Number.isFinite(seconds) && seconds > 0) return Math.ceil(seconds);
+  } catch {
+    /* not an error envelope */
+  }
+  return 60;
 }
 
 /**
@@ -493,6 +522,10 @@ export function accessGuard(req: Request, res: Response, next: NextFunction): vo
   // flood cannot drive unbounded backend calls.
   checkAccess(upn, token, clientIp)
     .then((result) => {
+      if (result.rateLimited === 'backend') {
+        respondRateLimited(res, 'backend', upn, rpcMethod, result.retryAfterSeconds);
+        return;
+      }
       if (result.rateLimited) {
         respondRateLimited(res, 'pre-auth', clientIp, rpcMethod);
         return;

@@ -49,6 +49,7 @@ public partial class PolicyEnforcementMiddlewareTests
         Assert.True(ctx.IsTenantAdmin);
         // Identity stays the real caller's: throttling, logs and the SignalR binding key off it.
         Assert.Equal(GaUpn, ctx.UserPrincipalName);
+        Assert.True(ctx.CallerIsGlobalAdmin);
         Assert.Equal(new ViewAsContext(TenantA, Constants.TenantRoles.Admin), ctx.ViewAs);
         Assert.Equal(TenantA, ctx.IdentityTenantId());
     }

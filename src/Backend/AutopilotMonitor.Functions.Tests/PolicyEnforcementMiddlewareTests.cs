@@ -1938,6 +1938,102 @@ public partial class PolicyEnforcementMiddlewareTests
         Assert.Equal(string.Empty, result.Context!.CallerId);
     }
 
+    // ── CallerIsGlobalAdmin: the throttle role follows the caller on every signed-in tier ──────────
+    //
+    // UserRateLimitMiddleware and McpQuotaEnforcementMiddleware give the Global Admin its budget off this flag.
+    // All routes of a surface count into one bucket, so a single tier that names a Global Admin a customer (plain
+    // AuthenticatedUser resolves no role: the MCP access check, the health routes) refuses the operator there.
+
+    /// <summary>One route per tier that admits a signed-in caller.</summary>
+    public static TheoryData<EndpointPolicy, string, string> SignedInTierRoutes
+    {
+        get
+        {
+            var rows = new TheoryData<EndpointPolicy, string, string>
+            {
+                { EndpointPolicy.AuthenticatedUser, "GET", "/api/auth/mcp" },
+                { EndpointPolicy.GlobalReadOrAdmin, "GET", "/api/auth/global-admins" },
+                { EndpointPolicy.GlobalReadOrDelegatedSubset, "GET", "/api/config/all" },
+                { EndpointPolicy.GlobalAdminOnly, "GET", "/api/global/raw/access-probe" },
+            };
+            foreach (var row in TenantScopedTierRoutes)
+                rows.Add((EndpointPolicy)row[0], (string)row[1], (string)row[2]);
+            return rows;
+        }
+    }
+
+    /// <summary>A new tier fails here until it has a row above (or is a tier without a signed-in caller).</summary>
+    [Fact]
+    public void SignedInTierRoutes_CoverEveryTierWithASignedInCaller()
+    {
+        var withoutSignIn = new[] { EndpointPolicy.PublicAnonymous, EndpointPolicy.DeviceOrBootstrapAuth };
+        var placed = SignedInTierRoutes.Select(row => (EndpointPolicy)row[0]).Concat(withoutSignIn);
+
+        Assert.Equal(Enum.GetValues<EndpointPolicy>().OrderBy(p => p), placed.OrderBy(p => p));
+    }
+
+    [Theory]
+    [MemberData(nameof(SignedInTierRoutes))]
+    public async Task SignedInTier_GlobalAdmin_IsCallerGlobalAdmin(EndpointPolicy tier, string method, string path)
+    {
+        var h = BuildHarness();
+        h.AsGlobalRole(Constants.GlobalRoles.GlobalAdmin);
+
+        var result = await h.Middleware.DecideAsync(method, path, null, AuthedPrincipal(TenantA, "ga@platform.com"));
+
+        Assert.Equal(tier, EndpointAccessPolicyCatalog.FindPolicy(method, path)!.Policy);
+        Assert.True(result.Allowed);
+        Assert.True(result.Context!.CallerIsGlobalAdmin);
+    }
+
+    [Theory]
+    [MemberData(nameof(SignedInTierRoutes))]
+    public async Task SignedInTier_GlobalReader_IsNotCallerGlobalAdmin(EndpointPolicy tier, string method, string path)
+    {
+        var h = BuildHarness();
+        h.AsGlobalRole(Constants.GlobalRoles.GlobalReader);
+
+        var result = await h.Middleware.DecideAsync(method, path, null, AuthedPrincipal(TenantA, "reader@platform.com"));
+
+        Assert.Equal(tier, EndpointAccessPolicyCatalog.FindPolicy(method, path)!.Policy);
+        Assert.False(result.Allowed && result.Context!.CallerIsGlobalAdmin);
+    }
+
+    [Fact]
+    public async Task AuthenticatedUser_TenantUser_IsNotCallerGlobalAdmin()
+    {
+        var h = BuildHarness();
+        h.AsTenantAdmin(TenantA, "admin@contoso.com");
+
+        var result = await h.Middleware.DecideAsync("GET", "/api/auth/mcp", null, AuthedPrincipal(TenantA, "admin@contoso.com"));
+
+        Assert.True(result.Allowed);
+        Assert.False(result.Context!.CallerIsGlobalAdmin);
+    }
+
+    /// <summary>
+    /// The throttle role widens no access: the tier still admits a Global Admin as "Authenticated", so a route of
+    /// that tier keeps refusing it a foreign tenant.
+    /// </summary>
+    [Fact]
+    public async Task AuthenticatedUser_GlobalAdmin_IsStillAdmittedWithoutPlatformScope()
+    {
+        var h = BuildHarness();
+        h.AsGlobalRole(Constants.GlobalRoles.GlobalAdmin);
+        var principal = AuthedPrincipal(TenantA, "ga@platform.com");
+
+        var own = await h.Middleware.DecideAsync("GET", "/api/auth/mcp", null, principal);
+        var foreign = await h.Middleware.DecideAsync(
+            "GET", $"/api/progress/sessions/{SessionA}/events", TenantB, principal);
+
+        Assert.True(own.Allowed);
+        Assert.False(own.Context!.IsGlobalAdmin);
+        Assert.False(own.Context!.HasGlobalScope);
+        Assert.Equal("Authenticated", own.Context!.UserRole);
+        Assert.False(foreign.Allowed);
+        Assert.Equal("CrossTenantAccessDenied", foreign.ErrorCode);
+    }
+
     // ── Tenant suspension gate (TenantConfiguration.Disabled / DisabledUntil) ──────────
     // The operator kill-switch must revoke API access on the shared authorization path, not only
     // on the SPA's auth/me probe — a direct REST caller with a valid token must get 403 too.

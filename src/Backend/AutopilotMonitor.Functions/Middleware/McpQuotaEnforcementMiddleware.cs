@@ -166,10 +166,12 @@ public class McpQuotaEnforcementMiddleware : IFunctionsWorkerMiddleware
 
     /// <summary>
     /// Pure: who bypasses the check. Only the Global Admin — platform operations must never be blocked by a
-    /// budget. The Global Reader is a customer-facing read role and stays within its home tenant's windows.
-    /// Exempt callers are still COUNTED (see <see cref="Invoke"/>) so their usage remains measurable.
+    /// budget, on any route: <see cref="RequestContext.CallerIsGlobalAdmin"/>, not the role the tier admitted with
+    /// (plain AuthenticatedUser routes such as the health checks resolve none). The Global Reader is a
+    /// customer-facing read role and stays within its home tenant's windows. Exempt callers are still COUNTED
+    /// (see <see cref="Invoke"/>) so their usage remains measurable.
     /// </summary>
-    internal static bool IsExempt(RequestContext ctx) => ctx.IsGlobalAdmin;
+    internal static bool IsExempt(RequestContext ctx) => ctx.CallerIsGlobalAdmin;
 
     /// <summary>
     /// The 429 body for a blocked decision. The message names WHOSE budget is exhausted — a member hitting the

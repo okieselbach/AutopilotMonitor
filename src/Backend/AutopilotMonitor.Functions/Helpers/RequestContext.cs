@@ -58,7 +58,23 @@ public sealed record RequestContext
     /// </summary>
     public string CallerId { get; init; } = string.Empty;
 
-    /// <summary>True if the user is a Global Admin of the platform (full read + write).</summary>
+    /// <summary>
+    /// True when the real caller holds the Global Admin platform role, whatever tier admitted THIS request — the
+    /// throttle role beside <see cref="CallerId"/>, for the budgets only (per-minute limit, MCP quota), never
+    /// authorization.
+    /// <para>
+    /// It differs from <see cref="IsGlobalAdmin"/> on plain AuthenticatedUser routes (the MCP access check, the
+    /// health routes, auth/me, …), whose tier admits every valid token without looking a platform role up, and under
+    /// <see cref="ViewAs"/>, which decides as an emulated member. Every route counts into the same bucket, so a
+    /// budget read from <see cref="IsGlobalAdmin"/> limited a Global Admin like a customer on exactly those routes.
+    /// </para>
+    /// </summary>
+    public bool CallerIsGlobalAdmin { get; init; }
+
+    /// <summary>
+    /// True if the tier admitted the caller as a Global Admin of the platform (full read + write). Plain
+    /// AuthenticatedUser resolves no role, so a Global Admin is not one there; see <see cref="CallerIsGlobalAdmin"/>.
+    /// </summary>
     public bool IsGlobalAdmin { get; init; }
 
     /// <summary>

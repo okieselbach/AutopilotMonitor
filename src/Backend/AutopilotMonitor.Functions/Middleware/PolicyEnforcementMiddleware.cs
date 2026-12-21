@@ -455,6 +455,12 @@ public class PolicyEnforcementMiddleware : IFunctionsWorkerMiddleware
         if (isMcpClient && effectiveAllowedTenantIds != null)
             effectiveAllowedTenantIds = await WithoutMcpDisabledAsync(effectiveAllowedTenantIds);
 
+        // The budgets follow the real caller, not the tier that admitted it: plain AuthenticatedUser admits without a
+        // platform-role lookup and view-as decides as an emulated member, so the real role is asked here (a cache hit
+        // wherever a tier or the view-as admission looked it up already).
+        var callerIsGlobalAdmin = isGlobalAdmin
+            || (principal != null && await CallerRoles.Real(this, principal).IsGlobalAdminAsync());
+
         var requestContext = new RequestContext
         {
             TenantId = actingTenantId,
@@ -478,6 +484,7 @@ public class PolicyEnforcementMiddleware : IFunctionsWorkerMiddleware
             CallerId = principal is null
                 ? string.Empty
                 : (principal.GetCallerId() ?? UnidentifiedCallerBucket),
+            CallerIsGlobalAdmin = callerIsGlobalAdmin,
             IsGlobalAdmin = isGlobalAdmin,
             IsGlobalReader = isGlobalReader,
             // Delegated flags reflect the caller's role for THIS request (null unless a delegated grant
