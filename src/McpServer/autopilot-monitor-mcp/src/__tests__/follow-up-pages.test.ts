@@ -14,6 +14,7 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
 import { runWithCaller } from '../client.js';
 import { collectOperations, type CatalogContext } from '../tools/catalog.js';
 import { buildFleetOverview } from '../tools/admin.js';
+import { TIMELINE_ORDER_DOCS_URL } from '../config.js';
 import { captureTools, resultText, ROLES, type ToolCallResult } from './helpers/catalog-harness.js';
 
 const GA = { token: 'ga', isGlobalAdmin: true };
@@ -83,6 +84,18 @@ describe('query_events(mode="timeline"): the nextLink names the session', () => 
     expect(result.isError).toBe(true);
     expect(resultText(result)).toContain('sessionId is required unless continuation is the nextLink of a previous timeline page.');
     expect(sent).toHaveLength(0);
+  });
+
+  // The backend pages in device-time order and sorts each page by sequence: across pages, a row
+  // read back from a log later can sit far from its neighbours in the portal's recording order.
+  it('says on its first page how the pages are ordered and where the docs explain time steps', async () => {
+    stubFetch(() => ({ success: true, count: 1, events: [{ sequence: 1 }], nextLink: `/api/sessions/${SESSION}/events?continuation=c2` }));
+
+    const result = await call(ROLES.globalAdmin, 'query_events', { mode: 'timeline', sessionId: SESSION });
+
+    const notes = result.content.map((block) => block.text).find((text) => text.startsWith('Notes: '));
+    expect(notes).toContain('Pages follow the device time; each page is sorted by sequence');
+    expect(notes).toContain(`${TIMELINE_ORDER_DOCS_URL}.`);
   });
 });
 

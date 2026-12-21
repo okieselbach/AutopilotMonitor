@@ -491,6 +491,104 @@ describe('buildSessionCoverage — scripts without a terminal state', () => {
   });
 });
 
+describe('buildSessionCoverage — device clock steps', () => {
+  // Payload as the agent's System event log watcher writes it: signed timeDeltaMs (NewTime − OldTime),
+  // the Kernel-General reason code with its text, the setting process as a device path, and the
+  // record's creation time (the moment after the step) as the event time.
+  const SVCHOST = '\\Device\\HarddiskVolume3\\Windows\\System32\\svchost.exe';
+  const step = (offsetSec: number, timeDeltaMs: unknown, reason: number) =>
+    ev('system_clock_changed', offsetSec, {
+      timeDeltaMs,
+      reason,
+      reasonText: reason === 1 ? 'application_set' : reason === 2 ? 'hardware_clock_sync' : 'unknown',
+      backfilled: true,
+      newTime: at(offsetSec),
+      ...(typeof timeDeltaMs === 'number' ? { oldTime: at(offsetSec - timeDeltaMs / 1000) } : {}),
+      recordId: 444,
+      timeCreated: at(offsetSec),
+      ...(reason === 1 ? { processName: SVCHOST, processId: 12008 } : {}),
+    }, { severity: 'Warning' });
+  const H = 3_600_000;
+
+  it('reads a correction that set the clock back: earlier times are too late — a line of its own, never a gap', () => {
+    const c = buildSessionCoverage(SESSION, [ev('agent_started', 5), step(600, -32_404_677, 1)]);
+    expect(c.clockSteps).toEqual([
+      'System clock set back 9h 00m at 2026-09-03T15:10:00Z (application_set by svchost.exe): rows the device stamped ' +
+        'before this step, including rows read back from logs later, show times about 9h 00m too late; take the step ' +
+        'off for their real time.',
+    ]);
+    expect(c.gaps).toEqual([]);
+  });
+
+  it('reads a correction that set the clock forward: earlier times are too early', () => {
+    const [line] = buildSessionCoverage(SESSION, [step(600, H + 3_100, 1)]).clockSteps ?? [];
+    expect(line).toBe(
+      'System clock set forward 1h 00m at 2026-09-03T15:10:00Z (application_set by svchost.exe): rows the device stamped ' +
+        'before this step, including rows read back from logs later, show times about 1h 00m too early; add the step ' +
+        'for their real time.',
+    );
+  });
+
+  it('names clamped rows only when the step reaches beyond what ingest keeps (24 h ahead, 7 days behind)', () => {
+    const lines = buildSessionCoverage(SESSION, [
+      step(100, -24 * H, 1),
+      step(200, -24 * H - 1_000, 1),
+      step(300, 168 * H, 1),
+      step(400, 168 * H + 1_000, 1),
+    ]).clockSteps ?? [];
+    const clamped = lines.map((l) => l.includes('timestampClamped=true'));
+    expect(clamped).toEqual([false, true, false, true]);
+    expect(lines[1]).toContain("Rows with timestampClamped=true show their arrival time instead (originalTimestamp keeps the device's).");
+    expect(lines[3]).toContain('set forward 168h 00m');
+  });
+
+  it('reads a forward sync from the firmware clock as sleep or power-off: time that really passed', () => {
+    const c = buildSessionCoverage(SESSION, [step(600, 18 * H + 25 * 60_000, 2)]);
+    expect(c.clockSteps).toEqual([
+      'System clock moved forward 18h 25m at 2026-09-03T15:10:00Z (hardware_clock_sync): the device slept or was off, ' +
+        'so this time really passed; the step alone does not make the times around it wrong.',
+    ]);
+  });
+
+  it('does not guess the wrong side of a backward firmware sync or a step with an unknown reason', () => {
+    const lines = buildSessionCoverage(SESSION, [step(100, -(2 * H + 10 * 60_000), 2), step(200, 6 * 60_000 + 5_000, 3)]).clockSteps;
+    expect(lines).toEqual([
+      'System clock set back 2h 10m at 2026-09-03T15:01:40Z (hardware_clock_sync): the rows on one side of this step ' +
+        'show times about 2h 10m off; the step alone does not say which side.',
+      'System clock set forward 6m 05s at 2026-09-03T15:03:20Z (unknown): the rows on one side of this step show ' +
+        'times about 6m 05s off; the step alone does not say which side.',
+    ]);
+  });
+
+  it('starts at 5 minutes, the agent\'s Warning threshold, and skips a step without a usable delta', () => {
+    const c = buildSessionCoverage(SESSION, [
+      step(100, -(5 * 60_000 - 1), 1),
+      step(200, 5 * 60_000, 1),
+      step(300, 'not-a-number', 1),
+      ev('system_clock_changed', 400, { reason: 1, reasonText: 'application_set' }),
+    ]);
+    expect(c.clockSteps).toEqual([expect.stringContaining('System clock set forward 5m 00s at 2026-09-03T15:03:20Z')]);
+    expect(buildSessionCoverage(SESSION, [step(100, -(5 * 60_000 - 1), 1)])).not.toHaveProperty('clockSteps');
+  });
+
+  it('reads string payloads and falls back to the reason code; no process, no "by"', () => {
+    const [line] = buildSessionCoverage(SESSION, [
+      ev('system_clock_changed', 600, { timeDeltaMs: '-28800000', reason: '1' }),
+    ]).clockSteps ?? [];
+    expect(line).toMatch(/^System clock set back 8h 00m at 2026-09-03T15:10:00Z \(application_set\): rows the device stamped/);
+  });
+
+  it('lists five steps earliest first, then counts the rest with the call that lists them', () => {
+    const steps = [7, 1, 6, 2, 5, 3, 4].map((n) => step(n * 100, -(n * H), 1));
+    const lines = buildSessionCoverage(SESSION, steps).clockSteps ?? [];
+    expect(lines).toHaveLength(6);
+    expect(lines.slice(0, 5).map((l) => /set back (\d+)h/.exec(l)?.[1])).toEqual(['1', '2', '3', '4', '5']);
+    expect(lines[5]).toBe(
+      '2 more clock step(s) of 5 minutes or more: query_events(mode="timeline", sessionId, eventType="system_clock_changed").',
+    );
+  });
+});
+
 describe('coverage wiring', () => {
   it('SUMMARY_EVENT_FIELDS carries every coverage slice, as data.<key> entries only', () => {
     const fields = SUMMARY_EVENT_FIELDS.split(',');
@@ -513,7 +611,7 @@ describe('coverage wiring', () => {
       'collector_degraded', 'spool_pressure_detected', 'telemetry_upload_poisoned', 'telemetry_upload_blocked',
       'ingress_backpressure', 'disk_space_low', 'diagnostics_collecting', 'diagnostics_uploaded', 'diagnostics_upload_failed',
       'app_tracking_summary', 'download_progress_throttled',
-      'script_started', 'script_completed', 'script_failed',
+      'script_started', 'script_completed', 'script_failed', 'system_clock_changed',
     ];
     expect([...COVERAGE_EVENT_TYPES].sort()).toEqual([...consulted].sort());
   });

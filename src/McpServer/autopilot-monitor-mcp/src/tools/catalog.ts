@@ -17,6 +17,7 @@ import { TENANT_ACTIVITY_VIEWS } from '../tenant-activity-shape.js';
 import { MAX_SEARCH_QUERY_CHARS } from './search.js';
 import { ContinuationSchema, CONTINUATION_DESCRIPTION, SessionIdSchema, TenantGuidSchema, pageSizeDescription, tenantIdDescription, windowWireArgs } from './shared.js';
 import { DEFAULT_FIRST_PAGE_SIZE } from '../client.js';
+import { TIMELINE_ORDER_DOCS_URL } from '../config.js';
 
 /**
  * How a page of a filtered list reads: the backend fills it within a budget per call, and the tool
@@ -86,7 +87,9 @@ export function catalogSpecs(ctx: CatalogContext): ToolSpec[] {
             'headline is the backend verdict (outcome, cause, failed ESP step, culprit apps, what an unfinished session ' +
             'waited for; null when unavailable). coverage says from when the agent actually watched and how healthy its ' +
             'IME log tracker, collectors, upload and diagnostics package were; coverage.gaps lists one line per known ' +
-            'blind spot — read it before treating a missing event as proof that something did not happen. The timeline ' +
+            'blind spot — read it before treating a missing event as proof that something did not happen. ' +
+            'coverage.clockSteps (only after a device clock step of 5 minutes or more) says which times around each step ' +
+            `are off: ${TIMELINE_ORDER_DOCS_URL}#the-device-clock-was-wrong. The timeline ` +
             'keeps the 50 most relevant key events: errors, phase transitions, warnings, then outcomes (app installed or ' +
             'skipped, script completed, app summary) before starts; noise filtered. stats.keyEventsDropped counts per ' +
             'eventType what the cap left out, with its time span: query_events(mode="timeline", sessionId, eventType) ' +
@@ -169,10 +172,14 @@ export function catalogSpecs(ctx: CatalogContext): ToolSpec[] {
             'recallNote or use depth="deep".',
         },
         timeline: {
-          line: 'every event of one session in sequence, filterable by eventType, severity and source.',
+          line: 'every event of one session, filterable by eventType, severity and source.',
           notes:
             `${FILLED_PAGE_NOTE} An empty first page for an eventType outside the catalog carries eventTypeNote with ` +
-            'the closest built-in types.',
+            'the closest built-in types. Pages follow the device time; each page is sorted by sequence, the order the ' +
+            'agent recorded the events and the portal lists them. A row read back from a log later, or stamped by a ' +
+            'wrong device clock, can sit on another page than its portal neighbours: when that order matters, read ' +
+            'every page and sort by sequence. Times that step back or jump between rows are expected, not corrupt data: ' +
+            `${TIMELINE_ORDER_DOCS_URL}.`,
         },
         raw: {
           line: 'the literal stored Events rows across sessions (PascalCase, DataJson unparsed, Severity and Phase as ints), filtered by type, session, source or time.',

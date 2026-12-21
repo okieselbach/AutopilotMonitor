@@ -3,7 +3,8 @@
  * `headline`, right after coverage; a failed or missing diagnosis call leaves `headline: null` and
  * the rest intact. Its overview names the address the device reported to (`deviceEndpoint`) and,
  * where that was the device's fallback address, the agent's reason (`endpointFallbackReason`); each
- * is null when the session has none.
+ * is null when the session has none. A device clock step of 5 minutes or more reaches
+ * `coverage.clockSteps` through the projected events call.
  *
  * Pure unit tests: fetch is stubbed per URL and the registered tool handler is invoked directly.
  */
@@ -22,21 +23,23 @@ const headline = {
   culprits: [{ kind: 'app', evidence: 'install_failed', key: '00000000-0000-4000-8000-0000000000a1', name: 'Contoso Notes', installStarts: 4 }],
 };
 
-function stubBackend(diagnosis: { status: number; body?: unknown }, sessionFields: Record<string, unknown> = {}) {
+function stubBackend(diagnosis: { status: number; body?: unknown }, sessionFields: Record<string, unknown> = {}, events: unknown[] = []) {
   const base = {
     success: true,
     session: { sessionId: SESSION, tenantId: 't', status: 'Failed', startedAt: '2026-10-13T13:55:00Z', ...sessionFields },
-    events: [],
+    events,
     results: [],
     annotations: [],
-    count: 0,
+    count: events.length,
   };
-  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+  const fetchMock = vi.fn(async (url: string) => {
     const isDiagnosis = String(url).includes('/diagnosis');
     const status = isDiagnosis ? diagnosis.status : 200;
     const body = isDiagnosis ? diagnosis.body ?? { error: 'boom' } : base;
     return { ok: status < 400, status, headers: new Headers(), json: async () => body, text: async () => JSON.stringify(body) } as unknown as Response;
-  }));
+  });
+  vi.stubGlobal('fetch', fetchMock);
+  return fetchMock;
 }
 
 async function summary() {
@@ -99,5 +102,38 @@ describe('get_session(view="summary") overview', () => {
     stubBackend({ status: 404 }, { deviceEndpoint: 'devices.example.net' });
 
     expect((await summary()).overview).toHaveProperty('endpointFallbackReason', null);
+  });
+});
+
+describe('get_session(view="summary") clock steps', () => {
+  // As the agent writes it: the record's time (the moment after the step) is the event time.
+  const clockStep = (timeDeltaMs: number) => ({
+    eventType: 'system_clock_changed',
+    timestamp: '2026-10-13T14:32:00.0004848Z',
+    severity: 'Warning',
+    sequence: 38,
+    message: 'System clock stepped backward 9h 00m (reason: application_set, process: svchost.exe)',
+    data: { timeDeltaMs, reasonText: 'application_set', processName: '\\Device\\HarddiskVolume3\\Windows\\System32\\svchost.exe' },
+  });
+
+  it('asks the events endpoint for the step payload and reads a correction into coverage.clockSteps', async () => {
+    const fetchMock = stubBackend({ status: 404 }, {}, [clockStep(-32_404_677)]);
+
+    const body = await summary();
+
+    const eventsUrl = fetchMock.mock.calls.map(([url]) => String(url)).find((url) => url.includes(`/sessions/${SESSION}/events`));
+    const fields = (new URL(eventsUrl ?? 'https://unset.invalid').searchParams.get('fields') ?? '').split(',');
+    expect(fields).toEqual(expect.arrayContaining(['data.timeDeltaMs', 'data.reasonText', 'data.processName', 'data.reason']));
+    const coverage = body.coverage as { clockSteps?: string[]; gaps: string[] };
+    expect(coverage.clockSteps).toEqual([
+      expect.stringMatching(/^System clock set back 9h 00m at 2026-10-13T14:32:00Z \(application_set by svchost\.exe\): rows the device stamped before this step/),
+    ]);
+    expect(coverage.gaps.some((g) => g.includes('clock'))).toBe(false);
+  });
+
+  it('leaves clockSteps out when the clock never stepped 5 minutes or more', async () => {
+    stubBackend({ status: 404 }, {}, [clockStep(-4_000)]);
+
+    expect((await summary()).coverage).not.toHaveProperty('clockSteps');
   });
 });

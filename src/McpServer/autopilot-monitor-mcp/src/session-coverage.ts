@@ -37,6 +37,7 @@ export const COVERAGE_EVENT_TYPES: ReadonlySet<string> = new Set([
   'script_started',
   'script_completed',
   'script_failed',
+  'system_clock_changed',
 ]);
 
 /**
@@ -57,7 +58,9 @@ export const COVERAGE_EVENT_FIELDS =
   'data.installingNames,data.downloadingNames,' +
   'data.stage,data.intervalSeconds,data.liveStartSeconds,' +
   // Scripts block; scriptType/script_type already ride in SUMMARY_EVENT_FIELDS' own list.
-  'data.policyId,data.policy_id';
+  'data.policyId,data.policy_id,' +
+  // Clock steps; data.reason (the numeric fallback) rides above with the collectors.
+  'data.timeDeltaMs,data.reasonText,data.processName';
 
 export interface CoverageWindow {
   /** Timestamp of the first `agent_started` — the earliest moment anything was observed live. */
@@ -208,6 +211,11 @@ export interface SessionCoverage {
   diagnostics: DiagnosticsCoverage;
   apps: AppsCoverage;
   scripts: ScriptsCoverage;
+  /**
+   * One line per device clock step of 5 minutes or more (`system_clock_changed`), earliest first:
+   * which times around the step are off and by how much. Absent when the clock never stepped that far.
+   */
+  clockSteps?: string[];
   /** One calibrated line per observation gap; empty means nothing reported a gap. */
   gaps: string[];
 }
@@ -270,6 +278,54 @@ function names(v: unknown): string[] {
 /** Mirror of the backend SessionStatus terminal set (utils/sessionStatus.ts in the web app). */
 function isTerminalSessionStatus(status: unknown): boolean {
   return status === 'Succeeded' || status === 'Failed' || status === 'Incomplete';
+}
+
+/** The agent's Warning threshold for a clock step, and the portal's time-jump marker. */
+const CLOCK_STEP_MIN_MS = 5 * 60_000;
+const CLOCK_STEP_LINES = 5;
+/**
+ * Ingest stores the arrival time instead of a device time more than 24 h ahead or 7 days behind
+ * (the backend's EventTimestampValidator); such rows keep the device's value in originalTimestamp.
+ */
+const CLAMP_AHEAD_MS = 24 * 3_600_000;
+const CLAMP_BEHIND_MS = 168 * 3_600_000;
+
+/** The agent's own rendering in its message: "9h 00m" from an hour on, "12m 05s" below. */
+function stepDuration(absMs: number): string {
+  const totalSeconds = Math.floor(absMs / 1000);
+  const hours = Math.floor(totalSeconds / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  const pad = (n: number): string => String(n).padStart(2, '0');
+  return hours >= 1 ? `${hours}h ${pad(minutes)}m` : `${minutes}m ${pad(totalSeconds % 60)}s`;
+}
+
+/**
+ * How to read the times around one step. The event's own time is the record's, i.e. the moment
+ * after the step. A correction (application_set, typically the time service) leaves every time
+ * stamped before it off by the step; a forward sync from the firmware clock is sleep or power-off,
+ * time that really passed. Any other step does not say which of its sides is wrong.
+ */
+function clockStepLine(e: Ev, deltaMs: number): string {
+  const size = stepDuration(Math.abs(deltaMs));
+  const t = ms(e.timestamp);
+  const at = t !== null ? new Date(t).toISOString().replace(/\.\d{3}Z$/, 'Z') : 'an unknown time';
+  const code = num(e.data?.reason);
+  const reason = str(e.data?.reasonText) ?? (code === 1 ? 'application_set' : code === 2 ? 'hardware_clock_sync' : 'unknown');
+  const back = deltaMs < 0;
+  if (reason === 'hardware_clock_sync' && !back) {
+    return `System clock moved forward ${size} at ${at} (hardware_clock_sync): the device slept or was off, so this time really passed; the step alone does not make the times around it wrong.`;
+  }
+  const process = str(e.data?.processName)?.split(/[\\/]/).pop() || null;
+  const step = `System clock set ${back ? 'back' : 'forward'} ${size} at ${at} (${reason}${process ? ` by ${process}` : ''})`;
+  if (reason !== 'application_set') {
+    return `${step}: the rows on one side of this step show times about ${size} off; the step alone does not say which side.`;
+  }
+  const clamped = back ? -deltaMs > CLAMP_AHEAD_MS : deltaMs > CLAMP_BEHIND_MS;
+  return (
+    `${step}: rows the device stamped before this step, including rows read back from logs later, show times about ` +
+    `${size} too ${back ? 'late' : 'early'}; ${back ? 'take the step off' : 'add the step'} for their real time.` +
+    (clamped ? " Rows with timestampClamped=true show their arrival time instead (originalTimestamp keeps the device's)." : '')
+  );
 }
 
 /**
@@ -648,6 +704,20 @@ export function buildSessionCoverage(
     }
   }
 
+  // ── Device clock steps ──────────────────────────────────────────────────────
+  // A step of 5 minutes or more is what makes a timeline look broken; each line says which
+  // times around it are off. Not a gap: nothing went unobserved.
+  const steps = of('system_clock_changed').flatMap((e) => {
+    const deltaMs = num(e.data?.timeDeltaMs);
+    return deltaMs !== null && Math.abs(deltaMs) >= CLOCK_STEP_MIN_MS ? [{ e, deltaMs }] : [];
+  });
+  const clockSteps = steps.slice(0, CLOCK_STEP_LINES).map(({ e, deltaMs }) => clockStepLine(e, deltaMs));
+  if (steps.length > CLOCK_STEP_LINES) {
+    clockSteps.push(
+      `${steps.length - CLOCK_STEP_LINES} more clock step(s) of 5 minutes or more: query_events(mode="timeline", sessionId, eventType="system_clock_changed").`,
+    );
+  }
+
   return {
     window: {
       observedFrom,
@@ -665,6 +735,7 @@ export function buildSessionCoverage(
     diagnostics,
     apps,
     scripts,
+    ...(clockSteps.length > 0 ? { clockSteps } : {}),
     gaps,
   };
 }

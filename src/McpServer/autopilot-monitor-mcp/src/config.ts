@@ -65,6 +65,9 @@ export const MCP_DOCS_URL = `${DOCS_BASE_URL}/integrations/ai-integration-mcp`;
 /** The customer documentation's list of supported AI clients, named next to the request form. */
 export const AI_CLIENT_DOCS_URL = `${MCP_DOCS_URL}#supported-ai-clients`;
 
+/** The customer documentation on why event times step back or forward in a session's timeline. */
+export const TIMELINE_ORDER_DOCS_URL = `${DOCS_BASE_URL}/troubleshooting-and-support/event-timeline-out-of-order`;
+
 /**
  * Cross-component deploy records (versions/{backend,mcp,web}.json), written by each deploy
  * workflow only after it verified the live endpoint. Blob origin on purpose: the pipelines and
