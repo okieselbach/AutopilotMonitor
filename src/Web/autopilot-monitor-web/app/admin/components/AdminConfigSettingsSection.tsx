@@ -204,7 +204,7 @@ export function AdminConfigSettingsSection({
                   Only <code className="text-xs bg-indigo-100 dark:bg-indigo-900 dark:text-indigo-200 px-1 rounded">https://*.azurewebsites.net</code> base
                   URLs are accepted (validated server- AND agent-side). Way back from{" "}
                   <code className="text-xs bg-indigo-100 dark:bg-indigo-900 dark:text-indigo-200 px-1 rounded">{DEVICE_HOST}</code> without a release: enter the
-                  previous device address, <code className="text-xs bg-indigo-100 dark:bg-indigo-900 dark:text-indigo-200 px-1 rounded">{AGENT_API_URL_PROD}</code>.
+                  legacy device host, <code className="text-xs bg-indigo-100 dark:bg-indigo-900 dark:text-indigo-200 px-1 rounded">{AGENT_API_URL_PROD}</code>.
                 </p>
                 <input
                   type="url"
@@ -220,7 +220,7 @@ export function AdminConfigSettingsSection({
               <label className="block">
                 <span className="text-indigo-900 dark:text-indigo-100 font-medium">Agent Endpoint Migration &mdash; Per-Tenant Overrides (JSON)</span>
                 <p className="text-sm text-indigo-800 dark:text-gray-300 mb-2">
-                  JSON object mapping tenantId to a target URL: one tenant back to the previous device address, or a per-tenant region move.
+                  JSON object mapping tenantId to a target URL: one tenant back to the legacy device host, or a per-tenant region move.
                   An entry with an <strong>empty string</strong> value exempts that tenant from the global target above.
                   Overrides win over the global target.
                 </p>
