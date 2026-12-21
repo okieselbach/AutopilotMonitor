@@ -95,7 +95,7 @@ public class SearchSessionsByCveFunction
                 }
             }
 
-            var hidden = await _optOut.HiddenTenantsAsync(req.GetRequestContext(), tenantId);
+            var hidden = await _optOut.HiddenTenantsAsync(req, tenantId);
             var page = await _sessionRepo.SearchSessionsByCvePageAsync(
                 tenantId, cveId, minCvssScore, overallRisk, pagination.PageSize, azureToken, hidden);
             ScanPageTelemetry.TrackPartial(_telemetry, basePath, scope, pagination.PageSize, freeText: false, page);

@@ -274,6 +274,10 @@ namespace AutopilotMonitor.Functions.Services.Ime
                 .OrderBy(p => p.PatternId, StringComparer.OrdinalIgnoreCase)
                 .ToList();
 
+            // The table keeps a flag as history (the evaluator sets it once per cell); the response reports it only
+            // while the cell still has no hit. Hits only accumulate, so a refuted flag never applies again.
+            static DateTime? OpenFlag(ImePatternStatsEntry e) => e.SessionsWithHit == 0 ? e.DriftFlaggedAt : null;
+
             var cells = stats.Select(e => new ImePatternHealthCell
             {
                 Version = e.Version,
@@ -282,11 +286,11 @@ namespace AutopilotMonitor.Functions.Services.Ime
                 SessionsWithHit = e.SessionsWithHit,
                 Hits = e.Hits,
                 Rate = e.HitRate,
-                DriftFlaggedAt = e.DriftFlaggedAt,
+                DriftFlaggedAt = OpenFlag(e),
             }).ToList();
 
             var alerts = stats
-                .Where(e => e.DriftFlaggedAt.HasValue)
+                .Where(e => OpenFlag(e).HasValue)
                 .Select(e => new ImePatternDriftAlert
                 {
                     Version = e.Version,

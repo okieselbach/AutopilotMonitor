@@ -1,12 +1,14 @@
 /**
  * get_metrics(metric="outcomes") and get_metrics(metric="rules") shaped without loss for the question a caller
  * asks of them:
- *  - outcomes: the tenants with the most failed sessions first (then the most sessions, then the id), the window
- *    once at the top, and every status count that is 0 left out (the notes say a missing count is 0); tenantId,
+ *  - outcomes: the tenants with the most failed sessions first (then the most sessions, then the id), each with its
+ *    rank by failed sessions (shared on a tie), the window once at the top with its instants, the sums of every
+ *    count, and every status count that is 0 left out (the notes say a missing count is 0); tenantId,
  *    totalSessions, failed and failureRate stay on every row;
- *  - rules: the rules that fired as full rows, most fires first; the rules that never fired apart in silentRules
- *    without the fire count, hit rate and confidence they have at 0, most evaluations first. Trends only with
- *    includeTrends and only the days a rule was evaluated; topRuleByFireCount only when a rule fired.
+ *  - rules: the rules that fired as full rows with a shared rank, most fires first; the rules that never fired apart
+ *    in silentRules without the fire count, hit rate and confidence they have at 0, most evaluations first, and their
+ *    evaluation counts once when all share them. Trends only with includeTrends and only the days a rule was
+ *    evaluated; topRuleByFireCount only when one rule has the most fires alone.
  *
  * Pure unit tests of the shapers plus one call each through the registered handler with a stubbed fetch.
  */
@@ -39,24 +41,43 @@ const OUTCOMES: MetricsSummaryResponse = {
   ],
 };
 
+const REQUESTED_AT = Date.parse('2026-12-21T17:00:00.000Z');
+
 describe('shapeOutcomes', () => {
   it('runs from the most failed sessions, then the most sessions, then the id', () => {
-    const shaped = shapeOutcomes(OUTCOMES);
+    const shaped = shapeOutcomes(OUTCOMES, REQUESTED_AT);
     const order = (shaped.summary as Array<{ tenantId: string }>).map((r) => r.tenantId);
 
     expect(order).toEqual([tenant(2), tenant(4), tenant(5), tenant(3), tenant(1)]);
     expect(shaped.tenants).toBe(5);
     expect(shaped.windowDays).toBe(7);
+    expect(shaped.window).toEqual({ start: '2026-12-14T17:00:00.000Z', end: '2026-12-21T17:00:00.000Z' });
+  });
+
+  it('gives tenants with as many failed sessions the same rank', () => {
+    const rows = shapeOutcomes(OUTCOMES, REQUESTED_AT).summary as Array<{ tenantId: string; rank: number }>;
+
+    // 42, 26, 4, 4, 0 failed: the two tenants with 4 share third place, the next one is fifth.
+    expect(rows.map((r) => r.rank)).toEqual([1, 2, 3, 3, 5]);
+  });
+
+  it('sums every count over the rows, with the failure rate taken from the sums', () => {
+    const { totals } = shapeOutcomes(OUTCOMES, REQUESTED_AT) as { totals: Record<string, number> };
+
+    expect(totals).toEqual({
+      totalSessions: 320, failed: 76, succeeded: 146, inProgress: 1, pending: 61, stalled: 1, awaitingUser: 9,
+      incomplete: 25, other: 1, failureRate: 34.2,
+    });
   });
 
   it('leaves out the counts that are 0 and the window on each row, and keeps the rest exactly', () => {
-    const rows = shapeOutcomes(OUTCOMES).summary as Array<Record<string, number | string>>;
+    const rows = shapeOutcomes(OUTCOMES, REQUESTED_AT).summary as Array<Record<string, number | string>>;
 
-    expect(rows.find((r) => r.tenantId === tenant(3))).toEqual({ tenantId: tenant(3), totalSessions: 4, failed: 4, failureRate: 100 });
-    expect(rows.find((r) => r.tenantId === tenant(1))).toEqual({ tenantId: tenant(1), totalSessions: 10, succeeded: 10, failed: 0, failureRate: 0 });
+    expect(rows.find((r) => r.tenantId === tenant(3))).toEqual({ rank: 3, tenantId: tenant(3), totalSessions: 4, failed: 4, failureRate: 100 });
+    expect(rows.find((r) => r.tenantId === tenant(1))).toEqual({ rank: 5, tenantId: tenant(1), totalSessions: 10, succeeded: 10, failed: 0, failureRate: 0 });
     // Without loss: every wire row comes back by filling the missing counts with 0.
     const COUNTS = ['succeeded', 'failed', 'inProgress', 'pending', 'stalled', 'awaitingUser', 'incomplete', 'other'] as const;
-    const back = rows.map((r): Record<string, number | string> => ({ ...Object.fromEntries(COUNTS.map((c) => [c, 0])), ...r, windowDays: 7 }));
+    const back = rows.map(({ rank: _rank, ...r }): Record<string, number | string> => ({ ...Object.fromEntries(COUNTS.map((c) => [c, 0])), ...r, windowDays: 7 }));
     expect(back.sort((a, b) => String(a.tenantId).localeCompare(String(b.tenantId)))).toEqual(OUTCOMES.summary);
   });
 });
@@ -93,11 +114,28 @@ describe('shapeRuleStats', () => {
 
     expect((shaped.rules as RuleStatsRuleAggregate[]).map((r) => r.ruleId)).toEqual(['ANALYZE-A-001', 'ANALYZE-B-002', 'ANALYZE-C-003']);
     expect((shaped.silentRules as Array<{ ruleId: string }>).map((r) => r.ruleId)).toEqual(['ANALYZE-E-005', 'ANALYZE-Z-009', 'ANALYZE-D-004']);
-    expect(shaped.summary).toEqual(RULES.summary);
+    expect(shaped.counts).toEqual({ fired: 3, silent: 3 });
     expect(shaped.regressions).toEqual([]);
   });
 
-  it('keeps a silent rule without the figures it has at 0, and a fired rule whole', () => {
+  it('gives rules with as many fires the same rank and names no top rule on a tie', () => {
+    const shaped = shapeRuleStats(RULES, false);
+
+    expect((shaped.rules as Array<{ rank: number }>).map((r) => r.rank)).toEqual([1, 1, 3]);
+    const { topRuleByFireCount: _top, ...rest } = RULES.summary;
+    expect(shaped.summary).toEqual(rest);
+  });
+
+  it('names the top rule when one rule has the most fires alone', () => {
+    const leader: RuleStatsResponse = { ...RULES, rules: [rule('ANALYZE-B-002', 3, 10), ...RULES.rules.slice(1)] };
+
+    const shaped = shapeRuleStats(leader, false);
+
+    expect(shaped.summary).toEqual(RULES.summary);
+    expect((shaped.rules as Array<{ rank: number }>).map((r) => r.rank)).toEqual([1, 2, 3]);
+  });
+
+  it('keeps a silent rule without the figures it has at 0, and a fired rule whole with its rank', () => {
     const shaped = shapeRuleStats(RULES, false);
     const { trend: _trend, ...fired } = rule('ANALYZE-C-003', 1, 10);
 
@@ -105,7 +143,20 @@ describe('shapeRuleStats', () => {
       ruleId: 'ANALYZE-D-004', ruleType: 'analyze', ruleTitle: 'Title of ANALYZE-D-004', category: 'apps', severity: 'warning',
       evaluationCount: 3, sessionsEvaluated: 3,
     });
-    expect((shaped.rules as unknown[])[2]).toEqual(fired);
+    expect((shaped.rules as unknown[])[2]).toEqual({ rank: 3, ...fired });
+    expect(shaped).not.toHaveProperty('silentRulesEvaluated');
+  });
+
+  it('states the evaluation counts once when every silent rule shares them', () => {
+    const alike: RuleStatsResponse = { ...RULES, rules: RULES.rules.filter((r) => r.ruleId !== 'ANALYZE-D-004') };
+
+    const shaped = shapeRuleStats(alike, false);
+
+    expect(shaped.silentRulesEvaluated).toEqual({ evaluationCount: 10, sessionsEvaluated: 10 });
+    expect(shaped.silentRules).toEqual([
+      { ruleId: 'ANALYZE-E-005', ruleType: 'analyze', ruleTitle: 'Title of ANALYZE-E-005', category: 'apps', severity: 'warning' },
+      { ruleId: 'ANALYZE-Z-009', ruleType: 'analyze', ruleTitle: 'Title of ANALYZE-Z-009', category: 'apps', severity: 'warning' },
+    ]);
   });
 
   it('leaves the trend rows out with a note, and with includeTrends keeps only the days a rule was evaluated', () => {
@@ -160,6 +211,6 @@ describe('the registered operations', () => {
     expect(body.silentRules).toHaveLength(3);
     const notes = result.content.map((c) => ('text' in c ? c.text : '')).join('\n');
     expect(notes).toContain('silentRules were evaluated but never fired');
-    expect(notes).toContain('period.start and period.end are UTC days, both included');
+    expect(notes).toContain('A rule counts on the UTC day its analysis ran');
   });
 });

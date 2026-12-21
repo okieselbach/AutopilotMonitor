@@ -59,7 +59,7 @@ public class QuickSearchSessionsFunction
             // regular users are scoped to their own tenant.
             string? tenantId = requestCtx.HasGlobalScope ? null : requestCtx.TenantId;
 
-            var hidden = await _optOut.HiddenTenantsAsync(requestCtx, tenantId);
+            var hidden = await _optOut.HiddenTenantsAsync(req, tenantId);
             var results = await _sessionRepo.QuickSearchSessionsAsync(tenantId, q, limit: 10, hiddenTenantIds: hidden);
 
             return await req.OkAsync(new QuickSearchSessionsResponse

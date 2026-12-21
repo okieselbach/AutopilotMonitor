@@ -70,7 +70,7 @@ namespace AutopilotMonitor.Functions.Functions.Metrics
                 var appSummariesTask = _metricsRepo.GetGeoAppInstallSummariesAsync(cutoff, tenantFilter);
                 await Task.WhenAll(sessionsTask, appSummariesTask);
 
-                var hidden = await _optOut.HiddenTenantsAsync(req.GetRequestContext(), tenantFilter);
+                var hidden = await _optOut.HiddenTenantsAsync(req, tenantFilter);
                 var sessions = DetectionOptOutService.Without(await sessionsTask, hidden, s => s.TenantId);
                 var filtered = GetGeographicLocationSessionsFunction.FilterCloudPc(
                     !string.IsNullOrEmpty(locationKey)

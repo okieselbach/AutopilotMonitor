@@ -45,7 +45,7 @@ namespace AutopilotMonitor.Functions.Functions.Metrics
                 // ceiling of 2000 protects against runaway query strings.
                 var limit = QueryParams.Int(req.Query["limit"], @default: 100, min: 1, max: 2000);
                 // No tenant filter on this route: always platform scope.
-                var hidden = await _optOut.HiddenTenantsAsync(req.GetRequestContext(), explicitTenantId: null);
+                var hidden = await _optOut.HiddenTenantsAsync(req, explicitTenantId: null);
                 var metrics = await _platformMetricsService.ComputePlatformMetricsAsync(days, limit, hidden);
 
                 var response = req.CreateResponse(HttpStatusCode.OK);

@@ -16,6 +16,7 @@
 
 import type { GetTenantActivityResponse, TenantActivityTenantItem } from './generated/wire-types.generated.js';
 import type { TenantActivityStage } from './generated/wire-vocabularies.generated.js';
+import { sharedRanks } from './tools/shared.js';
 
 export const TENANT_ACTIVITY_VIEWS = ['summary', 'ranking', 'lifecycle'] as const;
 export type TenantActivityView = (typeof TENANT_ACTIVITY_VIEWS)[number];
@@ -48,7 +49,7 @@ interface CutList<R> {
   rows: R[];
 }
 
-function cut<R>(tenants: readonly Tenant[], cap: number, row: (t: Tenant) => R): CutList<R> {
+function cut<T, R>(tenants: readonly T[], cap: number, row: (t: T) => R): CutList<R> {
   return { total: tenants.length, truncated: tenants.length > cap, rows: tenants.slice(0, cap).map(row) };
 }
 
@@ -68,14 +69,19 @@ const descending = (key: (t: Tenant) => number) => (a: Tenant, b: Tenant): numbe
   return ka < kb ? 1 : ka > kb ? -1 : 0;
 };
 
-/** One tenant of the ranking: the figures of the ranking columns. */
-function rankingRow(t: Tenant) {
+/**
+ * One tenant of the ranking: its rank by enrollments (tenants with as many share it; the list order behind a tie is
+ * lifetimeEnrollments, then tenantId) and the figures of the ranking columns.
+ */
+function rankingRow({ tenant: t, rank }: { tenant: Tenant; rank: number }) {
   return {
+    rank,
     tenantId: t.tenantId,
     domain: t.domainName,
     edition: t.edition,
     stage: t.stage,
     enrollments: t.enrollments,
+    lifetimeEnrollments: t.lifetimeEnrollments,
     previous: t.enrollmentsPrevious,
     trendPercent: t.trendPercent ?? null,
     successPercent: t.successPercent ?? null,
@@ -173,7 +179,10 @@ export function shapeTenantActivity(
   };
   // In the backend order: the most enrollments in the window first, then the most since signup.
   const enrolled = data.tenants.filter((t) => t.enrollments > 0);
-  const totals = data.totals;
+  const ranks = sharedRanks(enrolled, (t) => t.enrollments);
+  const ranked = enrolled.map((tenant, i) => ({ tenant, rank: ranks[i] }));
+  // "Active tenants" read as the tenants of stage active, a smaller set: new and declining tenants come first.
+  const { activeTenants, activeTenantsPrevious, activeTenantsTrendPercent, ...totals } = data.totals;
 
   switch (view) {
     case 'summary':
@@ -181,26 +190,28 @@ export function shapeTenantActivity(
         ...head,
         totals: {
           ...totals,
-          activeTenantsTrendPercent: totals.activeTenantsTrendPercent ?? null,
+          tenantsWithEnrollments: activeTenants,
+          tenantsWithEnrollmentsPrevious: activeTenantsPrevious,
+          tenantsWithEnrollmentsTrendPercent: activeTenantsTrendPercent ?? null,
           enrollmentsTrendPercent: totals.enrollmentsTrendPercent ?? null,
           successPercent: totals.successPercent ?? null,
           top10SharePercent: totals.top10SharePercent ?? null,
           portalUsers: totals.portalUsers ?? null,
           portalTenants: totals.portalTenants ?? null,
         },
-        daily: data.daily,
-        mostActive: cut(enrolled, TENANT_ACTIVITY_CAPS.mostActive, rankingRow),
+        daily: data.daily.map(({ activeTenants: tenantsWithEnrollments, ...day }) => ({ ...day, tenantsWithEnrollments })),
+        mostActive: cut(ranked, TENANT_ACTIVITY_CAPS.mostActive, rankingRow),
         stages: lifecycleLists(data.tenants, TENANT_ACTIVITY_CAPS.summaryStage),
         note: SUMMARY_NOTE,
       };
     case 'ranking': {
-      const rows = enrolled.slice(page.offset, page.offset + page.pageSize);
+      const rows = ranked.slice(page.offset, page.offset + page.pageSize);
       return {
         ...head,
         total: enrolled.length,
         offset: page.offset,
         count: rows.length,
-        tenants: rows.map((t, i) => ({ rank: page.offset + i + 1, ...rankingRow(t) })),
+        tenants: rows.map(rankingRow),
       };
     }
     case 'lifecycle':

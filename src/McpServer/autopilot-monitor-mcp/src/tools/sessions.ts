@@ -3,11 +3,12 @@ import { ApiError, apiFetch, buildQuery, jsonBody, DEFAULT_FIRST_PAGE_SIZE, effe
 import { defineOp, type OperationRegistry } from './operation-tool.js';
 import type { CatalogContext } from './catalog.js';
 import { ALL_FIELDS, CVE_ROW_KEY, LEAN_CVE_FIELDS, LEAN_CVE_NOTE, LEAN_SESSION_FIELDS, SESSION_FIELDS_DESCRIPTION, SESSION_ROW_CHARS, leanRowsOmission, parseSessionFields, projectionFor, rowCharsOf, withoutProjection } from './session-fields.js';
-import { InvalidArgumentsError, READ_ONLY, MAX_RESULT_SIZE_CHARS, LEAN_EVENT_FIELDS, LEAN_EVENT_OMISSION, leanFieldSelection, SUMMARY_EVENT_FIELDS, scanCappedPage, toolResultText, SessionIdSchema, isBenignHealthDetectionReport, foreignSuccessRunIds, isCorrectedForeignFailure, tenantIdDescription, pageSizeDescription, CONTINUATION_DESCRIPTION, ContinuationSchema, supportOnlyNotice, boundedWindowInput, trailingWindow, windowBounds } from './shared.js';
+import { InvalidArgumentsError, READ_ONLY, MAX_RESULT_SIZE_CHARS, LEAN_EVENT_FIELDS, LEAN_EVENT_OMISSION, leanFieldSelection, SUMMARY_EVENT_FIELDS, scanCappedPage, toolResultText, SessionIdSchema, isBenignHealthDetectionReport, foreignSuccessRunIds, isCorrectedForeignFailure, tenantIdDescription, pageSizeDescription, CONTINUATION_DESCRIPTION, ContinuationSchema, supportOnlyNotice, boundedWindowInput, trailingWindow, windowBounds, rollingWindow, withEventLogTimeNote, sharedRanks } from './shared.js';
 import { lookupErrorCode } from '../error-code-catalog.js';
 import { withEventTypeNote, assertKnownDevicePropertyKeys } from '../resource-catalog.js';
 import { interpolateAnalysisResults, resolvedPresentationOf } from '../interpolate-rule-template.js';
 import { buildSessionCoverage } from '../session-coverage.js';
+import { buildAppInstalls } from '../session-app-installs.js';
 import { API_BASE_URL } from '../config.js';
 import type {
   QueryRawSessionsResponse,
@@ -485,11 +486,11 @@ export function addSessionOperations(reg: OperationRegistry, ctx: CatalogContext
       // first match comes back empty with a nextLink (`partial`). Auto-exhaust forward so the model
       // isn't misled by an empty-but-continuable page; a timeout is retried once with a halved
       // pageSize on the same cursor.
-      const data = withEventTypeNote(
+      const data = withEventLogTimeNote(withEventTypeNote(
         await scanWithTimeoutFallback(path, basePath, effectivePageSize(pageSize, continuation)),
         eventType,
         !continuation && !severity && !source,
-      );
+      ));
       // Announce the omission in-band so a reader of the result knows the payload exists and how to get it.
       return toolResultText(leanDefaultApplied ? { ...data, ...LEAN_EVENT_OMISSION } : data, MAX_RESULT_SIZE_CHARS.events);
     },
@@ -598,10 +599,6 @@ export function addSessionOperations(reg: OperationRegistry, ctx: CatalogContext
 
       let errorCount = 0;
       let warningCount = 0;
-      let appTotal = 0;
-      let appSucceeded = 0;
-      let appFailed = 0;
-      let appSkipped = 0;
       for (const e of allEvents) {
         const sev = String(e.severity ?? '');
         // A compliant health-script detection mis-stamped script_failed/Error is benign —
@@ -610,11 +607,6 @@ export function addSessionOperations(reg: OperationRegistry, ctx: CatalogContext
           || isCorrectedForeignFailure(String(e.eventType ?? ''), e.data, foreignRuns);
         if (!benign && (sev === 'Error' || sev === 'Critical')) errorCount++;
         if (sev === 'Warning') warningCount++;
-        const et = String(e.eventType ?? '');
-        if (et === 'app_install_started') appTotal++;
-        if (et === 'app_install_completed') appSucceeded++;
-        if (et === 'app_install_failed') appFailed++;
-        if (et === 'app_install_skipped') appSkipped++;
       }
 
       // Triage timeline: keep noise-free events, sort by relevance (errors >
@@ -731,18 +723,7 @@ export function addSessionOperations(reg: OperationRegistry, ctx: CatalogContext
           keyEventsFolded: folded.size,
           errorCount,
           warningCount,
-          // `started` events can under-count vs terminal ones (dependencies and
-          // retries emit completed/failed without a matching "started"), which
-          // previously made `total` smaller than `succeeded`. Derive `total` as
-          // the max of the start signal and the sum of terminal outcomes so it is
-          // never smaller than its own breakdown; expose `started` for context.
-          appInstalls: {
-            total: Math.max(appTotal, appSucceeded + appFailed + appSkipped),
-            started: appTotal,
-            succeeded: appSucceeded,
-            failed: appFailed,
-            skipped: appSkipped,
-          },
+          appInstalls: buildAppInstalls(allEvents),
         },
       };
 
@@ -754,6 +735,7 @@ export function addSessionOperations(reg: OperationRegistry, ctx: CatalogContext
   const outcomesWindow = trailingWindow(365, 30);
   reg.add('get_metrics', 'outcomes', defineOp({
     annotations: READ_ONLY,
+    notesFor: outcomesWindow.note,
     input: {
       tenantId: z.string().optional().describe(tenantIdDescription(ga, delegated)),
       ...outcomesWindow.input,
@@ -762,8 +744,9 @@ export function addSessionOperations(reg: OperationRegistry, ctx: CatalogContext
       const tenantId = enforceDelegatedTenant(args.tenantId);
       const days = outcomesWindow.days(args);
       const prefix = pickGlobalOrTenantPath('/api/global/metrics', '/api/metrics', tenantId);
+      const requestedAt = Date.now();
       const data = await apiFetch<MetricsSummaryResponse>(`${prefix}/summary${buildQuery({ tenantId, days })}`);
-      return toolResultText(shapeOutcomes(data), MAX_RESULT_SIZE_CHARS.fleetAggregate);
+      return toolResultText(shapeOutcomes(data, requestedAt), MAX_RESULT_SIZE_CHARS.fleetAggregate);
     },
   }));
 
@@ -860,24 +843,38 @@ export function addSessionOperations(reg: OperationRegistry, ctx: CatalogContext
   }));
 }
 
+/** The counts of an outcomes row. */
+type OutcomeCount = Exclude<keyof MetricsSummaryTenantItem, 'tenantId' | 'failureRate' | 'windowDays'>;
+
 /** The status counts of an outcomes row that the answer leaves out at 0 (the notes say a missing count is 0). */
-const OUTCOME_COUNTS_OMITTED_AT_ZERO: ReadonlyArray<Exclude<keyof MetricsSummaryTenantItem, 'windowDays'>> =
+const OUTCOME_COUNTS_OMITTED_AT_ZERO: ReadonlyArray<OutcomeCount> =
   ['succeeded', 'inProgress', 'pending', 'stalled', 'awaitingUser', 'incomplete', 'other'];
+
+/** The counts of an outcomes row, summed into its totals. */
+const OUTCOME_COUNTS: ReadonlyArray<OutcomeCount> = ['totalSessions', 'failed', ...OUTCOME_COUNTS_OMITTED_AT_ZERO];
 
 /**
  * get_metrics(metric="outcomes") without loss and in the order a question asks for: the tenants with the most
- * failed sessions first (then the most sessions, then the id), the window once instead of on every row, and the
- * status counts that are 0 left out. tenantId, totalSessions, failed and failureRate stay on every row.
+ * failed sessions first (then the most sessions, then the id), each with its rank by failed sessions (tenants with
+ * as many share it), the window once instead of on every row, the status counts that are 0 left out, and the sums
+ * over all rows. tenantId, totalSessions, failed and failureRate stay on every row.
  */
-export function shapeOutcomes(data: MetricsSummaryResponse): Record<string, unknown> {
+export function shapeOutcomes(data: MetricsSummaryResponse, requestedAt: number): Record<string, unknown> {
   const rows = [...(data.summary ?? [])].sort((a, b) =>
     b.failed - a.failed || b.totalSessions - a.totalSessions || a.tenantId.localeCompare(b.tenantId));
+  const ranks = sharedRanks(rows, (r) => r.failed);
+  const totals: Record<string, number> = {};
+  for (const count of OUTCOME_COUNTS) totals[count] = rows.reduce((sum, r) => sum + (r[count] ?? 0), 0);
+  const terminal = totals.succeeded + totals.failed;
   return {
     success: data.success,
     windowDays: data.windowDays,
+    // The backend counts back from its own clock at this request (no cache).
+    ...rollingWindow(data.windowDays, requestedAt),
     tenants: rows.length,
-    summary: rows.map(({ windowDays: _windowDays, ...row }) => {
-      const kept: Record<string, unknown> = { ...row };
+    totals: { ...totals, failureRate: terminal > 0 ? Math.round((totals.failed / terminal) * 1000) / 10 : 0 },
+    summary: rows.map(({ windowDays: _windowDays, ...row }, i) => {
+      const kept: Record<string, unknown> = { rank: ranks[i], ...row };
       for (const count of OUTCOME_COUNTS_OMITTED_AT_ZERO) if (row[count] === 0) delete kept[count];
       return kept;
     }),

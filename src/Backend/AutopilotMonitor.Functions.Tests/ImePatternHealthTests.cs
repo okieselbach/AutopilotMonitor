@@ -156,6 +156,29 @@ public class ImePatternHealthTests
     }
 
     [Fact]
+    public void BuildResponse_reports_a_flag_only_while_the_cell_has_no_hit()
+    {
+        // Flagged on 0 of 25 sessions; since then the pattern matched in 3452 of 4018 (the statistics keep the flag).
+        var flaggedAt = new DateTime(2026, 10, 1, 9, 0, 0, DateTimeKind.Utc);
+        var stats = Fleet(30, 0);
+        stats.Single(r => r.Version == "1.105.103.0" && r.PatternId == "IME-ESP-PHASE").DriftFlaggedAt = flaggedAt;
+        stats.Add(Row("1.104.102.0", "IME-APP-TYPE-WINGET", 6000, 5100));
+        stats.Add(Row("1.106.106.0", "IME-APP-TYPE-WINGET", 4018, 3452, flaggedAt));
+        var catalog = new List<ImeLogPattern>
+        {
+            new() { PatternId = "IME-ESP-PHASE", Category = "always", Enabled = true },
+            new() { PatternId = "IME-APP-TYPE-WINGET", Category = "always", Enabled = true },
+        };
+
+        var r = ImePatternHealthService.BuildResponse(stats, new List<ImeVersionHistoryEntry>(), catalog, null, flaggedAt.AddDays(81));
+
+        var alert = Assert.Single(r.Alerts);
+        Assert.Equal(("1.105.103.0", "IME-ESP-PHASE", flaggedAt), (alert.Version, alert.PatternId, alert.FlaggedAt));
+        Assert.Equal(flaggedAt, r.Cells.Single(c => c.Version == "1.105.103.0" && c.PatternId == "IME-ESP-PHASE").DriftFlaggedAt);
+        Assert.Null(r.Cells.Single(c => c.Version == "1.106.106.0" && c.PatternId == "IME-APP-TYPE-WINGET").DriftFlaggedAt);
+    }
+
+    [Fact]
     public void BuildResponse_without_a_stamp_reports_the_embedded_source()
     {
         var r = ImePatternHealthService.BuildResponse(new List<ImePatternStatsEntry>(), new List<ImeVersionHistoryEntry>(),

@@ -103,7 +103,7 @@ export function SectionImePatternHealth() {
         <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
           <Stat label="Baseline version" value={data.baselineVersion ?? "—"} hint={`version with most reporting sessions (≥ ${data.minBaselineSessions})`} />
           <Stat label="Reporting sessions" value={reportingSessions.toLocaleString()} hint={`${data.versions.length} IME versions with histograms`} />
-          <Stat label="Drift alerts" value={data.alerts.length.toLocaleString()} hint="expected pattern never matched on a newer version" />
+          <Stat label="Drift alerts" value={data.alerts.length.toLocaleString()} hint="expected pattern never matched on another version" />
           <Stat label="Attention cells" value={(counts.drift + counts.silent + counts.low).toLocaleString()} hint={`${counts.drift} drift · ${counts.silent} silent · ${counts.low} low`} />
         </div>
       )}

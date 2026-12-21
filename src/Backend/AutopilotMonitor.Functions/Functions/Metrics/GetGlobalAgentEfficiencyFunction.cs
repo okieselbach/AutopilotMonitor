@@ -54,7 +54,7 @@ namespace AutopilotMonitor.Functions.Functions.Metrics
                     tenantId = parsedTenant.ToString();
                 }
 
-                var hidden = await _optOut.HiddenTenantsAsync(req.GetRequestContext(), tenantId);
+                var hidden = await _optOut.HiddenTenantsAsync(req, tenantId);
                 var metrics = await _efficiencyService.ComputeAsync(days, limit, tenantId, hidden);
 
                 var response = req.CreateResponse(HttpStatusCode.OK);

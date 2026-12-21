@@ -188,7 +188,7 @@ namespace AutopilotMonitor.Functions.Functions.Raw
 
             var writtenAfterHint = QueryRawEventsPagination.IndexWrittenAfterHint(afterUtc);
             // Index rows of opted-out tenants are dropped before their events are read.
-            var hidden = await _optOut.HiddenTenantsAsync(req.GetRequestContext(), tenantId);
+            var hidden = await _optOut.HiddenTenantsAsync(req, tenantId);
             var scan = await RawEventsScan.RunAsync(
                 fetchIndexPage: async (chunkSize, token) => DetectionOptOutService.Without(
                     await _sessionRepo.GetEventTypeIndexPageAsync(

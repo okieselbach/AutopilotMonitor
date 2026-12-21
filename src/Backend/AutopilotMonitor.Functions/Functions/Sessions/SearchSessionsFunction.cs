@@ -104,7 +104,7 @@ public class SearchSessionsFunction
             }
 
             // The search leaves the opted-out tenants out while it fills the page, so the page stays full.
-            var hidden = await _optOut.HiddenTenantsAsync(req.GetRequestContext(), tenantId);
+            var hidden = await _optOut.HiddenTenantsAsync(req, tenantId);
             var page = await _sessionRepo.SearchSessionsPageAsync(
                 tenantId, filter, pagination.PageSize, azureToken, hidden);
             ScanPageTelemetry.TrackPartial(_telemetry, basePath, scope, pagination.PageSize, filter.Q != null, page);

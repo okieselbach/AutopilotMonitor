@@ -43,6 +43,7 @@ namespace AutopilotMonitor.Shared.Models
         public List<ImePatternHealthVersion> Versions { get; set; } = new();
         public List<ImePatternHealthPattern> Patterns { get; set; } = new();
         public List<ImePatternHealthCell> Cells { get; set; } = new();
+        /// <summary>The open drift alerts: flagged cells that still have no hit.</summary>
         public List<ImePatternDriftAlert> Alerts { get; set; } = new();
         public DateTime GeneratedAt { get; set; }
     }
@@ -87,6 +88,7 @@ namespace AutopilotMonitor.Shared.Models
         public int SessionsWithHit { get; set; }
         public long Hits { get; set; }
         public double Rate { get; set; }
+        /// <summary>When drift was suspected for this cell; absent once the pattern matched there (the statistics keep the flag).</summary>
         public DateTime? DriftFlaggedAt { get; set; }
     }
 
@@ -94,7 +96,9 @@ namespace AutopilotMonitor.Shared.Models
     {
         public string Version { get; set; } = default!;
         public string PatternId { get; set; } = default!;
+        /// <summary>Today's baseline version, not necessarily the one the flag was raised against.</summary>
         public string BaselineVersion { get; set; } = default!;
+        /// <summary>The pattern's hit rate on today's baseline version.</summary>
         public double BaselineRate { get; set; }
         public int Sessions { get; set; }
         public DateTime? FlaggedAt { get; set; }

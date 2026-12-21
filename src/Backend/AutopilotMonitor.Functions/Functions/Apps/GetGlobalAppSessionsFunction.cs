@@ -75,7 +75,7 @@ namespace AutopilotMonitor.Functions.Functions.Apps
 
                 var summaries = await AppsAnalyticsHelper.LoadSummariesAsync(_metricsRepo, scopedTenantId, days);
                 // Before paging, so total/offset count only visible rows and no hidden session is read.
-                var hidden = await _optOut.HiddenTenantsAsync(req.GetRequestContext(), scopedTenantId);
+                var hidden = await _optOut.HiddenTenantsAsync(req, scopedTenantId);
                 summaries = DetectionOptOutService.Without(summaries, hidden, s => s.TenantId);
                 var body = await AppsAnalyticsHelper.BuildSessionsResponseAsync(
                     summaries, _sessionRepo, appName, source, days,

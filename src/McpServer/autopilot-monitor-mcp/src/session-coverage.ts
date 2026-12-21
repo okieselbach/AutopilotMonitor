@@ -15,6 +15,7 @@
  */
 import type { EnrollmentEvent, SessionSummary } from './generated/wire-types.generated.js';
 import type { DeviceBlockAction, SessionBlockCause } from './generated/wire-vocabularies.generated.js';
+import { lastAppTrackingSummary } from './session-app-installs.js';
 
 /** Event types the coverage block reads. Guarded against the catalog by event-types-drift.test.ts. */
 export const COVERAGE_EVENT_TYPES: ReadonlySet<string> = new Set([
@@ -637,7 +638,7 @@ export function buildSessionCoverage(
   // simply still installing. Apps that never started are the starved rule's finding, not a gap.
   const apps: AppsCoverage = { stillInstalling: [], stillDownloading: [] };
   if (isTerminalSessionStatus(session.status)) {
-    const summary = last('app_tracking_summary');
+    const summary = lastAppTrackingSummary(events);
     apps.stillInstalling = names(summary?.data?.installingNames);
     apps.stillDownloading = names(summary?.data?.downloadingNames);
     const inFlight = (verb: string, list: string[]): void => {

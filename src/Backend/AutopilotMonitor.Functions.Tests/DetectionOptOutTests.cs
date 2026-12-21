@@ -13,6 +13,7 @@ using AutopilotMonitor.Shared.Models;
 using AutopilotMonitor.Shared.Models.Vulnerability;
 using AutopilotMonitor.Shared.Pagination;
 using Azure.Data.Tables;
+using Microsoft.AspNetCore.Http;
 using Microsoft.Azure.Functions.Worker.Http;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -64,16 +65,41 @@ public class DetectionOptOutTests
 
     [Theory]
     [MemberData(nameof(PlatformRoles))]
-    public async Task HiddenTenants_PlatformRoleWithoutFilter_IsTheOptOutSet(string role)
+    public async Task HiddenTenants_PlatformRoleWithoutFilter_IsTheOptOutSet_AndTheResponseCountsIt(string role)
     {
-        var hidden = await OptOutDoubles.Of(OptedOut).HiddenTenantsAsync(PlatformRole(role), explicitTenantId: null);
+        var http = new DefaultHttpContext();
+
+        var hidden = await OptOutDoubles.Of(OptedOut).HiddenTenantsAsync(Req(PlatformRole(role), string.Empty, http), explicitTenantId: null);
 
         Assert.True(hidden.Contains(OptedOut.ToUpperInvariant()));
         Assert.False(hidden.Contains(Visible));
+        Assert.Equal("1", http.Response.Headers[DetectionOptOutService.HiddenTenantsHeader].ToString());
+        Assert.False(http.Response.Headers.ContainsKey(DetectionOptOutService.SupportOnlyHeader));
     }
 
     [Fact]
-    public async Task HiddenTenants_ExplicitTenant_DelegatedOrTenantCaller_IsEmpty_WithoutReadingTheSnapshot()
+    public async Task HiddenTenants_NothingOptedOut_LeavesTheResponseWithoutHeader()
+    {
+        var http = new DefaultHttpContext();
+
+        Assert.Empty(await OptOutDoubles.None().HiddenTenantsAsync(Req(GlobalAdmin(), string.Empty, http), explicitTenantId: null));
+        Assert.False(http.Response.Headers.ContainsKey(DetectionOptOutService.HiddenTenantsHeader));
+    }
+
+    [Theory]
+    [InlineData(OptedOut, true)]
+    [InlineData(Visible, false)]
+    public async Task HiddenTenants_PlatformRoleNamingATenant_HidesNothing_AndMarksAnOptedOutOneSupportOnly(string named, bool marked)
+    {
+        var http = new DefaultHttpContext();
+
+        Assert.Empty(await OptOutDoubles.Of(OptedOut).HiddenTenantsAsync(Req(GlobalReader(), string.Empty, http), explicitTenantId: named.ToUpperInvariant()));
+        Assert.Equal(marked, http.Response.Headers[DetectionOptOutService.SupportOnlyHeader].ToString() == "true");
+        Assert.False(http.Response.Headers.ContainsKey(DetectionOptOutService.HiddenTenantsHeader));
+    }
+
+    [Fact]
+    public async Task HiddenTenants_DelegatedOrTenantCaller_IsEmpty_WithoutReadingTheSnapshot_OrAHeader()
     {
         var reads = 0;
         var service = new DetectionOptOutService(() =>
@@ -81,11 +107,14 @@ public class DetectionOptOutTests
             reads++;
             return Task.FromResult<IReadOnlySet<string>>(new HashSet<string> { OptedOut });
         });
+        var http = new DefaultHttpContext();
 
-        Assert.Empty(await service.HiddenTenantsAsync(GlobalAdmin(), explicitTenantId: OptedOut));
-        Assert.Empty(await service.HiddenTenantsAsync(DelegatedReader(), explicitTenantId: null));
-        Assert.Empty(await service.HiddenTenantsAsync(TenantAdmin(OptedOut), explicitTenantId: null));
+        Assert.Empty(await service.HiddenTenantsAsync(Req(DelegatedReader(), string.Empty, http), explicitTenantId: null));
+        Assert.Empty(await service.HiddenTenantsAsync(Req(DelegatedReader(), string.Empty, http), explicitTenantId: OptedOut));
+        Assert.Empty(await service.HiddenTenantsAsync(Req(TenantAdmin(OptedOut), string.Empty, http), explicitTenantId: null));
+        Assert.Empty(await service.HiddenTenantsAsync(Req(TenantAdmin(OptedOut), string.Empty, http), explicitTenantId: OptedOut));
         Assert.Equal(0, reads);
+        Assert.Empty(http.Response.Headers);
     }
 
     [Fact]
@@ -93,7 +122,9 @@ public class DetectionOptOutTests
     {
         var service = new DetectionOptOutService(() => Task.FromException<IReadOnlySet<string>>(new InvalidOperationException("storage down")));
 
-        await Assert.ThrowsAsync<InvalidOperationException>(() => service.HiddenTenantsAsync(GlobalAdmin(), explicitTenantId: null));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => service.HiddenTenantsAsync(Req(GlobalAdmin(), string.Empty), explicitTenantId: null));
+        // Naming a tenant reads the snapshot too (for the support-only marker), like a session read by id.
+        await Assert.ThrowsAsync<InvalidOperationException>(() => service.HiddenTenantsAsync(Req(GlobalAdmin(), string.Empty), explicitTenantId: Visible));
     }
 
     [Fact]
@@ -140,10 +171,13 @@ public class DetectionOptOutTests
     [MemberData(nameof(Routes))]
     public async Task PlatformRoleWithoutTenantFilter_LeavesTheOptedOutTenantOut(string route)
     {
-        var tenants = await TenantsReachedAsync(route, GlobalAdmin(), tenantFilter: null);
+        var http = new DefaultHttpContext();
+
+        var tenants = await TenantsReachedAsync(route, GlobalAdmin(), tenantFilter: null, http);
 
         Assert.Contains(Visible, tenants);
         Assert.DoesNotContain(OptedOut, tenants, StringComparer.OrdinalIgnoreCase);
+        Assert.Equal("1", http.Response.Headers[DetectionOptOutService.HiddenTenantsHeader].ToString());
     }
 
     [Theory]
@@ -152,25 +186,34 @@ public class DetectionOptOutTests
     {
         if (route == "search/quick") return; // the typeahead takes no tenant filter
 
-        var tenants = await TenantsReachedAsync(route, GlobalAdmin(), tenantFilter: OptedOut);
+        var http = new DefaultHttpContext();
+
+        var tenants = await TenantsReachedAsync(route, GlobalAdmin(), tenantFilter: OptedOut, http);
 
         Assert.Contains(OptedOut, tenants);
+        Assert.Equal("true", http.Response.Headers[DetectionOptOutService.SupportOnlyHeader].ToString());
+        Assert.False(http.Response.Headers.ContainsKey(DetectionOptOutService.HiddenTenantsHeader));
     }
 
     [Theory]
     [MemberData(nameof(Routes))]
     public async Task DelegatedCaller_IsNeverFiltered(string route)
     {
-        var tenants = await TenantsReachedAsync(route, DelegatedReader(), tenantFilter: null);
+        var http = new DefaultHttpContext();
+
+        var tenants = await TenantsReachedAsync(route, DelegatedReader(), tenantFilter: null, http);
 
         Assert.Contains(OptedOut, tenants);
+        Assert.False(http.Response.Headers.ContainsKey(DetectionOptOutService.HiddenTenantsHeader));
+        Assert.False(http.Response.Headers.ContainsKey(DetectionOptOutService.SupportOnlyHeader));
     }
 
     /// <summary>
     /// Runs one route against repositories that hold a session of <see cref="Visible"/> and one of
-    /// <see cref="OptedOut"/>, and returns the tenants whose data reached the caller.
+    /// <see cref="OptedOut"/>, and returns the tenants whose data reached the caller; the response headers
+    /// the handler set land on <paramref name="http"/>.
     /// </summary>
-    private static async Task<IReadOnlyList<string>> TenantsReachedAsync(string route, RequestContext caller, string? tenantFilter)
+    private static async Task<IReadOnlyList<string>> TenantsReachedAsync(string route, RequestContext caller, string? tenantFilter, HttpContext http)
     {
         var optOut = OptOutDoubles.Of(OptedOut);
         var tenantQuery = tenantFilter == null ? string.Empty : $"tenantId={tenantFilter}";
@@ -188,7 +231,7 @@ public class DetectionOptOutTests
                             IReadOnlyCollection<string>? hidden, CancellationToken _) =>
                         DetectionOptOutService.Without(BothTenants(), HiddenSet(hidden ?? Array.Empty<string>()), s => s.TenantId));
                 var function = new GetAllSessionsFunction(NullLogger<GetAllSessionsFunction>.Instance, sessions.Object, optOut);
-                return TenantIds(await function.Run(Req(caller, tenantQuery)), "sessions");
+                return TenantIds(await function.Run(Req(caller, tenantQuery, http)), "sessions");
             }
             case "global/search/sessions":
             {
@@ -199,7 +242,7 @@ public class DetectionOptOutTests
                     .ReturnsAsync((string? _, SessionSearchFilter _, int _, string? _, IReadOnlyCollection<string> hidden) =>
                         DetectionOptOutService.Without(BothTenants(), HiddenSet(hidden), s => s.TenantId));
                 var function = new SearchSessionsFunction(NullLogger<SearchSessionsFunction>.Instance, sessions.Object, optOut, TelemetryDoubles.None());
-                return TenantIds(await function.RunGlobal(Req(caller, tenantQuery)), "sessions");
+                return TenantIds(await function.RunGlobal(Req(caller, tenantQuery, http)), "sessions");
             }
             case "global/raw/sessions":
             {
@@ -210,7 +253,7 @@ public class DetectionOptOutTests
                             new RawPage<IReadOnlyDictionary<string, object?>>(new[] { RawRow(Visible), RawRow(OptedOut) }, null),
                             HiddenSet(hidden), r => r["PartitionKey"] as string));
                 var function = new QueryRawSessionsFunction(NullLogger<QueryRawSessionsFunction>.Instance, sessions.Object, optOut, TelemetryDoubles.None());
-                return TenantIds(await function.RunGlobal(Req(caller, tenantQuery)), "sessions", "PartitionKey");
+                return TenantIds(await function.RunGlobal(Req(caller, tenantQuery, http)), "sessions", "PartitionKey");
             }
             case "global/raw/events":
             {
@@ -223,7 +266,7 @@ public class DetectionOptOutTests
                         new List<IReadOnlyDictionary<string, object?>> { RawRow(tenant) });
                 var function = new QueryRawEventsFunction(NullLogger<QueryRawEventsFunction>.Instance, sessions.Object, optOut);
                 var query = string.Join("&", new[] { "eventType=agent_started", tenantQuery }.Where(p => p.Length > 0));
-                return TenantIds(await function.RunGlobal(Req(caller, query)), "events", "PartitionKey");
+                return TenantIds(await function.RunGlobal(Req(caller, query, http)), "events", "PartitionKey");
             }
             case "global/search/sessions-by-event":
             {
@@ -234,7 +277,7 @@ public class DetectionOptOutTests
                         DetectionOptOutService.Without(BothTenants(), HiddenSet(hidden), s => s.TenantId));
                 var function = new SearchSessionsByEventFunction(NullLogger<SearchSessionsByEventFunction>.Instance, sessions.Object, optOut, TelemetryDoubles.None());
                 var query = string.Join("&", new[] { "eventType=agent_started", tenantQuery }.Where(p => p.Length > 0));
-                return TenantIds(await function.RunGlobal(Req(caller, query)), "sessions");
+                return TenantIds(await function.RunGlobal(Req(caller, query, http)), "sessions");
             }
             case "global/search/sessions-by-cve":
             {
@@ -247,7 +290,7 @@ public class DetectionOptOutTests
                             HiddenSet(hidden), h => h.Session.TenantId));
                 var function = new SearchSessionsByCveFunction(NullLogger<SearchSessionsByCveFunction>.Instance, sessions.Object, optOut, TelemetryDoubles.None());
                 var query = string.Join("&", new[] { "cveId=CVE-2024-12345", tenantQuery }.Where(p => p.Length > 0));
-                return TenantIds(await function.RunGlobal(Req(caller, query)), "sessions");
+                return TenantIds(await function.RunGlobal(Req(caller, query, http)), "sessions");
             }
             case "global/session-annotations":
             {
@@ -262,7 +305,7 @@ public class DetectionOptOutTests
                             new RawPage<SessionAnnotation>(new List<SessionAnnotation> { Annotation(Visible), Annotation(OptedOut) }, null),
                             HiddenSet(hidden), a => a.TenantId));
                 var function = new ListSessionAnnotationsFunction(NullLogger<ListSessionAnnotationsFunction>.Instance, annotations.Object, optOut, TelemetryDoubles.None());
-                return TenantIds(await function.Run(Req(caller, tenantQuery)), "annotations");
+                return TenantIds(await function.Run(Req(caller, tenantQuery, http)), "annotations");
             }
             case "global/metrics/geographic/sessions":
             {
@@ -275,7 +318,7 @@ public class DetectionOptOutTests
                 var function = new GetGlobalGeographicLocationSessionsFunction(
                     NullLogger<GetGlobalGeographicLocationSessionsFunction>.Instance, maintenance.Object, metrics.Object, optOut);
                 var query = string.Join("&", new[] { "country=DE", "full=1", tenantQuery }.Where(p => p.Length > 0));
-                return TenantIds(await function.Run(Req(caller, query), CancellationToken.None), "sessions");
+                return TenantIds(await function.Run(Req(caller, query, http), CancellationToken.None), "sessions");
             }
             case "global/apps/sessions":
             {
@@ -288,7 +331,7 @@ public class DetectionOptOutTests
                     .ReturnsAsync((string tenant, string _) => { lock (read) read.Add(tenant); return Session(tenant); });
                 var function = new GetGlobalAppSessionsFunction(NullLogger<GetGlobalAppSessionsFunction>.Instance, metrics.Object, sessions.Object, optOut);
                 var query = string.Join("&", new[] { "appName=Contoso%20App", tenantQuery }.Where(p => p.Length > 0));
-                var response = await function.Run(Req(caller, query));
+                var response = await function.Run(Req(caller, query, http));
                 Assert.Equal(HttpStatusCode.OK, response.StatusCode);
                 return read;
             }
@@ -301,7 +344,7 @@ public class DetectionOptOutTests
                     .ReturnsAsync(new List<QuickSearchResult>());
                 var rateLimiter = new RateLimitService(new MemoryCache(new MemoryCacheOptions()), NullLogger<RateLimitService>.Instance);
                 var function = new QuickSearchSessionsFunction(NullLogger<QuickSearchSessionsFunction>.Instance, sessions.Object, rateLimiter, optOut);
-                var response = await function.Run(Req(caller, "q=laptop"));
+                var response = await function.Run(Req(caller, "q=laptop", http));
                 Assert.Equal(HttpStatusCode.OK, response.StatusCode);
                 var hiddenSet = new HashSet<string>(handedOver ?? Array.Empty<string>(), StringComparer.OrdinalIgnoreCase);
                 return new[] { Visible, OptedOut }.Where(t => !hiddenSet.Contains(t)).ToList();
@@ -395,8 +438,13 @@ public class DetectionOptOutTests
 
     // ── helpers ──────────────────────────────────────────────────────────────
 
-    private static HttpRequestData Req(RequestContext caller, string query)
-        => EndpointHarness.Request(caller.TenantId, queryString: query.Length == 0 ? string.Empty : "?" + query, requestContext: caller).Req;
+    /// <param name="http">The HTTP context the worker would hand over; the handler's response headers land on it.</param>
+    private static HttpRequestData Req(RequestContext caller, string query, HttpContext? http = null)
+    {
+        var (req, context) = EndpointHarness.Request(caller.TenantId, queryString: query.Length == 0 ? string.Empty : "?" + query, requestContext: caller);
+        if (http != null) context.Items["HttpRequestContext"] = http;
+        return req;
+    }
 
     private static SessionSummary Session(string tenantId) => new()
     {

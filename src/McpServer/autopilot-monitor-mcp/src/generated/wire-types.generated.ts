@@ -3121,7 +3121,9 @@ export interface ImeLogPatternListResponse {
 export interface ImePatternDriftAlert {
   version: string;
   patternId: string;
+  /** Today's baseline version, not necessarily the one the flag was raised against. */
   baselineVersion: string;
+  /** The pattern's hit rate on today's baseline version. */
   baselineRate: number;
   sessions: number;
   flaggedAt?: string;
@@ -3143,6 +3145,7 @@ export interface ImePatternHealthCell {
   sessionsWithHit: number;
   hits: number;
   rate: number;
+  /** When drift was suspected for this cell; absent once the pattern matched there (the statistics keep the flag). */
   driftFlaggedAt?: string;
 }
 
@@ -3167,6 +3170,7 @@ export interface ImePatternHealthResponse {
   versions: ImePatternHealthVersion[];
   patterns: ImePatternHealthPattern[];
   cells: ImePatternHealthCell[];
+  /** The open drift alerts: flagged cells that still have no hit. */
   alerts: ImePatternDriftAlert[];
   generatedAt: string;
 }
@@ -6986,6 +6990,8 @@ export interface TopCve {
   priority: string;
   affectedSessions: number;
   sampleSoftware: string[];
+  /** True for a KEV CVE listed below the topN cut because it is KEV; null (key omitted) for a ranked entry. */
+  kevAddition?: boolean;
 }
 
 /** An app with a high failure rate. */
@@ -7018,6 +7024,8 @@ export interface TopSoftware {
   cves: SoftwareCve[];
   /** True for a product that counts as self-updating; null (key omitted) otherwise. */
   selfUpdating?: boolean;
+  /** True for a product with a KEV CVE listed below the cut because of it; null (key omitted) for a ranked entry. */
+  kevAddition?: boolean;
 }
 
 /** One serial-number bucket in the GetTpmPssUnsupported aggregation. All values are self-reported by devices through the unauthenticated distress channel — UNVERIFIED. */

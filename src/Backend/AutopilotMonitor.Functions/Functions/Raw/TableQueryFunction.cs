@@ -137,7 +137,7 @@ namespace AutopilotMonitor.Functions.Functions.Raw
 
                 // Detection-improvement opt-out: an opted-out tenant's rows leave the page unless the
                 // partition key names that tenant or one of its sessions (the explicit support read).
-                var hidden = await _optOut.HiddenTenantsAsync(req.GetRequestContext(), IdNamedBy(partitionKey));
+                var hidden = await _optOut.HiddenTenantsAsync(req, IdNamedBy(partitionKey));
                 var visible = rawEntities.Where(e => !IsHiddenRow(e, hidden));
 
                 // fields= is not part of the continuation fingerprint; BuildNextLink echoes it, so a

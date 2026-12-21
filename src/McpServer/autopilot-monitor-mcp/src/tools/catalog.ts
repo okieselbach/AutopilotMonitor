@@ -25,8 +25,8 @@ import { TIMELINE_ORDER_DOCS_URL } from '../config.js';
  */
 const FILLED_PAGE_NOTE =
   'A filtered page holds pageSize matches unless the backend\'s budget per call ran out first (partial=true: ' +
-  'nothing is missing up to its nextLink). count 0 without nextLink means no matches; moreToScan=true means this ' +
-  'call met only empty pages — continue with the nextLink.';
+  'nothing is missing up to its nextLink). count 0 without nextLink means no matches among the tenants this read ' +
+  'covers; moreToScan=true means this call met only empty pages — continue with the nextLink.';
 import { OperationRegistry, registerOperationTool, SOLE_OPERATION, type RegisteredOperationTool, type ToolSpec } from './operation-tool.js';
 import { addSessionOperations } from './sessions.js';
 import { addSearchOperations } from './search.js';
@@ -96,7 +96,18 @@ export function catalogSpecs(ctx: CatalogContext): ToolSpec[] {
             'returns those. stats.keyEventsFolded counts app summaries the next one superseded and an app\'s second ' +
             'Installing after its download. phase is left out where the event has none. A key event with an error code ' +
             'shows errorCode and errorText. Event payloads (data) are not included: query_events(mode="timeline") ' +
-            'returns them, view=record the full metadata.',
+            'returns them, view=record the full metadata. stats.appInstalls with source=app_tracking_summary is the ' +
+            'IME\'s own state of every app it tracked in every ESP phase, each app once, as of reportedAt; the ' +
+            'portal\'s "X of Y installed" shows the same figures. notStarted = known to the IME, no download or ' +
+            'install begun by then; inProgress = downloading or installing then; likelyStuck = counted as failed ' +
+            'because the ESP app phase timed out, not because the IME reported an error. installed and skipped are ' +
+            'each app\'s final state there: its own app_install_* events keep Installed once seen, so they can show ' +
+            'a few more installed and fewer skipped. source=events means the agent sent no such summary: the figures ' +
+            'count app events, which repeat per download, retry and skip. Apps that RealmJoin installs are counted ' +
+            'in neither. Other app counts measure other sets and can differ: the ESP step texts in headline are ' +
+            'Windows\' own count for that phase (Office included), headline.espConfig.blockingAppCount the apps the ' +
+            'ESP lists as blocking. ignoredCount in the raw app_tracking_summary payload counts app IDs the tracker ' +
+            'stopped following (user-targeted apps during device setup, the apps of a finished phase), not apps.',
         },
         record: { line: 'the full stored record with all device metadata; includeAnalysis=true adds the rule analysis.' },
         timing: {
@@ -109,7 +120,7 @@ export function catalogSpecs(ctx: CatalogContext): ToolSpec[] {
             'restart until the user is back; waiting_for_realmjoin = only RealmJoin was left and had not begun, realmjoin ' +
             '= its deployment from then on. An app\'s seconds are its ACTIVE install time across all IME passes and ' +
             'attempts (broader than get_metrics(metric="apps"), which measures the final attempt). breakdown=null means ' +
-            'no computable attribution (pre-feature, non-terminal or Incomplete): unknown, never zero.',
+            'no computable attribution (pre-feature, non-terminal or Incomplete, or no such session): unknown, never zero.',
         },
         diagnostics: {
           line: 'a ~10-minute download URL for the agent diagnostics ZIP (agent and IME logs, DecisionCore journal); needs a client that can download and unzip.',
@@ -496,12 +507,22 @@ function metricsSpec(ctx: CatalogContext, tenantId: z.ZodType, continuation: z.Z
     operations: {
       enrollments: {
         line: 'session volumes, success rate, durations, hardware, active users.',
-        notes: 'Tenant scope adds sessions.totalAllTime (since signup, unaffected by days); every other count is window-bound. Hardware lists rank by sessions; deviceCount = the distinct devices behind them.',
+        notes:
+          'sessions, tenants, performance, hardware, deploymentTypes and appScripts count the sessions started in the ' +
+          'window (window.start to window.end): tenants.total = the tenants with such sessions, sessions.today = since ' +
+          '00:00 UTC; a 7- or 30-day figure that would reach past a shorter window is left out (omitted names it). ' +
+          'successRate = succeeded / (succeeded + failed) in percent: Incomplete and the open states are not in it. ' +
+          'Tenant scope adds sessions.totalAllTime (since signup, unaffected by days). users counts sign-ins to the ' +
+          'portal and the MCP, not the people who enrolled devices, whatever the window: total = accounts on record, ' +
+          'dailyLogins since 00:00 UTC, active7Days and active30Days the last 7 and 30 days. platformStats is ' +
+          'cumulative since release. Hardware lists rank by sessions; deviceCount = the distinct devices behind them. ' +
+          'fromCache=true: the figures were taken at computedAt.',
       },
       outcomes: {
         line: 'status counts and failure rate per tenant.',
         notes:
-          'Rows run from the most failed sessions (then the most sessions); a status count missing from a row is 0. ' +
+          'Rows run from the most failed sessions (then the most sessions); tenants with as many failed sessions share ' +
+          'a rank; a status count missing from a row is 0. totals sums the rows; its failureRate is taken from those sums. ' +
           'failureRate = failed / (succeeded + failed) in percent: Incomplete and the open states (InProgress, ' +
           'Pending, Stalled, AwaitingUser) are not in it. The window is rolling: sessions started in the last ' +
           'windowDays x 24 h. Tenant names: get_tenants(view="list").',
@@ -544,23 +565,34 @@ function metricsSpec(ctx: CatalogContext, tenantId: z.ZodType, continuation: z.Z
           'medianApiLatencyMs is the robust distance measure (apiLatencyVsGlobalPct compares it with the median over ' +
           'all sessions); avgApiLatencyMs is request-weighted and one corrupt session can inflate it; ' +
           'avgDoPercentPeerCaching weighs bytes. Cloud PCs come apart in cloudPcLocations (location = Azure region; ' +
-          'first page only); locations, globalAverages and outliers are physical devices only.',
+          'first page only); locations, globalAverages and outliers are physical devices only. successRate = succeeded / ' +
+          '(succeeded + failed) in percent: open and Incomplete sessions are not in it. A row leaves out each figure it ' +
+          'has no data for instead of showing 0: successRate without a finished session, durations, apps, throughput, ' +
+          'API latency or peer caching without a measurement, and the comparisons with globalAverages along with them.',
       },
       rules: {
         line: 'rule fire counts and hit rates per rule; tenant scope adds frequency regressions.',
         notes:
-          'silentRules were evaluated but never fired (fireCount, hitRate and avgConfidenceScore 0). hitRate and ' +
-          'overallHitRate are percent: fireCount per evaluationCount. period.start and period.end are UTC days, both ' +
-          'included. regressions: analyze rules whose 7-day hit rate rose at least 2x over their 28-day baseline ' +
+          'rules are the rules that fired, most fires first; rules with the same fireCount share a rank. silentRules ' +
+          'were evaluated but never fired (fireCount, hitRate and avgConfidenceScore 0), most evaluations first; ' +
+          'silentRulesEvaluated states their evaluationCount and sessionsEvaluated once when all share them. ' +
+          'topRuleByFireCount is absent unless one rule has the most fires alone. hitRate and overallHitRate are ' +
+          'percent: fireCount per evaluationCount. A rule counts on the UTC day its analysis ran (enrollment end), ' +
+          'not the day the session started; period.start and period.end are such days, both included. ' +
+          'regressions: analyze rules whose 7-day hit rate rose at least 2x over their 28-day baseline ' +
           '(disjoint Wilson intervals) — correlation, never cause. includeTrends=true adds per rule the days it was ' +
           'evaluated: keep the window short.',
       },
       vulnerabilities: {
-        line: 'CVE exposure: affected devices, KEV, priority, top CVEs and most exposed products.',
+        line: 'CVE exposure: affected sessions, KEV, priority, top CVEs and most exposed products.',
         notes:
           'priority: "act" = in CISA KEV, "attend" = EPSS >= 0.1 or CVSS >= 9.0, "track" = the rest; rank remediation by ' +
           'priority, then EPSS, not by CVSS alone. The index keeps per product and device every KEV CVE and the five ' +
-          'most urgent others. truncated: counts are a lower bound. Empty = no findings (scanning may be off), not "not affected".',
+          'most urgent others. Affected counts are sessions: a device enrolled twice counts twice. topCves = the topN ' +
+          'CVEs with the most affected sessions, then up to 25 KEV CVEs from below that cut; topSoftware = the first ' +
+          'min(topN, 20) products, then up to 10 with a KEV CVE from below. kevAddition=true marks these additions in both ' +
+          'lists: they are not the next ranks. ' +
+          'truncated: counts are a lower bound. Empty = no findings (scanning may be off), not "not affected".',
       },
       software: {
         line: ga
@@ -589,9 +621,19 @@ function metricsSpec(ctx: CatalogContext, tenantId: z.ZodType, continuation: z.Z
       ...(ga ? {
         agent_performance: {
           line: 'agent CPU, memory, network, spool and crash rates over the newest maxSessions sessions.',
-          notes: 'totalBytesDown is the agent\'s own traffic to the backend, not app downloads. Compare sessionsScanned with sessionLimit.',
+          notes:
+            'cpu, memory, network, spool and the top lists are over sessionsAnalyzed: the scanned sessions with ' +
+            'performance snapshots, without tenants that have detectionImprovementOptOut; network.avgLatencyMs over ' +
+            'network.latencySessions of them. crashRate counts the agent starts of every scanned session, ' +
+            'deliveryLatency samples the newest 20. totalBytesDown is the agent\'s own traffic to the backend, not app ' +
+            'downloads. Compare sessionsScanned with sessionLimit.',
         },
-        agent_efficiency: { line: 'agent resource percentiles per agent version (server-side) and top offender sessions.' },
+        agent_efficiency: {
+          line: 'agent resource percentiles per agent version (server-side) and top offender sessions.',
+          notes:
+            'overall = every agent version together; it is left out when byVersion has a single row, which it would ' +
+            'repeat. topOffenders are sessions; platform scope leaves out tenants with detectionImprovementOptOut.',
+        },
         verdicts: {
           line: 'which verdict path decided sessions and whether one looks wrong (re-enrollment rate, overrides, trend).',
           notes:
@@ -603,8 +645,14 @@ function metricsSpec(ctx: CatalogContext, tenantId: z.ZodType, continuation: z.Z
         ime_patterns: {
           line: 'IME log-pattern drift per IME version and the open drift alerts.',
           notes:
-            'An alert is an expected pattern that matched in none of minCandidateSessions sessions on a newer version — ' +
-            'Microsoft probably changed the log wording. Next: find_sessions with imeAgentVersion, ' +
+            'An alert is a pattern expected on the baseline (the version with the most sessions, at least ' +
+            'minBaselineSessions; hit rate there at least expectedHitRate) that matched in none of at least ' +
+            'minCandidateSessions sessions on another version — Microsoft probably changed the log wording. ' +
+            'It stays open only while that version\'s cell has no hit; its baselineVersion and baselineRate are today\'s, ' +
+            'not those of flaggedAt. Figures are cumulative since the agent began sending pattern counts, without a ' +
+            'window. versions[].sessions = sessions that sent pattern counts on that version (the most any pattern saw); ' +
+            'fleetSessions = every session seen on it. Versions without pattern counts are missing here: ' +
+            'get_metrics(metric="ime_versions") lists them all. Next for an alert: find_sessions with imeAgentVersion, ' +
             'get_session(view="diagnostics"), validate the pattern against the real IME log, fix rules/ime-log-patterns.',
         },
         growth: { line: 'signups per day and whether they started enrolling; segments and plans.' },
@@ -612,8 +660,14 @@ function metricsSpec(ctx: CatalogContext, tenantId: z.ZodType, continuation: z.Z
           line: 'usage and lifecycle stage per customer tenant (view summary | ranking | lifecycle, stage).',
           notes:
             'enrollments = sessions started in the window in any status, counted per full UTC day (window.start through ' +
-            'window.through, today not included). The ranking orders by enrollments, then lifetime enrollments, then ' +
-            'tenantId; rank is the place in that whole list, total its length.',
+            'window.through, today not included). The ranking (and mostActive, its head) holds only the tenants with ' +
+            'enrollments in the window, total their number; it orders by enrollments, then lifetimeEnrollments, then ' +
+            'tenantId, and tenants with as many enrollments share a rank. tenantsWithEnrollments counts the same ' +
+            'tenants. Every tenant has the first stage that applies: neverEnrolled = no enrollment on record; dormant ' +
+            '= no day with sessions in the last 30 UTC days, today included, whatever the window; new = its first day ' +
+            'with sessions lies in the window (decided for signups of the last 180 days); declining = at least 5 ' +
+            'enrollments in the previous window and at most half as many in this one; active = enrollments in the ' +
+            'window; quiet = sessions in the last 30 days but none in the window.',
         },
         mcp_usage: { line: 'MCP calls and quota per tool, tenant and account (view; organization + tenantId, account + userId).' },
       } : {}),

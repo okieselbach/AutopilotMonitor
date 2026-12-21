@@ -26,10 +26,10 @@
  */
 import { z } from 'zod';
 import type { McpServer, ToolAnnotations } from '@modelcontextprotocol/server';
-import type { ArgClass, ArgPolicy } from '../client.js';
+import { getCurrentOptOut, type ArgClass, type ArgPolicy } from '../client.js';
 import { withToolTelemetry } from '../telemetry.js';
 import { toolError } from './error-handler.js';
-import { InvalidArgumentsError, type ToolResult } from './shared.js';
+import { InvalidArgumentsError, OPT_OUT_REASON, optOutNotice, type ToolResult } from './shared.js';
 
 /** What an operation returns: a toolResultText page or a soft error. */
 export type OperationResult = ToolResult | ReturnType<typeof toolError>;
@@ -45,6 +45,11 @@ export interface Operation {
    * and the error echo render it. Registration refuses an argument without one.
    */
   readonly argPolicy?: ArgPolicy;
+  /**
+   * What this call's arguments changed about the answer, put before the operation's notes on
+   * the first page of a successful result (e.g. a `from` rounded to whole days).
+   */
+  readonly notesFor?: (args: Record<string, unknown>) => string | undefined;
 }
 
 /**
@@ -87,6 +92,7 @@ export function defineOp<S extends z.ZodRawShape>(def: {
   run: (args: z.output<z.ZodObject<S>>) => Promise<OperationResult>;
   annotations: ToolAnnotations;
   argPolicy?: ArgPolicy;
+  notesFor?: (args: z.output<z.ZodObject<S>>) => string | undefined;
 }): Operation {
   return def as unknown as Operation;
 }
@@ -233,6 +239,18 @@ function invalidArguments(label: string, message: string): OperationResult {
   };
 }
 
+/**
+ * What the detection-improvement opt-out did to this page's reads, on every page: each page is a read
+ * of its own. A result that already carries the support-only notice (get_session) gets no second one.
+ */
+function withOptOut(result: OperationResult): OperationResult {
+  if (result.isError) return result;
+  const statesReason = result.content.some((c) => c.type === 'text' && c.text.includes(OPT_OUT_REASON));
+  const notice = optOutNotice(getCurrentOptOut(), statesReason);
+  if (!notice) return result;
+  return { ...result, content: [...result.content, { type: 'text' as const, text: notice }] } as OperationResult;
+}
+
 function withNotes(result: OperationResult, notes: string | undefined, continued: boolean): OperationResult {
   if (!notes || continued || result.isError) return result;
   return { ...result, content: [...result.content, { type: 'text' as const, text: `Notes: ${notes}` }] } as OperationResult;
@@ -343,7 +361,8 @@ export function registerOperationTool(server: McpServer, spec: ToolSpec, registr
       return await withToolTelemetry(telemetryName, args, async () => {
         try {
           const result = await op.run(parsed.data as Record<string, unknown>);
-          return withNotes(result, spec.operations[opKey].notes, typeof args.continuation === 'string');
+          const notes = [op.notesFor?.(parsed.data as Record<string, unknown>), spec.operations[opKey].notes].filter(Boolean).join(' ');
+          return withNotes(withOptOut(result), notes || undefined, typeof args.continuation === 'string');
         } catch (error: unknown) {
           // An argument refusal leaves the telemetry wrapper as a throw, so it writes no
           // tool_call line; every other failure becomes a soft error inside it.

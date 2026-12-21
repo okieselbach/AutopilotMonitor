@@ -69,7 +69,7 @@ namespace AutopilotMonitor.Functions.Functions.Annotations
                 // Not only GA/Reader reach this route: the delegated ("MSP") read rescue admits a
                 // delegated caller on its managed ?tenantId= path. The platform-internal globaladmin
                 // lane stays global-scope-only, so it is excluded for everyone else.
-                var hidden = await _optOut.HiddenTenantsAsync(requestCtx, parsed.FilterTenantId);
+                var hidden = await _optOut.HiddenTenantsAsync(req, parsed.FilterTenantId);
                 var page = await _annotationRepo.QueryPageAsync(
                     parsed.FilterTenantId, parsed.Lane, parsed.Verdict, parsed.RuleId, parsed.Query,
                     parsed.DateFrom, parsed.DateTo, parsed.PageSize, azureToken, hidden,

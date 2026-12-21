@@ -62,11 +62,14 @@ const ROLES: Role[] = [
   // the location keys, "all" and which searches answer lean rows.
   // Lowered 2026-12-21 by 12 chars per role: query_events(mode="timeline") no longer claims "in sequence" (pages
   // follow the device time; its notes say how to read them).
-  { label: 'global-admin', isGlobalAdmin: true, isGlobalReader: false, maxCatalogChars: 44_940 },
-  { label: 'global-reader', isGlobalAdmin: false, isGlobalReader: true, maxCatalogChars: 32_317 },
-  { label: 'tenant-admin', isGlobalAdmin: false, isGlobalReader: false, tenantRole: 'Admin', maxCatalogChars: 23_323 },
-  { label: 'tenant-user', isGlobalAdmin: false, isGlobalReader: false, maxCatalogChars: 22_412 },
-  { label: 'delegated', isGlobalAdmin: false, isGlobalReader: false, delegatedTenantIds: ['11111111-1111-4111-8111-111111111111'], maxCatalogChars: 24_292 },
+  // Platform roles raised 2026-12-21 by 205 chars: get_tenants(view="list") filters by detectionImprovementOptOut, so
+  // the tenants that platform scope leaves out of session, event and device lists are one call away instead of a
+  // scan of every tenant. Every role lowered by 3 chars: vulnerabilities count affected sessions, not devices.
+  { label: 'global-admin', isGlobalAdmin: true, isGlobalReader: false, maxCatalogChars: 45_145 },
+  { label: 'global-reader', isGlobalAdmin: false, isGlobalReader: true, maxCatalogChars: 32_522 },
+  { label: 'tenant-admin', isGlobalAdmin: false, isGlobalReader: false, tenantRole: 'Admin', maxCatalogChars: 23_320 },
+  { label: 'tenant-user', isGlobalAdmin: false, isGlobalReader: false, maxCatalogChars: 22_409 },
+  { label: 'delegated', isGlobalAdmin: false, isGlobalReader: false, delegatedTenantIds: ['11111111-1111-4111-8111-111111111111'], maxCatalogChars: 24_289 },
 ];
 
 /**

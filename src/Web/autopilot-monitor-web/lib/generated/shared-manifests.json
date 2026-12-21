@@ -14705,14 +14705,16 @@
           "type": {
             "kind": "primitive",
             "name": "string"
-          }
+          },
+          "doc": "Today's baseline version, not necessarily the one the flag was raised against."
         },
         {
           "name": "baselineRate",
           "type": {
             "kind": "primitive",
             "name": "number"
-          }
+          },
+          "doc": "The pattern's hit rate on today's baseline version."
         },
         {
           "name": "sessions",
@@ -14812,7 +14814,8 @@
             "kind": "primitive",
             "name": "string"
           },
-          "optional": true
+          "optional": true,
+          "doc": "When drift was suspected for this cell; absent once the pattern matched there (the statistics keep the flag)."
         }
       ]
     },
@@ -14939,7 +14942,8 @@
               "kind": "ref",
               "name": "ImePatternDriftAlert"
             }
-          }
+          },
+          "doc": "The open drift alerts: flagged cells that still have no hit."
         },
         {
           "name": "generatedAt",
@@ -31632,6 +31636,15 @@
               "name": "string"
             }
           }
+        },
+        {
+          "name": "kevAddition",
+          "type": {
+            "kind": "primitive",
+            "name": "boolean"
+          },
+          "optional": true,
+          "doc": "True for a KEV CVE listed below the topN cut because it is KEV; null (key omitted) for a ranked entry."
         }
       ]
     },
@@ -31771,6 +31784,15 @@
           },
           "optional": true,
           "doc": "True for a product that counts as self-updating; null (key omitted) otherwise."
+        },
+        {
+          "name": "kevAddition",
+          "type": {
+            "kind": "primitive",
+            "name": "boolean"
+          },
+          "optional": true,
+          "doc": "True for a product with a KEV CVE listed below the cut because of it; null (key omitted) for a ranked entry."
         }
       ]
     },

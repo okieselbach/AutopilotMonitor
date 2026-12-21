@@ -110,21 +110,34 @@ describe('shapeTenantActivity — summary', () => {
     expect(out.view).toBe('summary');
     expect(out.window).toEqual({ days: 30, start: '2026-10-07', through: '2026-11-05', previousStart: '2026-09-07', rowsFrom: '2026-05-10' });
     expect(out.portalActivityAvailable).toBe(true);
+    const { activeTenants: _n, activeTenantsPrevious: _m, ...counts } = withoutOptional;
     expect(out.totals).toEqual({
-      ...withoutOptional,
-      activeTenantsTrendPercent: null,
+      ...counts,
+      // The wire's activeTenants: tenants with enrollments in the window, of any stage.
+      tenantsWithEnrollments: 2,
+      tenantsWithEnrollmentsPrevious: 1,
+      tenantsWithEnrollmentsTrendPercent: null,
       enrollmentsTrendPercent: null,
       successPercent: null,
       top10SharePercent: null,
       portalUsers: null,
       portalTenants: null,
     });
-    expect(out.daily).toEqual(data.daily);
+    expect(out.daily).toEqual([
+      { day: '2026-11-04', enrollments: 0, succeeded: 0, failed: 0, tenantsWithEnrollments: 0 },
+      { day: '2026-11-05', enrollments: 43, succeeded: 38, failed: 2, tenantsWithEnrollments: 2 },
+    ]);
   });
 
-  it('keeps the totals the backend computed', () => {
+  it('keeps the totals the backend computed, the tenant counts under a name no stage has', () => {
     const data = response([contoso]);
-    expect(shapeTenantActivity(data, 'summary').totals).toEqual(data.totals);
+    const { activeTenants: _n, activeTenantsPrevious: _m, activeTenantsTrendPercent: _t, ...counts } = data.totals;
+    expect(shapeTenantActivity(data, 'summary').totals).toEqual({
+      ...counts,
+      tenantsWithEnrollments: 2,
+      tenantsWithEnrollmentsPrevious: 1,
+      tenantsWithEnrollmentsTrendPercent: 100,
+    });
   });
 
   it('lists the most active tenants as slim ranking rows, absent figures as null', () => {
@@ -133,14 +146,29 @@ describe('shapeTenantActivity — summary', () => {
     expect(mostActive).toMatchObject({ total: 2, truncated: false });
     expect(mostActive.rows).toEqual([
       {
-        tenantId: tenantId(1), domain: 'contoso.example', edition: 'pro', stage: 'active', enrollments: 40, previous: 30,
-        trendPercent: 33, successPercent: 95, activeDays: 18, lastActiveDay: '2026-11-05', portalUsers: 4,
+        rank: 1, tenantId: tenantId(1), domain: 'contoso.example', edition: 'pro', stage: 'active', enrollments: 40,
+        lifetimeEnrollments: 900, previous: 30, trendPercent: 33, successPercent: 95, activeDays: 18,
+        lastActiveDay: '2026-11-05', portalUsers: 4,
       },
       {
-        tenantId: tenantId(2), domain: 'fabrikam.example', edition: 'community', stage: 'new', enrollments: 3, previous: 0,
-        trendPercent: null, successPercent: null, activeDays: 1, lastActiveDay: '2026-11-05', portalUsers: null,
+        rank: 2, tenantId: tenantId(2), domain: 'fabrikam.example', edition: 'community', stage: 'new', enrollments: 3,
+        lifetimeEnrollments: 0, previous: 0, trendPercent: null, successPercent: null, activeDays: 1,
+        lastActiveDay: '2026-11-05', portalUsers: null,
       },
     ]);
+  });
+
+  it('tenants with as many enrollments share a rank, counted over the whole list and not per page', () => {
+    // In the backend order: enrollments, then lifetimeEnrollments, both descending.
+    const data = response([
+      tenant(1, { enrollments: 9, lifetimeEnrollments: 50 }),
+      tenant(2, { enrollments: 5, lifetimeEnrollments: 80 }),
+      tenant(3, { enrollments: 5, lifetimeEnrollments: 20 }),
+      tenant(4, { enrollments: 2, lifetimeEnrollments: 90 }),
+    ]);
+    expect((shapeTenantActivity(data, 'summary').mostActive as List).rows.map((r) => r.rank)).toEqual([1, 2, 2, 4]);
+    const second = shapeTenantActivity(data, 'ranking', undefined, { offset: 2, pageSize: 2 });
+    expect((second.tenants as Row[]).map((r) => [r.rank, r.tenantId])).toEqual([[2, tenantId(3)], [4, tenantId(4)]]);
   });
 
   it('shows the head of the four lifecycle lists and points to view=lifecycle', () => {

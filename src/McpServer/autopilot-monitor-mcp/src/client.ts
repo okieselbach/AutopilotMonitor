@@ -366,6 +366,17 @@ export interface ToolCallContext {
   argPolicy?: ArgPolicy;
   /** The running operation, so an overflow or timeout advice names only arguments it takes. */
   operation?: OperationCall;
+  /** What the detection-improvement opt-out did to this call's reads, from the backend's response headers. */
+  optOut?: OptOutSignal;
+}
+
+/**
+ * The backend states on a platform-role read how many opted-out tenants it left out, or that the read
+ * names an opted-out tenant (support use only). Folded over every read of one tool call.
+ */
+export interface OptOutSignal {
+  hiddenTenants: number;
+  supportOnly: boolean;
 }
 
 /** One call of an operation tool: the arguments the operation declares and the ones this call passed. */
@@ -423,6 +434,23 @@ export function getCurrentToolName(): string | undefined {
 
 export function getCurrentCorrelationId(): string | undefined {
   return toolCallStore.getStore()?.correlationId;
+}
+
+export function getCurrentOptOut(): OptOutSignal | undefined {
+  return toolCallStore.getStore()?.optOut;
+}
+
+/** Folds one answer's opt-out headers into the tool call (DetectionOptOutService sets them). */
+function noteOptOut(call: ToolCallContext | undefined, res: Response): void {
+  if (!call) return;
+  const hidden = Number(headerOf(res, 'x-detection-optout-hidden-tenants'));
+  const hiddenTenants = Number.isInteger(hidden) && hidden > 0 ? hidden : 0;
+  const supportOnly = headerOf(res, 'x-detection-optout-support-only') === 'true';
+  if (hiddenTenants === 0 && !supportOnly) return;
+  call.optOut = {
+    hiddenTenants: Math.max(call.optOut?.hiddenTenants ?? 0, hiddenTenants),
+    supportOnly: (call.optOut?.supportOnly ?? false) || supportOnly,
+  };
 }
 
 /**
@@ -538,6 +566,7 @@ async function apiFetch<T>(path: string, options: ApiFetchOptions = {}): Promise
     }
   }
 
+  noteOptOut(call, res);
   const body = await res.text();
   if (body.length === 0) throw new ApiError(res.status, 'Empty response body', headerOf(res, 'x-correlation-id'));
   try {

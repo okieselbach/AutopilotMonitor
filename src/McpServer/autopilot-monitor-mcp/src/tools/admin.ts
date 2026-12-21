@@ -4,7 +4,7 @@ import { defineOp, type OperationRegistry } from './operation-tool.js';
 import type { CatalogContext } from './catalog.js';
 import { getResourceContent, withEventTypeNote, RESOURCE_NAMES } from '../resource-catalog.js';
 import { ALL_FIELDS, LEAN_LOCATION_ROW_KEYS, LOCATION_NOTE, LOCATION_ROW_KEYS, SESSION_FIELDS_DESCRIPTION, SESSION_ROW_CHARS, leanRowsOmission, locationProjection, parseSessionFields, projectRow, rowCharsOf, withProjection } from './session-fields.js';
-import { InvalidArgumentsError, READ_ONLY, READ_ONLY_OPEN, MUTATING, MAX_RESULT_SIZE_CHARS, LEAN_RAW_EVENT_FIELDS, LEAN_RAW_EVENT_OMISSION, leanFieldSelection, scanCappedPage, toolResultText, SessionIdSchema, TenantGuidSchema, ObjectIdSchema, tenantIdDescription, pageSizeDescription, CONTINUATION_DESCRIPTION, ContinuationSchema, trailingWindow, boundedWindowInput, windowBounds, windowDates, windowTimespan, offsetPageRequest, offsetNextLink, type OffsetPage, type PageSizeCapMark } from './shared.js';
+import { InvalidArgumentsError, READ_ONLY, READ_ONLY_OPEN, MUTATING, MAX_RESULT_SIZE_CHARS, LEAN_RAW_EVENT_FIELDS, LEAN_RAW_EVENT_OMISSION, leanFieldSelection, withEventLogTimeNote, sharedRanks, scanCappedPage, toolResultText, SessionIdSchema, TenantGuidSchema, ObjectIdSchema, tenantIdDescription, pageSizeDescription, CONTINUATION_DESCRIPTION, ContinuationSchema, trailingWindow, boundedWindowInput, windowBounds, windowDates, windowTimespan, offsetPageRequest, offsetNextLink, type OffsetPage, type PageSizeCapMark } from './shared.js';
 import { API_BASE_URL } from '../config.js';
 import { collectDeploymentState } from '../deployment-state.js';
 
@@ -100,6 +100,7 @@ export function buildFleetOverview(
 import { shapeVerdictCalibration } from '../verdict-calibration-shape.js';
 import { MCP_USAGE_VIEWS, shapeAccount, shapeOrganization, shapeOverview, usageWindow } from '../api-usage-shape.js';
 import { TENANT_ACTIVITY_CAPS, TENANT_ACTIVITY_VIEWS, shapeTenantActivity } from '../tenant-activity-shape.js';
+import { shapeAgentEfficiency, shapeGeography, shapeUsageMetrics } from '../metrics-shape.js';
 import type {
   AgentEfficiencyMetricsResponse,
   AppMetricsResponse,
@@ -251,36 +252,49 @@ export function shapeTimeAttribution(
 
 /**
  * get_metrics(metric="rules") without loss and with the rules that fired apart from the rest: `rules` holds the
- * rules that fired (most fires first), `silentRules` the rules evaluated in the window that never fired, without
- * the fire count, hit rate and confidence they have at 0 (most evaluations first). A single list ranked them
- * together, so a tie at 0 fires hid behind dozens of identical rows. With includeTrends each rule keeps the days it
- * was evaluated or fired (a silent rule: date and evaluationCount); without it the daily rows (the size driver)
- * stay out, with a note. topRuleByFireCount is left out when no rule fired: it named a rule with 0 fires.
+ * rules that fired (most fires first, each with its rank; rules with the same fire count share it), `silentRules`
+ * the rules evaluated in the window that never fired, without the fire count, hit rate and confidence they have at 0
+ * (most evaluations first). A single list ranked them together, so a tie at 0 fires hid behind dozens of identical
+ * rows. When every silent rule was evaluated equally often (the usual case: each analysis runs every rule), that
+ * count stands once in `silentRulesEvaluated` instead of on every row. With includeTrends each rule keeps the days it
+ * was evaluated or fired (a silent rule: date and evaluationCount); without it the daily rows (the size driver) stay
+ * out, with a note. topRuleByFireCount stays only when one rule has the most fires alone: on a tie or without a fire
+ * it named one rule of several, or a rule with 0 fires.
  */
 export function shapeRuleStats(data: RuleStatsResponse, includeTrends: boolean): Record<string, unknown> {
   const { rules = [], summary, regressions, ...rest } = data;
-  const fired = rules
+  const firedRows = rules
     .filter((r) => r.fireCount > 0)
-    .sort((a, b) => b.fireCount - a.fireCount || a.ruleId.localeCompare(b.ruleId))
-    .map(({ trend, ...r }) => ({
-      ...r,
-      ...(includeTrends ? { trend: (trend ?? []).filter((p) => p.evaluationCount > 0 || p.fireCount > 0) } : {}),
-    }));
-  const silent = rules
+    .sort((a, b) => b.fireCount - a.fireCount || a.ruleId.localeCompare(b.ruleId));
+  const ranks = sharedRanks(firedRows, (r) => r.fireCount);
+  const fired = firedRows.map(({ trend, ...r }, i) => ({
+    rank: ranks[i],
+    ...r,
+    ...(includeTrends ? { trend: (trend ?? []).filter((p) => p.evaluationCount > 0 || p.fireCount > 0) } : {}),
+  }));
+  const silentRows = rules
     .filter((r) => r.fireCount <= 0)
-    .sort((a, b) => b.evaluationCount - a.evaluationCount || a.ruleId.localeCompare(b.ruleId))
-    .map(({ trend, fireCount: _fires, hitRate: _rate, avgConfidenceScore: _confidence, ...r }) => ({
-      ...r,
-      ...(includeTrends
-        ? { trend: (trend ?? []).filter((p) => p.evaluationCount > 0).map((p) => ({ date: p.date, evaluationCount: p.evaluationCount })) }
-        : {}),
-    }));
+    .sort((a, b) => b.evaluationCount - a.evaluationCount || a.ruleId.localeCompare(b.ruleId));
+  const evaluatedAlike = silentRows.length > 1 && silentRows.every((r) =>
+    r.evaluationCount === silentRows[0].evaluationCount && r.sessionsEvaluated === silentRows[0].sessionsEvaluated);
+  const silent = silentRows.map(({ trend, fireCount: _fires, hitRate: _rate, avgConfidenceScore: _confidence, evaluationCount, sessionsEvaluated, ...r }) => ({
+    ...r,
+    ...(evaluatedAlike ? {} : { evaluationCount, sessionsEvaluated }),
+    ...(includeTrends
+      ? { trend: (trend ?? []).filter((p) => p.evaluationCount > 0).map((p) => ({ date: p.date, evaluationCount: p.evaluationCount })) }
+      : {}),
+  }));
   const { topRuleByFireCount, ...summaryRest } = summary ?? ({} as RuleStatsResponse['summary']);
+  const leadsAlone = fired.length > 0 && (fired.length === 1 || fired[1].rank > 1);
   return {
     ...rest,
-    ...(summary ? { summary: fired.length > 0 && topRuleByFireCount !== undefined ? { ...summaryRest, topRuleByFireCount } : summaryRest } : {}),
+    ...(summary ? { summary: leadsAlone && topRuleByFireCount !== undefined ? { ...summaryRest, topRuleByFireCount } : summaryRest } : {}),
+    counts: { fired: fired.length, silent: silent.length },
     regressions,
     rules: fired,
+    ...(evaluatedAlike
+      ? { silentRulesEvaluated: { evaluationCount: silentRows[0].evaluationCount, sessionsEvaluated: silentRows[0].sessionsEvaluated } }
+      : {}),
     silentRules: silent,
     ...(includeTrends
       ? {}
@@ -343,19 +357,22 @@ export function extractTenantList(data: unknown): Record<string, unknown>[] {
  * `query` is a case-insensitive substring match against `domainName` — the only
  * human-readable label in TENANT_SAFE_FIELDS (there is no displayName) — and,
  * forgivingly, against `tenantId` too so a pasted partial GUID resolves. Whitespace
- * is trimmed; a blank filter is a no-op (returns the list unchanged). Pure + testable.
+ * is trimmed; a blank filter is a no-op (returns the list unchanged). A set
+ * `detectionImprovementOptOut` narrows first (a row without the flag has not opted out). Pure + testable.
  */
 export function filterTenantList(
   tenants: Record<string, unknown>[],
-  filter: { tenantId?: string; query?: string },
+  filter: { tenantId?: string; query?: string; detectionImprovementOptOut?: boolean },
 ): Record<string, unknown>[] {
+  const optOut = filter.detectionImprovementOptOut;
+  const flagged = optOut === undefined ? tenants : tenants.filter((t) => (t.detectionImprovementOptOut === true) === optOut);
   const tid = filter.tenantId?.trim().toLowerCase();
   if (tid) {
-    return tenants.filter((t) => String(t.tenantId ?? '').toLowerCase() === tid);
+    return flagged.filter((t) => String(t.tenantId ?? '').toLowerCase() === tid);
   }
   const q = filter.query?.trim().toLowerCase();
-  if (!q) return tenants;
-  return tenants.filter((t) =>
+  if (!q) return flagged;
+  return flagged.filter((t) =>
     String(t.domainName ?? '').toLowerCase().includes(q)
     || String(t.tenantId ?? '').toLowerCase().includes(q));
 }
@@ -510,6 +527,7 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
   const mcpUsageWindow = trailingWindow(90, 30);
   if (ga) reg.add('get_metrics', 'mcp_usage', defineOp({
     annotations: READ_ONLY,
+    notesFor: mcpUsageWindow.note,
     input: {
       view: z.enum(MCP_USAGE_VIEWS).optional().default('summary')
         .describe('Default summary. organization needs tenantId, account needs userId.'),
@@ -554,6 +572,7 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
   const geoWindow = trailingWindow(365, 30);
   reg.add('get_metrics', 'geography', defineOp({
     annotations: READ_ONLY,
+    notesFor: geoWindow.note,
     input: {
       tenantId: z.string().optional().describe(tenantIdDescription(ga, delegated)),
       ...geoWindow.input,
@@ -577,7 +596,7 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
       const basePath = `${pickGlobalOrTenantPath('/api/global/metrics', '/api/metrics', tenantId)}/geographic`;
       const path = followNextLink(basePath, { tenantId, days, groupBy, pageSize }, continuation, { pageSize });
       const data = await apiFetch<GeographicMetricsResponse>(path, { signal: AbortSignal.timeout(GEO_TIMEOUT_MS) });
-      return toolResultText(data, MAX_RESULT_SIZE_CHARS.fleetAggregate);
+      return toolResultText(shapeGeography(data), MAX_RESULT_SIZE_CHARS.fleetAggregate);
     },
   }));
 
@@ -585,6 +604,7 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
   const locationWindow = trailingWindow(365, 30);
   reg.add('find_sessions', 'location', defineOp({
     annotations: READ_ONLY,
+    notesFor: locationWindow.note,
     input: {
       locationKey: z.string().optional().describe('Location key copied verbatim from a get_metrics(metric="geography") row (e.g. "US", "Saxony, DE", "Falkenstein, Saxony, DE"). Any grouping level works. If provided, country/region/city are ignored.'),
       country: z.string().optional().describe('Country filter, matched against the session GeoCountry exactly as shown by get_metrics(metric="geography") (typically a 2-letter code, e.g. "DE", "US", "CH"). Used when locationKey is not provided; lists the whole country on its own.'),
@@ -645,6 +665,7 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
   const agentPerformanceWindow = trailingWindow(365, 30);
   if (ga) reg.add('get_metrics', 'agent_performance', defineOp({
     annotations: READ_ONLY,
+    notesFor: agentPerformanceWindow.note,
     input: {
       ...agentPerformanceWindow.input,
       maxSessions: z.coerce.number().int().min(1).max(2000).optional().default(100)
@@ -723,6 +744,7 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
           totalBytesDown: sessions.reduce((a, s) => a + s.totalBytesDown, 0),
           totalRequests: sessions.reduce((a, s) => a + s.totalRequests, 0),
           avgLatencyMs: round(avg(lat)),
+          latencySessions: lat.length,
         },
         spool: {
           avgDepth: round(avg(sessions.map(s => s.avgSpoolDepth ?? 0))),
@@ -745,6 +767,7 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
   const agentEfficiencyWindow = trailingWindow(365, 30);
   if (ga) reg.add('get_metrics', 'agent_efficiency', defineOp({
     annotations: READ_ONLY,
+    notesFor: agentEfficiencyWindow.note,
     input: {
       ...agentEfficiencyWindow.input,
       maxSessions: z.coerce.number().int().min(1).max(2000).optional().default(500)
@@ -760,7 +783,7 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
       const data = await apiFetch<AgentEfficiencyMetricsResponse>(
         `/api/global/metrics/agent-efficiency${buildQuery({ days: agentEfficiencyWindow.days(args), limit: args.maxSessions, tenantId: args.tenantId })}`,
         { signal: AbortSignal.timeout(120_000) });
-      return toolResultText(data, MAX_RESULT_SIZE_CHARS.small);
+      return toolResultText(shapeAgentEfficiency(data), MAX_RESULT_SIZE_CHARS.small);
     },
   }));
 
@@ -768,6 +791,7 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
   const enrollmentsWindow = trailingWindow(365, 30);
   reg.add('get_metrics', 'enrollments', defineOp({
     annotations: READ_ONLY,
+    notesFor: enrollmentsWindow.note,
     input: {
       tenantId: z.string().optional().describe(tenantIdDescription(ga, delegated, undefined, 'Ignored — usage is scoped to your tenant.')),
       ...enrollmentsWindow.input,
@@ -781,7 +805,7 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
       // for non-GA callers instead of a blanket 403.
       const path = pickGlobalOrTenantPath('/api/global/metrics/usage', '/api/metrics/usage', tenantId);
       const data = await apiFetch<PlatformUsageMetrics>(`${path}${buildQuery({ tenantId, days })}`);
-      return toolResultText(data, MAX_RESULT_SIZE_CHARS.small);
+      return toolResultText(shapeUsageMetrics(data), MAX_RESULT_SIZE_CHARS.small);
     },
   }));
 
@@ -794,6 +818,7 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
   const fleetWindow = trailingWindow(365, 7);
   if (ga || delegated) reg.add('get_metrics', 'fleet', defineOp({
     annotations: READ_ONLY,
+    notesFor: fleetWindow.note,
     input: {
       ...fleetWindow.input,
       pageSize: z.coerce.number().int().min(1).max(200).optional()
@@ -843,17 +868,27 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
       tenantId: z.string().optional()
         .describe('Fetch exactly one tenant by its (case-insensitive) tenantId; an empty list if none exists. Takes ' +
                   'precedence over query.'),
+      // Platform roles only: the flag changes only what platform scope lists.
+      ...(ga ? {
+        detectionImprovementOptOut: z.boolean().optional()
+          .describe('true: only the tenants flagged detectionImprovementOptOut; false: only the others. Filter mode; ' +
+                    'combines with query.'),
+      } : {}),
       fields: z.string().optional()
         .describe('Comma-separated subset of safe fields to return (e.g. "tenantId,domainName"). tenantId is always ' +
                   'included; default: all safe fields. Applied server-side; unknown/secret keys are ignored.'),
       pageSize: z.coerce.number().int().min(1).max(1000).optional()
-        .describe(pageSizeDescription(100, 1000, 'Ignored in filter mode (query/tenantId).')),
+        .describe(pageSizeDescription(100, 1000,
+          ga ? 'Ignored in filter mode (query/tenantId/detectionImprovementOptOut).' : 'Ignored in filter mode (query/tenantId).')),
       continuation: ContinuationSchema.optional()
         .describe(CONTINUATION_DESCRIPTION + ' Ignored in filter mode.'),
     },
-    argPolicy: { query: 'text', fields: 'plain' },
+    argPolicy: { query: 'text', fields: 'plain', detectionImprovementOptOut: 'plain' },
     run: async (args) => {
       const { query, tenantId, fields, pageSize, continuation } = args;
+      // Declared for the platform roles only.
+      const detectionImprovementOptOut =
+        typeof args.detectionImprovementOptOut === 'boolean' ? args.detectionImprovementOptOut : undefined;
 
       // Filter mode (query or tenantId): resolve a tenant to its id in ONE tool call
       // instead of making the model page and eyeball. The tool exhausts /api/config/all
@@ -862,11 +897,14 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
       // extractTenantList (+ delegatedTenantListView) path the unfiltered listing uses, so
       // it can only ever narrow what the caller was already entitled to see. A query needs
       // domainName to match against, so ensure it survives an otherwise-narrow projection.
-      if (query || tenantId) {
-        const scanFields = (query && fields
-          && !fields.split(',').map((f) => f.trim()).includes('domainName'))
-          ? `${fields},domainName`
-          : fields;
+      if (query || tenantId || detectionImprovementOptOut !== undefined) {
+        // The filter keys must survive an otherwise narrow projection.
+        const requested = fields?.split(',').map((f) => f.trim());
+        const needed = [
+          ...(query ? ['domainName'] : []),
+          ...(detectionImprovementOptOut !== undefined ? ['detectionImprovementOptOut'] : []),
+        ].filter((key) => requested && !requested.includes(key));
+        const scanFields = fields && needed.length > 0 ? `${fields},${needed.join(',')}` : fields;
 
         const collected: Record<string, unknown>[] = [];
         let nextLink: string | undefined;
@@ -889,7 +927,7 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
           if (scannedPages >= TENANT_FILTER_MAX_PAGES) { truncated = true; break; }
         }
 
-        const matches = filterTenantList(collected, { tenantId, query });
+        const matches = filterTenantList(collected, { tenantId, query, detectionImprovementOptOut });
         return toolResultText(
           {
             count: matches.length,
@@ -999,6 +1037,7 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
   const verdictsWindow = trailingWindow(180);
   if (ga) reg.add('get_metrics', 'verdicts', defineOp({
     annotations: READ_ONLY,
+    notesFor: verdictsWindow.note,
     input: {
       tenantId: z.string().optional().describe(tenantIdDescription(ga, delegated)),
       ...verdictsWindow.input,
@@ -1021,6 +1060,7 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
   const growthWindow = trailingWindow(365);
   if (ga) reg.add('get_metrics', 'growth', defineOp({
     annotations: READ_ONLY,
+    notesFor: growthWindow.note,
     input: {
       ...growthWindow.input,
       timeZone: z.string().max(64).optional()
@@ -1044,6 +1084,7 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
   const tenantActivityWindow = trailingWindow(90);
   if (ga) reg.add('get_metrics', 'tenant_activity', defineOp({
     annotations: READ_ONLY,
+    notesFor: tenantActivityWindow.note,
     input: {
       ...tenantActivityWindow.input,
       view: z.enum(TENANT_ACTIVITY_VIEWS).optional()
@@ -1221,7 +1262,9 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
     input: {},
     run: async () => {
       const data = await apiFetch<MaintenanceTasksResponse>('/api/maintenance/tasks');
-      return toolResultText(data, MAX_RESULT_SIZE_CHARS.small);
+      // The wire leaves the period of an on-request task out; the notes explain periodHours=null, so it is said.
+      const tasks = data.tasks.map((task) => ({ ...task, periodHours: task.periodHours ?? null }));
+      return toolResultText({ ...data, tasks }, MAX_RESULT_SIZE_CHARS.small);
     },
   }));
 
@@ -1465,11 +1508,11 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
       // forward so the model isn't misled by an empty-but-continuable page. The server
       // bounds each page by its own scan budget; should a call still time out, retry once
       // with a halved pageSize on the same cursor instead of failing identically twice.
-      const data = withEventTypeNote(
+      const data = withEventLogTimeNote(withEventTypeNote(
         await scanWithTimeoutFallback(path, basePath, effectivePageSize(pageSize, continuation)),
         eventType,
         !continuation && !severity && !source && !startedAfter && !startedBefore,
-      );
+      ));
       // Announce the omission in-band so a reader of the result knows DataJson exists and how to get it.
       return toolResultText(leanDefaultApplied ? { ...data, ...LEAN_RAW_EVENT_OMISSION } : data, MAX_RESULT_SIZE_CHARS.events);
     },
@@ -1692,11 +1735,12 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
   const vulnerabilityWindow = trailingWindow(365, 30);
   reg.add('get_metrics', 'vulnerabilities', defineOp({
     annotations: READ_ONLY,
+    notesFor: vulnerabilityWindow.note,
     input: {
       tenantId: z.string().optional().describe(tenantIdDescription(ga, delegated)),
       ...vulnerabilityWindow.input,
       topN: z.coerce.number().int().min(1).max(100).optional().default(20)
-        .describe('How many top CVEs to return, ranked by affected device count (1-100, default 20); also sizes topSoftware (at most 20).'),
+        .describe('How many top CVEs to return, ranked by affected sessions (1-100, default 20); also sizes topSoftware (at most 20).'),
       includeSelfUpdating: z.boolean().optional().default(false)
         .describe('Count self-updating software too.'),
     },
@@ -1718,6 +1762,7 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
   const appsWindow = trailingWindow(365, 30);
   reg.add('get_metrics', 'apps', defineOp({
     annotations: READ_ONLY,
+    notesFor: appsWindow.note,
     input: {
       tenantId: z.string().optional().describe(tenantIdDescription(ga, delegated, undefined, 'Ignored — metrics are scoped to your tenant.')),
       ...appsWindow.input,
@@ -1770,7 +1815,8 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
     run: async (args) => {
       const tenantId = enforceDelegatedTenant(args.tenantId);
       const data = await apiFetch<GetSessionTimeAttributionResponse>(`/api/sessions/${args.sessionId}/time-attribution${buildQuery({ tenantId })}`);
-      return toolResultText(data, MAX_RESULT_SIZE_CHARS.small);
+      // The wire leaves an absent breakdown out; the notes explain breakdown=null, so it is said.
+      return toolResultText({ ...data, breakdown: data.breakdown ?? null }, MAX_RESULT_SIZE_CHARS.small);
     },
   }));
 
@@ -1782,6 +1828,7 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
   const devicesWindow = trailingWindow(365);
   reg.add('get_metrics', 'devices', defineOp({
     annotations: READ_ONLY,
+    notesFor: devicesWindow.note,
     input: {
       serialNumber: z.string().min(1).max(128).optional()
         .describe('Device serial number (trimmed, case-insensitive). Omit for the fleet FTR rollup.'),
@@ -1798,7 +1845,8 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
         // Member route with TenantScoping.QueryParam — the same route serves every role;
         // a GA/delegated caller passes tenantId for cross-tenant reads.
         const data = await apiFetch<GetDeviceHistoryResponse>(`/api/metrics/device-history${buildQuery({ serialNumber, tenantId })}`);
-        return toolResultText(data, MAX_RESULT_SIZE_CHARS.small);
+        // The wire leaves an absent history out; the notes explain history=null, so it is said.
+        return toolResultText({ ...data, history: data.history ?? null }, MAX_RESULT_SIZE_CHARS.small);
       }
       const days = devicesWindow.days(args);
       const path = pickGlobalOrTenantPath('/api/global/metrics/device-journeys', '/api/metrics/device-journeys', tenantId);

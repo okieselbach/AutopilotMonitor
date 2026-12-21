@@ -39,7 +39,7 @@ namespace AutopilotMonitor.Functions.Functions.Metrics
 
                 var response = req.CreateResponse(HttpStatusCode.OK);
                 // The archive has no tenant filter: a platform-role read is always platform scope.
-                var hidden = await _optOut.HiddenTenantsAsync(requestCtx, explicitTenantId: null);
+                var hidden = await _optOut.HiddenTenantsAsync(req, explicitTenantId: null);
                 await response.WriteAsJsonAsync(BuildResponsePayload(versions, requestCtx.HasGlobalScope, hidden));
                 return response;
             }

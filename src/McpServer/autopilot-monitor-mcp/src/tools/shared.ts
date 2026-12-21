@@ -1,8 +1,9 @@
 import type { ToolAnnotations } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import { PRETTY_JSON } from '../config.js';
-import { buildQuery, effectivePageSize, followNextLink, getCurrentOperation, isPrettyJsonRequested, nextLinkParam, scanWithTimeoutFallback, withQueryOverrides, type OperationCall, type ScanMarks } from '../client.js';
+import { buildQuery, effectivePageSize, extractItems, followNextLink, getCurrentOperation, isPrettyJsonRequested, nextLinkParam, scanWithTimeoutFallback, withQueryOverrides, type OperationCall, type ScanMarks } from '../client.js';
 import { COVERAGE_EVENT_FIELDS } from '../session-coverage.js';
+import { APP_SUMMARY_EVENT_FIELDS } from '../session-app-installs.js';
 
 /**
  * Projection sent by query_events(mode="timeline") when the caller omits `fields`: everything an event
@@ -48,6 +49,34 @@ export const LEAN_RAW_EVENT_OMISSION = {
     'eventType/severity/source includes it by default, and a nextLink keeps whatever projection you chose.',
 } as const;
 
+const EVENT_LOG_TIME_NOTE =
+  'data.entry_N of an event-log read (data.log_name) begin with the device\'s local time, its UTC offset not ' +
+  'recorded; the event times are UTC.';
+
+/** An event-log entry key: the agent's event-log collector writes the only entry_N keys. */
+const EVENT_LOG_ENTRY_KEY = /^entry_\d+$/;
+
+/**
+ * An event that carries event-log entries, parsed (`data`, also when a projection names single entries) or in the raw
+ * DataJson string.
+ */
+function isEventLogRead(item: unknown): boolean {
+  if (!item || typeof item !== 'object') return false;
+  const row = item as Record<string, unknown>;
+  const data = row.data;
+  if (data && typeof data === 'object' && Object.keys(data).some((key) => EVENT_LOG_ENTRY_KEY.test(key))) return true;
+  return typeof row.DataJson === 'string' && /"entry_\d+"\s*:/.test(row.DataJson);
+}
+
+/**
+ * The agent writes each event-log entry with the Windows record's local time and no offset, while every event time
+ * is UTC: a page that holds such a read says so where the entries are read.
+ */
+export function withEventLogTimeNote<T extends object>(page: T): T & { eventLogTimeNote?: string } {
+  const items = extractItems(page as Record<string, unknown>);
+  return items?.some(isEventLogRead) ? { ...page, eventLogTimeNote: EVENT_LOG_TIME_NOTE } : page;
+}
+
 /**
  * The default projection of an event read follows intent (30-day usage telemetry, 2026-09-02):
  * an UNFILTERED first page is a timeline skim and leaves the payload out (the lean fields); a
@@ -72,6 +101,9 @@ export function leanFieldSelection(
  * siblings (errorCode/errorText on the key events), requested as `data.<key>` slices so the
  * backend never ships the full payload for a summary that drops it anyway.
  */
+/** Why a tenant's data is for its own support case only; both opt-out notices carry it. */
+export const OPT_OUT_REASON = 'withdrew the instruction for detection-improvement analysis (DPA purpose 4)';
+
 /**
  * Detection-improvement opt-out (DPA purpose 4): the backend marks a session whose tenant withdrew the
  * instruction (platform roles only). Spread first into a session tool's result so the notice leads it.
@@ -80,10 +112,33 @@ export function supportOnlyNotice(resp: { tenantDetectionImprovementOptOut?: boo
   return resp?.tenantDetectionImprovementOptOut
     ? {
         notice:
-          "Support only: this tenant withdrew the instruction for detection-improvement analysis (DPA purpose 4). " +
+          `Support only: this tenant ${OPT_OUT_REASON}. ` +
           "Use this session only for that tenant's own support case, never to develop rules, IME log patterns or the decision engine.",
       }
     : {};
+}
+
+/**
+ * The opt-out lines of one tool call, from what the backend stated on its reads: the read named an
+ * opted-out tenant, or a platform-wide list left opted-out tenants out. Undefined when neither applies.
+ */
+export function optOutNotice(signal: { hiddenTenants: number; supportOnly: boolean } | undefined, statesReason: boolean): string | undefined {
+  if (!signal) return undefined;
+  const lines: string[] = [];
+  if (signal.supportOnly && !statesReason) {
+    lines.push(
+      `Support only: the tenant this read names ${OPT_OUT_REASON}. ` +
+      "Use its data only for that tenant's own support case, never to develop rules, IME log patterns or the decision engine.",
+    );
+  }
+  if (signal.hiddenTenants > 0) {
+    const n = signal.hiddenTenants;
+    lines.push(
+      `Opt-out: ${n} tenant${n === 1 ? '' : 's'} flagged detectionImprovementOptOut (get_tenants) ${n === 1 ? 'is' : 'are'} ` +
+      'left out of this answer; read one only for its own support case, by naming it.',
+    );
+  }
+  return lines.length > 0 ? lines.join(' ') : undefined;
 }
 
 export const SUMMARY_EVENT_FIELDS =
@@ -96,7 +151,9 @@ export const SUMMARY_EVENT_FIELDS =
   'data.errorCodeInfo,data.exitCodeInfo,data.hresultInfo,data.hresultFromWin32Info,' +
   // Observation-coverage slices (session-coverage.ts): the health/lifecycle payload keys the
   // `coverage` block folds — still per-key, never the whole payload.
-  COVERAGE_EVENT_FIELDS;
+  COVERAGE_EVENT_FIELDS + ',' +
+  // The app counts of stats.appInstalls (session-app-installs.ts).
+  APP_SUMMARY_EVENT_FIELDS;
 
 /**
  * Zod validator for session IDs. Sessions are UUIDs and the value is
@@ -680,7 +737,45 @@ export function trailingWindow<D extends number | undefined = undefined>(maxDays
       to: IsoInstantSchema.optional(),
     },
     days: (args: WindowArgs) => (windowDays(args, maxDays) ?? defaultDays) as D extends number ? number : number | undefined,
+    /** The operation's notesFor: a from that became whole days says so (see windowDaysNote). */
+    note: (args: WindowArgs) => windowDaysNote(args, maxDays),
   };
+}
+
+/** What windowDays made of a `from`: whole days, so the window can begin earlier than the instant asked for. */
+export function windowDaysNote(args: WindowArgs, maxDays: number, now = Date.now()): string | undefined {
+  if (args.from === undefined) return undefined;
+  const days = windowDays(args, maxDays, now)!;
+  return `from=${args.from} became days=${days}: this operation takes whole days only, so its window can begin before from.`;
+}
+
+/**
+ * The instants of a window of `days` x 24 h that ends at `end` (the backend counts back from its own clock at
+ * the call; the MCP's clock is the same to within the request time). Only for operations whose backend counts
+ * back from now in hours, not in calendar days.
+ */
+/**
+ * `{ window }` for the `days` days that end at `end`, ready to spread into a result; nothing when either is unknown
+ * (the API leaves out null fields).
+ */
+export function rollingWindow(
+  days: number | undefined,
+  end: number,
+): { window?: { start: string; end: string } } {
+  if (typeof days !== 'number' || !Number.isFinite(days) || !Number.isFinite(end)) return {};
+  return { window: { start: new Date(end - days * DAY_MS).toISOString(), end: new Date(end).toISOString() } };
+}
+
+/**
+ * Ranks of a list sorted by `value`, highest first: rows with the same value share the rank of the first of them
+ * (1, 2, 2, 4). A rank by position would turn a tie into an order the data does not have.
+ */
+export function sharedRanks<T>(sorted: readonly T[], value: (row: T) => number): number[] {
+  const ranks: number[] = [];
+  sorted.forEach((row, i) => {
+    ranks.push(i > 0 && value(row) === value(sorted[i - 1]) ? ranks[i - 1] : i + 1);
+  });
+  return ranks;
 }
 
 /** The window arguments of an operation whose backend takes a start and an end. */
