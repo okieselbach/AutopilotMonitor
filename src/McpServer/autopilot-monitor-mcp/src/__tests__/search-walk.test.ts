@@ -64,7 +64,10 @@ function rankingOf(keywords: string[], { topK = 10, minScore = 0.1, semantic = n
 
 const BUDGET = { pageSize: 10, maxPagesPerType: 1000, wallClockMs: 60_000 };
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
 
 const TYPES = ['app_install_failed', 'app_install_completed', 'bitlocker_status', 'script_failed', 'error_detected', 'log_entry'];
 const WORDS = ['app', 'install', 'failed', 'bitlocker', 'portal', 'restarted', 'do', 'ime', '0x80248007', '-2145091577', 'timeout', 'stuck', 'esp'];
@@ -212,6 +215,36 @@ describe('the walk', () => {
     expect(reads.filter((type) => type === 'portal_opened').length).toBeLessThan(3);
   });
 
+  it('gives the strongest types the time the budget has for them, the others no more than theirs', async () => {
+    const types = ['log_entry', 'portal_opened', 'disk_space', 'portal_closed'];
+    const rows = types.flatMap((type) => Array.from({ length: 200 }, (_, i) => row(type, `${type}${i}`, T0 - i, 'x')));
+    const readsWithin = async (strongestMs?: number) => {
+      const reads: string[] = [];
+      let t = 0;
+      const fetchPage = async (path: string) => {
+        t += 10;
+        return backend(rows, reads)(path);
+      };
+      const budget = { pageSize: 10, maxPagesPerType: 5, wallClockMs: 60, firstPagesMs: 1_000, strongestMs };
+      await fetchEventsViaIndex(types, BASE, undefined, budget, {
+        fetchPage, concurrency: 1, now: () => t, ranking: rankingOf(['portal'], { topK: 500 }),
+      });
+      return types.map((type) => reads.filter((r) => r === type).length);
+    };
+    expect(await readsWithin()).toEqual([1, 4, 1, 3]);
+    expect(await readsWithin(200)).toEqual([1, 5, 1, 5]);
+  });
+
+  it('takes the strongest type among those it reads, not among those beyond the cap', async () => {
+    const read = Array.from({ length: MAX_EVENT_TYPE_CANDIDATES }, (_, i) => (i === 3 ? 'portal_opened' : `type_${i}`));
+    const rows = read.flatMap((type) => Array.from({ length: 30 }, (_, i) => row(type, `${type}${i}`, T0 - i, 'x')));
+    const reads: string[] = [];
+    await fetchEventsViaIndex([...read, 'portal_closed_early'], BASE, undefined, BUDGET, {
+      fetchPage: backend(rows, reads), ranking: rankingOf(['portal', 'closed', 'early'], { topK: 50 }),
+    });
+    expect(reads[0]).toBe('portal_opened');
+  });
+
   it('reads no further in a type whose best event would be below minScore', async () => {
     const rows = Array.from({ length: 30 }, (_, i) => row('log_entry', `s${i}`, T0 - i, 'x'));
     const reads: string[] = [];
@@ -333,12 +366,13 @@ describe('query_events(mode="search") across sessions', () => {
   const TENANT = '11111111-1111-4111-8111-111111111111';
 
   /** One search against a backend whose every page holds equal failures and links another; returns the requested pages. */
-  async function search(args: Record<string, unknown>, global = true) {
+  async function search(args: Record<string, unknown>, global = true, onPage = (): unknown => undefined) {
     const pages: URLSearchParams[] = [];
     vi.stubGlobal('fetch', vi.fn(async (input: string | URL) => {
       const url = new URL(String(input));
       const query = url.searchParams;
       pages.push(query);
+      onPage();
       const [type, at] = [query.get('eventType')!, Number(query.get('continuation') ?? 0)];
       const events = Array.from({ length: 12 }, (_, i) => row(type, `s-${type}-${at + i}`, T0 - at - i, 'installation'));
       const body = { events, nextLink: `${url.pathname}?eventType=${type}&pageSize=${query.get('pageSize')}&continuation=${at + 12}` };
@@ -370,6 +404,13 @@ describe('query_events(mode="search") across sessions', () => {
     expect(pages).toHaveLength(10);
     expect(body.recallNote).toContain('stopped at its page/time budget');
     expect((await search({ query: 'zebra', eventType: 'app_install_failed', tenantId: TENANT })).pages).toHaveLength(5);
+  });
+
+  it('gives the strongest type of a search across tenants the time to read its 1,000 sessions', async () => {
+    let t = T0;
+    vi.spyOn(Date, 'now').mockImplementation(() => t);
+    const { pages } = await search({ query: 'zebra', eventType: 'app_install_failed' }, true, () => (t += 1_200));
+    expect(pages.map((p) => p.get('pageSize'))).toEqual(Array.from({ length: 10 }, () => '100'));
   });
 
   it('reads on at depth="deep" although the list is settled', async () => {

@@ -104,6 +104,8 @@ interface FetchBudget {
   wallClockMs: number;
   /** The time for the first page of every type, where it may take longer than reading on. */
   firstPagesMs?: number;
+  /** The time for reading on in the types that can hold the strongest hit, where they may take longer than the others. */
+  strongestMs?: number;
   /** Read on after the result list is settled: the caller wants the counts too. */
   exhaustive?: boolean;
 }
@@ -149,9 +151,13 @@ const FAST_TENANT_BUDGET: FetchBudget = { pageSize: 200, maxPagesPerType: 5, wal
  * "fast" depth across all tenants: the same 1,000 sessions per type at most, in smaller pages. The backend reads a
  * fixed number of sessions per second however many requests ask at once, so the only faster search is one that reads
  * less: a first page of every type costs half, and the rest of the time goes to the types that can still improve the list.
- * A busy backend takes seconds for a page; a type not looked at once is a worse answer than a late one.
+ * A busy backend takes seconds for a page; a type not looked at once is a worse answer than a late one. The pages of
+ * one type come one after the other, about a second each: the strongest type needs more than the 8 s of the others to
+ * reach its 1,000 sessions, and a rare hit (an error code, an app few devices have) can lie at the end of them.
  */
-const FAST_PLATFORM_BUDGET: FetchBudget = { pageSize: 100, maxPagesPerType: 10, wallClockMs: 8_000, firstPagesMs: 20_000 };
+const FAST_PLATFORM_BUDGET: FetchBudget = {
+  pageSize: 100, maxPagesPerType: 10, wallClockMs: 8_000, firstPagesMs: 20_000, strongestMs: 15_000,
+};
 
 /**
  * "deep" depth: wide multi-page recall, bounded by a generous wall-clock. Prefer waiting a
@@ -352,8 +358,9 @@ interface TypeWalk {
  * Reads /api/raw/events for the candidate event types: the first page of each, in candidate order, and page by page
  * the type that can still hold the strongest hit, the least-read one among equals; one such type begins at once, the
  * others after the first pages. It stops when no unread event can
- * enter the result list any more (`settled`; an exhaustive budget reads on), or at the budget. Candidates beyond
- * MAX_EVENT_TYPE_CANDIDATES are never read, only considered for `settled`.
+ * enter the result list any more (`settled`; an exhaustive budget reads on), or at the budget, which may give the
+ * strongest types more time than the others. Candidates beyond MAX_EVENT_TYPE_CANDIDATES are never read, only
+ * considered for `settled`.
  *
  * Returns the events (each tagged with `_sessionId`) in candidate order whatever finished first, whether a page was
  * left unread (`truncated`), and whether at least one page was fetched (`anySucceeded` — drives the legacy-fallback
@@ -392,15 +399,16 @@ export async function fetchEventsViaIndex(
   let failed = false;
 
   const canImprove = (walk: TypeWalk): boolean => !best || best.admits(walk.ceiling, walk.newestUnread);
-  const highest = Math.max(...walks.map((walk) => walk.ceiling));
+  const highest = Math.max(...walks.slice(0, MAX_EVENT_TYPE_CANDIDATES).map((walk) => walk.ceiling));
+  const timeToReadOn = (walk: TypeWalk): number =>
+    (walk.ceiling === highest ? budget.strongestMs : undefined) ?? budget.wallClockMs;
   const pickNext = (): TypeWalk | undefined => {
     const elapsed = now() - start;
     const idle = walks.filter((walk) => walk.next !== undefined && !walk.reading);
     const first = elapsed <= (budget.firstPagesMs ?? budget.wallClockMs) ? idle.find((walk) => walk.pages === 0) : undefined;
-    const onward = elapsed <= budget.wallClockMs
-      ? idle.filter((walk) => walk.pages < budget.maxPagesPerType && canImprove(walk))
-        .sort((a, b) => b.ceiling - a.ceiling || a.pages - b.pages)[0]
-      : undefined;
+    const onward = idle
+      .filter((walk) => elapsed <= timeToReadOn(walk) && walk.pages < budget.maxPagesPerType && canImprove(walk))
+      .sort((a, b) => b.ceiling - a.ceiling || a.pages - b.pages)[0];
     if (!first || !onward) return first ?? onward;
     // The strongest type goes first and reads on beside the first pages of the others: its pages come one after the
     // other, so begun only after them it would not get far enough back for a rare hit, such as an error code.
