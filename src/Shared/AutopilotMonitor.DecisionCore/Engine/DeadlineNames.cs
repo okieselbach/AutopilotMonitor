@@ -211,6 +211,15 @@ namespace AutopilotMonitor.DecisionCore.Engine
         /// </summary>
         public const string OobeUpdatePhaseMode = "oobeUpdatePhaseMode";
 
+        /// <summary>
+        /// On <c>SystemRebootObserved</c>: file name of the process that initiated the restart, or one
+        /// of <see cref="RestartInitiators"/>. Missing → the agent predates the field.
+        /// </summary>
+        public const string RestartInitiator = "restartInitiator";
+
+        /// <summary>On <c>SystemRebootObserved</c>: the shutdown reason code; missing without a process.</summary>
+        public const string RestartReasonCode = "restartReasonCode";
+
         // --- InformationalEvent payload (plan §1.3, single-rail refactor) ------------
         // Mirrors the EnrollmentEvent fields the reducer must reconstruct for the
         // EmitEventTimelineEntry effect. EventType / Source are mandatory; the rest are

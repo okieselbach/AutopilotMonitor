@@ -572,6 +572,13 @@ namespace AutopilotMonitor.Agent.V2.Runtime
                     ["previousExitType"] = previousExit?.ExitType ?? string.Empty,
                     ["lastBootUtc"] = previousExit?.LastBootUtc?.ToString("o") ?? string.Empty,
                 };
+                var initiator = previousExit?.RestartInitiator;
+                if (initiator != null)
+                {
+                    payload[SignalPayloadKeys.RestartInitiator] = initiator.Process;
+                    if (!string.IsNullOrEmpty(initiator.ReasonCode))
+                        payload[SignalPayloadKeys.RestartReasonCode] = initiator.ReasonCode;
+                }
 
                 ingressSink.Post(
                     kind: DecisionSignalKind.SystemRebootObserved,

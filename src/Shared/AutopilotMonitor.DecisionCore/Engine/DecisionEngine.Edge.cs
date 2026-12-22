@@ -1336,6 +1336,15 @@ namespace AutopilotMonitor.DecisionCore.Engine
                     timelineParams["previousExitType"] = previousExitType ?? string.Empty;
                 if (signal.Payload.TryGetValue("lastBootUtc", out var lastBootUtc))
                     timelineParams["lastBootUtc"] = lastBootUtc ?? string.Empty;
+                if (signal.Payload.TryGetValue(SignalPayloadKeys.RestartInitiator, out var initiator)
+                    && !string.IsNullOrEmpty(initiator))
+                {
+                    timelineParams[SignalPayloadKeys.RestartInitiator] = initiator;
+                    timelineParams["message"] = RestartInitiators.Describe(initiator);
+                    if (signal.Payload.TryGetValue(SignalPayloadKeys.RestartReasonCode, out var reasonCode)
+                        && !string.IsNullOrEmpty(reasonCode))
+                        timelineParams[SignalPayloadKeys.RestartReasonCode] = reasonCode;
+                }
             }
 
             var timelineEffect = new DecisionEffect(
