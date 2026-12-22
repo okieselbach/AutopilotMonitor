@@ -6,7 +6,7 @@ import type { CatalogContext } from './catalog.js';
 import type { SearchProvider, SearchResult } from '../search-provider.js';
 import { READ_ONLY, MAX_RESULT_SIZE_CHARS, toolResultText, SessionIdSchema, isBenignHealthDetectionReport, tenantIdDescription, boundedWindowInput, windowBounds } from './shared.js';
 import { keyEventErrorCode } from '../session-key-events.js';
-import { scriptNameField, scriptNamesOf } from '../script-names.js';
+import { scriptNameField, scriptNamesOf, scriptRefOf } from '../script-names.js';
 import type {
   EnrollmentEvent,
   GetSessionEventsResponse,
@@ -25,6 +25,8 @@ type EventEntry = {
   message?: string; timestamp?: string; phase?: string | number;
   data?: Record<string, unknown>; _sessionId?: string;
   sessionId?: string; tenantId?: string;
+  /** Display name of the script a script event is about; the stored event carries only its id. */
+  scriptName?: string;
 };
 
 /**
@@ -1111,6 +1113,7 @@ export function dedupeSynonymConcepts(keywords: string[]): string[] {
 const FIELD_WEIGHTS = {
   eventType: 3.0,
   message: 2.0,
+  scriptName: 2.0,
   source: 1.5,
   severity: 1.0,
   data: 0.5,
@@ -1123,6 +1126,7 @@ const FIELD_WEIGHTS = {
 export const SCORED_FIELDS: ReadonlyArray<{ name: string; weight: number; text: (e: EventEntry) => string }> = [
   { name: 'eventType', weight: FIELD_WEIGHTS.eventType, text: (e) => (e.eventType ?? '').toLowerCase() },
   { name: 'message', weight: FIELD_WEIGHTS.message, text: (e) => (e.message ?? '').toLowerCase() },
+  { name: 'scriptName', weight: FIELD_WEIGHTS.scriptName, text: (e) => (e.scriptName ?? '').toLowerCase() },
   { name: 'source', weight: FIELD_WEIGHTS.source, text: (e) => (e.source ?? '').toLowerCase() },
   { name: 'severity', weight: FIELD_WEIGHTS.severity, text: (e) => (e.severity ?? '').toLowerCase() },
   { name: 'data', weight: FIELD_WEIGHTS.data, text: (e) => (e.data ? JSON.stringify(e.data).toLowerCase() : '') },
@@ -1490,15 +1494,25 @@ export function errorCodeHits(
 
 const asEnrollmentEvent = (e: EventEntry): Partial<EnrollmentEvent> => ({ eventType: e.eventType, data: e.data });
 
-/** The names of the scripts among the events, looked up in each event's own tenant (`tenantId` when the search has one). */
-async function scriptNamesByTenant(events: EventEntry[], tenantId: string | undefined): Promise<Map<string, string>> {
-  const byTenant = new Map<string | undefined, EventEntry[]>();
+/** The script events by the tenant whose Intune names the script (`tenantId` when the search has one). */
+function scriptEventsByTenant(events: EventEntry[], tenantId: string | undefined): Map<string | undefined, Array<Partial<EnrollmentEvent>>> {
+  const byTenant = new Map<string | undefined, Array<Partial<EnrollmentEvent>>>();
   for (const e of events) {
+    const event = asEnrollmentEvent(e);
+    if (scriptRefOf(event) === undefined) continue;
     const tenant = tenantId ?? e.tenantId;
-    byTenant.set(tenant, [...(byTenant.get(tenant) ?? []), e]);
+    const own = byTenant.get(tenant);
+    if (own) own.push(event);
+    else byTenant.set(tenant, [event]);
   }
-  const names = await Promise.all([...byTenant].map(([tenant, own]) => scriptNamesOf(own.map(asEnrollmentEvent), tenant)));
-  return new Map(names.flatMap((m) => [...m]));
+  return byTenant;
+}
+
+/** The events with the names of their scripts, one lookup per tenant. */
+async function withScriptNames(events: EventEntry[], tenantId: string | undefined): Promise<EventEntry[]> {
+  const byTenant = scriptEventsByTenant(events, tenantId);
+  const names = new Map((await Promise.all([...byTenant].map(([tenant, own]) => scriptNamesOf(own, tenant)))).flatMap((m) => [...m]));
+  return names.size === 0 ? events : events.map((e) => ({ ...e, ...scriptNameField(asEnrollmentEvent(e), names) }));
 }
 
 export interface MatchedType {
@@ -1726,8 +1740,13 @@ export function addSearchOperations(reg: OperationRegistry, ctx: CatalogContext)
       const keywordSpecificity = computeKeywordSpecificity(queryKeywords);
       const isGeneric = genericWordTest([knowledgeBase, docs?.vector]);
 
-      const { events, sessionIds, searchMethod, truncated, semanticTypeScores, nameTypeScores, semanticRan } =
+      const { events: fetched, sessionIds, searchMethod, truncated, semanticTypeScores, nameTypeScores, semanticRan } =
         await fetchSessionEvents(sessionId, tenantId, queryKeywords, preset.budget, query, eventTypeIndex, keywordSpecificity, isGeneric, { eventType, ...window });
+
+      // A script's message holds only its id, so its name has to be there before the scoring to count as a match. That
+      // is one lookup while one tenant is behind the search; otherwise only the hits returned are named.
+      const oneTenant = scriptEventsByTenant(fetched, tenantId).size <= 1;
+      const events = oneTenant ? await withScriptNames(fetched, tenantId) : fetched;
 
       const boostFailures = queryHasProblemIntent(queryKeywords);
       const scored = await scoreEvents(events, queryKeywords, boostFailures, semanticTypeScores, keywordSpecificity, minScore, isGeneric);
@@ -1735,8 +1754,9 @@ export function addSearchOperations(reg: OperationRegistry, ctx: CatalogContext)
       rankEvents(scored, !sessionId);
       const errorCodes = errorCodeHits(queryKeywords, scored);
       const top = diversifyBySession(scored, topK, 2, guaranteedTopRanked);
-      const scriptNames = await scriptNamesByTenant(top.map((s) => s.event), tenantId);
-      const results = top.map((s) => ({
+      const topEvents = top.map((s) => s.event);
+      const shown = oneTenant ? topEvents : await withScriptNames(topEvents, tenantId);
+      const results = top.map((s, i) => ({
         score: Math.round(s.score * 1000) / 1000,
         matchedKeywords: s.matchedKeywords,
         bestFields: s.bestFields,
@@ -1750,7 +1770,7 @@ export function addSearchOperations(reg: OperationRegistry, ctx: CatalogContext)
         phase: s.event.phase,
         timestamp: s.event.timestamp,
         message: s.event.message,
-        ...scriptNameField(asEnrollmentEvent(s.event), scriptNames),
+        scriptName: shown[i].scriptName,
         ...keyEventErrorCode(s.event.data, s.event.source),
       }));
 

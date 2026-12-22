@@ -42,17 +42,22 @@ export function scriptRefOf(event: Partial<EnrollmentEvent>): string | undefined
 
 /** The names of the scripts these events name, by ref; empty when none is known. */
 export async function scriptNamesOf(events: ReadonlyArray<Partial<EnrollmentEvent>>, tenantId: string | undefined): Promise<Map<string, string>> {
-  const refs = [...new Set(events.map(scriptRefOf).filter((ref) => ref !== undefined))].slice(0, MAX_REFS);
+  const refs = [...new Set(events.map(scriptRefOf).filter((ref) => ref !== undefined))];
   if (refs.length === 0 || !tenantId) return new Map();
+  const requests = Array.from({ length: Math.ceil(refs.length / MAX_REFS) }, (_, i) => refs.slice(i * MAX_REFS, (i + 1) * MAX_REFS));
+  return new Map((await Promise.all(requests.map((part) => lookupNames(part, tenantId)))).flat());
+}
+
+async function lookupNames(refs: string[], tenantId: string): Promise<Array<[string, string]>> {
   try {
     const data = await apiFetch<GetScriptDisplayNamesResponse>(`/api/tenants/${encodeURIComponent(tenantId)}/scripts/display-names`, {
       method: 'POST',
       body: jsonBody<ScriptDisplayNamesRequest>({ refs }),
       signal: AbortSignal.timeout(LOOKUP_TIMEOUT_MS),
     });
-    return new Map(Object.entries(data.refs ?? {}).filter((entry): entry is [string, string] => typeof entry[1] === 'string' && entry[1] !== ''));
+    return Object.entries(data.refs ?? {}).filter((entry): entry is [string, string] => typeof entry[1] === 'string' && entry[1] !== '');
   } catch {
-    return new Map();
+    return [];
   }
 }
 

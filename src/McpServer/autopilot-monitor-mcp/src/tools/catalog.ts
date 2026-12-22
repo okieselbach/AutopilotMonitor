@@ -189,8 +189,8 @@ export function catalogSpecs(ctx: CatalogContext): ToolSpec[] {
             'literal overlap. semanticOnly flags hits without a keyword match. Problem wording (error, fail, stuck, ' +
             'timeout) lifts failure and Warning events; across sessions the newest of equal hits comes first. An event ' +
             'with an error code the query names leads, in any spelling (0x80070002 = -2147024894); errorCodes counts the ' +
-            'scanned events per code. Only the top topK return: compare resultCount with ' +
-            'eventsMatched; matchedSessionIds are the sessions to drill into. Without sessionId, recall is driven by ' +
+            'scanned events per code. The words of a script\'s name count when the search covers one tenant or session. ' +
+            'Only the top topK return: compare resultCount with eventsMatched; matchedSessionIds are the sessions to drill into. Without sessionId, recall is driven by ' +
             'event TYPES: a concept with no related type does not surface even inside another event\'s data — pass a ' +
             'sessionId for a complete scan. One type\'s events score alike and can fill every result: matchedTypes lists ' +
             'each type with a hit, strongest first, counted in this scan only; read it before ruling a type out, and list ' +
@@ -215,7 +215,10 @@ export function catalogSpecs(ctx: CatalogContext): ToolSpec[] {
             'continue with the nextLink. pageSize is the index-scan cadence (one indexed session can contribute several ' +
             'events); partial=true marks a page that ended early — nothing is missing up to its nextLink. After a ' +
             'timeout the tool retries once with half the pageSize on the same cursor (retriedWithPageSize). from/to ' +
-            'filter on the event time, not on the storage write time.',
+            'filter on the event time, not on the storage write time. Order: without sessionId the first page holds the ' +
+            'sessions that started last, but the rows of a page run oldest to newest, so its latest event stands at the ' +
+            'end; a session that started earlier can hold a later event on a following page. With sessionId the pages ' +
+            'run oldest to newest too.',
         },
       },
     },

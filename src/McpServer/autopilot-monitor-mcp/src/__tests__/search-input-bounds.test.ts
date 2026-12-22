@@ -174,7 +174,7 @@ afterEach(() => vi.unstubAllGlobals());
 
 describe('compiled concept matcher', () => {
   it('lists the scored fields strongest first, so the first field a concept matches is its strongest', () => {
-    expect(SCORED_FIELDS.map((f) => f.name)).toEqual(['eventType', 'message', 'source', 'severity', 'data']);
+    expect(SCORED_FIELDS.map((f) => f.name)).toEqual(['eventType', 'message', 'scriptName', 'source', 'severity', 'data']);
     const weights = SCORED_FIELDS.map((f) => f.weight);
     expect(weights).toEqual([...weights].sort((a, b) => b - a));
   });
@@ -235,7 +235,7 @@ describe('compiled concept matcher', () => {
   });
 
   it('splits each field once per event, however many keywords the query carries', () => {
-    const events = makeEvents(200);
+    const events = makeEvents(200).map((e) => ({ ...e, scriptName: 'Set time zone' }));
     const splitsFor = (keywords: string[]): number => {
       const matcher = compileConcepts(keywords);
       const split = vi.spyOn(String.prototype, 'split');

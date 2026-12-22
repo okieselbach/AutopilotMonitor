@@ -5,7 +5,7 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { runWithCaller } from '../client.js';
 import { callTool, resultText, ROLES } from './helpers/catalog-harness.js';
-import { scriptRefOf } from '../script-names.js';
+import { scriptNamesOf, scriptRefOf } from '../script-names.js';
 
 const SESSION = 'e259c121-1234-4abc-9def-0123456789ab';
 const TENANT = 'a1b2c3d4-e5f6-4890-abcd-ef1234567890';
@@ -55,6 +55,14 @@ const KNOWN = { refs: { 'Platform:p1': 'Install agent', 'Remediation:r1': 'Fix t
 const WITH_NAMES = [['script p1', 'Install agent'], ['script r1', 'Fix time zone'], ['script p1', 'Install agent'], ['script p2', undefined], ['app', undefined]];
 
 describe('script names', () => {
+  it('are asked in parts of 200, the most the backend takes per request', async () => {
+    const ids = Array.from({ length: 201 }, (_, i) => `p${i}`);
+    const sent = stubBackend(() => ({ refs: { 'Platform:p0': 'First', 'Platform:p200': 'Last' } }));
+    const names = await runWithCaller(GA, () => scriptNamesOf(ids.map((id) => script(id, 'platform')), TENANT));
+    expect(lookups(sent).map((s) => (s.body as { refs: string[] }).refs.length)).toEqual([200, 1]);
+    expect(names.get('Platform:p200')).toBe('Last');
+  });
+
   it('join the key events of the summary, each script asked once', async () => {
     const sent = backend(KNOWN);
 

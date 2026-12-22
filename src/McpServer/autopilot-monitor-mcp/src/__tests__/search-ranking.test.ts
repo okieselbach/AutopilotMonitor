@@ -139,18 +139,23 @@ describe('the time and tenant of a raw row', () => {
 // ── Through the registered handler ──────────────────────────────────────
 
 type RawRow = Record<string, unknown>;
-interface Hit { eventType: string; sessionId: string; timestamp: string; tenantId?: string; scriptName?: string; errorCode?: string; errorText?: string }
+interface Hit { eventType: string; sessionId: string; timestamp: string; tenantId?: string; scriptName?: string; errorCode?: string; errorText?: string; matchedKeywords: string[]; bestFields: string[] }
 interface Body {
   results: Hit[]; window?: { from?: string; to?: string }; eventTypeNote?: string;
   errorCodes?: { hitsInScan: Record<string, number>; note?: string };
 }
 
+/** Tenants whose script names were looked up since the last stubRawEvents. */
+let nameLookups: string[] = [];
+
 /** Raw rows per event type; script names answer with "Backup key". Returns the raw-event requests. */
 function stubRawEvents(byType: Record<string, RawRow[]>): URL[] {
   const urls: URL[] = [];
+  nameLookups = [];
   vi.stubGlobal('fetch', vi.fn(async (input: unknown) => {
     const url = new URL(String(input), 'https://api.example.net');
-    if (!url.pathname.endsWith('/display-names')) urls.push(url);
+    if (url.pathname.endsWith('/display-names')) nameLookups.push(url.pathname.split('/')[3]);
+    else urls.push(url);
     const type = url.searchParams.get('eventType') ?? '';
     const body = url.pathname.endsWith('/display-names')
       ? { success: true, refs: { 'Remediation:p1': 'Backup key' } }
@@ -216,6 +221,30 @@ describe('query_events(mode="search")', () => {
     const { results } = await search({ query: 'script failed' });
 
     expect(results[0].scriptName).toBe('Backup key');
+  });
+
+  it('finds a script by the words of its name when one tenant is behind the search', async () => {
+    const row = (session: string, policyId: string, tenant = TENANT): RawRow => ({
+      PartitionKey: `${tenant}_${session}`, OccurredUtc: '2026-12-20T10:00:00Z', Message: `Remediation script ${policyId}: (exit: 1)`,
+      DataJson: JSON.stringify({ policyId, scriptType: 'remediation', scriptPart: 'remediation' }),
+    });
+    const newer = { ...row('s-other', 'p2'), OccurredUtc: '2026-12-22T10:00:00Z' };
+
+    stubRawEvents({ script_failed: [newer, row('s-key', 'p1')] });
+    const one = await search({ query: 'backup key failed' });
+    expect(one.results[0]).toMatchObject({ sessionId: 's-key', scriptName: 'Backup key', matchedKeywords: ['backup', 'key', 'failed'] });
+    expect(one.results[0].bestFields).toContain('scriptName');
+    expect(one.results[1].scriptName).toBeUndefined();
+    expect(nameLookups).toEqual([TENANT]);
+
+    stubRawEvents({ script_failed: [newer] });
+    await search({ query: 'backup key failed' });
+    expect(nameLookups, 'a tenant that names none is not asked again').toEqual([TENANT]);
+
+    // Many tenants would take a lookup each: there the names go on the hits returned, not into the score.
+    stubRawEvents({ script_failed: [newer, row('s-key', 'p1', '22222222-2222-4222-8222-222222222222')] });
+    const many = await search({ query: 'backup key failed' });
+    expect(many.results.map((r) => [r.sessionId, r.scriptName])).toEqual([['s-other', undefined], ['s-key', 'Backup key']]);
   });
 
   it('walks only the event type and window it is given, and lists its events without a word in common', async () => {
