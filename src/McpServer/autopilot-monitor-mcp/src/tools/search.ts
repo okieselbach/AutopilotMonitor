@@ -349,8 +349,9 @@ interface TypeWalk {
 }
 
 /**
- * Reads /api/raw/events for the candidate event types: the first page of each, in candidate order, then page by page
- * the type that can still hold the strongest hit, the least-read one among equals. It stops when no unread event can
+ * Reads /api/raw/events for the candidate event types: the first page of each, in candidate order, and page by page
+ * the type that can still hold the strongest hit, the least-read one among equals; one such type begins at once, the
+ * others after the first pages. It stops when no unread event can
  * enter the result list any more (`settled`; an exhaustive budget reads on), or at the budget. Candidates beyond
  * MAX_EVENT_TYPE_CANDIDATES are never read, only considered for `settled`.
  *
@@ -391,15 +392,21 @@ export async function fetchEventsViaIndex(
   let failed = false;
 
   const canImprove = (walk: TypeWalk): boolean => !best || best.admits(walk.ceiling, walk.newestUnread);
+  const highest = Math.max(...walks.map((walk) => walk.ceiling));
   const pickNext = (): TypeWalk | undefined => {
+    const elapsed = now() - start;
     const idle = walks.filter((walk) => walk.next !== undefined && !walk.reading);
-    return idle.find((walk) => walk.pages === 0)
-      ?? idle.filter((walk) => walk.pages < budget.maxPagesPerType && canImprove(walk))
-        .sort((a, b) => b.ceiling - a.ceiling || a.pages - b.pages)[0];
+    const first = elapsed <= (budget.firstPagesMs ?? budget.wallClockMs) ? idle.find((walk) => walk.pages === 0) : undefined;
+    const onward = elapsed <= budget.wallClockMs
+      ? idle.filter((walk) => walk.pages < budget.maxPagesPerType && canImprove(walk))
+        .sort((a, b) => b.ceiling - a.ceiling || a.pages - b.pages)[0]
+      : undefined;
+    if (!first || !onward) return first ?? onward;
+    // The strongest type goes first and reads on beside the first pages of the others: its pages come one after the
+    // other, so begun only after them it would not get far enough back for a rare hit, such as an error code.
+    const besideFirstPages = walks.every((walk) => !walk.reading || walk.pages === 0);
+    return besideFirstPages && onward.ceiling === highest ? onward : first;
   };
-
-  const inTime = ({ pages }: TypeWalk): boolean =>
-    now() - start <= (pages === 0 ? budget.firstPagesMs ?? budget.wallClockMs : budget.wallClockMs);
 
   const readPage = async (walk: TypeWalk, path: string): Promise<void> => {
     let page: RawEventsPage;
@@ -425,7 +432,7 @@ export async function fetchEventsViaIndex(
   for (;;) {
     while (running.size < concurrency) {
       const walk = pickNext();
-      if (walk?.next === undefined || !inTime(walk)) break;
+      if (walk?.next === undefined) break;
       walk.reading = true;
       const reading = readPage(walk, walk.next).finally(() => {
         walk.reading = false;

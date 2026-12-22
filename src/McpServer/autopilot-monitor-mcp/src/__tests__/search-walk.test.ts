@@ -148,7 +148,7 @@ describe('the walk', () => {
       fetchPage: backend(rows, reads), ranking: rankingOf(['app', 'install', 'failed', 'portal'], { topK: 3 }),
     });
 
-    expect(reads).toEqual(['log_entry', 'app_install_failed', 'app_install_failed', 'app_install_failed']);
+    expect(reads).toEqual(['app_install_failed', 'log_entry', 'app_install_failed', 'app_install_failed']);
     expect(res).toMatchObject({ truncated: true, settled: true, anySucceeded: true });
     // Events stay in candidate order, whichever type was read further.
     expect(res.events.map((e) => e.eventType)).toEqual([...Array(10).fill('log_entry'), ...Array(30).fill('app_install_failed')]);
@@ -161,7 +161,55 @@ describe('the walk', () => {
     await fetchEventsViaIndex(types, BASE, undefined, BUDGET, {
       fetchPage: backend(rows, reads), concurrency: 1, ranking: rankingOf(['portal'], { topK: 50 }),
     });
-    expect(reads).toEqual([...types, 'portal_opened', 'portal_opened', 'log_entry', 'disk_space', 'log_entry', 'disk_space']);
+    expect(reads).toEqual(['portal_opened', 'portal_opened', 'portal_opened', 'log_entry', 'disk_space', 'log_entry', 'disk_space', 'log_entry', 'disk_space']);
+  });
+
+  it('reads on in one of the strongest types beside the first pages of the others', async () => {
+    const weaker = Array.from({ length: 8 }, (_, i) => `type_${i}`);
+    const strongest = ['portal_opened', 'portal_closed'];
+    const rows = [...strongest, ...weaker].flatMap((type) => Array.from({ length: 60 }, (_, i) => row(type, `${type}${i}`, T0 - i, 'x')));
+    const requests: { type: string; onward: boolean; onwardNow: number }[] = [];
+    let onwardNow = 0;
+    const fetchPage = async (path: string) => {
+      const onward = path.includes('continuation');
+      if (onward) onwardNow++;
+      requests.push({ type: /eventType=(\w+)/.exec(path)![1], onward, onwardNow });
+      const page = await backend(rows)(path);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      if (onward) onwardNow--;
+      return page;
+    };
+    await fetchEventsViaIndex([...weaker, ...strongest], BASE, undefined, BUDGET, { fetchPage, ranking: rankingOf(['portal'], { topK: 50 }) });
+
+    expect(strongest).toContain(requests[0].type);
+    const lastFirstPage = requests.map((r) => r.onward).lastIndexOf(false);
+    const beside = requests.slice(0, lastFirstPage).filter((r) => r.onward);
+    expect(beside.length).toBeGreaterThan(2);
+    for (const { type, onwardNow: atOnce } of beside) {
+      expect(strongest).toContain(type);
+      expect(atOnce).toBe(1);
+    }
+  });
+
+  it('puts only the strongest type first; the other first pages keep the candidate order', async () => {
+    const candidates = ['log_entry', 'door_opened', 'portal_opened', 'disk_space'];
+    const reads: string[] = [];
+    await fetchEventsViaIndex(candidates, BASE, undefined, BUDGET, {
+      fetchPage: backend(candidates.map((type) => row(type, type, T0, 'x')), reads), ranking: rankingOf(['portal', 'opened']),
+    });
+    expect(reads).toEqual(['portal_opened', 'log_entry', 'door_opened', 'disk_space']);
+  });
+
+  it('still reads the first pages when the time for reading on is over', async () => {
+    const rows = [...Array.from({ length: 30 }, (_, i) => row('portal_opened', `p${i}`, T0 - i, 'x')),
+      ...['a', 'b', 'c', 'd'].map((type) => row(type, type, T0, 'x'))];
+    const reads: string[] = [];
+    let t = 0;
+    await fetchEventsViaIndex(['portal_opened', 'a', 'b', 'c', 'd'], BASE, undefined, { ...BUDGET, wallClockMs: 35, firstPagesMs: 1_000 }, {
+      fetchPage: backend(rows, reads), concurrency: 3, now: () => (t += 10), ranking: rankingOf(['portal'], { topK: 50 }),
+    });
+    expect([...new Set(reads)]).toEqual(['portal_opened', 'a', 'b', 'c', 'd']);
+    expect(reads.filter((type) => type === 'portal_opened').length).toBeLessThan(3);
   });
 
   it('reads no further in a type whose best event would be below minScore', async () => {
