@@ -201,6 +201,24 @@ public class SessionSearchWindowStorageTests
     }
 
     [Theory, AzuriteStore]
+    public async Task A_serial_number_is_the_stores_to_find_so_one_call_reaches_a_device_behind_the_whole_fleet(string store)
+    {
+        _ = store;
+        await using var tables = await AzuriteTables.CreateAsync(Tables);
+        var storage = await StorageAsync(tables);
+        for (var i = 0; i < 40; i++)
+            await RegisterAsync(storage, TenantA, Id(i), Start.AddMinutes(i));
+        // The last tenant of the index holds the device.
+        await RegisterAsync(storage, TenantB, Id(77), Start);
+
+        var page = await storage.SearchSessionsPageAsync(tenantId: null, new SessionSearchFilter { SerialNumber = "sn-00000077" }, pageSize: 1, continuation: null, hiddenTenantIds: []);
+
+        Assert.Equal(new[] { Id(77) }, page.Items.Select(s => s.SessionId));
+        Assert.Null(page.NextRawToken);
+        Assert.Equal(1, page.Scan!.ExaminedRows);
+    }
+
+    [Theory, AzuriteStore]
     public async Task A_name_matches_from_its_start_in_the_usual_spellings_and_a_version_without_its_commit(string store)
     {
         _ = store;
@@ -244,11 +262,16 @@ public class SessionSearchWindowStorageTests
             (new() { AgentVersion = $"2.0.1520+{commit}" }, [0]),
             (new() { AgentVersion = "2.0.152" }, [1]),
             (new() { AgentVersion = "2.0" }, []),
+            // The fixture's serial is "SN-" and the first eight characters of the session id.
+            (new() { SerialNumber = "SN-00000003" }, [3]),
+            (new() { SerialNumber = " sn-00000003 " }, [3]),
+            (new() { SerialNumber = "SN-0000000" }, []),
+            (new() { SerialNumber = "SN-00000000", Manufacturer = "Dell" }, [0]),
             (new() { AgentVersionPrefix = "2.0.152" }, [0, 1, 2, 3, 4]),
         };
         foreach (var (filter, expected) in cases)
         {
-            var asked = $"{filter.Manufacturer}|{filter.Model}|{filter.DeviceName}|{filter.AgentVersion}|{filter.AgentVersionPrefix}";
+            var asked = $"{filter.SerialNumber}|{filter.Manufacturer}|{filter.Model}|{filter.DeviceName}|{filter.AgentVersion}|{filter.AgentVersionPrefix}";
             var ids = expected.Select(i => Id(i)).ToList();
 
             var scan = await storage.SearchSessionsPageAsync(TenantA, filter, 50, null, []);

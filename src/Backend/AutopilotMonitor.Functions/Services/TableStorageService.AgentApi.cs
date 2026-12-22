@@ -792,6 +792,10 @@ namespace AutopilotMonitor.Functions.Services
             AddStartWindowClauses(parts, filter.StartedAfter, filter.StartedBefore);
             if (!string.IsNullOrEmpty(filter.Status))
                 parts.Add($"Status eq '{ODataSanitizer.EscapeValue(filter.Status)}'");
+            // One device out of the whole fleet: left to the client check, a platform-wide search walked the index
+            // row by row and came back empty with a cursor long before it met the device.
+            if (!string.IsNullOrWhiteSpace(filter.SerialNumber))
+                parts.Add(ExactOrUpperClause("SerialNumber", filter.SerialNumber));
             if (!string.IsNullOrEmpty(filter.Manufacturer))
                 parts.Add(NamePrefixClause("Manufacturer", filter.Manufacturer));
             if (!string.IsNullOrEmpty(filter.Model))
@@ -953,6 +957,11 @@ namespace AutopilotMonitor.Functions.Services
             return string.Equals(session.DeviceEndpoint, filter.DeviceEndpoint.Trim(), StringComparison.OrdinalIgnoreCase);
         }
 
+        /// <summary>Serial-number predicate: the whole number, case and surrounding blanks ignored.</summary>
+        private static bool MatchesSerialNumber(SessionSummary session, SessionSearchFilter filter)
+            => string.IsNullOrWhiteSpace(filter.SerialNumber)
+                || string.Equals(session.SerialNumber, filter.SerialNumber.Trim(), StringComparison.OrdinalIgnoreCase);
+
         /// <summary>
         /// Group-tag predicate, applied on every search path (never pushed down: an OData eq could
         /// not ignore case). Sessions without a recorded tag never match a set filter.
@@ -995,9 +1004,7 @@ namespace AutopilotMonitor.Functions.Services
         internal static bool MatchesScanClientFilters(SessionSummary session, SessionSearchFilter filter, SessionSearchQuery query)
         {
             if (!query.Matches(session)) return false;
-            if (!string.IsNullOrEmpty(filter.SerialNumber) &&
-                !string.Equals(session.SerialNumber, filter.SerialNumber, StringComparison.OrdinalIgnoreCase))
-                return false;
+            if (!MatchesSerialNumber(session, filter)) return false;
             if (filter.IsPreProvisioned.HasValue && session.IsPreProvisioned != filter.IsPreProvisioned.Value) return false;
             if (filter.IsHybridJoin.HasValue && session.IsHybridJoin != filter.IsHybridJoin.Value) return false;
             if (filter.IsSelfDeployingProfile.HasValue && session.IsSelfDeployingProfile != filter.IsSelfDeployingProfile.Value) return false;
@@ -1156,8 +1163,7 @@ namespace AutopilotMonitor.Functions.Services
         {
             if (!MatchesPushedDownColumns(s, filter)) return false;
             if (!MatchesGroupTag(s, filter)) return false;
-            if (!string.IsNullOrEmpty(filter.SerialNumber) &&
-                !string.Equals(s.SerialNumber, filter.SerialNumber, StringComparison.OrdinalIgnoreCase)) return false;
+            if (!MatchesSerialNumber(s, filter)) return false;
             if (filter.IsPreProvisioned.HasValue && s.IsPreProvisioned != filter.IsPreProvisioned.Value) return false;
             if (filter.IsHybridJoin.HasValue && s.IsHybridJoin != filter.IsHybridJoin.Value) return false;
             if (filter.IsSelfDeployingProfile.HasValue && s.IsSelfDeployingProfile != filter.IsSelfDeployingProfile.Value) return false;
