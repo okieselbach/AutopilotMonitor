@@ -77,6 +77,51 @@ namespace AutopilotMonitor.DecisionCore.Tests
             Assert.False(timelineEffect.Parameters.ContainsKey("previousExitType"));
         }
 
+        [Theory]
+        [InlineData("TrustedInstaller.exe", "0x80020003", "Device restarted, initiated by TrustedInstaller.exe")]
+        [InlineData("none", null, "Device restarted, no initiator logged")]
+        [InlineData("unknown", null, "Device restarted, initiator unknown")]
+        public void SystemRebootObservedV1_names_the_restart_initiator(string initiator, string? reasonCode, string message)
+        {
+            var payload = new Dictionary<string, string>
+            {
+                ["previousExitType"] = "reboot_kill",
+                ["restartInitiator"] = initiator,
+            };
+            if (reasonCode != null) payload["restartReasonCode"] = reasonCode;
+
+            var parameters = RebootTimelineParameters(payload);
+
+            Assert.Equal(initiator, parameters["restartInitiator"]);
+            Assert.Equal(message, parameters["message"]);
+            Assert.Equal(reasonCode, parameters.TryGetValue("restartReasonCode", out var code) ? code : null);
+        }
+
+        [Fact]
+        public void SystemRebootObservedV1_from_an_agent_without_the_field_keeps_its_message()
+        {
+            var parameters = RebootTimelineParameters(new Dictionary<string, string>
+            {
+                ["previousExitType"] = "reboot_kill",
+                ["lastBootUtc"] = "2026-04-22T08:00:00.0000000Z",
+            });
+
+            Assert.False(parameters.ContainsKey("message"));
+            Assert.False(parameters.ContainsKey("restartInitiator"));
+            Assert.Equal("prior agent process was terminated by the reboot", parameters["reason"]);
+        }
+
+        private static IReadOnlyDictionary<string, string> RebootTimelineParameters(IReadOnlyDictionary<string, string> payload)
+        {
+            var step = new DecisionEngine().Reduce(
+                DecisionState.CreateInitial("s", "t"),
+                BuildSignal(
+                    DecisionSignalKind.SystemRebootObserved,
+                    new DateTime(2026, 4, 22, 10, 0, 0, DateTimeKind.Utc),
+                    payload));
+            return step.Effects.Single(e => e.Kind == DecisionEffectKind.EmitEventTimelineEntry).Parameters!;
+        }
+
         // (PR-B 2026-05-04: WhiteGlovePart1To2 bridge test removed — the SessionRecovered
         // signal kind + bridge handler were deleted with the rest of the V2 WG-Part-2
         // apparatus. The post-reseal-reboot flow is now driven by the orchestrator-side

@@ -75,6 +75,24 @@ namespace AutopilotMonitor.Agent.V2.Core.Tests.Program
                 $"Expected hard_kill or reboot_kill, got {summary.ExitType}.");
         }
 
+        [Fact]
+        public void DetectPreviousExit_reads_the_restart_initiator_with_a_reboot_and_only_then()
+        {
+            using var tmp = new TempDirectory();
+            var persistence = new SessionIdPersistence(tmp.Path);
+            persistence.GetOrCreate();
+            // Older than any boot in the log, so the machine's own last boot counts as the reboot.
+            persistence.SaveSessionCreatedAt(new DateTime(2000, 1, 1, 0, 0, 0, DateTimeKind.Utc));
+
+            var summary = AutopilotMonitor.Agent.V2.Program.DetectPreviousExit(tmp.Path, Path.Combine(tmp.Path, "logs"));
+
+            // A machine whose System log holds no boot record reports hard_kill.
+            if (summary.ExitType == "reboot_kill")
+                Assert.False(string.IsNullOrEmpty(summary.RestartInitiator.Process));
+            else
+                Assert.Null(summary.RestartInitiator);
+        }
+
         // ================================================================= CheckEnrollmentCompleteMarker
 
         [Theory]

@@ -184,6 +184,7 @@ namespace AutopilotMonitor.Agent.V2
             public string ExitType { get; internal set; }             // "first_run" | "clean" | "exception_crash" | "hard_kill" | "reboot_kill"
             public string CrashExceptionType { get; internal set; }   // populated when ExitType == "exception_crash"
             public DateTime? LastBootUtc { get; internal set; }       // populated when ExitType == "reboot_kill"
+            public RestartInitiator RestartInitiator { get; internal set; } // populated when ExitType == "reboot_kill"
         }
 
         /// <summary>
@@ -239,6 +240,7 @@ namespace AutopilotMonitor.Agent.V2
                         && summary.LastBootUtc.Value > sessionCreated.Value)
                     {
                         summary.ExitType = "reboot_kill";
+                        summary.RestartInitiator = RestartInitiatorReader.ReadForLastBoot();
                     }
                 }
                 else
