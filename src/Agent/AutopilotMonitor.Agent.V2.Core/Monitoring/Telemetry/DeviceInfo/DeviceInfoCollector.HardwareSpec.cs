@@ -292,7 +292,7 @@ namespace AutopilotMonitor.Agent.V2.Core.Monitoring.Telemetry.DeviceInfo
             try
             {
                 using (var searcher = new ManagementObjectSearcher(
-                    "SELECT DesignCapacity, FullChargeCapacity, EstimatedChargeRemaining, BatteryStatus FROM Win32_Battery"))
+                    "SELECT EstimatedChargeRemaining, BatteryStatus FROM Win32_Battery"))
                 {
                     var results = searcher.Get();
                     bool found = false;
@@ -301,18 +301,6 @@ namespace AutopilotMonitor.Agent.V2.Core.Monitoring.Telemetry.DeviceInfo
                     {
                         found = true;
                         data["batteryPresent"] = true;
-
-                        var designCapacity = obj["DesignCapacity"] != null ? Convert.ToInt32(obj["DesignCapacity"]) : 0;
-                        var fullChargeCapacity = obj["FullChargeCapacity"] != null ? Convert.ToInt32(obj["FullChargeCapacity"]) : 0;
-
-                        if (designCapacity > 0)
-                            data["batteryDesignCapacityMWh"] = designCapacity;
-
-                        if (fullChargeCapacity > 0)
-                            data["batteryFullChargeCapacityMWh"] = fullChargeCapacity;
-
-                        if (designCapacity > 0 && fullChargeCapacity > 0)
-                            data["batteryHealthPercent"] = (int)Math.Round(fullChargeCapacity * 100.0 / designCapacity);
 
                         if (obj["EstimatedChargeRemaining"] != null)
                             data["batteryChargePercent"] = Convert.ToInt32(obj["EstimatedChargeRemaining"]);
@@ -325,12 +313,43 @@ namespace AutopilotMonitor.Agent.V2.Core.Monitoring.Telemetry.DeviceInfo
 
                     if (!found)
                         data["batteryPresent"] = false;
+                    else
+                        AddBatteryCapacity(data,
+                            ReadBatteryCapacities("BatteryStaticData", "DesignedCapacity"),
+                            ReadBatteryCapacities("BatteryFullChargedCapacity", "FullChargedCapacity"));
                 }
             }
             catch (Exception ex)
             {
                 _logger.Warning($"EnrollmentTracker: failed to collect battery info: {ex.Message}");
             }
+        }
+
+        /// <summary>
+        /// One capacity per battery, by instance name. Win32_Battery leaves its two capacity columns empty;
+        /// the battery driver reports them in root\WMI, where the classes exist only while a battery does.
+        /// </summary>
+        private Dictionary<string, long> ReadBatteryCapacities(string wmiClass, string property)
+        {
+            var capacities = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+            try
+            {
+                using (var searcher = new ManagementObjectSearcher(
+                    new ManagementScope(@"\\.\root\WMI"),
+                    new ObjectQuery($"SELECT InstanceName, {property} FROM {wmiClass}")))
+                {
+                    foreach (ManagementObject obj in searcher.Get())
+                    {
+                        if (obj["InstanceName"] != null && obj[property] != null)
+                            capacities[obj["InstanceName"].ToString()] = Convert.ToInt64(obj[property]);
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                _logger.Info($"EnrollmentTracker: {wmiClass} not readable: {ex.Message}");
+            }
+            return capacities;
         }
 
         private void CollectGpuInfo(Dictionary<string, object> data)
@@ -417,15 +436,42 @@ namespace AutopilotMonitor.Agent.V2.Core.Monitoring.Telemetry.DeviceInfo
             }
         }
 
-        private static string MapMemoryType(int smbiosType)
+        /// <summary>
+        /// Capacities and health of the first battery whose two capacities are known. The driver reports an
+        /// unknown capacity as 0 or 0xFFFFFFFF. A new battery can hold more than its design value (over 100 %).
+        /// </summary>
+        internal static void AddBatteryCapacity(
+            Dictionary<string, object> data, Dictionary<string, long> designed, Dictionary<string, long> fullCharged)
         {
+            foreach (var battery in designed)
+            {
+                if (!fullCharged.TryGetValue(battery.Key, out var full) || !IsKnown(battery.Value) || !IsKnown(full))
+                    continue;
+
+                data["batteryDesignCapacityMWh"] = battery.Value;
+                data["batteryFullChargeCapacityMWh"] = full;
+                data["batteryHealthPercent"] = (int)Math.Round(full * 100.0 / battery.Value);
+                return;
+            }
+
+            bool IsKnown(long capacity) => capacity > 0 && capacity < uint.MaxValue;
+        }
+
+        internal static string MapMemoryType(int smbiosType)
+        {
+            // SMBIOS "Memory Device - Type", which is not the numbering of Win32_PhysicalMemory.MemoryType.
             switch (smbiosType)
             {
-                case 20: return "DDR";
-                case 21: return "DDR2";
+                case 18: return "DDR";
+                case 19: return "DDR2";
                 case 24: return "DDR3";
                 case 26: return "DDR4";
+                case 27: return "LPDDR";
+                case 28: return "LPDDR2";
+                case 29: return "LPDDR3";
+                case 30: return "LPDDR4";
                 case 34: return "DDR5";
+                case 35: return "LPDDR5";
                 default: return smbiosType > 0 ? $"Type {smbiosType}" : "Unknown";
             }
         }

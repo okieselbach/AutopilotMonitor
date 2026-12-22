@@ -168,7 +168,7 @@ namespace AutopilotMonitor.Agent.V2.Core.Monitoring.Telemetry.DeviceInfo
                         }
 
                         // --- Interpret AutopilotMode (profile capability, not live state) ---
-                        // 0 = User Driven, 1 = Self Deploying, 2 = Pre-Provisioning (White Glove)
+                        // 0 = User Driven; 2 was seen only on hybrid join profiles, so it is not pre-provisioning.
                         var autopilotModeStr = data.ContainsKey("AutopilotMode")
                             ? data["AutopilotMode"]?.ToString()
                             : null;
