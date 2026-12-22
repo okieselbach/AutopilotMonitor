@@ -244,38 +244,50 @@ namespace AutopilotMonitor.Functions.Services
             async Task SubmitAsync()
             {
                 if (batch.Count == 0) return;
-                merged += await SubmitMergesAsync(index, batch, ct);
+                merged += await SubmitMergesAsync(index, batch, ct) ?? 0;
                 batch.Clear();
             }
             foreach (var merge in merges)
             {
                 if (batch.Sum(m => m.Count) + merge.Count > BatchActionLimit) await SubmitAsync();
-                batch.Add(merge);
+                if (merge.Count <= BatchActionLimit)
+                {
+                    batch.Add(merge);
+                    continue;
+                }
+                // More rows than one transaction takes (every batch of an unknown session once had a key of its own).
+                // The first part carries what all of them say; the others only delete, so none runs without it.
+                foreach (var part in merge.Chunk(BatchActionLimit))
+                {
+                    if (await SubmitMergesAsync(index, new List<List<TableTransactionAction>> { part.ToList() }, ct) is not { } gone) break;
+                    merged += gone;
+                }
             }
             await SubmitAsync();
             return merged;
         }
 
-        private async Task<int> SubmitMergesAsync(TableClient index, List<List<TableTransactionAction>> merges, CancellationToken ct)
+        /// <summary>Submits the merges as one transaction and returns how many rows went; null when a single one failed.</summary>
+        private async Task<int?> SubmitMergesAsync(TableClient index, List<List<TableTransactionAction>> merges, CancellationToken ct)
         {
             try
             {
                 await index.SubmitTransactionAsync(merges.SelectMany(m => m), ct);
-                return merges.Sum(m => m.Count - 1);
+                return merges.Sum(m => m.Count(a => a.ActionType == TableTransactionActionType.Delete));
             }
             catch (RequestFailedException ex) when (merges.Count > 1 && IsRowConflict(ex))
             {
                 // One changed row fails the whole transaction: the other sessions go one by one.
                 var merged = 0;
                 foreach (var merge in merges)
-                    merged += await SubmitMergesAsync(index, new List<List<TableTransactionAction>> { merge }, ct);
+                    merged += await SubmitMergesAsync(index, new List<List<TableTransactionAction>> { merge }, ct) ?? 0;
                 return merged;
             }
             catch (RequestFailedException ex)
             {
                 _logger.LogWarning(ex, "Merging duplicate EventTypeIndex rows in {PartitionKey} failed; the next run finds them again",
                     merges[0][0].Entity.PartitionKey);
-                return 0;
+                return null;
             }
         }
 

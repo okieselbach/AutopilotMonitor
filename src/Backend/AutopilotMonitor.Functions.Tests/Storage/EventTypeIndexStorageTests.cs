@@ -178,6 +178,72 @@ public class EventTypeIndexStorageTests
         Assert.Equal(2, (await RowsAsync(tables)).Count);
     }
 
+    /// <summary>The service over the emulator's index; <paramref name="before"/> runs ahead of each transaction with its number.</summary>
+    private static TableStorageService WithTransactionsSeen(AzuriteTables tables, Func<int, Task> before)
+    {
+        var real = tables[Constants.TableNames.EventTypeIndex];
+        var submitted = 0;
+        var index = new Mock<TableClient>();
+        index.Setup(c => c.QueryAsync<TableEntity>(It.IsAny<string>(), It.IsAny<int?>(), It.IsAny<IEnumerable<string>>(), It.IsAny<CancellationToken>()))
+            .Returns((string filter, int? perPage, IEnumerable<string> select, CancellationToken ct) => real.QueryAsync<TableEntity>(filter, perPage, select, ct));
+        index.Setup(c => c.SubmitTransactionAsync(It.IsAny<IEnumerable<TableTransactionAction>>(), It.IsAny<CancellationToken>()))
+            .Returns(async (IEnumerable<TableTransactionAction> actions, CancellationToken ct) =>
+            {
+                await before(++submitted);
+                return await real.SubmitTransactionAsync(actions, ct);
+            });
+        var service = new Mock<TableServiceClient>();
+        service.Setup(s => s.GetTableClient(Constants.TableNames.EventTypeIndex)).Returns(index.Object);
+        return new TableStorageService(service.Object, NullLogger<TableStorageService>.Instance);
+    }
+
+    /// <summary>Every batch of a session the backend does not know is keyed by its own first event. The most severe one comes last.</summary>
+    private static Task ManyRowsAsync(TableStorageService storage, int session, int rows)
+        => Task.WhenAll(Enumerable.Range(0, rows).Select(i => storage.UpsertEventTypeIndexBatchAsync(Tenant, Id(session), new[]
+        {
+            Event(Script, Start.AddSeconds(i), i, i == rows - 1 ? EventSeverity.Critical : EventSeverity.Info, i == rows - 1 ? "Last" : "ImeLogTracker", session: session),
+        })));
+
+    [Theory, AzuriteStore]
+    public async Task A_large_merge_deletes_nothing_when_its_first_part_fails(string store)
+    {
+        _ = store;
+        await using var tables = await AzuriteTables.CreateAsync(Tables);
+        var storage = StorageService(tables, Tables);
+        await ManyRowsAsync(storage, session: 1, rows: 230);
+        // Whoever writes the row that stays invalidates the first part, which carries what the others say.
+        var transactions = 0;
+        var racing = WithTransactionsSeen(tables, async submitted =>
+        {
+            transactions = submitted;
+            if (submitted == 1) await storage.UpsertEventTypeIndexBatchAsync(Tenant, Id(1), new[] { Event(Script, Start, 999) });
+        });
+
+        var run = await racing.ReconcileEventTypeIndexAsync(DateTime.UtcNow + Minute, null, Budget);
+
+        Assert.Equal((1, 229, 0), (transactions, run.DuplicateRows, run.MergedRows));
+        Assert.Equal(230, (await RowsAsync(tables)).Count);
+    }
+
+    [Theory, AzuriteStore]
+    public async Task A_session_with_more_rows_than_a_transaction_takes_is_merged_whole(string store)
+    {
+        _ = store;
+        await using var tables = await AzuriteTables.CreateAsync(Tables);
+        var storage = StorageService(tables, Tables);
+        await ManyRowsAsync(storage, session: 1, rows: 230);
+        await DuplicateAsync(storage, 2);
+        Assert.Equal(232, (await RowsAsync(tables)).Count);
+
+        var run = await storage.ReconcileEventTypeIndexAsync(DateTime.UtcNow + Minute, null, Budget);
+
+        Assert.Equal((230, 230), (run.DuplicateRows, run.MergedRows));
+        var rows = await RowsAsync(tables);
+        Assert.Equal(new[] { Key(Start, 1), Key(Start, 2) }, rows.Select(r => r.RowKey).OrderBy(k => k[20..], StringComparer.Ordinal));
+        var large = rows.Single(r => r.GetString("SessionId") == Id(1));
+        Assert.Equal(((int)EventSeverity.Critical, "ImeLogTracker,Last"), (large.GetInt32("MaxSeverity"), large.GetString("Sources")));
+    }
+
     [Theory, AzuriteStore]
     public async Task A_row_that_changes_during_the_reconciliation_costs_only_its_own_merge(string store)
     {
@@ -187,21 +253,11 @@ public class EventTypeIndexStorageTests
         for (var i = 1; i <= 3; i++) await DuplicateAsync(storage, i);
 
         // Session 2 is written again between the drain and the first transaction.
-        var real = tables[Constants.TableNames.EventTypeIndex];
-        var submitted = 0;
-        var index = new Mock<TableClient>();
-        index.Setup(c => c.QueryAsync<TableEntity>(It.IsAny<string>(), It.IsAny<int?>(), It.IsAny<IEnumerable<string>>(), It.IsAny<CancellationToken>()))
-            .Returns((string filter, int? perPage, IEnumerable<string> select, CancellationToken ct) => real.QueryAsync<TableEntity>(filter, perPage, select, ct));
-        index.Setup(c => c.SubmitTransactionAsync(It.IsAny<IEnumerable<TableTransactionAction>>(), It.IsAny<CancellationToken>()))
-            .Returns(async (IEnumerable<TableTransactionAction> actions, CancellationToken ct) =>
-            {
-                if (submitted++ == 0)
-                    await storage.UpsertEventTypeIndexBatchAsync(Tenant, Id(2), new[] { Event(Script, Start, 9, EventSeverity.Critical, "Late", session: 2) });
-                return await real.SubmitTransactionAsync(actions, ct);
-            });
-        var service = new Mock<TableServiceClient>();
-        service.Setup(s => s.GetTableClient(Constants.TableNames.EventTypeIndex)).Returns(index.Object);
-        var racing = new TableStorageService(service.Object, NullLogger<TableStorageService>.Instance);
+        var racing = WithTransactionsSeen(tables, async submitted =>
+        {
+            if (submitted == 1)
+                await storage.UpsertEventTypeIndexBatchAsync(Tenant, Id(2), new[] { Event(Script, Start, 9, EventSeverity.Critical, "Late", session: 2) });
+        });
 
         var run = await racing.ReconcileEventTypeIndexAsync(DateTime.UtcNow + Minute, null, Budget);
 
