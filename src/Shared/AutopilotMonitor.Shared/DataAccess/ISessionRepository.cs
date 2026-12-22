@@ -386,21 +386,27 @@ namespace AutopilotMonitor.Shared.DataAccess
         /// <paramref name="pageSize"/> sessions unless the per-call budget ends it first
         /// (<see cref="RawPage{T}.Partial"/>), and the continuation drains the rest.
         /// </summary>
+        /// <param name="startedAfter">Earliest start of a session, included; null = no bound.</param>
+        /// <param name="startedBefore">Latest start of a session, included; null = no bound. With a bound
+        /// and no <paramref name="tenantId"/> the sessions come newest first across the tenants.</param>
         /// <param name="hiddenTenantIds">Tenants whose rows the walk skips while it fills the page
         /// (detection-improvement opt-out on a platform-scope read); empty skips none.</param>
         Task<RawPage<SessionSummary>> SearchSessionsByEventPageAsync(
-            string? tenantId, string eventType, int pageSize, string? continuation,
+            string? tenantId, string eventType, DateTime? startedAfter, DateTime? startedBefore,
+            int pageSize, string? continuation,
             IReadOnlyCollection<string> hiddenTenantIds);
         /// <summary>
         /// Sessions whose inventory reported a CVE, each with the CVE's exposure on it as the
         /// CveIndex recorded it. Each page holds <paramref name="pageSize"/> sessions unless the
         /// per-call budget ends it first (<see cref="RawPage{T}.Partial"/>); the continuation drains
-        /// every device affected by the CVE.
+        /// every device affected by the CVE. <paramref name="startedAfter"/> and
+        /// <paramref name="startedBefore"/> bound the session's start, both included.
         /// </summary>
         /// <param name="hiddenTenantIds">Tenants whose rows the walk skips while it fills the page
         /// (detection-improvement opt-out on a platform-scope read); empty skips none.</param>
         Task<RawPage<CveSessionHit>> SearchSessionsByCvePageAsync(
             string? tenantId, string cveId, double? minCvssScore, string? overallRisk,
+            DateTime? startedAfter, DateTime? startedBefore,
             int pageSize, string? continuation, IReadOnlyCollection<string> hiddenTenantIds);
 
         /// <summary>

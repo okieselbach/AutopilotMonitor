@@ -144,14 +144,15 @@ describe('manage_tenant_config(action="revert") — request shape', () => {
 describe('get_tenants(view="config_backups") — request shape', () => {
   beforeEach(() => apiFetchMock.mockReset());
 
-  it('GETs the backups endpoint, forwarding max when provided', async () => {
+  it('GETs the backups endpoint; there is no limit to pass, the backend keeps two snapshots', async () => {
     apiFetchMock.mockResolvedValue({ tenantId: TENANT, backups: [] });
 
     await getTenants({ view: 'config_backups', tenantId: TENANT });
     expect(apiFetchMock.mock.calls[0][0]).toBe(`/api/config/${TENANT}/backups`);
 
-    await getTenants({ view: 'config_backups', tenantId: TENANT, max: 5 });
-    expect(apiFetchMock.mock.calls[1][0]).toBe(`/api/config/${TENANT}/backups?max=5`);
+    const limited = await getTenants({ view: 'config_backups', tenantId: TENANT, max: 5 });
+    expect(limited.isError).toBe(true);
+    expect(apiFetchMock).toHaveBeenCalledTimes(1);
   });
 });
 

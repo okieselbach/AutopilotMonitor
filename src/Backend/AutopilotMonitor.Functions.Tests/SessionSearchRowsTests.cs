@@ -139,7 +139,7 @@ public class SessionSearchRowsTests
         service.Setup(s => s.GetTableClient(Constants.TableNames.Sessions)).Returns(sessions.Object);
         var storage = new TableStorageService(service.Object, NullLogger<TableStorageService>.Instance);
 
-        var page = await storage.SearchSessionsByCvePageAsync(Tenant, Cve, null, null, pageSize: 10, continuation: null, hiddenTenantIds: Array.Empty<string>());
+        var page = await storage.SearchSessionsByCvePageAsync(Tenant, Cve, null, null, startedAfter: null, startedBefore: null, pageSize: 10, continuation: null, hiddenTenantIds: Array.Empty<string>());
 
         Assert.Equal(new[] { SessionA, SessionB }, page.Items.Select(h => h.Session.SessionId));
         Assert.Equal(new[] { "7-Zip 23.01 (x64 edition)", "7-Zip 22.01" }, page.Items.Select(h => h.Exposure.SoftwareName));
@@ -210,7 +210,7 @@ public class SessionSearchRowsTests
     public async Task ByEvent_ProjectsFields_AndItsNextLinkKeepsThem()
     {
         var repo = new Mock<ISessionRepository>();
-        repo.Setup(r => r.SearchSessionsByEventPageAsync(It.IsAny<string?>(), "script_failed", It.IsAny<int>(), It.IsAny<string?>(),
+        repo.Setup(r => r.SearchSessionsByEventPageAsync(It.IsAny<string?>(), "script_failed", It.IsAny<DateTime?>(), It.IsAny<DateTime?>(), It.IsAny<int>(), It.IsAny<string?>(),
                 It.IsAny<IReadOnlyCollection<string>>()))
             .ReturnsAsync(new RawPage<SessionSummary>(new[] { Session(SessionA, "DESKTOP-TEST02") }, "next-page"));
         var function = new SearchSessionsByEventFunction(NullLogger<SearchSessionsByEventFunction>.Instance, repo.Object, OptOutDoubles.None(), TelemetryDoubles.None());
@@ -226,7 +226,7 @@ public class SessionSearchRowsTests
     public async Task ByEvent_WithoutFields_StaysTheFullSession()
     {
         var repo = new Mock<ISessionRepository>();
-        repo.Setup(r => r.SearchSessionsByEventPageAsync(It.IsAny<string?>(), "script_failed", It.IsAny<int>(), It.IsAny<string?>(),
+        repo.Setup(r => r.SearchSessionsByEventPageAsync(It.IsAny<string?>(), "script_failed", It.IsAny<DateTime?>(), It.IsAny<DateTime?>(), It.IsAny<int>(), It.IsAny<string?>(),
                 It.IsAny<IReadOnlyCollection<string>>()))
             .ReturnsAsync(new RawPage<SessionSummary>(new[] { Session(SessionA, "DESKTOP-TEST02") }, null));
         var function = new SearchSessionsByEventFunction(NullLogger<SearchSessionsByEventFunction>.Instance, repo.Object, OptOutDoubles.None(), TelemetryDoubles.None());
@@ -244,7 +244,7 @@ public class SessionSearchRowsTests
     {
         var repo = new Mock<ISessionRepository>();
         repo.Setup(r => r.SearchSessionsByCvePageAsync(It.IsAny<string?>(), Cve, It.IsAny<double?>(), It.IsAny<string?>(),
-                It.IsAny<int>(), It.IsAny<string?>(), It.IsAny<IReadOnlyCollection<string>>()))
+                It.IsAny<DateTime?>(), It.IsAny<DateTime?>(), It.IsAny<int>(), It.IsAny<string?>(), It.IsAny<IReadOnlyCollection<string>>()))
             .ReturnsAsync(new RawPage<CveSessionHit>(new[] { Hit(SessionA, "DESKTOP-TEST01") }, "next-page"));
         var function = new SearchSessionsByCveFunction(NullLogger<SearchSessionsByCveFunction>.Instance, repo.Object, OptOutDoubles.None(), TelemetryDoubles.None());
 

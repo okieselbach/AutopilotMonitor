@@ -351,7 +351,7 @@ export async function fetchEventsViaIndex(
  * `recallNote` let the model react (narrow the query) instead of trusting a
  * silently-capped result.
  */
-function recallSummary(searchMethod: string, truncated: boolean, entityRecallHint?: string): { truncated: boolean; recallNote?: string } {
+export function recallSummary(searchMethod: string, truncated: boolean, entityRecallHint?: string): { truncated: boolean; recallNote?: string } {
   if (searchMethod === 'legacy-failed-sessions') {
     return {
       truncated: true,
@@ -366,7 +366,7 @@ function recallSummary(searchMethod: string, truncated: boolean, entityRecallHin
       truncated: true,
       recallNote:
         'The scan stopped at its page/time budget before draining every matching session, so results are ' +
-        'incomplete. Narrow the query (add a sessionId, a specific eventType, or tighter keywords), or use ' +
+        'incomplete. Narrow the query (a sessionId or tighter keywords), or use ' +
         'find_sessions(by="event") / query_events(mode="timeline") for exhaustive per-type recall.' +
         (entityRecallHint ? ` ${entityRecallHint}` : ''),
     };

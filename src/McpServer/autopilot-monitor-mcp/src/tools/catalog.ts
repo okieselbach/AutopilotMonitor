@@ -156,7 +156,8 @@ export function catalogSpecs(ctx: CatalogContext): ToolSpec[] {
           'Scope to one tenant; omit for cross-tenant, or to resolve it from sessionId.', 'Optional; defaults to your tenant.')),
         eventType: z.string().optional()
           .describe('A value from get_resource(name="event_types") or a gather rule\'s own outputEventType.'),
-        source: z.string().optional().describe('Event source / app name (e.g. "MicrosoftTeams"); raw matches a substring.'),
+        source: z.string().optional()
+          .describe('Collector that recorded the event, or a part of its name (e.g. "ImeLogTracker", "DecisionEngine").'),
         fields: z.string().optional().describe(
           'Projection. timeline: camelCase keys; an unfiltered read omits the multi-KB "data" payload unless fields lists ' +
           '"data" or "data.<key>" (e.g. "data.errorCode"). raw: PascalCase column names (PartitionKey and RowKey always ' +
@@ -217,7 +218,7 @@ export function catalogSpecs(ctx: CatalogContext): ToolSpec[] {
           .describe(pageSizeDescription(DEFAULT_FIRST_PAGE_SIZE, 1000, 'Raise it for full sweeps.')),
         continuation,
         ...windowWireArgs({
-          days: 'window: days before to or now (by=location: default 30).',
+          days: 'window on the session start: days before to or now (by=location: default 30).',
           to: 'window end (default now); by=location always ends now.',
         }),
       },
@@ -227,11 +228,11 @@ export function catalogSpecs(ctx: CatalogContext): ToolSpec[] {
           notes: `${FILLED_PAGE_NOTE} For counting, fields="sessionId,status" is enough.`,
         },
         event: {
-          line: 'sessions that contain an event type (e.g. app_install_failed), from the event-type index.',
-          notes: FILLED_PAGE_NOTE,
+          line: 'sessions that contain an event type (e.g. app_install_failed).',
+          notes: `${FILLED_PAGE_NOTE}${ga ? ' Across tenants the newest session comes first only with a window (days, from); without one tenant follows tenant.' : ''}`,
         },
         cve: {
-          line: 'sessions whose software inventory reported a CVE, narrowed by minCvssScore / overallRisk (needs vulnerability scanning).',
+          line: 'sessions whose software inventory reported the CVE cveId (needs vulnerability scanning).',
           notes: FILLED_PAGE_NOTE,
         },
         location: { line: 'sessions of one location from get_metrics(metric="geography"): country, region, city or locationKey.' },
@@ -491,7 +492,8 @@ function metricsSpec(ctx: CatalogContext, tenantId: z.ZodType, continuation: z.Z
     args: {
       tenantId,
       ...windowWireArgs({
-        days: 'window: days before to or now (default 30, fleet 7; maximum per metric).',
+        days: 'window: days before to or now (default 30, fleet 7; maximum per metric). Not for time (always 30 days), ' +
+          `peers, software${delegated ? '' : ', ime_versions'}${ga ? ', ime_patterns' : ''}.`,
         to: 'window end; only metric=rules takes a past one, the others end now.',
       }),
       view: z.enum(METRIC_VIEWS)
@@ -535,7 +537,7 @@ function metricsSpec(ctx: CatalogContext, tenantId: z.ZodType, continuation: z.Z
           '"realmjoin" for RealmJoin packages. peerOffloadPercent = bandwidth served by peers or Connected Cache instead of the CDN.',
       },
       time: {
-        line: 'where fleet enrollment time goes: median/p75/p90 per segment and enrollment class, top time-consuming apps.',
+        line: 'where enrollment time went in the last 30 days: median/p75/p90 per segment and enrollment class, top time-consuming apps.',
         notes:
           'Rows are tables: segments maps segmentKey to the values of segmentColumns, a topBlockingApps row follows ' +
           'appColumns, and appIds gives each app label its id. Rolling 30 days; date = the UTC day the sessions ' +
@@ -678,7 +680,7 @@ function metricsSpec(ctx: CatalogContext, tenantId: z.ZodType, continuation: z.Z
             'enrollments in the previous window and at most half as many in this one; active = enrollments in the ' +
             'window; quiet = sessions in the last 30 days but none in the window.',
         },
-        mcp_usage: { line: 'MCP calls and quota per tool, tenant and account (view; organization + tenantId, account + userId).' },
+        mcp_usage: { line: `MCP calls and quota (view ${MCP_USAGE_VIEWS.join(' | ')}; organization needs tenantId, account userId).` },
       } : {}),
     },
   };

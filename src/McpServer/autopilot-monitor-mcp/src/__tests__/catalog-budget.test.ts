@@ -68,11 +68,14 @@ const ROLES: Role[] = [
   // Raised 2026-12-22 by 84 chars per role: query_logs(source="audit") leaves out the sessions the retention deleted
   // on its own and takes includeDeletions (1,128 of the 1,283 rows of six days were such deletions, a first page held
   // nothing else); the fields text lost its list of the searches that answer lean rows, since all of them do.
-  { label: 'global-admin', isGlobalAdmin: true, isGlobalReader: false, maxCatalogChars: 45_229 },
-  { label: 'global-reader', isGlobalAdmin: false, isGlobalReader: true, maxCatalogChars: 32_606 },
-  { label: 'tenant-admin', isGlobalAdmin: false, isGlobalReader: false, tenantRole: 'Admin', maxCatalogChars: 23_404 },
-  { label: 'tenant-user', isGlobalAdmin: false, isGlobalReader: false, maxCatalogChars: 22_493 },
-  { label: 'delegated', isGlobalAdmin: false, isGlobalReader: false, delegatedTenantIds: ['11111111-1111-4111-8111-111111111111'], maxCatalogChars: 24_373 },
+  // Lowered 2026-12-22 (Global Admin by 274, the member roles by 68, delegated by 82, Global Reader by 1): texts that named values no
+  // one writes or filters that never matched are corrected and shorter; every argument of one metric names it, and
+  // days names the metrics without a window (9 of 56 refused arguments of five days were days on such a metric).
+  { label: 'global-admin', isGlobalAdmin: true, isGlobalReader: false, maxCatalogChars: 44_955 },
+  { label: 'global-reader', isGlobalAdmin: false, isGlobalReader: true, maxCatalogChars: 32_605 },
+  { label: 'tenant-admin', isGlobalAdmin: false, isGlobalReader: false, tenantRole: 'Admin', maxCatalogChars: 23_336 },
+  { label: 'tenant-user', isGlobalAdmin: false, isGlobalReader: false, maxCatalogChars: 22_425 },
+  { label: 'delegated', isGlobalAdmin: false, isGlobalReader: false, delegatedTenantIds: ['11111111-1111-4111-8111-111111111111'], maxCatalogChars: 24_291 },
 ];
 
 /**

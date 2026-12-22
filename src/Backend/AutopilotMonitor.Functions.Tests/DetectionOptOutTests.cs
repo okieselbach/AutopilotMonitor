@@ -258,9 +258,9 @@ public class DetectionOptOutTests
             case "global/search/sessions-by-event":
             {
                 // The walk skips the set while it fills the page (SessionIndexJoinFillStorageTests); the double honours it.
-                sessions.Setup(r => r.SearchSessionsByEventPageAsync(It.IsAny<string?>(), "agent_started", It.IsAny<int>(), It.IsAny<string?>(),
+                sessions.Setup(r => r.SearchSessionsByEventPageAsync(It.IsAny<string?>(), "agent_started", It.IsAny<DateTime?>(), It.IsAny<DateTime?>(), It.IsAny<int>(), It.IsAny<string?>(),
                         It.IsAny<IReadOnlyCollection<string>>()))
-                    .ReturnsAsync((string? _, string _, int _, string? _, IReadOnlyCollection<string> hidden) =>
+                    .ReturnsAsync((string? _, string _, DateTime? _, DateTime? _, int _, string? _, IReadOnlyCollection<string> hidden) =>
                         DetectionOptOutService.Without(BothTenants(), HiddenSet(hidden), s => s.TenantId));
                 var function = new SearchSessionsByEventFunction(NullLogger<SearchSessionsByEventFunction>.Instance, sessions.Object, optOut, TelemetryDoubles.None());
                 var query = string.Join("&", new[] { "eventType=agent_started", tenantQuery }.Where(p => p.Length > 0));
@@ -269,8 +269,8 @@ public class DetectionOptOutTests
             case "global/search/sessions-by-cve":
             {
                 sessions.Setup(r => r.SearchSessionsByCvePageAsync(It.IsAny<string?>(), "CVE-2024-12345", It.IsAny<double?>(), It.IsAny<string?>(),
-                        It.IsAny<int>(), It.IsAny<string?>(), It.IsAny<IReadOnlyCollection<string>>()))
-                    .ReturnsAsync((string? _, string _, double? _, string? _, int _, string? _, IReadOnlyCollection<string> hidden) =>
+                        It.IsAny<DateTime?>(), It.IsAny<DateTime?>(), It.IsAny<int>(), It.IsAny<string?>(), It.IsAny<IReadOnlyCollection<string>>()))
+                    .ReturnsAsync((string? _, string _, double? _, string? _, DateTime? _, DateTime? _, int _, string? _, IReadOnlyCollection<string> hidden) =>
                         DetectionOptOutService.Without(
                             new RawPage<CveSessionHit>(
                                 BothTenants().Items.Select(s => new CveSessionHit(s, new CveSessionExposure { CvssScore = 7.5 })).ToList(), null),

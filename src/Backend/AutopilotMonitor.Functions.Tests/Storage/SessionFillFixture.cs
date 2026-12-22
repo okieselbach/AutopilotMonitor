@@ -1,3 +1,4 @@
+using AutopilotMonitor.Functions.DataAccess.TableStorage;
 using AutopilotMonitor.Functions.Functions.Sessions;
 using AutopilotMonitor.Functions.Pagination;
 using AutopilotMonitor.Functions.Security;
@@ -46,7 +47,8 @@ internal static class SessionFillFixture
     public static string Id(int i, char tenantMark = '1') => $"{i:D8}-{new string(tenantMark, 4)}-4111-8111-111111111111";
 
     public static async Task RegisterAsync(
-        TableStorageService storage, string tenantId, string sessionId, DateTime startedAt, bool isCloudPc = false, string deviceName = "DESK")
+        TableStorageService storage, string tenantId, string sessionId, DateTime startedAt, bool isCloudPc = false, string deviceName = "DESK",
+        string? manufacturer = null, string? model = null, string? agentVersion = null)
     {
         var facts = RegisterSessionFunction.BuildServerFacts(
             RegisterSessionServerFactsTests.Request(new Uri("https://devices.example.net/api/agent/register-session")),
@@ -60,13 +62,16 @@ internal static class SessionFillFixture
                 DeviceName = deviceName,
                 StartedAt = startedAt,
                 IsCloudPc = isCloudPc,
+                Manufacturer = manufacturer ?? string.Empty,
+                Model = model ?? string.Empty,
+                AgentVersion = agentVersion ?? string.Empty,
             },
             facts);
         Assert.True(stored, $"session {sessionId} was not stored");
     }
 
-    /// <summary>Follows the cursors to the end; every cursor is a scan cursor.</summary>
-    public static async Task<List<RawPage<T>>> WalkAsync<T>(Func<string?, Task<RawPage<T>>> page)
+    /// <summary>Follows the cursors to the end; every cursor is a scan cursor, or a watermark where tenants are merged.</summary>
+    public static async Task<List<RawPage<T>>> WalkAsync<T>(Func<string?, Task<RawPage<T>>> page, bool mergesTenants = false)
     {
         var pages = new List<RawPage<T>>();
         string? cursor = null;
@@ -75,7 +80,11 @@ internal static class SessionFillFixture
             var next = await page(cursor);
             pages.Add(next);
             cursor = next.NextRawToken;
-            if (cursor != null) Assert.True(ScanCursor.TryDecode(cursor, out _), "the walk hands out scan cursors");
+            if (cursor != null)
+            {
+                Assert.Equal(!mergesTenants, ScanCursor.TryDecode(cursor, out _));
+                Assert.Equal(mergesTenants, PerPartitionFanOutMerge.DecodeWatermark(cursor) != null);
+            }
             Assert.True(pages.Count < 100, "the walk does not end");
         }
         while (cursor != null);

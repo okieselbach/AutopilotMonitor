@@ -62,7 +62,7 @@ public class ScanPagePartialRoutesTests
         {
             case "event":
                 sessions.Setup(r => r.SearchSessionsByEventPageAsync(
-                        It.IsAny<string?>(), It.IsAny<string>(), It.IsAny<int>(), It.IsAny<string?>(), It.IsAny<IReadOnlyCollection<string>>()))
+                        It.IsAny<string?>(), It.IsAny<string>(), It.IsAny<DateTime?>(), It.IsAny<DateTime?>(), It.IsAny<int>(), It.IsAny<string?>(), It.IsAny<IReadOnlyCollection<string>>()))
                     .ReturnsAsync(Page(Session(), partial));
                 response = await new SearchSessionsByEventFunction(
                         NullLogger<SearchSessionsByEventFunction>.Instance, sessions.Object, OptOutDoubles.None(), telemetry)
@@ -70,7 +70,7 @@ public class ScanPagePartialRoutesTests
                 break;
             case "cve":
                 sessions.Setup(r => r.SearchSessionsByCvePageAsync(
-                        It.IsAny<string?>(), It.IsAny<string>(), It.IsAny<double?>(), It.IsAny<string?>(), It.IsAny<int>(),
+                        It.IsAny<string?>(), It.IsAny<string>(), It.IsAny<double?>(), It.IsAny<string?>(), It.IsAny<DateTime?>(), It.IsAny<DateTime?>(), It.IsAny<int>(),
                         It.IsAny<string?>(), It.IsAny<IReadOnlyCollection<string>>()))
                     .ReturnsAsync(Page(new CveSessionHit(Session(), new CveSessionExposure { CvssScore = 9.8 }), partial));
                 response = await new SearchSessionsByCveFunction(

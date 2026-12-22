@@ -4,7 +4,7 @@ import { defineOp, type OperationRegistry } from './operation-tool.js';
 import type { CatalogContext } from './catalog.js';
 import { getResourceContent, withEventTypeNote, RESOURCE_NAMES } from '../resource-catalog.js';
 import { ALL_FIELDS, FLEET_WAY_BACK, LEAN_LOCATION_ROW_KEYS, LEAN_SESSION_FIELDS, LOCATION_NOTE, LOCATION_ROW_KEYS, SESSION_FIELDS_DESCRIPTION, SESSION_ROW_CHARS, leanRowsOmission, locationProjection, parseSessionFields, projectRow, withoutEmptyColumns, withProjection } from './session-fields.js';
-import { InvalidArgumentsError, READ_ONLY, READ_ONLY_OPEN, MUTATING, MAX_RESULT_SIZE_CHARS, LEAN_RAW_EVENT_FIELDS, LEAN_RAW_EVENT_OMISSION, leanFieldSelection, withEventLogTimeNote, sharedRanks, calendarWindow, rollingWindow, scanCappedPage, toolResultText, SessionIdSchema, TenantGuidSchema, ObjectIdSchema, tenantIdDescription, pageSizeDescription, CONTINUATION_DESCRIPTION, ContinuationSchema, trailingWindow, boundedWindowInput, windowBounds, windowDates, windowTimespan, offsetPageRequest, offsetNextLink, type OffsetPage, type PageSizeCapMark } from './shared.js';
+import { InvalidArgumentsError, READ_ONLY, READ_ONLY_OPEN, MUTATING, MAX_RESULT_SIZE_CHARS, FlagSchema, LEAN_RAW_EVENT_FIELDS, LEAN_RAW_EVENT_OMISSION, leanFieldSelection, withEventLogTimeNote, sharedRanks, calendarWindow, rollingWindow, scanCappedPage, toolResultText, SessionIdSchema, TenantGuidSchema, ObjectIdSchema, tenantIdDescription, pageSizeDescription, CONTINUATION_DESCRIPTION, ContinuationSchema, trailingWindow, boundedWindowInput, windowBounds, windowDates, windowTimespan, offsetPageRequest, offsetNextLink, type OffsetPage, type PageSizeCapMark } from './shared.js';
 import { API_BASE_URL } from '../config.js';
 import { collectDeploymentState } from '../deployment-state.js';
 
@@ -526,6 +526,9 @@ const UNMATCHED_SOFTWARE_PATH = '/api/vulnerability/unmatched-software';
 /** The platform team's annotation lane, the one manage_session(action="annotate") writes; tenants never see it. */
 const PLATFORM_ANNOTATION_LANE = 'globaladmin' satisfies AnnotationLane;
 
+/** A copied session moves by at most ten years either way. */
+const TIME_SHIFT_MAX_DAYS = 3650;
+
 /** What an incomplete telemetry result needs said; a complete one carries no word of it. */
 const PARTIAL_QUERY_NOTE =
   'The store cut this result (partialReason) and there is no continuation: narrow the window, summarize, or cap with take.';
@@ -548,10 +551,10 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
       view: z.enum(MCP_USAGE_VIEWS).optional().default('summary')
         .describe('Default summary. organization needs tenantId, account needs userId.'),
       ...mcpUsageWindow.input,
-      includePlatformAdmins: z.boolean().optional().default(false)
-        .describe('Overview views only: count Global Admins and Global Readers too.'),
+      includePlatformAdmins: FlagSchema.optional().default(false)
+        .describe('mcp_usage, overview views: count Global Admins and Global Readers too.'),
       tenantId: TenantGuidSchema.optional().describe('The tenant of view=organization.'),
-      userId: ObjectIdSchema.optional().describe('The account of view=account: its Entra object id (view=tenants lists them).'),
+      userId: ObjectIdSchema.optional().describe('mcp_usage, view=account: its Entra object id (view=tenants lists them).'),
     },
     argPolicy: { view: 'plain', includePlatformAdmins: 'plain', userId: 'shape' },
     run: async (args) => {
@@ -593,7 +596,7 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
       tenantId: z.string().optional().describe(tenantIdDescription(ga, delegated)),
       ...geoWindow.input,
       groupBy: z.enum(['country', 'region', 'city']).optional()
-        .describe(ga ? 'Grouping level (default country without tenantId, city with one).' : 'Grouping level (default city).'),
+        .describe(ga ? 'geography: grouping level (default country without tenantId, city with one).' : 'geography: grouping level (default city).'),
       pageSize: z.coerce.number().int().min(1).max(GEO_PAGE_SIZE_MAX).optional()
         .describe(pageSizeDescription(GEO_FIRST_PAGE_SIZE, GEO_PAGE_SIZE_MAX)),
       continuation: ContinuationSchema.optional()
@@ -628,7 +631,7 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
       country: z.string().optional().describe('Country filter, matched against the session GeoCountry exactly as shown by get_metrics(metric="geography") (typically a 2-letter code, e.g. "DE", "US", "CH"). Used when locationKey is not provided; lists the whole country on its own.'),
       region: z.string().optional().describe('Region/state filter (e.g. "Saxony", "North Carolina"). Optional; used with country to narrow.'),
       city: z.string().optional().describe('City filter (e.g. "Falkenstein"). Optional; used with country to narrow.'),
-      cloudPc: z.boolean().optional()
+      cloudPc: FlagSchema.optional()
         .describe('true = only Cloud PCs (a cloudPcLocations row), false = only physical devices; omit for both.'),
       tenantId: z.string().optional().describe(tenantIdDescription(ga, delegated)),
       fields: z.string().optional().describe(SESSION_FIELDS_DESCRIPTION),
@@ -890,7 +893,7 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
                   'precedence over query.'),
       // Platform roles only: the flag changes only what platform scope lists.
       ...(ga ? {
-        detectionImprovementOptOut: z.boolean().optional()
+        detectionImprovementOptOut: FlagSchema.optional()
           .describe('true: only the tenants flagged detectionImprovementOptOut; false: only the others. Filter mode; ' +
                     'combines with query.'),
       } : {}),
@@ -991,11 +994,11 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
     input: {
       tenantId: z.string().optional().describe(tenantIdDescription(ga, delegated)),
       ...boundedWindowInput(),
-      action: z.string().optional().describe('Exact-match filter on the action (e.g. "config_updated", "device_blocked", "deletion_started").'),
-      performedBy: z.string().optional().describe('Exact-match filter on the actor UPN that performed the action (e.g. "alice@contoso.com").'),
-      entityType: z.string().optional().describe('Exact-match filter on the affected entity type (e.g. "TenantConfiguration", "Device", "User").'),
-      entityId: z.string().optional().describe('Exact-match filter on the affected entity id (e.g. a tenantId, deviceId, or report id).'),
-      includeDeletions: z.boolean().optional().default(false)
+      action: z.string().optional().describe('Exact action: CREATE, UPDATE, PATCH, DELETE, or one of a session (e.g. "deletion_started", "session_copied").'),
+      performedBy: z.string().optional().describe('Exact actor: a UPN (e.g. "alice@contoso.com"), or "System.Maintenance" for a device the platform blocked.'),
+      entityType: z.string().optional().describe('Exact type of the affected entity (e.g. "TenantConfiguration", "TenantAdmin", "DeviceBlock").'),
+      entityId: z.string().optional().describe('Exact id of the affected entity (e.g. a tenant or session id, a UPN, the serial number of a blocked device).'),
+      includeDeletions: FlagSchema.optional().default(false)
         .describe('true: also the sessions the retention deleted on its own.'),
       pageSize: z.coerce.number().int().min(1).max(1000).optional()
         .describe(pageSizeDescription(DEFAULT_FIRST_PAGE_SIZE)),
@@ -1074,9 +1077,9 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
       tenantId: z.string().optional().describe(tenantIdDescription(ga, delegated)),
       ...verdictsWindow.input,
       minSharePct: z.coerce.number().min(0).max(100).optional()
-        .describe('Drop paths whose share of the window is below this percentage (e.g. 1). Paths with overrides are always kept.'),
+        .describe('verdicts: drop paths whose share of the window is below this percentage (e.g. 1). Paths with overrides stay.'),
       top: z.coerce.number().int().min(1).max(100).optional()
-        .describe('Keep only the N largest paths by session count. Paths with overrides are always kept.'),
+        .describe('verdicts: only the N largest paths by session count. Paths with overrides stay.'),
     },
     argPolicy: { minSharePct: 'plain', top: 'plain' },
     run: async (args) => {
@@ -1096,11 +1099,11 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
     input: {
       ...growthWindow.input,
       timeZone: z.string().max(64).optional()
-        .describe('IANA zone of the hour/weekday counts, e.g. "Europe/Berlin"; default UTC.'),
-      includeTenants: z.boolean().optional()
-        .describe('Add one row per signup (ids and dates, no domain) for joins by tenant id.'),
+        .describe('growth: IANA zone of the hour/weekday counts, e.g. "Europe/Berlin"; default UTC.'),
+      includeTenants: FlagSchema.optional()
+        .describe('growth: one row per signup too (ids and dates, no domain) for joins by tenant id.'),
       excludeTenantIds: z.array(z.string().max(64)).max(20).optional()
-        .describe('Own and test tenants to leave out of every figure; `excludedTenants` counts the matches.'),
+        .describe('growth: own and test tenants to leave out of every figure; `excludedTenants` counts the matches.'),
     },
     argPolicy: { timeZone: 'plain', includeTenants: 'plain', excludeTenantIds: 'plain' },
     run: async (args) => {
@@ -1122,7 +1125,7 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
       view: z.enum(TENANT_ACTIVITY_VIEWS).optional()
         .describe('Default summary.'),
       stage: z.enum(TENANT_ACTIVITY_STAGES).optional()
-        .describe(`view=lifecycle only: that one stage, up to ${TENANT_ACTIVITY_CAPS.oneStage} rows (active and quiet too).`),
+        .describe(`tenant_activity, view=lifecycle: that one stage, up to ${TENANT_ACTIVITY_CAPS.oneStage} rows (active and quiet too).`),
       pageSize: z.coerce.number().int().min(1).max(TENANT_ACTIVITY_CAPS.rankingPageMax).optional()
         .describe(pageSizeDescription(TENANT_ACTIVITY_CAPS.rankingPage, TENANT_ACTIVITY_CAPS.rankingPageMax)),
       continuation: ContinuationSchema.optional()
@@ -1236,7 +1239,7 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
       decision: z.enum(RULE_SUBMISSION_DECISIONS).describe('approve or decline.'),
       reviewComment: z.string().max(4000).optional()
         .describe('Shown to the submitter. Required for decline; for approve it explains the adaptation, if any.'),
-      willBeAdapted: z.boolean().optional()
+      willBeAdapted: FlagSchema.optional()
         .describe('approve only — the published rule will be adapted (generalised) before it ships.'),
       publishedRuleId: z.string().trim().optional()
         .describe('approve only — the reserved id the rule ships under; must be free in catalog, global partition and other approvals.'),
@@ -1307,7 +1310,7 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
     input: {
       tasks: z.array(z.enum(MAINTENANCE_TASK_NAMES)).min(1).optional()
         .describe('The tasks to run. Give either tasks or all=true.'),
-      all: z.boolean().optional().describe('true runs every task of the catalog, the on-request ones included.'),
+      all: FlagSchema.optional().describe('true runs every task of the catalog, the on-request ones included.'),
       date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional()
         .describe('yyyy-MM-dd, at most yesterday (UTC): the day the date-taking tasks work on.'),
     },
@@ -1336,11 +1339,11 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
       replacements: z.array(z.object({ from: z.string(), to: z.string() })).optional()
         .describe('On top of the dry run\'s suggestions: the same from overrides one, to equal to from keeps the value, ' +
                   'a new from is replaced everywhere (case-insensitive; letters-and-digits values as whole words).'),
-      scrub: z.boolean().optional().describe('Within one tenant: replace identities too.'),
+      scrub: FlagSchema.optional().describe('Within one tenant: replace identities too.'),
       namePool: z.array(z.string()).optional().describe('first.last names instead of the built-in pool.'),
-      timeShiftDays: z.number().int().optional().describe('Move the session by whole days; not with startDate.'),
+      timeShiftDays: z.number().int().min(-TIME_SHIFT_MAX_DAYS).max(TIME_SHIFT_MAX_DAYS).optional().describe('Move the session by whole days; not with startDate.'),
       startDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().describe('yyyy-MM-dd: the UTC day the session starts on.'),
-      allowFuture: z.boolean().optional().describe('Accept session times after now.'),
+      allowFuture: FlagSchema.optional().describe('Accept session times after now.'),
       geo: z.object({ city: z.string(), region: z.string(), country: z.string(), latitude: z.number(), longitude: z.number() })
         .optional().describe('New location (two-letter country); drops the network operator.'),
       note: z.string().optional().describe('Operator note of the copy (the receiving tenant sees it).'),
@@ -1422,13 +1425,13 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
     input: {
       tenantId: TenantGuidSchema.optional().describe(tenantIdDescription(ga, delegated)),
       lane: z.enum(ANNOTATION_LANES).optional()
-        .describe('Optional — filter to one annotation lane.'),
+        .describe('One annotation lane.'),
       verdict: z.enum(ANNOTATION_VERDICTS).optional()
-        .describe('Optional — filter to one structured verdict.'),
+        .describe('One structured verdict.'),
       ruleId: z.string().optional()
-        .describe('Optional — only annotations whose rule-id snapshot contains this rule (e.g. "ANALYZE-ESP-001").'),
+        .describe('Only annotations whose rule-id snapshot contains this rule (e.g. "ANALYZE-ESP-001").'),
       query: z.string().trim().min(1).max(200).optional()
-        .describe('Optional — free-text search: case-insensitive substring over the note and the verdict ' +
+        .describe('annotations: free text, a case-insensitive substring of the note or the verdict ' +
           '(e.g. "wifi switch" finds every session someone described that way). Not matched against lane, author or rule ids.'),
       ...boundedWindowInput(),
       pageSize: z.coerce.number().int().min(1).max(1000).optional()
@@ -1461,7 +1464,7 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
     input: {
       sessionId: SessionIdSchema.describe('Session UUID to annotate.'),
       tenantId: TenantGuidSchema.optional()
-        .describe('Optional — the session\'s tenant. If omitted, auto-resolved from the session.'),
+        .describe('The session\'s tenant; resolved from the session when omitted.'),
       verdict: z.enum(ANNOTATION_VERDICTS).nullable().optional()
         .describe('Structured verdict, or null to clear it.'),
       note: z.string().max(4096).nullable().optional()
@@ -1701,13 +1704,9 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
     annotations: READ_ONLY,
     input: {
       tenantId: TenantGuidSchema.describe('Tenant ID (GUID) whose backups to list.'),
-      max: z.coerce.number().int().min(1).max(25).optional()
-        .describe('Maximum snapshots to return (default 25 — pruning keeps only the newest 2 anyway).'),
     },
-    argPolicy: { max: 'plain' },
     run: async (args) => {
-      const query = args.max != null ? `?max=${encodeURIComponent(String(args.max))}` : '';
-      const data = await apiFetch<ListTenantConfigBackupsResponse>(`/api/config/${encodeURIComponent(args.tenantId)}/backups${query}`);
+      const data = await apiFetch<ListTenantConfigBackupsResponse>(`/api/config/${encodeURIComponent(args.tenantId)}/backups`);
       return toolResultText(data, MAX_RESULT_SIZE_CHARS.small);
     },
   }));
@@ -1717,9 +1716,8 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
     input: {
       tenantId: TenantGuidSchema.describe('Tenant ID (GUID) whose configuration to revert.'),
       backupId: z.string().min(1)
-        .describe('REQUIRED: the snapshot to restore — from get_tenants(view="config_backups"), or the backupId a ' +
-                  'manage_tenant_config(action="update") response returned. Never omitted: see the description.'),
-      includeProtectedFields: z.boolean().optional()
+        .describe('REQUIRED for revert: a backupId from get_tenants(view="config_backups") or from the answer of an update.'),
+      includeProtectedFields: FlagSchema.optional()
         .describe('DANGEROUS, default false: also restore plan/trial, homedAppClientId and auth-provenance fields ' +
                   'from the snapshot. Only set when the snapshot\'s values for those are explicitly wanted.'),
       reason: z.string().min(1)
@@ -1744,10 +1742,10 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
     annotations: READ_ONLY,
     input: {
       tenantId: z.string().optional().describe(tenantIdDescription(ga, delegated)),
-      ruleType: z.enum(['analyze', 'gather']).optional().describe('Filter by rule type'),
+      ruleType: z.enum(['analyze', 'gather']).optional().describe('rules: one rule type.'),
       ...boundedWindowInput(),
-      includeTrends: z.boolean().optional().describe(
-        'Default false: include per-rule daily trend rows (date/fireCount/evaluationCount). ' +
+      includeTrends: FlagSchema.optional().describe(
+        'rules: per-rule daily trend rows (date/fireCount/evaluationCount). ' +
         'Combine with a narrow date window to stay under the response cap.'),
     },
     argPolicy: { ruleType: 'plain', includeTrends: 'plain' },
@@ -1772,9 +1770,9 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
       tenantId: z.string().optional().describe(tenantIdDescription(ga, delegated)),
       ...vulnerabilityWindow.input,
       topN: z.coerce.number().int().min(1).max(100).optional().default(20)
-        .describe('How many top CVEs to return, ranked by affected sessions (1-100, default 20); also sizes topSoftware (at most 20).'),
-      includeSelfUpdating: z.boolean().optional().default(false)
-        .describe('Count self-updating software too.'),
+        .describe('vulnerabilities: how many top CVEs, ranked by affected sessions; also sizes topSoftware (at most 20).'),
+      includeSelfUpdating: FlagSchema.optional().default(false)
+        .describe('vulnerabilities: count self-updating software too.'),
     },
     argPolicy: { topN: 'plain', includeSelfUpdating: 'plain' },
     run: async (args) => {
@@ -1820,9 +1818,9 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
     annotations: READ_ONLY,
     input: {
       tenantId: z.string().optional().describe(tenantIdDescription(ga, delegated, undefined, 'Ignored — data is scoped to your tenant.')),
-      enrollmentClass: z.string().optional().describe('One enrollment class as the rows name it, e.g. "whiteglove".'),
-      includeDaily: z.boolean().optional()
-        .describe(ga ? 'Daily trend rows (default only with tenantId; without one, add enrollmentClass).' : 'Daily trend rows (default true).'),
+      enrollmentClass: z.string().optional().describe('time: one enrollment class as the rows name it, e.g. "whiteglove".'),
+      includeDaily: FlagSchema.optional()
+        .describe(ga ? 'time: daily trend rows (default only with tenantId; without one, add enrollmentClass).' : 'time: daily trend rows (default true).'),
     },
     argPolicy: { enrollmentClass: 'plain', includeDaily: 'plain' },
     run: async (args) => {
@@ -1865,7 +1863,7 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
     notesFor: devicesWindow.note,
     input: {
       serialNumber: z.string().min(1).max(128).optional()
-        .describe('Device serial number (trimmed, case-insensitive). Omit for the fleet FTR rollup.'),
+        .describe('devices: one device serial number (case-insensitive); omit for the fleet rollup.'),
       ...devicesWindow.input,
       tenantId: z.string().optional().describe(tenantIdDescription(ga, delegated,
         'Device mode: the device\'s tenant. Fleet mode: scope to one tenant; omit for cross-tenant.',
@@ -1930,7 +1928,7 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
         tenantId: z.string().optional()
           .describe('Tenant whose inventory to read (required for scope="inventory"; ignored for scope="unmatched").'),
         scope: z.enum(['inventory', 'unmatched']).optional()
-          .describe('"inventory" (default) = one tenant\'s full software catalog (needs tenantId). "unmatched" = cross-tenant software with no CPE mapping yet.'),
+          .describe('software: "inventory" (default) = one tenant\'s full software catalog (needs tenantId). "unmatched" = cross-tenant software with no CPE mapping yet.'),
       }
     : delegated
       ? {

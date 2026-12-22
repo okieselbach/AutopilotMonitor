@@ -71,6 +71,13 @@ public class SearchSessionsByEventFunction
                 return await req.BadRequestAsync("eventType is required");
             }
 
+            // The window bounds the session's start, as on search/sessions.
+            if (!QueryParams.TryUtcInstant(query["startedAfter"], "startedAfter", out var startedAfter, out var windowError)
+                || !QueryParams.TryUtcInstant(query["startedBefore"], "startedBefore", out var startedBefore, out windowError))
+            {
+                return await req.BadRequestAsync(windowError!);
+            }
+
             var pagination = SearchSessionsByEventPagination.ParsePagination(query);
             if (pagination.Error != null)
             {
@@ -81,7 +88,8 @@ public class SearchSessionsByEventFunction
             if (pagination.Continuation != null)
             {
                 if (!SearchSessionsByEventPagination.TryAcceptContinuation(
-                        pagination.Continuation, scope, callerTenantId, filterTenantId, eventType,
+                        pagination.Continuation, scope, callerTenantId, filterTenantId, eventType, startedAfter, startedBefore,
+                        SearchSessionsByEventPagination.MergesTenants(tenantId, startedAfter, startedBefore),
                         out azureToken, out var rejectReason))
                 {
                     _logger.LogWarning("SearchSessionsByEvent: continuation rejected ({Reason})", rejectReason);
@@ -91,7 +99,7 @@ public class SearchSessionsByEventFunction
 
             var hidden = await _optOut.HiddenTenantsAsync(req, tenantId);
             var page = await _sessionRepo.SearchSessionsByEventPageAsync(
-                tenantId, eventType, pagination.PageSize, azureToken, hidden);
+                tenantId, eventType, startedAfter, startedBefore, pagination.PageSize, azureToken, hidden);
             ScanPageTelemetry.TrackPartial(_telemetry, basePath, scope, pagination.PageSize, freeText: false, page);
 
             // fields= keeps the named SessionSummary keys (the keys of search/sessions); the nextLink
@@ -104,7 +112,7 @@ public class SearchSessionsByEventFunction
             string? nextLink = null;
             if (!string.IsNullOrEmpty(page.NextRawToken))
             {
-                var fp = SearchSessionsByEventPagination.Fingerprint(scope, callerTenantId, filterTenantId, eventType);
+                var fp = SearchSessionsByEventPagination.Fingerprint(scope, callerTenantId, filterTenantId, eventType, startedAfter, startedBefore);
                 var wireToken = ContinuationToken.Encode(page.NextRawToken!, callerTenantId, fp);
                 nextLink = SearchSessionsByEventPagination.BuildNextLink(basePath, pagination.PageSize, wireToken, query);
             }

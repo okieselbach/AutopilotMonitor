@@ -39,9 +39,11 @@ public class GroupTagSearchFilterTests
 
     [Theory]
     [InlineData("Manufacturer", "Contoso", true)]
-    [InlineData("Manufacturer", "contoso", false)] // OData eq is ordinal: the twin is too
+    [InlineData("Manufacturer", "contoso", true)]   // looked up in the usual spellings too
+    [InlineData("Manufacturer", "cONTOSO", false)] // but the store compares ordinally: the twin does too
     [InlineData("Model", "EliteBook 840", true)]
-    [InlineData("Model", "EliteBook", false)]
+    [InlineData("Model", "EliteBook", true)]       // from the start of the name
+    [InlineData("Model", "840", false)]
     [InlineData("EnrollmentType", "v2", false)]
     [InlineData("DeviceName", "LAB", true)]        // prefix, like the ge/lt range
     [InlineData("DeviceName", "PC", false)]

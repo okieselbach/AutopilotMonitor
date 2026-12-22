@@ -1,5 +1,6 @@
 using Azure;
 using Azure.Data.Tables;
+using AutopilotMonitor.Functions.DataAccess.TableStorage;
 using AutopilotMonitor.Functions.Helpers;
 using AutopilotMonitor.Functions.Pagination;
 using AutopilotMonitor.Functions.Security;
@@ -788,27 +789,17 @@ namespace AutopilotMonitor.Functions.Services
             var parts = new List<string>();
             if (!string.IsNullOrEmpty(tenantId))
                 parts.Add($"PartitionKey eq '{ODataSanitizer.EscapeValue(tenantId)}'");
-            // The StartedAt window as a RowKey range: the index key begins with the inverted ticks of
-            // StartedAt (newest first), so the store skips the rows outside the window instead of
-            // returning them for the client check to drop. One second wider on each side than the
-            // window; MatchesScanClientFilters keeps the exact bounds.
-            if (filter.StartedAfter.HasValue && filter.StartedAfter.Value > DateTime.MinValue.AddSeconds(1))
-                parts.Add($"RowKey lt '{RowKeyCodec.InvertedTicks(filter.StartedAfter.Value.AddSeconds(-1))}'");
-            if (filter.StartedBefore.HasValue && filter.StartedBefore.Value < DateTime.MaxValue.AddSeconds(-1))
-                parts.Add($"RowKey ge '{RowKeyCodec.InvertedTicks(filter.StartedBefore.Value.AddSeconds(1))}'");
+            AddStartWindowClauses(parts, filter.StartedAfter, filter.StartedBefore);
             if (!string.IsNullOrEmpty(filter.Status))
                 parts.Add($"Status eq '{ODataSanitizer.EscapeValue(filter.Status)}'");
             if (!string.IsNullOrEmpty(filter.Manufacturer))
-                parts.Add($"Manufacturer eq '{ODataSanitizer.EscapeValue(filter.Manufacturer)}'");
+                parts.Add(NamePrefixClause("Manufacturer", filter.Manufacturer));
             if (!string.IsNullOrEmpty(filter.Model))
-                parts.Add($"Model eq '{ODataSanitizer.EscapeValue(filter.Model)}'");
+                parts.Add(NamePrefixClause("Model", filter.Model));
             if (!string.IsNullOrEmpty(filter.EnrollmentType))
                 parts.Add($"EnrollmentType eq '{ODataSanitizer.EscapeValue(filter.EnrollmentType)}'");
             if (!string.IsNullOrEmpty(filter.DeviceName))
-            {
-                var safeName = ODataSanitizer.EscapeValue(filter.DeviceName);
-                parts.Add($"DeviceName ge '{safeName}' and DeviceName lt '{safeName}~'");
-            }
+                parts.Add(NamePrefixClause("DeviceName", filter.DeviceName));
             if (!string.IsNullOrEmpty(filter.OsBuild))
             {
                 var safeBuild = ODataSanitizer.EscapeValue(filter.OsBuild);
@@ -823,7 +814,7 @@ namespace AutopilotMonitor.Functions.Services
             // with the prefix.
             if (!string.IsNullOrEmpty(filter.AgentVersion))
             {
-                parts.Add($"AgentVersion eq '{ODataSanitizer.EscapeValue(filter.AgentVersion)}'");
+                parts.Add(AgentVersionClause(filter.AgentVersion));
             }
             else if (!string.IsNullOrEmpty(filter.AgentVersionPrefix))
             {
@@ -860,6 +851,71 @@ namespace AutopilotMonitor.Functions.Services
                 parts.Add($"DeviceEndpoint eq '{ODataSanitizer.EscapeValue(filter.DeviceEndpoint.Trim().ToLowerInvariant())}'");
             return parts.Count == 0 ? null : string.Join(" and ", parts);
         }
+
+        /// <summary>
+        /// The StartedAt window as a RowKey range, for an index whose key begins with the inverted ticks of
+        /// StartedAt (SessionsIndex, EventTypeIndex; newest first): the store skips the rows outside the window
+        /// instead of returning them for a client check to drop. One second wider on each side than the window, and
+        /// at its end by <paramref name="keyLag"/> more; <see cref="StartedWithin"/> keeps the exact bounds.
+        /// </summary>
+        private static void AddStartWindowClauses(
+            List<string> parts, DateTime? startedAfter, DateTime? startedBefore, TimeSpan keyLag = default)
+        {
+            if (startedAfter is { } after && after > DateTime.MinValue.AddSeconds(1))
+                parts.Add($"RowKey lt '{RowKeyCodec.InvertedTicks(after.AddSeconds(-1))}'");
+            if (startedBefore is { } before && before < DateTime.MaxValue.AddSeconds(-1) - keyLag)
+                parts.Add($"RowKey ge '{RowKeyCodec.InvertedTicks(before.AddSeconds(1) + keyLag)}'");
+        }
+
+        /// <summary>
+        /// How much later than its session's start an EventTypeIndex key can lie. The row keeps the start the session
+        /// had when it was written; an event from before that start moves the session back afterwards (by up to
+        /// <see cref="MaxStartedAtBackwardShift"/> each time) and rewrites its SessionsIndex row, not this one. A start
+        /// never moves forward. Measured on 1,389 rows: 4 keys later, the most 2.3 hours, none earlier.
+        /// A property, not a field: static fields of the other parts of this class may not be set yet when one of
+        /// this part is.
+        /// </summary>
+        private static TimeSpan EventIndexKeyLag => 3 * MaxStartedAtBackwardShift;
+
+        /// <summary>True when the session started within the window, both bounds included.</summary>
+        private static bool StartedWithin(SessionSummary session, DateTime? startedAfter, DateTime? startedBefore)
+            => !(session.StartedAt < startedAfter) && !(session.StartedAt > startedBefore);
+
+        /// <summary>
+        /// The spellings a name prefix is looked up in: as given, in capitals, with a capital first letter. The
+        /// store compares case-sensitively, and names stand there as the device reports them ("LENOVO",
+        /// "Dell Inc.", "DESKTOP-…").
+        /// </summary>
+        internal static IReadOnlyList<string> NamePrefixSpellings(string prefix)
+            => new[] { prefix, prefix.ToUpperInvariant(), char.ToUpperInvariant(prefix[0]) + prefix[1..] }
+                .Distinct(StringComparer.Ordinal).ToList();
+
+        private static string NamePrefixClause(string column, string prefix)
+            => "(" + string.Join(" or ", NamePrefixSpellings(prefix).Select(spelling =>
+            {
+                var safe = ODataSanitizer.EscapeValue(spelling);
+                return $"({column} ge '{safe}' and {column} lt '{safe}~')";
+            })) + ")";
+
+        private static bool MatchesNamePrefix(string? name, string prefix)
+            => name != null && NamePrefixSpellings(prefix).Any(spelling => name.StartsWith(spelling, StringComparison.Ordinal));
+
+        /// <summary>
+        /// An agent version with its commit ("2.0.1520+4dfc34b…") matches exactly; without one it matches that
+        /// version of any commit, which is how the version is written everywhere but in the stored column.
+        /// ',' follows '+' in ASCII, so the range holds every "{version}+…" and no other version.
+        /// </summary>
+        private static string AgentVersionClause(string version)
+        {
+            var safe = ODataSanitizer.EscapeValue(version);
+            return version.Contains('+')
+                ? $"AgentVersion eq '{safe}'"
+                : $"(AgentVersion eq '{safe}' or (AgentVersion ge '{safe}+' and AgentVersion lt '{safe},'))";
+        }
+
+        private static bool MatchesAgentVersion(string? stored, string version)
+            => string.Equals(stored, version, StringComparison.OrdinalIgnoreCase)
+                || (!version.Contains('+') && stored != null && stored.StartsWith(version + "+", StringComparison.OrdinalIgnoreCase));
 
         /// <summary>
         /// Client-side RebootCount range predicate. Applied on the search path that does NOT
@@ -915,10 +971,10 @@ namespace AutopilotMonitor.Functions.Services
         internal static bool MatchesPushedDownColumns(SessionSummary session, SessionSearchFilter filter)
         {
             if (!string.IsNullOrEmpty(filter.Status) && session.Status.ToString() != filter.Status) return false;
-            if (!string.IsNullOrEmpty(filter.Manufacturer) && !string.Equals(session.Manufacturer, filter.Manufacturer, StringComparison.Ordinal)) return false;
-            if (!string.IsNullOrEmpty(filter.Model) && !string.Equals(session.Model, filter.Model, StringComparison.Ordinal)) return false;
+            if (!string.IsNullOrEmpty(filter.Manufacturer) && !MatchesNamePrefix(session.Manufacturer, filter.Manufacturer)) return false;
+            if (!string.IsNullOrEmpty(filter.Model) && !MatchesNamePrefix(session.Model, filter.Model)) return false;
             if (!string.IsNullOrEmpty(filter.EnrollmentType) && !string.Equals(session.EnrollmentType, filter.EnrollmentType, StringComparison.Ordinal)) return false;
-            if (!string.IsNullOrEmpty(filter.DeviceName) && (session.DeviceName == null || !session.DeviceName.StartsWith(filter.DeviceName, StringComparison.Ordinal))) return false;
+            if (!string.IsNullOrEmpty(filter.DeviceName) && !MatchesNamePrefix(session.DeviceName, filter.DeviceName)) return false;
             if (!string.IsNullOrEmpty(filter.OsBuild) && (session.OsBuild == null || !session.OsBuild.StartsWith(filter.OsBuild, StringComparison.Ordinal))) return false;
             return true;
         }
@@ -949,8 +1005,7 @@ namespace AutopilotMonitor.Functions.Services
             if (!string.IsNullOrEmpty(filter.GeoCountry) &&
                 !string.Equals(session.GeoCountry, filter.GeoCountry, StringComparison.OrdinalIgnoreCase))
                 return false;
-            if (filter.StartedAfter.HasValue && session.StartedAt < filter.StartedAfter.Value) return false;
-            if (filter.StartedBefore.HasValue && session.StartedAt > filter.StartedBefore.Value) return false;
+            if (!StartedWithin(session, filter.StartedAfter, filter.StartedBefore)) return false;
             // RebootCount / ConnectionType / DeviceEndpoint are also pushed to OData in BuildSearchScanFilter;
             // these are defensive backstops so the bound holds even if that push-down is ever weakened.
             if (!MatchesRebootCountBounds(session, filter)) return false;
@@ -1109,10 +1164,8 @@ namespace AutopilotMonitor.Functions.Services
             if (filter.IsCloudPc.HasValue && s.IsCloudPc != filter.IsCloudPc.Value) return false;
             if (!string.IsNullOrEmpty(filter.GeoCountry) &&
                 !string.Equals(s.GeoCountry, filter.GeoCountry, StringComparison.OrdinalIgnoreCase)) return false;
-            if (filter.StartedAfter.HasValue && s.StartedAt < filter.StartedAfter.Value) return false;
-            if (filter.StartedBefore.HasValue && s.StartedAt > filter.StartedBefore.Value) return false;
-            if (!string.IsNullOrEmpty(filter.AgentVersion) &&
-                !string.Equals(s.AgentVersion, filter.AgentVersion, StringComparison.OrdinalIgnoreCase)) return false;
+            if (!StartedWithin(s, filter.StartedAfter, filter.StartedBefore)) return false;
+            if (!string.IsNullOrEmpty(filter.AgentVersion) && !MatchesAgentVersion(s.AgentVersion, filter.AgentVersion)) return false;
             if (!string.IsNullOrEmpty(filter.ImeAgentVersion) &&
                 !string.Equals(s.ImeAgentVersion, filter.ImeAgentVersion, StringComparison.OrdinalIgnoreCase)) return false;
             if (string.IsNullOrEmpty(filter.AgentVersion)
@@ -1139,26 +1192,95 @@ namespace AutopilotMonitor.Functions.Services
         /// The EventTypeIndex walk behind <c>/api/search/sessions-by-event</c>: index rows of the type, then the
         /// session summaries by POINT READ on the Sessions table using the tenant the index row itself carries,
         /// filled to <paramref name="pageSize"/> sessions (<see cref="FilledPageScan"/>). Rows of
-        /// <paramref name="hiddenTenantIds"/> are skipped before any read.
+        /// <paramref name="hiddenTenantIds"/> are skipped before any read. <paramref name="startedAfter"/> and
+        /// <paramref name="startedBefore"/> bound the session's start; across tenants such a window is read tenant
+        /// by tenant (<see cref="SearchSessionsByEventAcrossTenantsAsync"/>).
         /// </summary>
         public async Task<RawPage<SessionSummary>> SearchSessionsByEventPageAsync(
-            string? tenantId, string eventType, int pageSize, string? continuation, IReadOnlyCollection<string> hiddenTenantIds)
+            string? tenantId, string eventType, DateTime? startedAfter, DateTime? startedBefore,
+            int pageSize, string? continuation, IReadOnlyCollection<string> hiddenTenantIds)
         {
             if (pageSize < 1) throw new ArgumentOutOfRangeException(nameof(pageSize));
             if (string.IsNullOrEmpty(eventType)) throw new ArgumentException("eventType is required", nameof(eventType));
 
             var hidden = HiddenTenantSet(hiddenTenantIds);
             var tableClient = _tableServiceClient.GetTableClient(Constants.TableNames.EventTypeIndex);
+            if (SearchSessionsByEventPagination.MergesTenants(tenantId, startedAfter, startedBefore))
+                return await SearchSessionsByEventAcrossTenantsAsync(tableClient, eventType, startedAfter, startedBefore, pageSize, continuation, hidden);
+
+            var parts = new List<string> { BuildEventTypeIndexFilter(tenantId, eventType, minSeverity: null, writtenAfterUtc: null) };
+            AddStartWindowClauses(parts, startedAfter, startedBefore, EventIndexKeyLag);
             var scan = await FilledPageScan.RunAsync(
-                FilledPageScan.TableReader(tableClient, BuildEventTypeIndexFilter(tenantId, eventType, minSeverity: null, writtenAfterUtc: null)),
+                FilledPageScan.TableReader(tableClient, string.Join(" and ", parts)),
                 SessionJoinSelector<SessionSummary>(
                     entity => ReadEventTypeIndexKey(entity, eventType) is { } key && (hidden == null || !hidden.Contains(key.TenantId))
                         ? key
                         : null,
-                    (_, session) => session),
+                    (_, session) => StartedWithin(session, startedAfter, startedBefore) ? session : null),
                 continuation,
                 FilledPageScanOptions.ForList(pageSize, freeText: false));
             return scan.ToRawPage();
+        }
+
+        /// <summary>
+        /// The platform-wide event search inside a start window, newest session first. The index is partitioned by
+        /// tenant and type, so a window without a tenant would make the store walk the whole table for a few rows;
+        /// instead each enrolled tenant's own partition is asked for the RowKey range and the answers are merged
+        /// (<see cref="PerPartitionFanOutMerge"/>, whose watermark is the continuation). A row that does not become
+        /// a session (deleted, or a start outside the window) leaves a gap that the next round fills.
+        /// </summary>
+        private async Task<RawPage<SessionSummary>> SearchSessionsByEventAcrossTenantsAsync(
+            TableClient tableClient, string eventType, DateTime? startedAfter, DateTime? startedBefore,
+            int pageSize, string? continuation, HashSet<string>? hidden)
+        {
+            var partitions = (await GetEnrolledTenantIdsCachedAsync())
+                .Where(id => hidden == null || !hidden.Contains(id))
+                .Select(id => $"{id}_{eventType}")
+                .ToList();
+
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            var sessions = new List<SessionSummary>();
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var token = continuation;
+            var (examined, rounds) = (0, 0);
+            do
+            {
+                var page = await PerPartitionFanOutMerge.FetchPageAsync<TableEntity>(
+                    partitions, pageSize - sessions.Count, token,
+                    async (partition, bound, limit, ct) =>
+                    {
+                        var parts = new List<string> { $"PartitionKey eq '{ODataSanitizer.EscapeValue(partition)}'" };
+                        AddStartWindowClauses(parts, startedAfter, startedBefore, EventIndexKeyLag);
+                        if (bound != null) parts.Add(bound.ToODataClause());
+
+                        var rows = new List<(string RowKey, TableEntity Item)>();
+                        await foreach (var entity in tableClient.QueryAsync<TableEntity>(
+                            filter: string.Join(" and ", parts), maxPerPage: AzureTablesPaginator.ServerPageSize(limit), cancellationToken: ct))
+                        {
+                            rows.Add((entity.RowKey, entity));
+                            if (rows.Count >= limit) break;
+                        }
+                        return rows;
+                    });
+                rounds++;
+                examined += page.Items.Count;
+
+                var keys = page.Items
+                    .Select(entity => ReadEventTypeIndexKey(entity, eventType))
+                    .OfType<(string TenantId, string SessionId)>()
+                    .Where(key => seen.Add(key.SessionId))
+                    .ToList();
+                foreach (var session in await PointReadSessionsAsync(keys))
+                {
+                    if (session != null && StartedWithin(session, startedAfter, startedBefore)) sessions.Add(session);
+                }
+                token = page.NextRawToken;
+            }
+            while (token != null && sessions.Count < pageSize && clock.Elapsed < FilledPageScanOptions.ListBudget);
+
+            var partial = token != null && sessions.Count < pageSize;
+            return new RawPage<SessionSummary>(
+                sessions, token, partial, new ScanStats(examined, rounds, clock.ElapsedMilliseconds, partial ? "time" : null));
         }
 
         /// <inheritdoc cref="ISessionRepository.GetEventTypeIndexPageAsync"/>
@@ -1295,10 +1417,12 @@ namespace AutopilotMonitor.Functions.Services
         /// <summary>
         /// Sessions whose inventory reported a CVE, with the CVE's exposure on each as its CveIndex
         /// row recorded it. Walks the CveIndex page by page so callers can drain every device
-        /// affected by a CVE.
+        /// affected by a CVE. <paramref name="startedAfter"/> and <paramref name="startedBefore"/> bound the
+        /// session's start.
         /// </summary>
         public async Task<RawPage<CveSessionHit>> SearchSessionsByCvePageAsync(
             string? tenantId, string cveId, double? minCvssScore, string? overallRisk,
+            DateTime? startedAfter, DateTime? startedBefore,
             int pageSize, string? continuation, IReadOnlyCollection<string> hiddenTenantIds)
         {
             if (pageSize < 1) throw new ArgumentOutOfRangeException(nameof(pageSize));
@@ -1308,7 +1432,7 @@ namespace AutopilotMonitor.Functions.Services
 
             // A session deleted since its index row was written has no row to join: it drops out.
             var scan = await FilledPageScan.RunAsync(
-                FilledPageScan.TableReader(tableClient, BuildCveIndexSearchFilter(tenantId, cveId)),
+                FilledPageScan.TableReader(tableClient, BuildCveIndexSearchFilter(tenantId, cveId, startedAfter)),
                 SessionJoinSelector<CveSessionHit>(
                     entity =>
                     {
@@ -1332,7 +1456,9 @@ namespace AutopilotMonitor.Functions.Services
                         if (hidden != null && hidden.Contains(rowTenantId)) return null;
                         return (rowTenantId!, sessionId);
                     },
-                    (entity, session) => new CveSessionHit(session, ToCveSessionExposure(entity))),
+                    (entity, session) => StartedWithin(session, startedAfter, startedBefore)
+                        ? new CveSessionHit(session, ToCveSessionExposure(entity))
+                        : null),
                 continuation,
                 FilledPageScanOptions.ForList(pageSize, freeText: false));
             return scan.ToRawPage();
@@ -1370,14 +1496,24 @@ namespace AutopilotMonitor.Functions.Services
         /// </list>
         /// Exposed internal for regression testing (the old PK-range form silently
         /// returned 0 cross-tenant results — see SearchSessionsByCveFilterTests).
+        /// <para>
+        /// <paramref name="startedAfter"/> becomes a floor on the detection time, which the store can apply: a
+        /// CVE is found on a session after it started. The floor lies <see cref="CveDetectionSlack"/> earlier, as
+        /// the start is the device's clock and the detection the server's; the exact bound is checked on the session.
+        /// </para>
         /// </summary>
-        internal static string BuildCveIndexSearchFilter(string? tenantId, string cveId)
+        internal static string BuildCveIndexSearchFilter(string? tenantId, string cveId, DateTime? startedAfter = null)
         {
             var safeCveId = ODataSanitizer.EscapeValue(cveId);
-            return string.IsNullOrEmpty(tenantId)
+            var filter = string.IsNullOrEmpty(tenantId)
                 ? $"CveId eq '{safeCveId}'"
                 : $"PartitionKey eq '{ODataSanitizer.EscapeValue(tenantId)}_{safeCveId}'";
+            return startedAfter is { } after && after > DateTime.MinValue + CveDetectionSlack
+                ? $"{filter} and DetectedAt ge datetime'{(after - CveDetectionSlack).ToUniversalTime():yyyy-MM-ddTHH:mm:ssZ}'"
+                : filter;
         }
+
+        private static readonly TimeSpan CveDetectionSlack = TimeSpan.FromDays(1);
 
         /// <summary>
         /// Scans the CveIndex for fleet-wide vulnerability aggregation. Tenant-scoped

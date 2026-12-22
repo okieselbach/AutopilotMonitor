@@ -24,7 +24,9 @@ namespace AutopilotMonitor.Functions.Pagination
             string? filterTenantId,
             string cveId,
             double? minCvssScore,
-            string? overallRisk)
+            string? overallRisk,
+            DateTime? startedAfter = null,
+            DateTime? startedBefore = null)
         {
             return ContinuationToken.ComputeFingerprint(new[]
             {
@@ -34,6 +36,8 @@ namespace AutopilotMonitor.Functions.Pagination
                 new KeyValuePair<string, string?>("cveId", cveId),
                 new KeyValuePair<string, string?>("minCvssScore", minCvssScore?.ToString("R", CultureInfo.InvariantCulture)),
                 new KeyValuePair<string, string?>("overallRisk", overallRisk),
+                new KeyValuePair<string, string?>("startedAfter", startedAfter?.ToUniversalTime().ToString("o", CultureInfo.InvariantCulture)),
+                new KeyValuePair<string, string?>("startedBefore", startedBefore?.ToUniversalTime().ToString("o", CultureInfo.InvariantCulture)),
             });
         }
 
@@ -47,10 +51,13 @@ namespace AutopilotMonitor.Functions.Pagination
             string cveId,
             double? minCvssScore,
             string? overallRisk,
+            DateTime? startedAfter,
+            DateTime? startedBefore,
             out string azureToken,
             out string? rejectReason)
             => ScanCursor.TryAcceptContinuation(
-                raw, callerTenantId, Fingerprint(scope, callerTenantId, filterTenantId, cveId, minCvssScore, overallRisk),
+                raw, callerTenantId,
+                Fingerprint(scope, callerTenantId, filterTenantId, cveId, minCvssScore, overallRisk, startedAfter, startedBefore),
                 out azureToken, out rejectReason);
 
         public static string BuildNextLink(
@@ -64,7 +71,7 @@ namespace AutopilotMonitor.Functions.Pagination
             sb.Append("pageSize=").Append(pageSize.ToString(CultureInfo.InvariantCulture));
             sb.Append("&continuation=").Append(System.Uri.EscapeDataString(wireContinuation));
 
-            // Echo every filter param the caller sent (cveId, minCvssScore, overallRisk,
+            // Echo every filter param the caller sent (cveId, minCvssScore, overallRisk, start window,
             // tenantId for global) so the bookmark is self-contained. Drop pagination-
             // owned + legacy keys.
             foreach (string? key in originalQuery.AllKeys)

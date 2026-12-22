@@ -776,6 +776,16 @@ export function sharedRanks<T>(sorted: readonly T[], value: (row: T) => number):
   return ranks;
 }
 
+const BOOLEAN_TEXT: Readonly<Record<string, boolean>> = { true: true, false: false };
+
+/**
+ * A boolean argument that also takes "true" and "false" as text: a client whose session still holds the tool list
+ * of an earlier build does not know the argument's type and sends every value as text. The schema a client reads
+ * stays a boolean, like the numbers, which coerce the same way.
+ */
+export const FlagSchema = z.preprocess(
+  (value) => (typeof value === 'string' && value in BOOLEAN_TEXT ? BOOLEAN_TEXT[value] : value), z.boolean());
+
 /** The window arguments of an operation whose backend takes a start and an end. */
 export function boundedWindowInput(maxDays = 365) {
   return {

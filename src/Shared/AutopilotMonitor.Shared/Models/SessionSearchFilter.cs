@@ -8,6 +8,8 @@ namespace AutopilotMonitor.Shared.Models
         // Basic (SessionSummary fields)
         public string? Status { get; set; }
         public string? SerialNumber { get; set; }
+
+        // "2.0.1520" matches that version of any commit; with its "+commit" exactly that build.
         public string? AgentVersion { get; set; }
         public string? ImeAgentVersion { get; set; }
 
@@ -18,9 +20,12 @@ namespace AutopilotMonitor.Shared.Models
         // build in the 2.0.x line in a single call instead of one call per build.
         public string? AgentVersionPrefix { get; set; }
         public string? ImeAgentVersionPrefix { get; set; }
+
+        // From the start of the name ("Dell" finds "Dell Inc."), as given, in capitals or with a capital first letter.
         public string? DeviceName { get; set; }
         public string? Manufacturer { get; set; }
         public string? Model { get; set; }
+
         public string? OsBuild { get; set; }
         public string? EnrollmentType { get; set; }
         public bool? IsPreProvisioned { get; set; }

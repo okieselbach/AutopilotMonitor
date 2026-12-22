@@ -65,7 +65,7 @@ public class SearchSessionsByEventPaginationTests
 
         var ok = SearchSessionsByEventPagination.TryAcceptContinuation(
             encoded, "search-by-event:tenant", TenantA, filterTenantId: null,
-            eventType: "app_install_failed", out var cursor, out var reason);
+            eventType: "app_install_failed", startedAfter: null, startedBefore: null, mergesTenants: false, out var cursor, out var reason);
 
         Assert.True(ok);
         Assert.Null(reason);
@@ -81,7 +81,7 @@ public class SearchSessionsByEventPaginationTests
 
         var ok = SearchSessionsByEventPagination.TryAcceptContinuation(
             encoded, "search-by-event:tenant", TenantA, filterTenantId: null,
-            eventType: "app_install_failed", out var cursor, out var reason);
+            eventType: "app_install_failed", startedAfter: null, startedBefore: null, mergesTenants: false, out var cursor, out var reason);
 
         Assert.False(ok);
         Assert.Equal("legacy_cursor", reason);
@@ -97,7 +97,7 @@ public class SearchSessionsByEventPaginationTests
 
         var ok = SearchSessionsByEventPagination.TryAcceptContinuation(
             encoded, "search-by-event:tenant", TenantB, null, "app_install_failed",
-            out _, out var reason);
+            startedAfter: null, startedBefore: null, mergesTenants: false, out _, out var reason);
 
         Assert.False(ok);
         Assert.Equal("cross_tenant", reason);
@@ -112,7 +112,7 @@ public class SearchSessionsByEventPaginationTests
 
         var ok = SearchSessionsByEventPagination.TryAcceptContinuation(
             encoded, "search-by-event:tenant", TenantA, null, "error_detected",
-            out _, out var reason);
+            startedAfter: null, startedBefore: null, mergesTenants: false, out _, out var reason);
 
         Assert.False(ok);
         Assert.Equal("filter_mismatch", reason);
@@ -130,7 +130,7 @@ public class SearchSessionsByEventPaginationTests
 
         var ok = SearchSessionsByEventPagination.TryAcceptContinuation(
             encoded, "search-by-event:global", TenantA, null, "app_install_failed",
-            out _, out var reason);
+            startedAfter: null, startedBefore: null, mergesTenants: false, out _, out var reason);
 
         Assert.False(ok);
         Assert.Equal("filter_mismatch", reason);
@@ -147,7 +147,7 @@ public class SearchSessionsByEventPaginationTests
             encoded, "search-by-event:global", TenantA,
             filterTenantId: "99999999-9999-9999-9999-999999999999",
             eventType: "app_install_failed",
-            out _, out var reason);
+            startedAfter: null, startedBefore: null, mergesTenants: false, out _, out var reason);
 
         Assert.False(ok);
         Assert.Equal("filter_mismatch", reason);
@@ -167,7 +167,7 @@ public class SearchSessionsByEventPaginationTests
 
         var ok = SearchSessionsByEventPagination.TryAcceptContinuation(
             encoded, "search-by-event:tenant", TenantA, null, "app_install_failed",
-            out _, out var reason);
+            startedAfter: null, startedBefore: null, mergesTenants: false, out _, out var reason);
 
         Assert.False(ok);
         Assert.Equal("filter_mismatch", reason);

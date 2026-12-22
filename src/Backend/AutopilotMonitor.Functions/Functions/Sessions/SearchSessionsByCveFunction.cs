@@ -74,6 +74,13 @@ public class SearchSessionsByCveFunction
             double? minCvssScore = double.TryParse(query["minCvssScore"], out var mcs) ? mcs : null;
             var overallRisk = query["overallRisk"];
 
+            // The window bounds the session's start, as on search/sessions.
+            if (!QueryParams.TryUtcInstant(query["startedAfter"], "startedAfter", out var startedAfter, out var windowError)
+                || !QueryParams.TryUtcInstant(query["startedBefore"], "startedBefore", out var startedBefore, out windowError))
+            {
+                return await req.BadRequestAsync(windowError!);
+            }
+
             var pagination = SearchSessionsByCvePagination.ParsePagination(query);
             if (pagination.Error != null)
             {
@@ -87,7 +94,7 @@ public class SearchSessionsByCveFunction
             {
                 if (!SearchSessionsByCvePagination.TryAcceptContinuation(
                         pagination.Continuation, scope, callerTenantId, filterTenantId,
-                        cveId, minCvssScore, overallRisk,
+                        cveId, minCvssScore, overallRisk, startedAfter, startedBefore,
                         out azureToken, out var rejectReason))
                 {
                     _logger.LogWarning("SearchSessionsByCve: continuation rejected ({Reason})", rejectReason);
@@ -97,14 +104,14 @@ public class SearchSessionsByCveFunction
 
             var hidden = await _optOut.HiddenTenantsAsync(req, tenantId);
             var page = await _sessionRepo.SearchSessionsByCvePageAsync(
-                tenantId, cveId, minCvssScore, overallRisk, pagination.PageSize, azureToken, hidden);
+                tenantId, cveId, minCvssScore, overallRisk, startedAfter, startedBefore, pagination.PageSize, azureToken, hidden);
             ScanPageTelemetry.TrackPartial(_telemetry, basePath, scope, pagination.PageSize, freeText: false, page);
 
             string? nextLink = null;
             if (!string.IsNullOrEmpty(page.NextRawToken))
             {
                 var fp = SearchSessionsByCvePagination.Fingerprint(
-                    scope, callerTenantId, filterTenantId, cveId, minCvssScore, overallRisk);
+                    scope, callerTenantId, filterTenantId, cveId, minCvssScore, overallRisk, startedAfter, startedBefore);
                 var wireToken = ContinuationToken.Encode(page.NextRawToken!, callerTenantId, fp);
                 nextLink = SearchSessionsByCvePagination.BuildNextLink(basePath, pagination.PageSize, wireToken, query);
             }

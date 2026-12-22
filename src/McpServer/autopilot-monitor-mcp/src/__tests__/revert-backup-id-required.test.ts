@@ -46,6 +46,6 @@ describe('manage_tenant_config(action="revert") — backupId is required', () =>
     const { description, inputSchema } = captureTools(ROLES.globalAdmin).manage_tenant_config;
     expect(description).toContain('backupId required');
     expect(description).not.toContain('latest by default');
-    expect(z.globalRegistry.get(inputSchema.shape.backupId)?.description).toMatch(/^REQUIRED: /);
+    expect(z.globalRegistry.get(inputSchema.shape.backupId)?.description).toMatch(/^REQUIRED for revert: /);
   });
 });

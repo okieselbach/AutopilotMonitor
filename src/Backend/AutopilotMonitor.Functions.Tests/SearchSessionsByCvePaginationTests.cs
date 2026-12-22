@@ -52,7 +52,7 @@ public class SearchSessionsByCvePaginationTests
         var ok = SearchSessionsByCvePagination.TryAcceptContinuation(
             encoded, "search-by-cve:tenant", TenantA, filterTenantId: null,
             cveId: CveA, minCvssScore: 7.0, overallRisk: "high",
-            out var cursor, out var reason);
+            startedAfter: null, startedBefore: null, out var cursor, out var reason);
 
         Assert.True(ok);
         Assert.Null(reason);
@@ -70,7 +70,7 @@ public class SearchSessionsByCvePaginationTests
         var ok = SearchSessionsByCvePagination.TryAcceptContinuation(
             encoded, "search-by-cve:tenant", TenantA, filterTenantId: null,
             cveId: CveA, minCvssScore: null, overallRisk: null,
-            out var cursor, out var reason);
+            startedAfter: null, startedBefore: null, out var cursor, out var reason);
 
         Assert.False(ok);
         Assert.Equal("legacy_cursor", reason);
@@ -89,7 +89,7 @@ public class SearchSessionsByCvePaginationTests
 
         var ok = SearchSessionsByCvePagination.TryAcceptContinuation(
             encoded, "search-by-cve:tenant", TenantA, null, CveB, null, null,
-            out _, out var reason);
+            startedAfter: null, startedBefore: null, out _, out var reason);
 
         Assert.False(ok);
         Assert.Equal("filter_mismatch", reason);
@@ -104,7 +104,7 @@ public class SearchSessionsByCvePaginationTests
 
         var ok = SearchSessionsByCvePagination.TryAcceptContinuation(
             encoded, "search-by-cve:tenant", TenantA, null, CveA, 9.0, null,
-            out _, out var reason);
+            startedAfter: null, startedBefore: null, out _, out var reason);
 
         Assert.False(ok);
         Assert.Equal("filter_mismatch", reason);
@@ -119,7 +119,7 @@ public class SearchSessionsByCvePaginationTests
 
         var ok = SearchSessionsByCvePagination.TryAcceptContinuation(
             encoded, "search-by-cve:tenant", TenantB, null, CveA, null, null,
-            out _, out var reason);
+            startedAfter: null, startedBefore: null, out _, out var reason);
 
         Assert.False(ok);
         Assert.Equal("cross_tenant", reason);
@@ -137,7 +137,7 @@ public class SearchSessionsByCvePaginationTests
 
         var ok = SearchSessionsByCvePagination.TryAcceptContinuation(
             encoded, "search-by-cve:global", TenantA, null, CveA, null, null,
-            out _, out var reason);
+            startedAfter: null, startedBefore: null, out _, out var reason);
 
         Assert.False(ok);
         Assert.Equal("filter_mismatch", reason);

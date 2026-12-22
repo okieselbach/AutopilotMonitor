@@ -93,7 +93,7 @@ public class SessionIndexJoinFillStorageTests
         var visible = new[] { 11, 10, 8, 7, 6, 4, 3, 2, 0 }.Select(i => Id(i)).ToList();
 
         var pages = await WalkAsync(cursor => storage.SearchSessionsByEventPageAsync(
-            tenantId: null, EventType, pageSize: 3, cursor, hiddenTenantIds: [OptedOut.ToUpperInvariant()]));
+            tenantId: null, EventType, null, null, pageSize: 3, cursor, hiddenTenantIds: [OptedOut.ToUpperInvariant()]));
 
         Assert.Equal(new[] { 3, 3, 3 }, pages.Select(p => p.Items.Count));
         Assert.Equal(visible, pages.SelectMany(p => p.Items).Select(s => s.SessionId));
@@ -101,9 +101,9 @@ public class SessionIndexJoinFillStorageTests
 
         // In the tenant the same sessions come; with nothing hidden the opted-out tenant's rows come first.
         var tenant = await WalkAsync(cursor => storage.SearchSessionsByEventPageAsync(
-            Tenant, EventType, pageSize: 4, cursor, hiddenTenantIds: []));
+            Tenant, EventType, null, null, pageSize: 4, cursor, hiddenTenantIds: []));
         Assert.Equal(visible, tenant.SelectMany(p => p.Items).Select(s => s.SessionId));
-        var all = await storage.SearchSessionsByEventPageAsync(tenantId: null, EventType, pageSize: 50, continuation: null, hiddenTenantIds: []);
+        var all = await storage.SearchSessionsByEventPageAsync(tenantId: null, EventType, null, null, pageSize: 50, continuation: null, hiddenTenantIds: []);
         Assert.Equal(14, all.Items.Count);
         Assert.All(all.Items.Take(5), s => Assert.Equal(OptedOut, s.TenantId));
     }
@@ -126,7 +126,7 @@ public class SessionIndexJoinFillStorageTests
             rows.Add(row.GetString("SessionId")!);
         Assert.Equal(new[] { Id(1), Id(2), Id(1) }, rows);
 
-        var page = await storage.SearchSessionsByEventPageAsync(Tenant, EventType, pageSize: 2, continuation: null, hiddenTenantIds: []);
+        var page = await storage.SearchSessionsByEventPageAsync(Tenant, EventType, null, null, pageSize: 2, continuation: null, hiddenTenantIds: []);
 
         Assert.Equal(new[] { Id(1), Id(2) }, page.Items.Select(s => s.SessionId));
         Assert.Null(page.NextRawToken);
@@ -152,7 +152,7 @@ public class SessionIndexJoinFillStorageTests
         var reader = StorageService(tables, Tables, CountingPointReads(tables[Constants.TableNames.Sessions], () => Interlocked.Increment(ref reads)));
 
         // The opted-out rows fill the first read without a hit, so the second read brings all forty rows at once.
-        var page = await reader.SearchSessionsByEventPageAsync(tenantId: null, EventType, pageSize: 3, continuation: null, hiddenTenantIds: [OptedOut]);
+        var page = await reader.SearchSessionsByEventPageAsync(tenantId: null, EventType, null, null, pageSize: 3, continuation: null, hiddenTenantIds: [OptedOut]);
 
         Assert.Equal(new[] { Id(39), Id(38), Id(37) }, page.Items.Select(s => s.SessionId));
         Assert.NotNull(page.NextRawToken);
@@ -185,7 +185,7 @@ public class SessionIndexJoinFillStorageTests
         var expected = new[] { 0, 2, 4, 8 };
 
         var pages = await WalkAsync(cursor => storage.SearchSessionsByCvePageAsync(
-            tenantId: null, Cve, minCvssScore: 9.0, overallRisk: null, pageSize: 2, cursor, hiddenTenantIds: [OptedOut]));
+            tenantId: null, Cve, minCvssScore: 9.0, overallRisk: null, null, null, pageSize: 2, cursor, hiddenTenantIds: [OptedOut]));
 
         Assert.Equal(new[] { 2, 2 }, pages.Select(p => p.Items.Count));
         var hits = pages.SelectMany(p => p.Items).ToList();
@@ -194,9 +194,9 @@ public class SessionIndexJoinFillStorageTests
         Assert.All(hits, h => Assert.Equal(9.8, h.Exposure.CvssScore));
 
         // Without the score floor every remaining session comes once, the opted-out ones only when nothing is hidden.
-        var any = await storage.SearchSessionsByCvePageAsync(Tenant, Cve, null, null, pageSize: 50, continuation: null, hiddenTenantIds: []);
+        var any = await storage.SearchSessionsByCvePageAsync(Tenant, Cve, null, null, null, null, pageSize: 50, continuation: null, hiddenTenantIds: []);
         Assert.Equal(9, any.Items.Count);
-        var all = await storage.SearchSessionsByCvePageAsync(null, Cve, null, null, pageSize: 50, continuation: null, hiddenTenantIds: []);
+        var all = await storage.SearchSessionsByCvePageAsync(null, Cve, null, null, null, null, pageSize: 50, continuation: null, hiddenTenantIds: []);
         Assert.Equal(12, all.Items.Count);
     }
 
