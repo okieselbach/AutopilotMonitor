@@ -312,12 +312,17 @@ namespace AutopilotMonitor.Functions.Services
                 });
         }
 
-        // Suppress automated maintenance entries (SessionTimeout, DataRetentionCleanup, …)
+        // Suppress automated maintenance entries (SessionTimeout, SessionStalled, …)
         // from the human-facing audit list. They are written
         // by MaintenanceService for traceability but duplicate the OpsEvents stream
         // and are not actionable as user-attributable audits. Rows stay in storage
         // and remain reachable via raw table queries.
+        // One kind is shown: the block the platform puts on a device whose session exceeds
+        // the event limit. It acts on the tenant's device, and the tenant has no OpsEvents.
         private const string AuditLogSuppressedPerformer = "System.Maintenance";
+
+        internal static string MaintenanceExclusionClause()
+            => $"(PerformedBy ne '{AuditLogSuppressedPerformer}' or EntityType eq '{AuditEntityTypes.DeviceBlock}')";
 
         // Per-session deletion bookkeeping. A single cleanup run emits one
         // `deletion_started` + one `deletion_completed` audit row per session,
@@ -368,7 +373,7 @@ namespace AutopilotMonitor.Functions.Services
             var clauses = new List<string>
             {
                 $"PartitionKey eq '{tenantId}'",
-                $"PerformedBy ne '{AuditLogSuppressedPerformer}'",
+                MaintenanceExclusionClause(),
             };
             if (excludeDeletions)
                 clauses.Add(DeletionExclusionClause());
@@ -419,7 +424,7 @@ namespace AutopilotMonitor.Functions.Services
         {
             var clauses = new List<string>
             {
-                $"PerformedBy ne '{AuditLogSuppressedPerformer}'",
+                MaintenanceExclusionClause(),
             };
             if (excludeDeletions)
             {

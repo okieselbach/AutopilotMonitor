@@ -62,8 +62,13 @@ public class AuditLogDeletionExclusionTests
     {
         // The pre-existing System.Maintenance suppression must survive alongside
         // the new clause — both noise sources stay filtered.
+        // Its one exception, the device block of the event limit, stays inside the brackets.
         var with = TableStorageService.BuildAuditLogFilter(Tenant.ToString(), null, null, excludeDeletions: true);
-        Assert.Contains("PerformedBy ne 'System.Maintenance'", with);
+        var global = TableStorageService.BuildAuditLogFilterWithRowKeyBound(
+            Tenant.ToString(), null, null, rowKeyBound: null, excludeDeletions: true);
+        const string clause = "(PerformedBy ne 'System.Maintenance' or EntityType eq 'DeviceBlock') and ";
+        Assert.StartsWith(clause, with);
+        Assert.Contains(" and " + clause, global);
     }
 
     // ── Only what the retention deleted on its own ──────────────────────────────

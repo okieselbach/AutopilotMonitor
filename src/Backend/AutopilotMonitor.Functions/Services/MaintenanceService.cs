@@ -6,6 +6,7 @@ using System.Linq;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using AutopilotMonitor.Functions.Helpers;
 using AutopilotMonitor.Functions.Services.Maintenance;
 using AutopilotMonitor.Functions.Services.Monitoring;
 using AutopilotMonitor.Shared.DataAccess;
@@ -790,7 +791,7 @@ namespace AutopilotMonitor.Functions.Services
                             await _sessionBlockRecorder.RecordAsync(tenantId, session.SessionId, session.SerialNumber,
                                 BuildEventLimitBlockRecord(action, blockedAt, autoDurationHours, session.EventCount, autoThreshold));
                             await _maintenanceRepo.LogAuditEntryAsync(
-                                tenantId, "CREATE", "DeviceBlock", session.SerialNumber, "System.Maintenance",
+                                tenantId, "CREATE", AuditEntityTypes.DeviceBlock, session.SerialNumber, "System.Maintenance",
                                 new Dictionary<string, string>
                                 {
                                     { "Action", action },

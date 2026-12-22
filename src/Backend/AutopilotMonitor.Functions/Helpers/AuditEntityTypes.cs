@@ -17,4 +17,7 @@ internal static class AuditEntityTypes
 
     /// <summary>An identity binding (D-122), written in the binding's home tenant.</summary>
     public const string AdminIdentityBinding = "AdminIdentityBinding";
+
+    /// <summary>A block or kill on a device, by an operator or by the event limit; the audit list shows the latter by this type.</summary>
+    public const string DeviceBlock = "DeviceBlock";
 }

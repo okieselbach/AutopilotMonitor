@@ -19,7 +19,9 @@ public class AuditLogFieldFilterTests
     [Fact]
     public void Tenant_filter_omits_field_clauses_when_no_filters()
     {
-        var f = TableStorageService.BuildAuditLogFilter(Tenant, null, null, excludeDeletions: false, filters: null);
+        // The standing maintenance clause names an EntityType of its own.
+        var f = TableStorageService.BuildAuditLogFilter(Tenant, null, null, excludeDeletions: false, filters: null)!
+            .Replace(TableStorageService.MaintenanceExclusionClause(), string.Empty);
         Assert.DoesNotContain("Action eq", f);
         Assert.DoesNotContain("PerformedBy eq", f);
         Assert.DoesNotContain("EntityType eq", f);
@@ -66,7 +68,7 @@ public class AuditLogFieldFilterTests
 
         // The new positive filter and the pre-existing negative noise filters all AND together.
         Assert.Contains("Action eq 'deletion_started'", f);
-        Assert.Contains("PerformedBy ne 'System.Maintenance'", f);
+        Assert.Contains("(PerformedBy ne 'System.Maintenance' or EntityType eq 'DeviceBlock')", f);
         Assert.Contains("Action ne 'deletion_started'", f);
     }
 

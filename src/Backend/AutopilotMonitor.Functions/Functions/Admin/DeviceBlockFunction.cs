@@ -125,7 +125,7 @@ namespace AutopilotMonitor.Functions.Functions.Admin
                 await _maintenanceRepo.LogAuditEntryAsync(
                     tenantId,
                     "CREATE",
-                    "DeviceBlock",
+                    AuditEntityTypes.DeviceBlock,
                     serialNumber,
                     userIdentifier,
                     auditFields
@@ -183,7 +183,7 @@ namespace AutopilotMonitor.Functions.Functions.Admin
                 await _maintenanceRepo.LogAuditEntryAsync(
                     tenantId,
                     "DELETE",
-                    "DeviceBlock",
+                    AuditEntityTypes.DeviceBlock,
                     serialNumber,
                     userIdentifier
                 );
