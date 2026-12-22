@@ -84,13 +84,15 @@ describe('argument texts', () => {
   });
 
   it('the advice on a truncated search names no argument the search does not take', () => {
-    const { recallNote } = recallSummary('event-type-index', true);
     const search = collectOperations(ROLES.globalAdmin).operations('query_events').get('search')!.input;
     const others = argumentsOf('globalAdmin').filter((a) => a.tool === 'query_events' && !(a.arg in search)).map((a) => a.arg);
-    expect(recallNote).toContain('sessionId');
     expect(others).toContain('severity');
-    // "to" and "from" are also plain words.
-    expect(others.filter((arg) => arg.length > 4 && recallNote!.includes(arg))).toEqual([]);
+    expect(recallSummary('event-type-index', true).recallNote).toContain('sessionId');
+    for (const settled of [false, true]) {
+      const { recallNote } = recallSummary('event-type-index', true, undefined, settled);
+      // "to" and "from" are also plain words.
+      expect(others.filter((arg) => arg.length > 4 && recallNote!.includes(arg))).toEqual([]);
+    }
   });
 });
 

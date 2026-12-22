@@ -78,16 +78,13 @@ export function prioritizeFailureTypes(types: string[]): string[] {
 
 // ── Cross-session paginated fan-out ───────────────────────────────────────
 //
-// The cross-session search walks the already-paginated /api/raw/events
-// endpoint once per candidate event type, following nextLink to a bounded
-// budget and merging client-side. This replaces a former capped multi-type
-// search call (fixed sessionLimit:10 + limit:200, no cursor, no nextLink)
-// whose result silently truncated without telling the caller.
-// Because each walk filters by a single event type and Azure-Tables
+// The cross-session search reads the paginated /api/raw/events endpoint, one
+// nextLink chain per candidate event type, and merges client-side: the first page
+// of every type, then on where a better hit can still be (fetchEventsViaIndex).
+// Because each chain filters by a single event type and Azure-Tables
 // continuation pages never overlap, the same event can never appear in two
-// walks — only sessions recur across type-walks, which we union into a Set.
-// The `truncated` flag is therefore honest: true only when a walk stopped at
-// its page or wall-clock budget (a genuine recall gap), never when it drained.
+// chains — only sessions recur across types, which we union into a Set.
+// `truncated` is true whenever a page was left unread, never when every type drained.
 
 /**
  * Page shape returned by /api/raw/events (cross-session, single event type). The rows are the
@@ -99,11 +96,17 @@ type RawEventRow = Record<string, unknown>;
 // Wire-bound page shape (Partial: test fakes pass minimal pages; the wire always sends events).
 type RawEventsPage = Partial<Pick<QueryRawEventsResponse, 'events' | 'nextLink'>>;
 
-/** Bounds the per-type page walk so a single tool call can't run unbounded. */
-type FetchBudget = { maxPagesPerType: number; wallClockMs: number };
-
-/** Page size per /api/raw/events call — EventTypeIndex rows (≈ candidate sessions) scanned per page. */
-const RAW_EVENTS_PAGE_SIZE = 200;
+/** Bounds the page walk so a single tool call can't run unbounded. */
+interface FetchBudget {
+  /** EventTypeIndex rows (≈ candidate sessions) scanned per /api/raw/events call. */
+  pageSize: number;
+  maxPagesPerType: number;
+  wallClockMs: number;
+  /** The time for the first page of every type, where it may take longer than reading on. */
+  firstPagesMs?: number;
+  /** Read on after the result list is settled: the caller wants the counts too. */
+  exhaustive?: boolean;
+}
 
 /** Upper bound on distinct event types to fan out over (keeps the request count sane). */
 export const MAX_EVENT_TYPE_CANDIDATES = 16;
@@ -139,30 +142,33 @@ function clamp01(x: number): number {
  */
 const LEGACY_FALLBACK_SESSION_CAP = 5;
 
+/** "fast" depth inside one tenant. Every page counts against the caller's request quota, so pages are large. */
+const FAST_TENANT_BUDGET: FetchBudget = { pageSize: 200, maxPagesPerType: 5, wallClockMs: 20_000 };
+
 /**
- * "fast" depth: a few pages per type — still quick, but less easily truncated. The
- * wall-clock is generous enough that a high-volume benign type can't starve the walk
- * before the failure-priority reorder (selectEventTypeCandidates → prioritizeFailureTypes)
- * has surfaced the failure types.
+ * "fast" depth across all tenants: the same 1,000 sessions per type at most, in smaller pages. The backend reads a
+ * fixed number of sessions per second however many requests ask at once, so the only faster search is one that reads
+ * less: a first page of every type costs half, and the rest of the time goes to the types that can still improve the list.
+ * A busy backend takes seconds for a page; a type not looked at once is a worse answer than a late one.
  */
-const SEMANTIC_BUDGET: FetchBudget = { maxPagesPerType: 5, wallClockMs: 20_000 };
+const FAST_PLATFORM_BUDGET: FetchBudget = { pageSize: 100, maxPagesPerType: 10, wallClockMs: 8_000, firstPagesMs: 20_000 };
 
 /**
  * "deep" depth: wide multi-page recall, bounded by a generous wall-clock. Prefer waiting a
  * little longer for complete results over an early truncation — kept under the MCP client's
  * typical 60s tool-call timeout with headroom.
  */
-const DEEP_BUDGET: FetchBudget = { maxPagesPerType: 30, wallClockMs: 50_000 };
+const DEEP_BUDGET: FetchBudget = { pageSize: 200, maxPagesPerType: 30, wallClockMs: 50_000, exhaustive: true };
 
 /**
- * `depth` presets for the unified query_events(mode="search") tool. "fast" is the former TIER-1 (quick,
- * a few pages per type); "deep" is the former TIER-3 (broad multi-page scan + a lower
- * threshold so weakly-matching events still surface). Each sets the budget plus the default
- * topK/minScore the caller falls back to when it doesn't pass them explicitly.
+ * `depth` presets for the unified query_events(mode="search") tool. "fast" stops once the result list is
+ * settled; "deep" reads on (broad multi-page scan + a lower threshold so weakly-matching events still
+ * surface). Each sets the budgets plus the default topK/minScore the caller falls back to when it doesn't
+ * pass them explicitly.
  */
 const DEPTH_PRESETS = {
-  fast: { budget: SEMANTIC_BUDGET, defaultTopK: 10, defaultMinScore: 0.1 },
-  deep: { budget: DEEP_BUDGET, defaultTopK: 20, defaultMinScore: 0.05 },
+  fast: { tenantBudget: FAST_TENANT_BUDGET, platformBudget: FAST_PLATFORM_BUDGET, defaultTopK: 10, defaultMinScore: 0.1 },
+  deep: { tenantBudget: DEEP_BUDGET, platformBudget: DEEP_BUDGET, defaultTopK: 20, defaultMinScore: 0.05 },
 } as const;
 
 // ── Input bounds ────────────────────────────────────────────────────────
@@ -281,23 +287,76 @@ type PageFetcher = (path: string) => Promise<RawEventsPage>;
 const defaultPageFetcher: PageFetcher = (path) => apiFetch<RawEventsPage>(path);
 
 /**
- * Candidate event types walked at the same time. One type's pages are a sequential nextLink
- * chain, but the types are independent index scans on the backend, so a small fan-out cuts the
- * wall-clock of a multi-type query by up to this factor while the backend load per call stays
- * bounded (each walk is one budgeted scan at a time).
+ * Pages read at the same time, each of another event type: one type's pages are a sequential nextLink chain, but the
+ * types are independent index scans on the backend. More at once does not read faster (see FAST_PLATFORM_BUDGET).
  */
 export const TYPE_WALK_CONCURRENCY = 3;
 
+type RankedEvent = { rank: number; event: EventEntry };
+
+/** How the search ranks events, which tells the walk where a better hit can still be. */
+export interface WalkRanking {
+  /** The highest rank an event of this type can reach (rankCeiling). */
+  ceiling: (eventType: string) => number;
+  /** Ranks a page's events, without those below minScore. */
+  score: (events: EventEntry[]) => Promise<RankedEvent[]>;
+  minScore: number;
+  topK: number;
+}
+
+const eventTime = (e: EventEntry): number => Date.parse(e.timestamp ?? '') || 0;
+
 /**
- * Walks /api/raw/events once per candidate event type, following nextLink up to
- * the given budget. Returns the merged events (each tagged with `_sessionId`) in
- * candidate order regardless of which walk finished first, whether any walk was
- * cut short (`truncated`), and whether at least one page was fetched
- * (`anySucceeded` — drives the legacy-fallback decision).
+ * The topK best hits read so far, at most RESULTS_PER_SESSION of a session. diversifyBySession locks the strongest
+ * hits in whatever their session, so its list is full no later than this one: what cannot enter here cannot enter there.
+ */
+class BestHits {
+  private best: RankedEvent[] = [];
+
+  constructor(private readonly topK: number, private readonly minScore: number) {}
+
+  add(hits: RankedEvent[]): void {
+    const perSession = new Map<string, number>();
+    this.best = rankEvents([...this.best, ...hits], true).filter(({ event }) => {
+      const taken = perSession.get(sessionKey(event)) ?? 0;
+      perSession.set(sessionKey(event), taken + 1);
+      return taken < RESULTS_PER_SESSION;
+    }).slice(0, this.topK);
+  }
+
+  /** Whether an event of this rank and time would still enter the list; among equal ranks the newer one does. */
+  admits(rank: number, time: number): boolean {
+    if (rank < this.minScore) return false;
+    if (this.best.length < this.topK) return true;
+    const last = this.best[this.best.length - 1];
+    return rank > last.rank || (rank === last.rank && time > eventTime(last.event));
+  }
+}
+
+/** One event type's nextLink chain. */
+interface TypeWalk {
+  ceiling: number;
+  events: EventEntry[];
+  pages: number;
+  /** The next page to read; undefined once the type is drained or a page failed. */
+  next: string | undefined;
+  reading: boolean;
+  /**
+   * About the newest time an unread event of the type can have: the oldest event of the last page, because the pages
+   * run from the newest session back.
+   */
+  newestUnread: number;
+}
+
+/**
+ * Reads /api/raw/events for the candidate event types: the first page of each, in candidate order, then page by page
+ * the type that can still hold the strongest hit, the least-read one among equals. It stops when no unread event can
+ * enter the result list any more (`settled`; an exhaustive budget reads on), or at the budget. Candidates beyond
+ * MAX_EVENT_TYPE_CANDIDATES are never read, only considered for `settled`.
  *
- * Up to `concurrency` types are walked at once; within a type the pages stay
- * sequential. A per-type page error preserves everything accumulated so far,
- * flags `truncated`, and moves to the next type — it must NOT collapse the whole
+ * Returns the events (each tagged with `_sessionId`) in candidate order whatever finished first, whether a page was
+ * left unread (`truncated`), and whether at least one page was fetched (`anySucceeded` — drives the legacy-fallback
+ * decision). A page error keeps everything read so far and ends that type only — it must NOT collapse the whole
  * search back to the narrow legacy path once real pages have been returned.
  */
 export async function fetchEventsViaIndex(
@@ -305,69 +364,88 @@ export async function fetchEventsViaIndex(
   basePath: string,
   tenantId: string | undefined,
   budget: FetchBudget,
-  fetchPage: PageFetcher = defaultPageFetcher,
-  now: () => number = Date.now,
-  concurrency: number = TYPE_WALK_CONCURRENCY,
-  window: { from?: string; to?: string } = {},
-): Promise<{ events: EventEntry[]; truncated: boolean; anySucceeded: boolean }> {
-  const perType: EventEntry[][] = candidates.map(() => []);
-  let truncated = false;
-  let anySucceeded = false;
-  const deadline = now() + budget.wallClockMs;
-  let nextCandidate = 0;
-
-  const walkType = async (index: number): Promise<void> => {
-    const eventType = candidates[index];
-    const events = perType[index];
+  { fetchPage = defaultPageFetcher, now = Date.now, concurrency = TYPE_WALK_CONCURRENCY, window = {}, ranking }: {
+    fetchPage?: PageFetcher;
+    now?: () => number;
+    concurrency?: number;
+    window?: { from?: string; to?: string };
+    ranking?: WalkRanking;
+  } = {},
+): Promise<{ events: EventEntry[]; truncated: boolean; settled: boolean; anySucceeded: boolean }> {
+  const start = now();
+  const best = ranking && !budget.exhaustive ? new BestHits(ranking.topK, ranking.minScore) : undefined;
+  const walks = candidates.map((eventType, at): TypeWalk => ({
+    ceiling: ranking?.ceiling(eventType) ?? 0,
+    events: [],
+    pages: 0,
     // First page from params; subsequent pages follow the backend's nextLink
     // verbatim (followNextLink enforces path-equality against basePath).
-    let path = followNextLink(
+    next: at >= MAX_EVENT_TYPE_CANDIDATES ? undefined : followNextLink(
       basePath,
-      { eventType, tenantId, startedAfter: window.from, startedBefore: window.to, pageSize: RAW_EVENTS_PAGE_SIZE },
-      undefined);
-    let pages = 0;
+      { eventType, tenantId, startedAfter: window.from, startedBefore: window.to, pageSize: budget.pageSize },
+      undefined),
+    reading: false,
+    newestUnread: Infinity,
+  }));
+  const dropped = walks.slice(MAX_EVENT_TYPE_CANDIDATES);
+  let failed = false;
 
-    for (;;) {
-      let page: RawEventsPage;
-      try {
-        page = await fetchPage(path);
-      } catch {
-        // Preserve accumulated events, flag the gap, try the next type.
-        truncated = true;
-        return;
-      }
-      anySucceeded = true;
-      for (const e of page.events ?? []) {
-        // Bridge the raw PascalCase row → enriched camelCase EventEntry the scorer expects.
-        events.push(normalizeRawEvent(e));
-      }
-      pages++;
-
-      const link = page.nextLink;
-      if (!link) return; // this event type fully drained — not a truncation
-      if (pages >= budget.maxPagesPerType || now() > deadline) {
-        truncated = true; // stopped early — a real recall gap
-        return;
-      }
-      path = followNextLink(basePath, {}, link);
-    }
+  const canImprove = (walk: TypeWalk): boolean => !best || best.admits(walk.ceiling, walk.newestUnread);
+  const pickNext = (): TypeWalk | undefined => {
+    const idle = walks.filter((walk) => walk.next !== undefined && !walk.reading);
+    return idle.find((walk) => walk.pages === 0)
+      ?? idle.filter((walk) => walk.pages < budget.maxPagesPerType && canImprove(walk))
+        .sort((a, b) => b.ceiling - a.ceiling || a.pages - b.pages)[0];
   };
 
-  // Each worker takes the next untouched candidate; the deadline is checked before every walk
-  // starts, so once it passes the remaining candidates are skipped and flagged as a recall gap.
-  const worker = async (): Promise<void> => {
-    for (;;) {
-      const index = nextCandidate++;
-      if (index >= candidates.length) return;
-      if (now() > deadline) { truncated = true; return; }
-      await walkType(index);
+  const inTime = ({ pages }: TypeWalk): boolean =>
+    now() - start <= (pages === 0 ? budget.firstPagesMs ?? budget.wallClockMs : budget.wallClockMs);
+
+  const readPage = async (walk: TypeWalk, path: string): Promise<void> => {
+    let page: RawEventsPage;
+    try {
+      page = await fetchPage(path);
+    } catch {
+      failed = true;
+      walk.next = undefined;
+      return;
     }
+    // Bridge the raw PascalCase rows → enriched camelCase EventEntry the scorer expects.
+    const events = (page.events ?? []).map(normalizeRawEvent);
+    for (const event of events) {
+      walk.events.push(event);
+      walk.newestUnread = Math.min(walk.newestUnread, eventTime(event) || Infinity);
+    }
+    walk.pages++;
+    walk.next = page.nextLink ? followNextLink(basePath, {}, page.nextLink) : undefined;
+    if (ranking && best) best.add(await ranking.score(events));
   };
 
-  const workers = Math.max(1, Math.min(concurrency, candidates.length));
-  await Promise.all(Array.from({ length: workers }, worker));
+  const running = new Set<Promise<void>>();
+  for (;;) {
+    while (running.size < concurrency) {
+      const walk = pickNext();
+      if (walk?.next === undefined || !inTime(walk)) break;
+      walk.reading = true;
+      const reading = readPage(walk, walk.next).finally(() => {
+        walk.reading = false;
+        running.delete(reading);
+      });
+      running.add(reading);
+    }
+    // Nothing worth reading may still become so with a page under way: its type goes on from there.
+    if (running.size === 0) break;
+    await Promise.race(running);
+  }
 
-  return { events: perType.flat(), truncated, anySucceeded };
+  const unread = walks.filter((walk) => walk.next !== undefined);
+  const truncated = failed || unread.length > 0 || dropped.length > 0;
+  return {
+    events: walks.flatMap((walk) => walk.events),
+    truncated,
+    settled: truncated && !failed && !unread.some((walk) => walk.pages === 0 || canImprove(walk)) && !dropped.some(canImprove),
+    anySucceeded: walks.some((walk) => walk.pages > 0),
+  };
 }
 
 /**
@@ -375,7 +453,9 @@ export async function fetchEventsViaIndex(
  * `recallNote` let the model react (narrow the query) instead of trusting a
  * silently-capped result.
  */
-export function recallSummary(searchMethod: string, truncated: boolean, entityRecallHint?: string): { truncated: boolean; recallNote?: string } {
+export function recallSummary(
+  searchMethod: string, truncated: boolean, entityRecallHint?: string, settled = false,
+): { truncated: boolean; recallNote?: string } {
   if (searchMethod === 'legacy-failed-sessions') {
     return {
       truncated: true,
@@ -383,6 +463,14 @@ export function recallSummary(searchMethod: string, truncated: boolean, entityRe
         'No query keyword mapped to a known event type, so the search fell back to scanning only the ' +
         '5 most recent failed sessions. Recall is NOT complete — pass a sessionId, or use keywords that ' +
         'map to an event type (see the event_types catalog), for broader coverage.',
+    };
+  }
+  if (settled) {
+    return {
+      truncated: true,
+      recallNote:
+        'The results are final: no unread event can rank above them, so reading stopped there. eventsMatched and ' +
+        'matchedTypes count only what was read; to count or list every match use depth="deep" or find_sessions(by="event").',
     };
   }
   if (truncated) {
@@ -641,19 +729,21 @@ function inScope({ eventType, from, to }: EventScope): (e: { eventType?: string;
   };
 }
 
+const GLOBAL_RAW_EVENTS_PATH = '/api/global/raw/events';
+
 /** Fetch events for a single session, or across sessions via the paginated index walk. */
 async function fetchSessionEvents(
   sessionId: string | undefined,
   tenantId: string | undefined,
   queryKeywords: string[] | undefined,
-  budget: FetchBudget = DEEP_BUDGET,
+  { preset, topK, minScore }: { preset: (typeof DEPTH_PRESETS)[keyof typeof DEPTH_PRESETS]; topK: number; minScore: number },
   query = '',
   eventTypeIndex?: SearchProvider,
   keywordSpecificity: Map<string, number> = new Map(),
   isGeneric: (keyword: string) => boolean = () => false,
   only: EventScope = {},
 ): Promise<{
-  events: EventEntry[]; sessionIds: string[]; searchMethod: string; truncated: boolean;
+  events: EventEntry[]; sessionIds: string[]; searchMethod: string; truncated: boolean; settled?: boolean;
   semanticTypeScores: Map<string, number>; nameTypeScores: Map<string, number>; semanticRan: boolean;
 }> {
   const noSemanticScores = new Map<string, number>();
@@ -678,19 +768,25 @@ async function fetchSessionEvents(
       // Walk the types the question names first, so the specific type the user named (bitlocker_status,
       // agent_shutdown) is fetched before a high-volume generic type (enrollment_failed) drains the budget.
       const ordered = orderByRelevance(ranked, queryKeywords, keywordSpecificity, { semanticTypeScores, nameTypeScores, semanticRan, isGeneric });
-      // Cap the per-type fan-out to the most-relevant types. If we dropped any,
-      // recall is partial → flag truncated rather than silently narrowing. (Legacy
-      // is reserved for the genuine "no keyword maps to any event type" case below.)
-      const candidates = ordered.slice(0, MAX_EVENT_TYPE_CANDIDATES);
-      const candidatesDropped = ordered.length > candidates.length;
-      const basePath = pickGlobalOrTenantPath('/api/global/raw/events', '/api/raw/events', tenantId);
-      const { events, truncated, anySucceeded } =
-        await fetchEventsViaIndex(candidates, basePath, tenantId, budget, undefined, undefined, undefined, only);
+      const basePath = pickGlobalOrTenantPath(GLOBAL_RAW_EVENTS_PATH, '/api/raw/events', tenantId);
+      const budget = basePath === GLOBAL_RAW_EVENTS_PATH && !tenantId ? preset.platformBudget : preset.tenantBudget;
+      const boostFailures = queryHasProblemIntent(queryKeywords);
+      const matcher = compileConcepts(queryKeywords);
+      // (Legacy is reserved for the genuine "no keyword maps to any event type" case below.)
+      const { events, truncated, settled, anySucceeded } = await fetchEventsViaIndex(ordered, basePath, tenantId, budget, {
+        window: only,
+        ranking: {
+          ceiling: (type) => rankCeiling(type, queryKeywords, boostFailures, semanticTypeScores, keywordSpecificity, matcher, isGeneric),
+          score: (page) => scoreEvents(page, queryKeywords, boostFailures, semanticTypeScores, keywordSpecificity, minScore, isGeneric),
+          minScore,
+          topK,
+        },
+      });
       if (anySucceeded) {
         // No event appears in more than one single-type walk, so the only
         // overlap across walks is sessions — union them.
         const sessionIds = [...new Set(events.map((e) => e._sessionId).filter(Boolean) as string[])];
-        return { events, sessionIds, searchMethod: 'index-paginated', truncated: truncated || candidatesDropped, semanticTypeScores, nameTypeScores, semanticRan };
+        return { events, sessionIds, searchMethod: 'index-paginated', truncated, settled, semanticTypeScores, nameTypeScores, semanticRan };
       }
       // Every type errored before returning a page → fall through to legacy.
     }
@@ -1381,6 +1477,24 @@ export function scoreEvent(
   };
 }
 
+/**
+ * The highest rank an event of this type can reach for the query: that of an error whose message holds every word of
+ * it. Computed by scoreEvent itself, so it stays the limit when the scoring changes. A word in the type's own name
+ * weighs most, and nothing an event of the type carries can add one there.
+ */
+export function rankCeiling(
+  eventType: string,
+  queryKeywords: string[],
+  boostFailures: boolean,
+  semanticTypeScores: Map<string, number>,
+  keywordSpecificity: Map<string, number>,
+  matcher: ConceptMatcher = compileConcepts(queryKeywords),
+  isGeneric?: (keyword: string) => boolean,
+): number {
+  const strongest: EventEntry = { eventType, severity: 'Error', message: matcher.concepts.join(' ') };
+  return scoreEvent(strongest, queryKeywords, boostFailures, semanticTypeScores, keywordSpecificity, matcher, isGeneric)?.rank ?? 0;
+}
+
 /** Events scored between two yields to the event loop. */
 const SCORE_YIELD_INTERVAL = 256;
 
@@ -1416,10 +1530,15 @@ export async function scoreEvents(
  * Orders scored events for the result list: strongest first, and among equals the newest where `newestFirst` (a search
  * across sessions, whose question is about now). One session's events keep the order they were recorded in.
  */
-export function rankEvents<T extends { rank: number; event: EventEntry }>(scored: T[], newestFirst: boolean): T[] {
-  const at = new Map(newestFirst ? scored.map((s) => [s, Date.parse(s.event.timestamp ?? '') || 0] as const) : []);
+export function rankEvents<T extends RankedEvent>(scored: T[], newestFirst: boolean): T[] {
+  const at = new Map(newestFirst ? scored.map((s) => [s, eventTime(s.event)] as const) : []);
   return scored.sort((a, b) => b.rank - a.rank || (at.get(b) ?? 0) - (at.get(a) ?? 0));
 }
+
+/** Results of one session in a cross-session list, beyond those the top ranks lock in. */
+const RESULTS_PER_SESSION = 2;
+
+const sessionKey = (e: EventEntry): string => e._sessionId ?? e.sessionId ?? '';
 
 /**
  * Spread the top-scored events across distinct sessions so one session's many
@@ -1437,7 +1556,7 @@ export function rankEvents<T extends { rank: number; event: EventEntry }>(scored
 export function diversifyBySession<T extends { event: EventEntry }>(
   scoredDesc: T[],
   topK: number,
-  perSession = 2,
+  perSession = RESULTS_PER_SESSION,
   guaranteedTop = 3,
 ): T[] {
   const counts = new Map<string, number>();
@@ -1448,7 +1567,7 @@ export function diversifyBySession<T extends { event: EventEntry }>(
   const headSize = Math.min(Math.max(guaranteedTop, 0), topK, scoredDesc.length);
   for (let i = 0; i < headSize; i++) {
     const s = scoredDesc[i];
-    const sid = s.event._sessionId ?? s.event.sessionId ?? '';
+    const sid = sessionKey(s.event);
     picked.push(s);
     counts.set(sid, (counts.get(sid) ?? 0) + 1); // head still counts toward the tail cap
   }
@@ -1457,7 +1576,7 @@ export function diversifyBySession<T extends { event: EventEntry }>(
   for (let i = headSize; i < scoredDesc.length; i++) {
     if (picked.length >= topK) break;
     const s = scoredDesc[i];
-    const sid = s.event._sessionId ?? s.event.sessionId ?? '';
+    const sid = sessionKey(s.event);
     const c = counts.get(sid) ?? 0;
     if (c < perSession) {
       picked.push(s);
@@ -1701,7 +1820,7 @@ export function addSearchOperations(reg: OperationRegistry, ctx: CatalogContext)
       sessionId: SessionIdSchema.optional().describe('Search within one session (complete scan). Omitted: cross-session search by event type.'),
       tenantId: z.string().optional().describe(tenantIdDescription(ga, delegated)),
       depth: z.enum(['fast', 'deep']).optional().default('fast')
-        .describe('"fast" (default): a few pages per type. "deep": more pages per type and a lower threshold, for exhaustive recall.'),
+        .describe('"fast" (default): the best hits. "deep": more pages per type and a lower threshold, for exhaustive recall.'),
       topK: z.coerce.number().min(1).max(50).optional()
         .describe('Number of matching events to return (1-50). Defaults: 10 (fast) / 20 (deep).'),
       minScore: z.coerce.number().min(0).max(1).optional()
@@ -1740,8 +1859,8 @@ export function addSearchOperations(reg: OperationRegistry, ctx: CatalogContext)
       const keywordSpecificity = computeKeywordSpecificity(queryKeywords);
       const isGeneric = genericWordTest([knowledgeBase, docs?.vector]);
 
-      const { events: fetched, sessionIds, searchMethod, truncated, semanticTypeScores, nameTypeScores, semanticRan } =
-        await fetchSessionEvents(sessionId, tenantId, queryKeywords, preset.budget, query, eventTypeIndex, keywordSpecificity, isGeneric, { eventType, ...window });
+      const { events: fetched, sessionIds, searchMethod, truncated, settled, semanticTypeScores, nameTypeScores, semanticRan } =
+        await fetchSessionEvents(sessionId, tenantId, queryKeywords, { preset, topK, minScore }, query, eventTypeIndex, keywordSpecificity, isGeneric, { eventType, ...window });
 
       // A script's message holds only its id, so its name has to be there before the scoring to count as a match. That
       // is one lookup while one tenant is behind the search; otherwise only the hits returned are named.
@@ -1753,7 +1872,7 @@ export function addSearchOperations(reg: OperationRegistry, ctx: CatalogContext)
 
       rankEvents(scored, !sessionId);
       const errorCodes = errorCodeHits(queryKeywords, scored);
-      const top = diversifyBySession(scored, topK, 2, guaranteedTopRanked);
+      const top = diversifyBySession(scored, topK, RESULTS_PER_SESSION, guaranteedTopRanked);
       const topEvents = top.map((s) => s.event);
       const shown = oneTenant ? topEvents : await withScriptNames(topEvents, tenantId);
       const results = top.map((s, i) => ({
@@ -1811,7 +1930,7 @@ export function addSearchOperations(reg: OperationRegistry, ctx: CatalogContext)
         ...(errorCodes ? { errorCodes } : {}),
         ...recallSummary(searchMethod, truncated, truncated
           ? entityRecallHint(queryKeywords, keywordSpecificity, { semanticTypeScores, nameTypeScores, semanticRan, isGeneric })
-          : undefined),
+          : undefined, settled),
         ...(eventTypeNote ? { eventTypeNote } : {}),
         results,
       }, MAX_RESULT_SIZE_CHARS.small);

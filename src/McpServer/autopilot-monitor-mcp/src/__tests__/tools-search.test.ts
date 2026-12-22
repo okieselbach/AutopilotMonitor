@@ -104,8 +104,8 @@ describe('fetchEventsViaIndex', () => {
 
     const res = await fetchEventsViaIndex(
       ['app_install_failed'], BASE, undefined,
-      { maxPagesPerType: 10, wallClockMs: 60_000 },
-      fakeFetcher(pages), fakeClock(),
+      { pageSize: 200, maxPagesPerType: 10, wallClockMs: 60_000 },
+      { fetchPage: fakeFetcher(pages), now: fakeClock() },
     );
 
     expect(res.events).toHaveLength(2);
@@ -127,8 +127,8 @@ describe('fetchEventsViaIndex', () => {
 
     const res = await fetchEventsViaIndex(
       ['app_install_failed', 'error_detected'], BASE, undefined,
-      { maxPagesPerType: 10, wallClockMs: 60_000 },
-      fakeFetcher(pages), fakeClock(),
+      { pageSize: 200, maxPagesPerType: 10, wallClockMs: 60_000 },
+      { fetchPage: fakeFetcher(pages), now: fakeClock() },
     );
 
     expect(res.events).toHaveLength(2);
@@ -151,8 +151,8 @@ describe('fetchEventsViaIndex', () => {
 
     const res = await fetchEventsViaIndex(
       ['log_entry'], BASE, undefined,
-      { maxPagesPerType: 1, wallClockMs: 60_000 },
-      fakeFetcher(pages), fakeClock(),
+      { pageSize: 200, maxPagesPerType: 1, wallClockMs: 60_000 },
+      { fetchPage: fakeFetcher(pages), now: fakeClock() },
     );
 
     expect(res.events).toHaveLength(1);
@@ -170,8 +170,8 @@ describe('fetchEventsViaIndex', () => {
     // (<=150, runs), #3 type 'b' top=200 (>150, cut off). Step 100, budget 150.
     const res = await fetchEventsViaIndex(
       ['a', 'b'], BASE, undefined,
-      { maxPagesPerType: 10, wallClockMs: 150 },
-      fakeFetcher(pages), fakeClock(0, 100),
+      { pageSize: 200, maxPagesPerType: 10, wallClockMs: 150 },
+      { fetchPage: fakeFetcher(pages), now: fakeClock(0, 100) },
     );
 
     expect(res.truncated).toBe(true);
@@ -188,8 +188,8 @@ describe('fetchEventsViaIndex', () => {
 
     const res = await fetchEventsViaIndex(
       ['good', 'bad'], BASE, undefined,
-      { maxPagesPerType: 10, wallClockMs: 60_000 },
-      fakeFetcher(pages), fakeClock(),
+      { pageSize: 200, maxPagesPerType: 10, wallClockMs: 60_000 },
+      { fetchPage: fakeFetcher(pages), now: fakeClock() },
     );
 
     expect(res.events).toHaveLength(1); // 'good' preserved despite 'bad' failing
@@ -200,8 +200,8 @@ describe('fetchEventsViaIndex', () => {
   it('reports anySucceeded=false when every type errors on its first page (→ caller falls back to legacy)', async () => {
     const res = await fetchEventsViaIndex(
       ['x', 'y'], BASE, undefined,
-      { maxPagesPerType: 10, wallClockMs: 60_000 },
-      fakeFetcher({}), fakeClock(), // empty map → every fetch throws
+      { pageSize: 200, maxPagesPerType: 10, wallClockMs: 60_000 },
+      { fetchPage: fakeFetcher({}), now: fakeClock() }, // empty map → every fetch throws
     );
 
     expect(res.events).toHaveLength(0);
@@ -216,8 +216,8 @@ describe('fetchEventsViaIndex', () => {
 
     const res = await fetchEventsViaIndex(
       ['none'], BASE, undefined,
-      { maxPagesPerType: 10, wallClockMs: 60_000 },
-      fakeFetcher(pages), fakeClock(),
+      { pageSize: 200, maxPagesPerType: 10, wallClockMs: 60_000 },
+      { fetchPage: fakeFetcher(pages), now: fakeClock() },
     );
 
     expect(res.events).toHaveLength(0);
@@ -254,8 +254,8 @@ describe('fetchEventsViaIndex', () => {
 
     const res = await fetchEventsViaIndex(
       ['app_install_failed'], BASE, undefined,
-      { maxPagesPerType: 10, wallClockMs: 60_000 },
-      fakeFetcher(pages), fakeClock(),
+      { pageSize: 200, maxPagesPerType: 10, wallClockMs: 60_000 },
+      { fetchPage: fakeFetcher(pages), now: fakeClock() },
     );
 
     expect(res.events).toHaveLength(1);
@@ -281,8 +281,8 @@ describe('fetchEventsViaIndex', () => {
 
     const res = await fetchEventsViaIndex(
       ['error_detected'], BASE, undefined,
-      { maxPagesPerType: 10, wallClockMs: 60_000 },
-      fakeFetcher(pages), fakeClock(),
+      { pageSize: 200, maxPagesPerType: 10, wallClockMs: 60_000 },
+      { fetchPage: fakeFetcher(pages), now: fakeClock() },
     );
 
     expect(res.events[0]._sessionId).toBe(sess);
@@ -859,8 +859,8 @@ describe('starvation repro — rare entity is captured within a tight budget onc
     // the bitlocker_status check at now()=8 passes, the enrollment_failed check at now()=16 trips).
     const res = await fetchEventsViaIndex(
       ordered, BASE, undefined,
-      { maxPagesPerType: 5, wallClockMs: 10 },
-      fakeFetcher(pages), fakeClock(0, 8),
+      { pageSize: 200, maxPagesPerType: 5, wallClockMs: 10 },
+      { fetchPage: fakeFetcher(pages), now: fakeClock(0, 8) },
     );
 
     // Pre-fix (failure-first order) this would fetch enrollment_failed and starve bitlocker_status.
@@ -1124,7 +1124,7 @@ describe('fetchEventsViaIndex concurrency', () => {
       return { events: [{ sessionId: `s-${type}`, eventType: type }] };
     };
 
-    const res = await fetchEventsViaIndex(['a', 'b', 'c', 'd'], BASE, undefined, { maxPagesPerType: 10, wallClockMs: 60_000 }, fetcher);
+    const res = await fetchEventsViaIndex(['a', 'b', 'c', 'd'], BASE, undefined, { pageSize: 200, maxPagesPerType: 10, wallClockMs: 60_000 }, { fetchPage: fetcher });
 
     expect(peak).toBeGreaterThanOrEqual(2);
     expect(peak).toBeLessThanOrEqual(3);
@@ -1135,7 +1135,7 @@ describe('fetchEventsViaIndex concurrency', () => {
   it('a single type walk is unaffected by the fan-out (concurrency capped at the candidate count)', async () => {
     let calls = 0;
     const fetcher = async (): Promise<Page> => { calls++; return { events: [{ sessionId: 's1' }] }; };
-    const res = await fetchEventsViaIndex(['only'], BASE, undefined, { maxPagesPerType: 10, wallClockMs: 60_000 }, fetcher, Date.now, 3);
+    const res = await fetchEventsViaIndex(['only'], BASE, undefined, { pageSize: 200, maxPagesPerType: 10, wallClockMs: 60_000 }, { fetchPage: fetcher, concurrency: 3 });
     expect(calls).toBe(1);
     expect(res.events).toHaveLength(1);
   });

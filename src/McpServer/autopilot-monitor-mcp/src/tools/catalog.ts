@@ -194,8 +194,8 @@ export function catalogSpecs(ctx: CatalogContext): ToolSpec[] {
             'event TYPES: a concept with no related type does not surface even inside another event\'s data — pass a ' +
             'sessionId for a complete scan. One type\'s events score alike and can fill every result: matchedTypes lists ' +
             'each type with a hit, strongest first, counted in this scan only; read it before ruling a type out, and list ' +
-            'a type completely with find_sessions(by="event"). truncated=true means incomplete recall: narrow per ' +
-            'recallNote or use depth="deep".',
+            'a type completely with find_sessions(by="event"). truncated=true: not every matching event was ' +
+            'read; recallNote says whether the results are final all the same or were cut short.',
         },
         timeline: {
           line: 'every event of one session, filterable by eventType, severity and source.',
