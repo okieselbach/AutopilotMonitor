@@ -2,10 +2,10 @@
   "$schema": "../schema/analyze-rule.schema.json",
   "ruleId": "ANALYZE-APP-001",
   "title": "App Not Detected After Install (0x87D1041C)",
-  "description": "Detects when Intune's detection check right after an app's installer finished did not find the app, so Intune reports the install as failed (0x87D1041C).",
+  "description": "Detects when Intune's detection check right after an app's installer finished did not find the app, so Intune reports the install as failed (0x87D1041C). When the Enrollment Status Page failed on this code, ANALYZE-APP-013 reports the app instead.",
   "severity": "warning",
   "category": "apps",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "enabled": true,
   "evaluateOn": [
     "enrollment_end",
@@ -20,6 +20,18 @@
       "dataField": "errorCode",
       "operator": "regex",
       "value": "^(-2016345060|0x87d1041c)$",
+      "required": true
+    },
+    {
+      "signal": "esp_not_failed_on_this_code",
+      "source": "event_data",
+      "eventType": "esp_failure_settle_started",
+      "dataField": "errorCode",
+      "operator": "not_exists",
+      "value": "",
+      "filterField": "errorCode",
+      "filterOperator": "equals",
+      "filterValue": "0x87d1041c",
       "required": true
     }
   ],

@@ -19,8 +19,8 @@ namespace AutopilotMonitor.Functions.Tests;
 ///     failureType esp_apps_detection_failure.
 ///
 /// The customer-visible expectation:
-///   - ANALYZE-APP-001 names the app in any enrollment outcome.
 ///   - ANALYZE-APP-013 fires CRITICAL with the app when the ESP terminated on 0x87D1041C.
+///   - ANALYZE-APP-001 names the app in every other outcome: one app failure, one finding.
 ///   - ANALYZE-ENRL-001 references the same app + HRESULT.
 ///   - An app that failed for another reason (download, installer) is never a detection failure.
 /// </summary>
@@ -40,7 +40,7 @@ public class RuleEngineDetectionFailureTests
         // check after the install, then Success → Error with -2016345060. The completed event
         // must not silence the finding.
         var rule = BuiltInAnalyzeRules.GetAll().First(r => r.RuleId == "ANALYZE-APP-001");
-        Assert.Equal("2.0.0", rule.Version);
+        Assert.Equal("2.1.0", rule.Version);
         Assert.True(rule.Enabled);
 
         var events = new List<EnrollmentEvent>
@@ -67,6 +67,55 @@ public class RuleEngineDetectionFailureTests
         var result = Assert.Single(outcome.Results);
         var evidence = AsDict(result.MatchedConditions["detection_failure"]);
         Assert.Equal("0x87d1041c", AsString(evidence["errorCode"]));
+    }
+
+    [Theory]
+    [InlineData(null, "ANALYZE-APP-001")]                       // no ESP failure: a non-blocking app
+    [InlineData("", "ANALYZE-APP-001")]                         // ESP failure without a code
+    [InlineData("0x8007064a", "ANALYZE-APP-001")]               // the ESP failed on something else
+    [InlineData("0x87d1041c", "ANALYZE-APP-013")]
+    [InlineData("0x87D1041C", "ANALYZE-APP-013")]
+    public async Task A_detection_failure_is_reported_by_exactly_one_of_the_two_rules(string? espErrorCode, string expected)
+    {
+        var events = new List<EnrollmentEvent> { AppInstallFailedImeReport(errorCode: "-2016345060", sequence: 139) };
+        if (espErrorCode != null)
+            events.Add(EspFailureSettleStarted(errorCode: espErrorCode, failedSubcategory: "Apps"));
+
+        var fired = new List<string>();
+        foreach (var rule in BuiltInAnalyzeRules.GetAll().Where(r => r.RuleId is "ANALYZE-APP-001" or "ANALYZE-APP-013"))
+            fired.AddRange((await RunAsync(rule, events)).Results.Select(r => r.RuleId));
+
+        Assert.Equal(new[] { expected }, fired);
+    }
+
+    [Fact]
+    public async Task Another_ESP_failure_beside_the_detection_failure_leaves_the_finding_to_APP_013()
+    {
+        // Two settle events of one session (Security policies first, then Apps): one with the code decides.
+        var events = new List<EnrollmentEvent>
+        {
+            AppInstallFailedImeReport(errorCode: "-2016345060", sequence: 139),
+            EspFailureSettleStarted(errorCode: "0x8007064a", failedSubcategory: "SecurityPolicies"),
+            EspFailureSettleStarted(errorCode: "0x87d1041c", failedSubcategory: "Apps"),
+        };
+
+        Assert.Empty((await RunAsync(BuiltInAnalyzeRules.GetAll().First(r => r.RuleId == "ANALYZE-APP-001"), events)).Results);
+        Assert.Single((await RunAsync(BuiltInAnalyzeRules.GetAll().First(r => r.RuleId == "ANALYZE-APP-013"), events)).Results);
+    }
+
+    [Fact]
+    public void A_finding_a_rule_text_points_to_exists()
+    {
+        var rules = BuiltInAnalyzeRules.GetAll();
+        var titles = rules.Select(r => r.Title).ToList();
+        var pointers = rules
+            .SelectMany(r => r.Remediation.SelectMany(m => m.Steps).Select(step => (r.RuleId, step)))
+            .SelectMany(s => System.Text.RegularExpressions.Regex.Matches(s.step, @"\(see the (.+?) finding\b").Select(m => (s.RuleId, Title: m.Groups[1].Value)))
+            .ToList();
+
+        Assert.NotEmpty(pointers);
+        // A title may carry the error code in parentheses after its name.
+        Assert.All(pointers, p => Assert.True(titles.Any(t => t == p.Title || t.StartsWith(p.Title + " (", StringComparison.Ordinal)), $"{p.RuleId}: {p.Title}"));
     }
 
     [Fact]
