@@ -164,16 +164,19 @@ namespace AutopilotMonitor.Functions.Functions.Raw
                 });
                 return response;
             }
-            catch (RequestFailedException rfe) when (rfe.Status == 400)
+            catch (RequestFailedException rfe) when (rfe.Status is 400 or 501)
             {
                 // A malformed $filter / bad query input is a caller error, not a
-                // server crash — Azure Table Storage returns 400. Surface it as 400
-                // with the actionable Azure message so the caller fixes the filter,
+                // server crash — Azure Table Storage returns 400, and 501 for a filter it parses but
+                // does not support, such as an unquoted value, which it reads as a second column.
+                // Surface it as 400 with the actionable message so the caller fixes the filter,
                 // instead of the generic 500 ("retry / contact an operator").
                 _logger.LogInformation(rfe, "QueryRawTable: invalid query for table '{TableName}'", tableName);
                 return await req.BadRequestAsync(
                     $"Invalid query parameters (filter / partitionKey / rowKeyPrefix): {ResponseHelper.FirstLine(rfe.Message)}",
-                    hint: "Check the OData filter syntax and that the column names exist.");
+                    hint: rfe.Status == 501
+                        ? "Table Storage does not support this filter. Put text values in single quotes: Status eq 'Failed', not Status eq Failed."
+                        : "Check the OData filter syntax and that the column names exist.");
             }
             catch (RequestFailedException rfe)
             {
