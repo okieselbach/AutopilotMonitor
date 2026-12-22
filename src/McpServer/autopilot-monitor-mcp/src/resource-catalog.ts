@@ -5,6 +5,7 @@
  * stateless-HTTP MCP clients whose resource discovery is broken).
  */
 import { extractItems } from './client.js';
+import { InvalidArgumentsError } from './tools/shared.js';
 import { DIAG_ZIP_MAP } from './diag-zip-map.js';
 import { EVENT_TYPE_DESCRIPTIONS } from './event-type-descriptions.js';
 import { RULE_AUTHORING_GUIDE } from './rule-authoring-guide.js';
@@ -287,6 +288,10 @@ export function buildEventTypeSearchDocs(): EventTypeSearchDoc[] {
   return docs;
 }
 
+/**
+ * The deviceProperties keys, grouped by the event type they come from. The groups are exactly the event types the
+ * backend's device snapshot keeps (a test compares the two lists): a key of any other type can never match.
+ */
 export const DEVICE_PROPERTIES_CATALOG = {
   _usage: {
     note: 'Use these keys in the deviceProperties parameter of find_sessions(by="filters").',
@@ -322,12 +327,6 @@ export const DEVICE_PROPERTIES_CATALOG = {
     'autopilot_profile.CloudAssignedDeviceName': { type: 'string', description: 'Cloud-assigned device name template' },
     'autopilot_profile.CloudAssignedLanguage': { type: 'string', description: 'Cloud-assigned language/locale' },
   },
-  autopilot_profile_missing: {
-    'autopilot_profile_missing.profileAvailable': { type: 'string', description: 'Always "0" — Windows recorded that no Autopilot profile was available during OOBE' },
-    'autopilot_profile_missing.zeroTouchTenantDomain': { type: 'string', description: 'CloudAssignedTenantDomain from the cached ZeroTouchConfig (empty when no profile was downloaded)' },
-    'autopilot_profile_missing.likelyCauses': { type: 'string', description: 'Comma-separated candidate causes (profile_not_assigned, profile_assignment_not_propagated) — the device itself passed backend device-registration validation, so the gap is the profile assignment, not the registration' },
-    'autopilot_profile_missing.isCloudPc': { type: 'boolean', description: 'true when the device is a Windows 365 Cloud PC — there the missing profile is expected (Cloud PCs are provisioned by the Windows 365 service, not Autopilot) and the event is emitted as Info instead of Warning' },
-  },
   hardware_spec: {
     'hardware_spec.cpuName': { type: 'string', description: 'CPU model name (e.g. "Intel Core i7-1265U")' },
     'hardware_spec.cpuCores': { type: 'number', description: 'Number of physical CPU cores' },
@@ -352,17 +351,6 @@ export const DEVICE_PROPERTIES_CATALOG = {
     'network_interface_info.adapterName': { type: 'string', description: 'Network adapter name' },
     'network_interface_info.macAddress': { type: 'string', description: 'MAC address of active adapter' },
   },
-  wifi_signal_info: {
-    'wifi_signal_info.wifiSsid': { type: 'string', description: 'SSID of the WiFi network the device enrolled over' },
-    'wifi_signal_info.wifiSignalPercent': { type: 'number', description: 'WiFi signal quality 0-100. Use <=N to find weak-signal enrollments (e.g. "<=40")' },
-    'wifi_signal_info.wifiRadioType': { type: 'string', description: 'PHY generation, e.g. "802.11ac", "802.11ax", "802.11be"' },
-    'wifi_signal_info.wifiChannel': { type: 'number', description: '802.11 channel number' },
-    'wifi_signal_info.wifiDataLimitedReason': {
-      type: 'string',
-      description:
-        'Why the WiFi payload is SSID-only. Currently one value: "location_services_off" — Windows 11 24H2+ gates the native WLAN API behind precise-location consent, which is off in that device image, so signal/radio/channel could not be read. Filter on it to size how much of a fleet is affected.',
-    },
-  },
   aad_join_status: {
     'aad_join_status.joinType': { type: 'string', description: 'Azure AD join type' },
     'aad_join_status.tenantId': { type: 'string', description: 'Entra ID tenant' },
@@ -374,8 +362,9 @@ export const DEVICE_PROPERTIES_CATALOG = {
 //
 // Without these, an invalid eventType / deviceProperties key produces the SAME
 // `count: 0` as a genuine miss, so "bad filter" is indistinguishable from "no
-// matches". The tools reject a deviceProperties typo with a clear error and mark an
-// empty result for an uncatalogued eventType with a correctable note.
+// matches". The tools refuse a deviceProperties key of an event type the device snapshot
+// does not keep, and mark an empty result for an uncatalogued eventType or property name
+// with a correctable note.
 
 /** Set form of ALL_EVENT_TYPES for O(1) membership checks. */
 const EVENT_TYPE_SET = new Set<string>(ALL_EVENT_TYPES);
@@ -390,8 +379,8 @@ export function isKnownEventType(s: string): boolean {
 
 /**
  * Every catalogued deviceProperties key, flattened across event-type groups
- * (excluding the `_usage` doc block). This is a CURATED subset — not exhaustive —
- * because the backend reconstructs arbitrary `Props_*` columns. Use it for hints,
+ * (excluding the `_usage` doc block). The groups are complete, the names inside one are a
+ * CURATED subset: the snapshot keeps every property of its event types. Use it for hints,
  * never for hard rejection of a full key.
  */
 export const ALL_DEVICE_PROPERTY_KEYS: readonly string[] = Object.entries(DEVICE_PROPERTIES_CATALOG)
@@ -402,6 +391,14 @@ export const ALL_DEVICE_PROPERTY_KEYS: readonly string[] = Object.entries(DEVICE
 export function eventTypePrefixOf(key: string): string {
   const dot = key.indexOf('.');
   return dot === -1 ? key : key.slice(0, dot);
+}
+
+/** The event types the backend's device snapshot keeps, and with them the prefixes a deviceProperties key can have. */
+export const DEVICE_PROPERTY_EVENT_TYPES: readonly string[] = [...new Set(ALL_DEVICE_PROPERTY_KEYS.map(eventTypePrefixOf))];
+
+/** True for a list page without a row, whether or not more pages follow. */
+function isEmptyPage(page: Record<string, unknown>): boolean {
+  return typeof page.count === 'number' ? page.count === 0 : extractItems(page)?.length === 0;
 }
 
 /** Up to 5 catalogued event types that loosely resemble `input`, for "did you mean" hints. */
@@ -431,9 +428,7 @@ export function withEventTypeNote<T extends object>(
 ): T & { eventTypeNote?: string } {
   const page = data as Record<string, unknown>;
   if (!eventType || !soleFilterOfFirstCall || isKnownEventType(eventType) || page.nextLink || page.moreToScan) return data;
-  const items = extractItems(page);
-  const empty = typeof page.count === 'number' ? page.count === 0 : items !== undefined && items.length === 0;
-  if (!empty) return data;
+  if (!isEmptyPage(page)) return data;
   const suggestions = suggestEventTypes(eventType);
   const hint = suggestions.length > 0 ? ` Closest built-in types: ${suggestions.join(', ')}.` : '';
   return {
@@ -446,19 +441,36 @@ export function withEventTypeNote<T extends object>(
 }
 
 /**
- * Throws if any deviceProperties key's event-type prefix is unknown (e.g. the
- * typo "tmp_status.x"). Keys whose prefix is valid but whose full name isn't
- * catalogued are allowed through — the catalog is a curated subset and the backend
- * accepts arbitrary `Props_*` columns, so hard-rejecting them would be a regression.
+ * Refuses a deviceProperties key whose event type the device snapshot does not keep: a typo
+ * ("tmp_status.x") or a type that is recorded but not kept there ("esp_failure.x"). Neither can ever
+ * match. A name the catalog does not list passes, because its lists are a curated subset; an empty
+ * answer then says so (withDevicePropertyNote).
  */
 export function assertKnownDevicePropertyKeys(keys: string[]): void {
-  const bad = keys.filter((k) => !isKnownEventType(eventTypePrefixOf(k)));
+  const bad = keys.filter((k) => !DEVICE_PROPERTY_EVENT_TYPES.includes(eventTypePrefixOf(k).toLowerCase()));
   if (bad.length === 0) return;
-  throw new Error(
+  throw new InvalidArgumentsError(
     `Unknown deviceProperties key prefix(es): ${bad.join(', ')}. ` +
-    'Each key is "eventType.propertyName"; the part before the first "." must be a known event type. ' +
-    'Call get_resource(name="device_properties") for valid keys.',
+    `Each key is "eventType.propertyName", with one of these event types: ${DEVICE_PROPERTY_EVENT_TYPES.join(', ')}. ` +
+    'Call get_resource(name="device_properties") for valid keys; find_sessions(by="event") finds the sessions with any other event type.',
   );
+}
+
+/** Marks an empty page of a deviceProperties search that used a name the catalog does not list, with the names it does. */
+export function withDevicePropertyNote<T extends object>(
+  data: T, keys: readonly string[],
+): T & { devicePropertiesNote?: string } {
+  const listed = new Set(ALL_DEVICE_PROPERTY_KEYS.map((key) => key.toLowerCase()));
+  const unlisted = keys.filter((key) => !listed.has(key.toLowerCase()));
+  if (unlisted.length === 0 || !isEmptyPage(data as Record<string, unknown>)) return data;
+  const types = new Set(unlisted.map((key) => eventTypePrefixOf(key).toLowerCase()));
+  const alternatives = ALL_DEVICE_PROPERTY_KEYS.filter((key) => types.has(eventTypePrefixOf(key)));
+  return {
+    ...data,
+    devicePropertiesNote:
+      `Not in the key catalog: ${unlisted.join(', ')}. The catalog is not complete, but a misspelled name matches ` +
+      `nothing. Catalogued there: ${alternatives.join(', ')}.`,
+  };
 }
 
 /**

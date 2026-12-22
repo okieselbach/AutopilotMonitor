@@ -4,7 +4,7 @@
  * carries, so a left-out column is announced, never silent.
  */
 import { nextLinkParam } from '../client.js';
-import { InvalidArgumentsError } from './shared.js';
+import { parseFieldKeys } from './shared.js';
 
 /**
  * Characters one session row takes, measured 2026-12-20 on production pages and rounded up past the
@@ -100,26 +100,15 @@ export const SESSION_FIELDS_DESCRIPTION =
   'what they omit. format=raw: PascalCase column names.';
 
 /**
- * fields= checked against the keys an operation can project: every key known (case-insensitive,
- * returned in canonical spelling and order), or "all" alone. An unknown key is refused instead of
- * missing silently from every row.
+ * fields= checked against the keys an operation can project (parseFieldKeys), or "all" alone.
  */
 export function parseSessionFields(
   raw: string | undefined,
   routeKeys: readonly string[] = [],
 ): readonly string[] | typeof ALL_FIELDS | undefined {
   if (raw === undefined) return undefined;
-  const items = raw.split(',').map((item) => item.trim()).filter((item) => item.length > 0);
-  if (items.length === 1 && items[0].toLowerCase() === ALL_FIELDS) return ALL_FIELDS;
-  const known: readonly string[] = [...SESSION_FIELD_KEYS, ...routeKeys];
-  const wanted = new Set(items.map((item) => item.toLowerCase()));
-  const unknown = items.filter((item) => !known.some((key) => key.toLowerCase() === item.toLowerCase()));
-  if (items.length === 0 || unknown.length > 0) {
-    throw new InvalidArgumentsError(
-      `fields: ${items.length === 0 ? 'no key given' : `unknown key ${unknown.map((key) => `"${key}"`).join(', ')}`}. ` +
-      `Keys: ${known.join(', ')}; or "all" for the full rows.`);
-  }
-  return known.filter((key) => wanted.has(key.toLowerCase()));
+  if (/^[\s,]*all[\s,]*$/i.test(raw)) return ALL_FIELDS;
+  return parseFieldKeys(raw, [...SESSION_FIELD_KEYS, ...routeKeys], '; or "all" for the full rows');
 }
 
 /** The keys a page keeps: what the call asked for, else the lean default on a first page. */

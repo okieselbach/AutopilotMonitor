@@ -111,6 +111,16 @@ export function supportOnlyNotice(resp: { tenantDetectionImprovementOptOut?: boo
     : {};
 }
 
+/**
+ * Platform scope finds a session by its id alone, so the backend answers it whatever tenantId says. A tenantId that
+ * is not the session's is named; otherwise the caller takes the session for one of that tenant.
+ */
+export function otherTenantNote(asked: string | undefined, owner: unknown): { tenantNote?: string } {
+  return asked && typeof owner === 'string' && owner !== '' && owner.toLowerCase() !== asked.toLowerCase()
+    ? { tenantNote: `This session belongs to tenant ${owner}, not to the tenantId of this call (${asked}).` }
+    : {};
+}
+
 /** The line under a result whose read named an opted-out tenant. */
 export const SUPPORT_ONLY_READ =
   `Support only: the tenant this read names ${OPT_OUT_REASON}. ` +
@@ -263,6 +273,23 @@ export const ObjectIdSchema = z
  * sniffer logs it as tool_call_rejected, a confused model rather than a failed call.
  */
 export class InvalidArgumentsError extends Error {}
+
+/**
+ * A fields= list checked against the keys an operation can return: case-insensitive, given back in
+ * canonical spelling and order. An unknown key is refused instead of missing silently from every row.
+ * `alternative` ends the sentence that lists the keys.
+ */
+export function parseFieldKeys(raw: string, known: readonly string[], alternative = ''): string[] {
+  const items = raw.split(',').map((item) => item.trim()).filter((item) => item.length > 0);
+  const wanted = new Set(items.map((item) => item.toLowerCase()));
+  const unknown = items.filter((item) => !known.some((key) => key.toLowerCase() === item.toLowerCase()));
+  if (items.length === 0 || unknown.length > 0) {
+    throw new InvalidArgumentsError(
+      `fields: ${items.length === 0 ? 'no key given' : `unknown key ${unknown.map((key) => `"${key}"`).join(', ')}`}. ` +
+      `Keys: ${known.join(', ')}${alternative}.`);
+  }
+  return known.filter((key) => wanted.has(key.toLowerCase()));
+}
 
 /** Read-only query tool — no side effects, idempotent, closed-world (our backend only). */
 export const READ_ONLY: ToolAnnotations = {

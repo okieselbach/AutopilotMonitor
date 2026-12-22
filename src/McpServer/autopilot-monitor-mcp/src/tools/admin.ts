@@ -4,7 +4,7 @@ import { defineOp, type OperationRegistry } from './operation-tool.js';
 import type { CatalogContext } from './catalog.js';
 import { getResourceContent, withEventTypeNote, RESOURCE_NAMES } from '../resource-catalog.js';
 import { ALL_FIELDS, FLEET_WAY_BACK, LEAN_LOCATION_ROW_KEYS, LEAN_SESSION_FIELDS, LOCATION_NOTE, LOCATION_ROW_KEYS, SESSION_FIELDS_DESCRIPTION, SESSION_ROW_CHARS, leanRowsOmission, locationProjection, parseSessionFields, projectRow, withoutEmptyColumns, withProjection } from './session-fields.js';
-import { InvalidArgumentsError, READ_ONLY, READ_ONLY_OPEN, MUTATING, MAX_RESULT_SIZE_CHARS, FlagSchema, LEAN_RAW_EVENT_FIELDS, LEAN_RAW_EVENT_OMISSION, leanFieldSelection, withEventLogTimeNote, sharedRanks, calendarWindow, rollingWindow, scanCappedPage, toolResultText, SessionIdSchema, TenantGuidSchema, ObjectIdSchema, tenantIdDescription, pageSizeDescription, CONTINUATION_DESCRIPTION, ContinuationSchema, trailingWindow, boundedWindowInput, windowBounds, windowDates, windowTimespan, offsetPageRequest, offsetNextLink, type OffsetPage, type PageSizeCapMark } from './shared.js';
+import { InvalidArgumentsError, parseFieldKeys, otherTenantNote, READ_ONLY, READ_ONLY_OPEN, MUTATING, MAX_RESULT_SIZE_CHARS, FlagSchema, LEAN_RAW_EVENT_FIELDS, LEAN_RAW_EVENT_OMISSION, leanFieldSelection, withEventLogTimeNote, sharedRanks, calendarWindow, rollingWindow, scanCappedPage, toolResultText, SessionIdSchema, TenantGuidSchema, ObjectIdSchema, tenantIdDescription, pageSizeDescription, CONTINUATION_DESCRIPTION, ContinuationSchema, trailingWindow, boundedWindowInput, windowBounds, windowDates, windowTimespan, offsetPageRequest, offsetNextLink, type OffsetPage, type PageSizeCapMark } from './shared.js';
 import { API_BASE_URL } from '../config.js';
 import { collectDeploymentState } from '../deployment-state.js';
 
@@ -335,6 +335,39 @@ export const TENANT_SAFE_FIELDS: ReadonlySet<string> = new Set([
   'dpaAcceptancePending', 'dpaAcceptedBy', 'dpaAcceptedAt',
   'tenantRegionScope', 'tenantRegionSubScope', 'entraTenantNotFoundSince',
 ]);
+
+/** Rows read to learn a table's columns; tables have no schema to ask. */
+const COLUMN_SAMPLE_ROWS = 50;
+
+/** What an OData filter holds besides column names once its quoted values are gone. */
+const ODATA_WORDS: ReadonlySet<string> = new Set([
+  'and', 'or', 'not', 'eq', 'ne', 'gt', 'ge', 'lt', 'le', 'true', 'false', 'null', 'datetime', 'guid', 'binary', 'x',
+]);
+
+/** The column names an OData filter compares, each once. Exported for unit tests. */
+export function filterColumns(filter: string): string[] {
+  const names = filter.replace(/'(?:[^']|'')*'/g, ' ').match(/(?<![\w.])[A-Za-z_]\w*/g) ?? [];
+  return [...new Set(names.filter((name) => !ODATA_WORDS.has(name.toLowerCase())))];
+}
+
+/**
+ * Table Storage answers a filter on a column that does not exist with no rows and no error. After an empty first
+ * page the filter's names are compared with a sample of the same rows without the filter. It stays a note, not a
+ * refusal: a row leaves its empty columns out, so a rare column can be missing from the sample.
+ */
+async function missingColumnNote(filter: string, samplePath: string): Promise<{ filterNote?: string }> {
+  // The answer stands without the note, so a failed sample read must not turn it into an error.
+  const sample = await apiFetch<QueryRawTableResponse>(samplePath).catch(() => undefined);
+  if (!sample || sample.entities.length === 0) return {};
+  const seen = [...new Set(sample.entities.flatMap((row) => Object.keys(row)))].sort();
+  const missing = filterColumns(filter).filter((name) => !seen.includes(name));
+  if (missing.length === 0) return {};
+  return {
+    filterNote:
+      `None of ${sample.entities.length} rows sampled here has the column ${missing.join(', ')}. A filter on a column that does not ` +
+      `exist matches nothing, without an error; names are case-sensitive. Columns seen: ${seen.join(', ')}.`,
+  };
+}
 
 /**
  * Normalize the /api/config/all payload (bare array or common envelope) into a
@@ -998,7 +1031,7 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
       } : {}),
       fields: z.string().optional()
         .describe('Comma-separated subset of safe fields to return (e.g. "tenantId,domainName"). tenantId is always ' +
-                  'included; default: all safe fields. Applied server-side; unknown/secret keys are ignored.'),
+                  'included; default: all safe fields. An unknown key is refused with the list of keys.'),
       pageSize: z.coerce.number().int().min(1).max(1000).optional()
         .describe(pageSizeDescription(100, 1000,
           ga ? 'Ignored in filter mode (query/tenantId/detectionImprovementOptOut).' : 'Ignored in filter mode (query/tenantId).')),
@@ -1007,7 +1040,10 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
     },
     argPolicy: { query: 'text', fields: 'plain', detectionImprovementOptOut: 'plain' },
     run: async (args) => {
-      const { query, tenantId, fields, pageSize, continuation } = args;
+      const { query, tenantId, pageSize, continuation } = args;
+      // isHome is set here on every row of a delegated list, so naming it is no mistake there.
+      const fields = args.fields === undefined ? undefined
+        : parseFieldKeys(args.fields, [...TENANT_SAFE_FIELDS, ...(delegated ? ['isHome'] : [])]).join(',');
       // Declared for the platform roles only.
       const detectionImprovementOptOut =
         typeof args.detectionImprovementOptOut === 'boolean' ? args.detectionImprovementOptOut : undefined;
@@ -1699,7 +1735,10 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
         { pageSize, fields },
       );
       const data = await apiFetch<QueryRawTableResponse>(path);
-      return toolResultText(data, MAX_RESULT_SIZE_CHARS.rawTable);
+      const note = filter && !continuation && data.count === 0
+        ? await missingColumnNote(filter, `${basePath}${buildQuery({ partitionKey, rowKeyPrefix, pageSize: COLUMN_SAMPLE_ROWS })}`)
+        : {};
+      return toolResultText({ ...data, ...note }, MAX_RESULT_SIZE_CHARS.rawTable);
     },
   }));
 
@@ -1947,7 +1986,7 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
       const tenantId = enforceDelegatedTenant(args.tenantId);
       const data = await apiFetch<GetSessionTimeAttributionResponse>(`/api/sessions/${args.sessionId}/time-attribution${buildQuery({ tenantId })}`);
       // The wire leaves an absent breakdown out; the notes explain breakdown=null, so it is said.
-      return toolResultText({ ...data, breakdown: data.breakdown ?? null }, MAX_RESULT_SIZE_CHARS.small);
+      return toolResultText({ ...data, ...otherTenantNote(tenantId, data.breakdown?.tenantId), breakdown: data.breakdown ?? null }, MAX_RESULT_SIZE_CHARS.small);
     },
   }));
 

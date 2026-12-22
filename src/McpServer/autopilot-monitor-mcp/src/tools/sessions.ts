@@ -3,8 +3,8 @@ import { ApiError, apiFetch, buildQuery, jsonBody, DEFAULT_FIRST_PAGE_SIZE, effe
 import { defineOp, type OperationRegistry } from './operation-tool.js';
 import type { CatalogContext } from './catalog.js';
 import { ALL_FIELDS, CVE_ROW_KEY, LEAN_CVE_FIELDS, LEAN_CVE_NOTE, LEAN_SESSION_FIELDS, SESSION_FIELDS_DESCRIPTION, SESSION_ROW_CHARS, leanFieldsFor, leanRowsOmission, parseSessionFields, projectionFor, rowCharsOf, trimFullRows, withoutEmptyColumns, withoutProjection } from './session-fields.js';
-import { InvalidArgumentsError, READ_ONLY, MAX_RESULT_SIZE_CHARS, FlagSchema, LEAN_EVENT_FIELDS, LEAN_EVENT_OMISSION, leanFieldSelection, SUMMARY_EVENT_FIELDS, scanCappedPage, toolResultText, SessionIdSchema, TenantGuidSchema, isBenignHealthDetectionReport, foreignSuccessRunIds, isCorrectedForeignFailure, tenantIdDescription, pageSizeDescription, CONTINUATION_DESCRIPTION, ContinuationSchema, supportOnlyNotice, boundedWindowInput, trailingWindow, windowBounds, rollingWindow, withEventLogTimeNote, sharedRanks } from './shared.js';
-import { withEventTypeNote, assertKnownDevicePropertyKeys } from '../resource-catalog.js';
+import { InvalidArgumentsError, READ_ONLY, MAX_RESULT_SIZE_CHARS, FlagSchema, LEAN_EVENT_FIELDS, LEAN_EVENT_OMISSION, leanFieldSelection, SUMMARY_EVENT_FIELDS, scanCappedPage, toolResultText, SessionIdSchema, TenantGuidSchema, isBenignHealthDetectionReport, foreignSuccessRunIds, isCorrectedForeignFailure, tenantIdDescription, pageSizeDescription, CONTINUATION_DESCRIPTION, ContinuationSchema, supportOnlyNotice, otherTenantNote, boundedWindowInput, trailingWindow, windowBounds, rollingWindow, withEventLogTimeNote, sharedRanks } from './shared.js';
+import { withEventTypeNote, assertKnownDevicePropertyKeys, withDevicePropertyNote } from '../resource-catalog.js';
 import { interpolateAnalysisResults, resolvedPresentationOf } from '../interpolate-rule-template.js';
 import { buildSessionCoverage } from '../session-coverage.js';
 import { buildAppInstalls } from '../session-app-installs.js';
@@ -150,6 +150,10 @@ export function addSessionOperations(reg: OperationRegistry, ctx: CatalogContext
     run: async (args) => {
       const { format, deviceProperties, tenantId: rawTenantId, pageSize: explicitPageSize, continuation, days, from, to, fields: rawFields, ...filters } = args;
       const { from: startedAfter, to: startedBefore } = windowBounds({ days, from, to });
+      const { rebootCountMin, rebootCountMax } = filters;
+      if (rebootCountMin !== undefined && rebootCountMax !== undefined && rebootCountMin > rebootCountMax) {
+        throw new InvalidArgumentsError(`rebootCountMin (${rebootCountMin}) must not be above rebootCountMax (${rebootCountMax}).`);
+      }
       // The summary rows take the checked session keys, lean ones without fields=; format="raw" projects
       // literal PascalCase columns and answers every column without fields=.
       const requested = format === 'raw' ? undefined : parseSessionFields(rawFields);
@@ -163,9 +167,9 @@ export function addSessionOperations(reg: OperationRegistry, ctx: CatalogContext
       // continuation nextLink. No-op for GA/Reader/tenant users.
       const tenantId = enforceDelegatedTenantForPage(rawTenantId, continuation);
       if (format === 'raw') {
-        const summaryOnly = Object.entries({ deviceProperties, rebootCountMin: rest.rebootCountMin, rebootCountMax: rest.rebootCountMax })
+        const summaryOnly = Object.entries({ deviceProperties, rebootCountMin, rebootCountMax })
           .filter(([, v]) => v !== undefined).map(([k]) => k);
-        if (summaryOnly.length > 0) throw new InvalidArgumentsError(`${summaryOnly.join(', ')} filter the summary format only.`);
+        if (summaryOnly.length > 0) throw new InvalidArgumentsError(`Only format="summary" filters by ${summaryOnly.join(', ')}.`);
         // The literal SessionsIndex rows; the backend projects fields= (PascalCase columns) and echoes it in its nextLink.
         const rawBase = pickGlobalOrTenantPath('/api/global/raw/sessions', '/api/raw/sessions', tenantId);
         const rawPath = followNextLink(rawBase, { ...rest, tenantId, pageSize }, continuation, { pageSize, fields: rest.fields });
@@ -183,8 +187,6 @@ export function addSessionOperations(reg: OperationRegistry, ctx: CatalogContext
       // delegate the URL assembly to it.
       const queryParams: Record<string, string | number | boolean | undefined | null> = { ...rest, tenantId, pageSize };
       if (deviceProperties) {
-        // Reject typo'd key prefixes (e.g. "tmp_status.x") so a bad filter is a
-        // clear error, not a silent count:0 indistinguishable from a real miss.
         assertKnownDevicePropertyKeys(Object.keys(deviceProperties));
         for (const [key, value] of Object.entries(deviceProperties)) {
           queryParams[`prop.${key}`] = value;
@@ -198,7 +200,7 @@ export function addSessionOperations(reg: OperationRegistry, ctx: CatalogContext
       // pageSize on the same cursor.
       const rowChars = rowCharsOf(path, SESSION_ROW_CHARS.full, { keys: LEAN_SESSION_FIELDS, chars: SESSION_ROW_CHARS.lean });
       const page = await scanCappedPage(path, basePath, effectivePageSize(pageSize, continuation), rowChars, MAX_RESULT_SIZE_CHARS.sessions);
-      const data = trimFullRows(page, path);
+      const data = withDevicePropertyNote(trimFullRows(page, path), Object.keys(deviceProperties ?? {}));
       return toolResultText(leanDefaultApplied ? { ...data, ...leanRowsOmission(leanFields) } : data, MAX_RESULT_SIZE_CHARS.sessions);
     },
   }));
@@ -265,7 +267,7 @@ export function addSessionOperations(reg: OperationRegistry, ctx: CatalogContext
       if (!includeAnalysis) {
         const sessionOnly = await sessionPromise;
         return toolResultText(
-          { ...supportOnlyNotice(sessionOnly), session: withoutEmptyColumns(sessionOnly.session), analysis: null }, MAX_RESULT_SIZE_CHARS.small);
+          { ...supportOnlyNotice(sessionOnly), ...otherTenantNote(tenantId, sessionOnly.session.tenantId), session: withoutEmptyColumns(sessionOnly.session), analysis: null }, MAX_RESULT_SIZE_CHARS.small);
       }
       // Fetch session + analysis in parallel (was sequential). Substitute
       // {{token}} placeholders so the raw explanation/remediation text never
@@ -279,7 +281,7 @@ export function addSessionOperations(reg: OperationRegistry, ctx: CatalogContext
         });
       const [sessionData, analysisData] = await Promise.all([sessionPromise, analysisPromise]);
       return toolResultText(
-        { ...supportOnlyNotice(sessionData), session: withoutEmptyColumns(sessionData.session), analysis: analysisData }, MAX_RESULT_SIZE_CHARS.small);
+        { ...supportOnlyNotice(sessionData), ...otherTenantNote(tenantId, sessionData.session.tenantId), session: withoutEmptyColumns(sessionData.session), analysis: analysisData }, MAX_RESULT_SIZE_CHARS.small);
     },
   }));
 
@@ -299,12 +301,13 @@ export function addSessionOperations(reg: OperationRegistry, ctx: CatalogContext
       const session = sessionResp.session;
 
       const blobName = session.diagnosticsBlobName || '';
-      // tenantId for the ticket: explicit arg → session's tenantId → (tenant user) JWT default.
-      const resolvedTenantId = tenantId ?? session.tenantId;
+      // The ticket is for the session's own tenant, also when the call named another one.
+      const resolvedTenantId = session.tenantId ?? tenantId;
+      const notices = { ...supportOnlyNotice(sessionResp), ...otherTenantNote(tenantId, session.tenantId) };
 
       if (!blobName) {
         return toolResultText({
-          ...supportOnlyNotice(sessionResp),
+          ...notices,
           available: false,
           sessionId,
           reason:
@@ -329,7 +332,7 @@ export function addSessionOperations(reg: OperationRegistry, ctx: CatalogContext
       const downloadUrl = ticket.url.startsWith('http') ? ticket.url : `${API_BASE_URL}${ticket.url}`;
 
       return toolResultText({
-        ...supportOnlyNotice(sessionResp),
+        ...notices,
         available: true,
         sessionId,
         tenantId: resolvedTenantId,
@@ -439,7 +442,7 @@ export function addSessionOperations(reg: OperationRegistry, ctx: CatalogContext
     run: async (args) => {
       const tenantId = enforceDelegatedTenant(args.tenantId);
       const data = await apiFetch<GetVulnerabilityReportResponse>(`/api/sessions/${args.sessionId}/vulnerability-report${buildQuery({ tenantId })}`);
-      return toolResultText({ sessionId: args.sessionId, ...shapeVulnerabilityReport(data.report) }, MAX_RESULT_SIZE_CHARS.small);
+      return toolResultText({ sessionId: args.sessionId, ...otherTenantNote(tenantId, data.report?.tenantId), ...shapeVulnerabilityReport(data.report) }, MAX_RESULT_SIZE_CHARS.small);
     },
   }));
 
@@ -621,6 +624,7 @@ export function addSessionOperations(reg: OperationRegistry, ctx: CatalogContext
 
       const result = {
         ...supportOnlyNotice(sessionData),
+        ...otherTenantNote(tenantId, s.tenantId),
         overview,
         coverage,
         headline: diagnosisData?.headline ?? null,

@@ -204,13 +204,13 @@ describe('deviceProperties key validation', () => {
     expect(eventTypePrefixOf('no_dot_key')).toBe('no_dot_key');
   });
 
-  it('accepts keys whose prefix is a known event type — even uncatalogued full keys', () => {
+  it('accepts keys whose prefix the device snapshot keeps — even uncatalogued full keys', () => {
     expect(() => assertKnownDevicePropertyKeys(['tpm_status.manufacturerName'])).not.toThrow();
-    // hardware_spec is a known event type; a not-yet-catalogued sub-property must NOT be blocked.
+    // The snapshot keeps every hardware_spec property; a not-yet-catalogued sub-property must NOT be blocked.
     expect(() => assertKnownDevicePropertyKeys(['hardware_spec.someFutureField'])).not.toThrow();
   });
 
-  it('rejects a key whose prefix is not a known event type (typo)', () => {
+  it('rejects a key whose prefix the device snapshot does not keep (typo)', () => {
     expect(() => assertKnownDevicePropertyKeys(['tmp_status.specVersion'])).toThrow(/Unknown deviceProperties key prefix/);
   });
 

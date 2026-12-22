@@ -1540,6 +1540,23 @@ export async function scoreEvents(
 }
 
 /**
+ * Keeps the hits at or above `minScore`. `hits` reach down to the default threshold, so when the caller's own higher
+ * one is all that emptied the answer, the note says so and names the best score there was.
+ */
+export function cutAtMinScore<T extends { score: number }>(
+  hits: readonly T[], minScore: number, defaultMinScore: number,
+): { kept: T[]; note: { minScoreNote?: string } } {
+  const kept = hits.filter((hit) => hit.score >= minScore);
+  if (kept.length > 0 || hits.length === 0) return { kept, note: {} };
+  // Rounded down: a best score just under minScore must not read as if it had reached it.
+  const best = Math.floor(hits.reduce((max, hit) => Math.max(max, hit.score), 0) * 1000) / 1000;
+  return {
+    kept,
+    note: { minScoreNote: `minScore=${minScore} left out every match; the best one scores ${best}. Lower it or leave it out (default ${defaultMinScore}).` },
+  };
+}
+
+/**
  * Orders scored events for the result list: strongest first, and among equals the newest where `newestFirst` (a search
  * across sessions, whose question is about now). One session's events keep the order they were recorded in.
  */
@@ -1547,6 +1564,9 @@ export function rankEvents<T extends RankedEvent>(scored: T[], newestFirst: bool
   const at = new Map(newestFirst ? scored.map((s) => [s, eventTime(s.event)] as const) : []);
   return scored.sort((a, b) => b.rank - a.rank || (at.get(b) ?? 0) - (at.get(a) ?? 0));
 }
+
+/** Default minScore of search_knowledge. */
+const KNOWLEDGE_MIN_SCORE = 0.25;
 
 /** Results of one session in a cross-session list, beyond those the top ranks lock in. */
 const RESULTS_PER_SESSION = 2;
@@ -1881,7 +1901,9 @@ export function addSearchOperations(reg: OperationRegistry, ctx: CatalogContext)
       const events = oneTenant ? await withScriptNames(fetched, tenantId) : fetched;
 
       const boostFailures = queryHasProblemIntent(queryKeywords);
-      const scored = await scoreEvents(events, queryKeywords, boostFailures, semanticTypeScores, keywordSpecificity, minScore, isGeneric);
+      const { kept: scored, note: minScoreNote } = cutAtMinScore(
+        await scoreEvents(events, queryKeywords, boostFailures, semanticTypeScores, keywordSpecificity, Math.min(minScore, preset.defaultMinScore), isGeneric),
+        minScore, preset.defaultMinScore);
 
       rankEvents(scored, !sessionId);
       const errorCodes = errorCodeHits(queryKeywords, scored);
@@ -1945,6 +1967,7 @@ export function addSearchOperations(reg: OperationRegistry, ctx: CatalogContext)
           ? entityRecallHint(queryKeywords, keywordSpecificity, { semanticTypeScores, nameTypeScores, semanticRan, isGeneric })
           : undefined, settled),
         ...(eventTypeNote ? { eventTypeNote } : {}),
+        ...minScoreNote,
         results,
       }, MAX_RESULT_SIZE_CHARS.small);
     },
@@ -1958,7 +1981,7 @@ export function addSearchOperations(reg: OperationRegistry, ctx: CatalogContext)
       topK: z.coerce.number().min(1).max(20).optional().default(5).describe('Number of results to return (1-20, default 5)'),
       type: z.enum(['all', 'analyze-rule', 'gather-rule', 'ime-log-pattern', 'error-code']).optional().default('all')
         .describe('Filter by document type. Default: search all types.'),
-      minScore: z.coerce.number().min(0).max(1).optional().default(0.25)
+      minScore: z.coerce.number().min(0).max(1).optional().default(KNOWLEDGE_MIN_SCORE)
         .describe('Minimum similarity (0-1, default 0.25). Short keyword queries score low on all-MiniLM embeddings ' +
           '(a relevant-but-marginal hit lands ~0.25-0.35), so the default keeps that band; error-code hits bypass it.'),
     },
@@ -1979,7 +2002,10 @@ export function addSearchOperations(reg: OperationRegistry, ctx: CatalogContext)
       // A type filter takes every document above minScore before it filters: an over-fetch of topK*3 dropped
       // the type's own hits whenever other types scored higher. The provider scores every document either way.
       const fetchK = type === 'all' ? topK : knowledgeBase.size;
-      let results = await knowledgeBase.search(query, { topK: fetchK, minScore });
+      const ofType = (r: SearchResult): boolean => type === 'all' || r.metadata.type === type;
+      const found = await knowledgeBase.search(query, { topK: fetchK, minScore: Math.min(minScore, KNOWLEDGE_MIN_SCORE) });
+      const { kept, note: minScoreNote } = cutAtMinScore(found.filter(ofType), minScore, KNOWLEDGE_MIN_SCORE);
+      let results = kept;
 
       // Error-code fallback: opaque HRESULT/Win32 tokens embed poorly, so the semantic score for a
       // query like "0x87D1041C" can fall below minScore even though a rule names the code verbatim.
@@ -2014,11 +2040,7 @@ export function addSearchOperations(reg: OperationRegistry, ctx: CatalogContext)
         results = [...byId.values()].sort((a, b) => Number(idHitIds.has(b.id)) - Number(idHitIds.has(a.id)) || b.score - a.score);
       }
 
-      if (type !== 'all') {
-        results = results.filter((r) => r.metadata.type === type);
-      }
-
-      results = results.slice(0, topK);
+      results = results.filter(ofType).slice(0, topK);
 
       const formatted = results.map((r) => {
         // `type` and `title` are lifted to the top level — the remaining metadata (severity,
@@ -2043,6 +2065,7 @@ export function addSearchOperations(reg: OperationRegistry, ctx: CatalogContext)
         searchBackend: knowledgeBase.name,
         resultCount: formatted.length,
         ...(needles.length > 0 ? { errorCodeFallback: { codes: needles, matchedCount: errorCodeHitIds.size } } : {}),
+        ...minScoreNote,
         results: formatted,
       }, MAX_RESULT_SIZE_CHARS.small);
     },
@@ -2080,7 +2103,7 @@ export function addSearchOperations(reg: OperationRegistry, ctx: CatalogContext)
         topK: z.coerce.number().min(1).max(20).optional().default(5).describe('Number of results to return (1-20, default 5)'),
         section: z.enum(docs.sections).optional()
           .describe('Restrict to one documentation area (a top-level folder of the docs). Omit to search everything.'),
-        minScore: z.coerce.number().min(0).max(1).optional().default(0.25)
+        minScore: z.coerce.number().min(0).max(1).optional().default(KNOWLEDGE_MIN_SCORE)
           .describe('Minimum similarity (0-1, default 0.25). Short keyword queries score low on all-MiniLM ' +
             'embeddings, so the default keeps the relevant-but-marginal band.'),
       },
@@ -2094,7 +2117,10 @@ export function addSearchOperations(reg: OperationRegistry, ctx: CatalogContext)
         // chunk of the section let weak semantic hits push an exact heading match out,
         // because keyword hits only fill free slots.
         const fetchK = section ? topK * 4 : topK;
-        let results = await docsIndex.search(query, { topK: fetchK, minScore });
+        const inSection = (r: SearchResult): boolean => !section || r.metadata.section === section;
+        const found = await docsIndex.search(query, { topK: fetchK, minScore: Math.min(minScore, KNOWLEDGE_MIN_SCORE) });
+        const { kept, note: minScoreNote } = cutAtMinScore(found.filter(inSection), minScore, KNOWLEDGE_MIN_SCORE);
+        let results = kept;
 
         // Same rationale as search_knowledge: opaque HRESULT/Win32 tokens embed
         // poorly, and the troubleshooting pages name them verbatim.
@@ -2106,10 +2132,7 @@ export function addSearchOperations(reg: OperationRegistry, ctx: CatalogContext)
           results = foldErrorCodeHits(results, hits);
         }
 
-        if (section) {
-          results = results.filter((r) => r.metadata.section === section);
-        }
-        results = results.slice(0, topK);
+        results = results.filter(inSection).slice(0, topK);
 
         // Keyword fallback: exact, literal term matching to top up a short result set.
         //
@@ -2148,7 +2171,7 @@ export function addSearchOperations(reg: OperationRegistry, ctx: CatalogContext)
           // and measured, the share dropped correct sections there.
           const seen = new Set(results.map((r) => r.id));
           const fresh = rankKeywordHits(docsIndex.lexicalMatch(terms), terms, docsIndex.size, section ? 0 : KEYWORD_MIN_SHARE)
-            .filter((hit) => !seen.has(hit.id) && (!section || hit.metadata.section === section));
+            .filter((hit) => !seen.has(hit.id) && inSection(hit));
           const merged = mergeKeywordHits(results, fresh, topK, semanticIsWeak);
           results = merged.results;
           for (const id of merged.added) keywordHitIds.add(id);
@@ -2185,6 +2208,7 @@ export function addSearchOperations(reg: OperationRegistry, ctx: CatalogContext)
           resultCount: formatted.length,
           ...(needles.length > 0 ? { errorCodeFallback: { codes: needles, matchedCount: errorCodeHitIds.size } } : {}),
           ...(keywordHitIds.size > 0 ? { keywordFallback: { used: true, added: keywordHitIds.size, scoring: KEYWORD_SCORING } } : {}),
+          ...minScoreNote,
           results: formatted,
         }, MAX_RESULT_SIZE_CHARS.small);
     },
