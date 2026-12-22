@@ -253,7 +253,8 @@ describe('get_session with the tenantId of another tenant', () => {
   const SESSION = 'dddddddd-0000-4000-8000-00000000000d';
   const reply = (url: string) => {
     if (url.includes('/time-attribution')) return { success: true, breakdown: { tenantId: OWNER, segments: [] } };
-    if (url.includes('/vulnerability-report')) return { success: true, sessionId: SESSION, report: { tenantId: OWNER } };
+    // The stored report names no tenant (VulnerabilityCorrelationService writes these keys).
+    if (url.includes('/vulnerability-report')) return { success: true, sessionId: SESSION, report: { scan_summary: {}, findings: [], not_evaluated: [], unmatched_software: [], matched_clean_software: [], data_freshness: {} } };
     if (url.includes('/events')) return { success: true, count: 0, events: [] };
     if (url.includes('/download-ticket')) return { url: '/x', blobName: 'b.zip' };
     return { success: true, session: { sessionId: SESSION, tenantId: OWNER, status: 'Failed', diagnosticsBlobName: 'b.zip' }, results: [], annotations: [] };
@@ -270,6 +271,25 @@ describe('get_session with the tenantId of another tenant', () => {
     for (const tenantId of [OWNER, undefined]) {
       expect(bodyOf(await callAsGa('get_session', { view, sessionId: SESSION, tenantId }))).not.toHaveProperty('tenantNote');
     }
+  });
+
+  it('view=vulnerabilities reads the owner only where the answer can come from another tenant', async () => {
+    const urls = recordRequests(reply);
+    await callAsGa('get_session', { view: 'vulnerabilities', sessionId: SESSION });
+    await runWithCaller({ token: 'member', isGlobalAdmin: false }, () =>
+      callTool(ROLES.tenantUser, 'get_session', { view: 'vulnerabilities', sessionId: SESSION, tenantId: TENANT }));
+    expect(urls).toHaveLength(2);
+    for (const url of urls) expect(url).toContain('/vulnerability-report');
+  });
+
+  it('view=vulnerabilities still answers when the owner cannot be read', async () => {
+    recordRequests((url: string) => {
+      if (url.includes('/vulnerability-report')) return reply(url);
+      throw new Error('owner lookup failed');
+    });
+    const result = await callAsGa('get_session', { view: 'vulnerabilities', sessionId: SESSION, tenantId: TENANT });
+    expect(result.isError, resultText(result)).toBeFalsy();
+    expect(bodyOf(result)).not.toHaveProperty('tenantNote');
   });
 });
 

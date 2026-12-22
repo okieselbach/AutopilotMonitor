@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { ApiError, apiFetch, buildQuery, jsonBody, DEFAULT_FIRST_PAGE_SIZE, effectivePageSize, enforceDelegatedTenant, enforceDelegatedTenantForPage, followNextLink, getHomeTenantId, nextLinkParam, nextLinkPathArg, pageSizeForCall, pickGlobalOrTenantPath, scanWithTimeoutFallback } from '../client.js';
+import { ApiError, apiFetch, buildQuery, jsonBody, DEFAULT_FIRST_PAGE_SIZE, effectivePageSize, enforceDelegatedTenant, enforceDelegatedTenantForPage, followNextLink, getHomeTenantId, hasGlobalScope, nextLinkParam, nextLinkPathArg, pageSizeForCall, pickGlobalOrTenantPath, scanWithTimeoutFallback } from '../client.js';
 import { defineOp, type OperationRegistry } from './operation-tool.js';
 import type { CatalogContext } from './catalog.js';
 import { ALL_FIELDS, CVE_ROW_KEY, LEAN_CVE_FIELDS, LEAN_CVE_NOTE, LEAN_SESSION_FIELDS, SESSION_FIELDS_DESCRIPTION, SESSION_ROW_CHARS, leanFieldsFor, leanRowsOmission, parseSessionFields, projectionFor, rowCharsOf, trimFullRows, withoutEmptyColumns, withoutProjection } from './session-fields.js';
@@ -441,8 +441,15 @@ export function addSessionOperations(reg: OperationRegistry, ctx: CatalogContext
     },
     run: async (args) => {
       const tenantId = enforceDelegatedTenant(args.tenantId);
-      const data = await apiFetch<GetVulnerabilityReportResponse>(`/api/sessions/${args.sessionId}/vulnerability-report${buildQuery({ tenantId })}`);
-      return toolResultText({ sessionId: args.sessionId, ...otherTenantNote(tenantId, data.report?.tenantId), ...shapeVulnerabilityReport(data.report) }, MAX_RESULT_SIZE_CHARS.small);
+      const q = buildQuery({ tenantId });
+      // The report names no tenant. Only platform scope is answered from another one, so only it reads the owner.
+      const [data, owner] = await Promise.all([
+        apiFetch<GetVulnerabilityReportResponse>(`/api/sessions/${args.sessionId}/vulnerability-report${q}`),
+        tenantId && hasGlobalScope()
+          ? apiFetch<GetSessionResponse>(`/api/sessions/${args.sessionId}${q}`).then((r) => r.session.tenantId).catch(() => undefined)
+          : undefined,
+      ]);
+      return toolResultText({ sessionId: args.sessionId, ...otherTenantNote(tenantId, owner), ...shapeVulnerabilityReport(data.report) }, MAX_RESULT_SIZE_CHARS.small);
     },
   }));
 
