@@ -175,46 +175,95 @@ public class NotificationChannelsTests
         Assert.Equal(Constants.RedactedSecretPlaceholder, cfg.RedactedCopyForReader().NotificationChannelsJson);
     }
 
+    private const string StoredHeaders = ",\"customHeadersJson\":\"{\\\"X-Api-Key\\\":\\\"real\\\"}\",\"signingSecret\":\"real-secret-0123\"";
+
+    private static string Stored => "[" + ChannelJson("ch-1", url: "https://real.example/hook", extra: StoredHeaders) + "]";
+
+    private static NotificationChannel RedactedOnce() => Assert.Single(NotificationChannel.ParseList(NotificationChannel.RedactList(Stored)));
+
     [Fact]
-    public void RestoreRedactedSecrets_RestoresChannelSecretsById()
+    public void A_redacted_list_written_back_keeps_the_secrets_and_takes_the_edit()
     {
-        var existing = new TenantConfiguration
-        {
-            NotificationChannelsJson = "[" +
-                ChannelJson("ch-1", url: "https://real.example/hook",
-                    extra: ",\"customHeadersJson\":\"{\\\"X-Api-Key\\\":\\\"real\\\"}\",\"signingSecret\":\"real-secret-0123\"") + "]",
-        };
+        var edited = RedactedOnce();
+        edited.Name = "Renamed";
+        var added = new NotificationChannel { Id = "ch-2", Name = "New", ProviderType = 10, Url = "https://second.example/hook" };
 
-        // Round-trip the redacted view back onto a save (defense-in-depth path).
-        var incoming = existing.RedactedCopyForReader();
-        incoming.RestoreRedactedSecretsFrom(existing);
+        var restored = NotificationChannel.ParseList(
+            NotificationChannel.RestoreRedactedList(NotificationChannel.SerializeList(new[] { edited, added }), Stored, out var error));
 
-        var ch = Assert.Single(NotificationChannel.ParseList(incoming.NotificationChannelsJson));
-        Assert.Equal("https://real.example/hook", ch.Url);
-        Assert.Equal("{\"X-Api-Key\":\"real\"}", ch.CustomHeadersJson);
-        Assert.Equal("real-secret-0123", ch.SigningSecret);
+        Assert.Null(error);
+        Assert.Equal(new[] { "Renamed", "New" }, restored.Select(c => c.Name));
+        Assert.Equal("https://real.example/hook", restored[0].Url);
+        Assert.Equal("{\"X-Api-Key\":\"real\"}", restored[0].CustomHeadersJson);
+        Assert.Equal("real-secret-0123", restored[0].SigningSecret);
+        Assert.Equal("https://second.example/hook", restored[1].Url);
     }
 
     [Fact]
-    public void RestoreRedactedSecrets_KeepsGenuineChannelEdits()
+    public void A_redacted_list_written_back_unedited_is_the_stored_text()
+        // Another client writes keys in another order: without this the save would look like a change.
+        => Assert.Equal(Stored, NotificationChannel.RestoreRedactedList(NotificationChannel.RedactList(Stored), Stored, out _));
+
+    [Fact]
+    public void Stored_credentials_never_move_to_a_new_destination()
     {
-        var existing = new TenantConfiguration
+        foreach (var (headers, secret) in new[]
         {
-            NotificationChannelsJson = "[" + ChannelJson("ch-1", url: "https://old.example/hook") + "]",
-        };
-        var incoming = new TenantConfiguration
+            (Constants.RedactedSecretPlaceholder, (string?)null), (null, Constants.RedactedSecretPlaceholder),
+        })
         {
-            // Genuine edit of ch-1 plus a brand-new ch-2: nothing carries the sentinel,
-            // so restore must not touch anything.
-            NotificationChannelsJson = "[" + ChannelJson("ch-1", url: "https://NEW.example/hook") + ","
-                + ChannelJson("ch-2", url: "https://second.example/hook") + "]",
-        };
+            var moved = RedactedOnce();
+            moved.Url = "https://elsewhere.example/hook";
+            moved.CustomHeadersJson = headers;
+            moved.SigningSecret = secret;
 
-        incoming.RestoreRedactedSecretsFrom(existing);
+            var result = NotificationChannel.RestoreRedactedList(NotificationChannel.SerializeList(new[] { moved }), Stored, out var error);
 
-        var channels = NotificationChannel.ParseList(incoming.NotificationChannelsJson);
-        Assert.Equal("https://NEW.example/hook", channels[0].Url);
-        Assert.Equal("https://second.example/hook", channels[1].Url);
+            Assert.Contains("new destination", error);
+            Assert.DoesNotContain("real", result);
+        }
+
+        // With its own credentials, or without any, a new destination is an ordinary edit.
+        var fresh = RedactedOnce();
+        fresh.Url = "https://elsewhere.example/hook";
+        fresh.CustomHeadersJson = null;
+        fresh.SigningSecret = "another-secret-0123";
+        Assert.DoesNotContain("real", NotificationChannel.RestoreRedactedList(NotificationChannel.SerializeList(new[] { fresh }), Stored, out var none));
+        Assert.Null(none);
+    }
+
+    [Fact]
+    public void A_placeholder_that_stands_for_nothing_is_an_error()
+    {
+        var unknown = RedactedOnce();
+        unknown.Id = "ch-9";
+        var partial = RedactedOnce();
+        partial.Url = "https://real.example/" + Constants.RedactedSecretPlaceholder;
+        var notStored = RedactedOnce();
+
+        foreach (var (channel, stored, says) in new[]
+        {
+            (unknown, Stored, "no stored channel"),
+            (partial, Stored, "only as the whole value"),
+            (notStored, "[" + ChannelJson("ch-1", url: "https://real.example/hook") + "]", "only where one is stored"),
+        })
+        {
+            NotificationChannel.RestoreRedactedList(NotificationChannel.SerializeList(new[] { channel }), stored, out var error);
+            Assert.Contains(says, error);
+        }
+    }
+
+    [Theory]
+    [InlineData("[{\"id\":\"ch-1\",\"providerType\":99,\"url\":\"***REDACTED***\"}]", "invalid provider type")]
+    [InlineData("[{\"providerType\":20,\"url\":\"***REDACTED***\"}]", "needs an id")]
+    [InlineData("{\"url\":\"***REDACTED***\"}", "not valid JSON")]
+    public void A_list_with_an_unusable_channel_reaches_the_validation_as_sent(string sent, string says)
+    {
+        var result = NotificationChannel.RestoreRedactedList(sent, Stored, out var error);
+
+        Assert.Null(error);
+        Assert.Equal(sent, result);
+        Assert.Contains(says, TenantConfigValidation.ValidateNotificationChannels(result));
     }
 
     // ── Save-time validation (TenantConfigValidation) ─────────

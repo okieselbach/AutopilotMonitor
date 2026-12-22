@@ -393,10 +393,11 @@ namespace AutopilotMonitor.Functions.Services
             TenantId = entity.PartitionKey,
             Action = entity.GetString("Action") ?? string.Empty,
             EntityType = entity.GetString("EntityType") ?? string.Empty,
-            EntityId = entity.GetString("EntityId") ?? string.Empty,
+            EntityId = StoredSecrets.AuditEntityId(entity.GetString("EntityType"), entity.GetString("EntityId")),
             PerformedBy = entity.GetString("PerformedBy") ?? string.Empty,
             Timestamp = ResolveAuditTimestamp(entity),
-            Details = entity.GetString("Details") ?? string.Empty,
+            // Older rows quote secrets, and every tenant role reads this log.
+            Details = StoredSecrets.AuditDetails(entity.GetString("Details")),
         };
 
         /// <summary>

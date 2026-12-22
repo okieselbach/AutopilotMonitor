@@ -1020,8 +1020,8 @@ namespace AutopilotMonitor.Shared.Models
         /// webhook headers (which could enable external mutations) never leave the backend. The original
         /// (cached) instance is never mutated.
         ///
-        /// SECURITY: this is a deny-list — every new secret string field MUST be added here.
-        /// <c>TenantConfigurationRedactionTests</c> guards against drift.
+        /// SECURITY: this is a deny-list — every new secret string field MUST be added here and to
+        /// <see cref="ConfigSecretFields"/>. <c>ConfigRedactionTests</c> guards against drift.
         /// </summary>
         public TenantConfiguration RedactedCopyForReader()
         {
@@ -1040,31 +1040,6 @@ namespace AutopilotMonitor.Shared.Models
             static string RedactChannels(string? json)
                 => Notifications.NotificationChannel.RedactList(json);
         }
-
-        /// <summary>
-        /// Defense-in-depth for the redacted read-only view: for each secret string field, if THIS object
-        /// carries the <see cref="Constants.RedactedSecretPlaceholder"/> sentinel (i.e. a redacted config
-        /// was round-tripped back on a save), restore the real value from <paramref name="existing"/>.
-        /// Mutates this instance. Must mirror the field set in <see cref="RedactedCopyForReader"/>.
-        /// </summary>
-        public void RestoreRedactedSecretsFrom(TenantConfiguration existing)
-        {
-            if (existing == null) return;
-            if (DiagnosticsBlobSasUrl == Constants.RedactedSecretPlaceholder) DiagnosticsBlobSasUrl = existing.DiagnosticsBlobSasUrl;
-            if (WebhookUrl == Constants.RedactedSecretPlaceholder) WebhookUrl = existing.WebhookUrl;
-            if (WebhookCustomHeadersJson == Constants.RedactedSecretPlaceholder) WebhookCustomHeadersJson = existing.WebhookCustomHeadersJson;
-            RestoreRedactedChannelsFrom(existing);
-        }
-
-        /// <summary>
-        /// Channel counterpart of <see cref="RestoreRedactedSecretsFrom"/>: per-channel secret
-        /// fields carrying the redaction sentinel are restored from the existing channel with the
-        /// same id (whole-string sentinel restores the whole list). Unmatched sentinels are left
-        /// in place — an unresolvable placeholder URL simply fails SSRF validation at dispatch.
-        /// </summary>
-        private void RestoreRedactedChannelsFrom(TenantConfiguration existing)
-            => NotificationChannelsJson = Notifications.NotificationChannel.RestoreRedactedList(
-                NotificationChannelsJson, existing.NotificationChannelsJson);
 
         /// <summary>
         /// Stable id of the channel synthesized from the legacy single-webhook fields. The web UI

@@ -9,6 +9,7 @@ using AutopilotMonitor.Functions.Helpers;
 using AutopilotMonitor.Shared;
 using AutopilotMonitor.Shared.DataAccess;
 using AutopilotMonitor.Shared.Models;
+using AutopilotMonitor.Shared.Models.Notifications;
 using Azure.Data.Tables;
 using Microsoft.Extensions.Logging;
 using Newtonsoft.Json;
@@ -125,25 +126,6 @@ namespace AutopilotMonitor.Functions.Services
         };
 
         /// <summary>
-        /// Full-model PUT counterpart of <see cref="BaseDeniedFields"/>: copies every denied model
-        /// property from the stored config onto the incoming one so a client body can never write
-        /// them — for ANY caller, GA included. The PUT deserializes the whole model, so a hand-kept
-        /// preserve list drifts (ProDowngradedUtc/OnboardedAt were missing, letting a tenant admin
-        /// refresh the retention-downgrade grace anchor forever). Deriving it from the single
-        /// deny-list keeps both write paths in lock-step. Server-stamped fields (TenantId,
-        /// UpdatedBy, LastUpdated) are copied too; the PUT overwrites them afterwards.
-        /// </summary>
-        internal static void PreserveDeniedFields(TenantConfiguration target, TenantConfiguration stored)
-        {
-            foreach (var name in BaseDeniedFields)
-            {
-                // PartitionKey/RowKey/Timestamp/ETag are table plumbing, not model properties.
-                if (ModelProperties.TryGetValue(name, out var prop))
-                    prop.SetValue(target, prop.GetValue(stored));
-            }
-        }
-
-        /// <summary>
         /// Additional deny-list for the non-GA tiers: a GA-only toggle in a tenant admin's patch is an
         /// explicit 400.
         /// </summary>
@@ -210,9 +192,10 @@ namespace AutopilotMonitor.Functions.Services
                 if (denied.Contains(prop.Name))
                     return PatchOutcome.Fail(PatchFailure.InvalidField,
                         $"Field \"{prop.Name}\" is not writable via the field patch (identity, plan/trial, or system-owned — use the dedicated endpoint if one exists).");
-                if (ContainsRedactedPlaceholder(prop.Value))
+                // A channel list may carry it per channel ("keep what is stored"), resolved below against the row.
+                if (ContainsRedactedPlaceholder(prop.Value) && !ConfigSecretFields.IsChannelList(prop.Name))
                     return PatchOutcome.Fail(PatchFailure.InvalidField,
-                        $"Field \"{prop.Name}\" carries the \"{Constants.RedactedSecretPlaceholder}\" placeholder — a redacted read must never be written back. Provide the real value.");
+                        $"Field \"{prop.Name}\" carries the \"{Constants.RedactedSecretPlaceholder}\" placeholder — a redacted read must never be written back. Leave the field out to keep the stored value.");
             }
 
             for (var attempt = 1; attempt <= MaxCasAttempts; attempt++)
@@ -255,8 +238,16 @@ namespace AutopilotMonitor.Functions.Services
                             : $"Field patch failed to apply: value for \"{path}\" has the wrong JSON type (check get_tenants(view=\"config_schema\")).");
                 }
 
-                // Same normalization as the PUT: never store surrounding whitespace, and an
-                // all-whitespace submission clears the field.
+                // From the row this attempt read, so a lost race restores from the winner's row.
+                if (fields.Properties().Any(p => ConfigSecretFields.IsChannelList(p.Name)))
+                {
+                    clone.NotificationChannelsJson = NotificationChannel.RestoreRedactedList(
+                        clone.NotificationChannelsJson, initial.NotificationChannelsJson, out var channelsError);
+                    if (channelsError != null)
+                        return PatchOutcome.Fail(PatchFailure.ValidationFailed, $"Invalid notification channels: {channelsError}");
+                }
+
+                // Never store surrounding whitespace, and an all-whitespace submission clears the field.
                 clone.ContactEmail = string.IsNullOrWhiteSpace(clone.ContactEmail) ? null : clone.ContactEmail.Trim();
                 clone.CompanyName = string.IsNullOrWhiteSpace(clone.CompanyName) ? null : clone.CompanyName.Trim();
 

@@ -179,5 +179,6 @@ public class PushChannelRoutingTests
         }
         Assert.Contains(Constants.TableNames.PushDevices, Constants.TableNames.CredentialBearing);
         Assert.Contains(Constants.TableNames.PushPairingGrants, Constants.TableNames.CredentialBearing);
+        Assert.Contains(Constants.TableNames.BootstrapSessions, Constants.TableNames.CredentialBearing);
     }
 }

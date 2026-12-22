@@ -59,7 +59,7 @@ namespace AutopilotMonitor.Functions.Functions.Config
                         ChangedBy = b.ChangedBy,
                         Source = b.Source,
                         Reason = b.Reason,
-                        Diff = TryParseDiff(b.DiffJson),
+                        Diff = TryParseDiff(StoredSecrets.AuditDetails(b.DiffJson)),
                     }),
                 });
                 return response;

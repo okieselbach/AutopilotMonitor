@@ -62,8 +62,8 @@ namespace AutopilotMonitor.Functions.Functions.Bootstrap
                 await _maintenanceRepo.LogAuditEntryAsync(
                     tenantId,
                     "DELETE",
-                    "BootstrapSession",
-                    code,
+                    StoredSecrets.BootstrapEntityType,
+                    StoredSecrets.MaskBootstrapCode(code),
                     userIdentifier
                 );
 

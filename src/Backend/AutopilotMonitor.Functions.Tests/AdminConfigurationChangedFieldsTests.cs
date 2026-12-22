@@ -9,6 +9,7 @@ using AutopilotMonitor.Functions.Services;
 using AutopilotMonitor.Shared;
 using AutopilotMonitor.Shared.DataAccess;
 using AutopilotMonitor.Shared.Models;
+using AutopilotMonitor.Shared.Models.Notifications;
 using Azure;
 using Azure.Data.Tables;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -245,6 +246,24 @@ public class AdminConfigurationChangedFieldsTests
         Assert.Contains("Unknown field", PatchAdminConfigurationFunction.CheckFields(new JObject { ["noSuchField"] = 1 }));
         Assert.Contains("placeholder", PatchAdminConfigurationFunction.CheckFields(
             new JObject { ["nvdApiKey"] = Constants.RedactedSecretPlaceholder }));
+    }
+
+    [Fact]
+    public void Stored_ops_channel_credentials_never_move_to_a_new_destination()
+    {
+        var stored = NotificationChannel.SerializeList(new[]
+        {
+            new NotificationChannel { Id = "ops", Name = "Ops", ProviderType = 20, Url = "https://a.example/hook", SigningSecret = "SECRET-0123456789" },
+        });
+        var draft = new AdminConfiguration { OpsNotificationChannelsJson = stored };
+
+        var error = PatchAdminConfigurationFunction.ApplyFields(draft, new JObject
+        {
+            ["opsNotificationChannelsJson"] = NotificationChannel.RedactList(stored).Replace(
+                "\"url\":\"" + Constants.RedactedSecretPlaceholder, "\"url\":\"https://b.example/hook"),
+        });
+
+        Assert.Contains("new destination", error);
     }
 
     [Fact]

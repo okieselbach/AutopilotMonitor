@@ -209,7 +209,9 @@ namespace AutopilotMonitor.Functions.Functions.Config
                 // A GlobalReader is served destinations as the ***REDACTED*** sentinel; persisting it as a
                 // recipient or webhook URL would silently break every alert, so restore per channel id.
                 draft.OpsNotificationChannelsJson = NotificationChannel.RestoreRedactedList(
-                    draft.OpsNotificationChannelsJson, storedChannels);
+                    draft.OpsNotificationChannelsJson, storedChannels, out var restoreError);
+                if (restoreError != null)
+                    return $"Invalid ops notification channels: {restoreError}";
 
                 // Same structural gate and one-Push-channel rule the tenant channel list passes. No GA
                 // gate on platform providers here: this endpoint is GlobalAdminOnly by policy.

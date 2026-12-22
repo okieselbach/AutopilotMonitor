@@ -571,8 +571,8 @@ namespace AutopilotMonitor.Shared.Models
         /// (which could enable external mutations) never leave the backend. The original (cached) instance
         /// is never mutated.
         ///
-        /// SECURITY: this is a deny-list — every new secret string field MUST be added here.
-        /// <c>AdminConfigurationRedactionTests</c> guards against drift.
+        /// SECURITY: this is a deny-list — every new secret string field MUST be added here and to
+        /// <see cref="ConfigSecretFields"/>. <c>ConfigRedactionTests</c> guards against drift.
         /// </summary>
         /// <summary>
         /// Shallow copy for read-model projections that must not mutate the cached instance

@@ -66,8 +66,8 @@ namespace AutopilotMonitor.Functions.Functions.Bootstrap
                 await _maintenanceRepo.LogAuditEntryAsync(
                     tenantId,
                     "CREATE",
-                    "BootstrapSession",
-                    session.ShortCode,
+                    StoredSecrets.BootstrapEntityType,
+                    StoredSecrets.MaskBootstrapCode(session.ShortCode),
                     userIdentifier,
                     new Dictionary<string, string>
                     {

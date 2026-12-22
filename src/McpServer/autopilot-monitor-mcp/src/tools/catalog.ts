@@ -331,7 +331,7 @@ export function catalogSpecs(ctx: CatalogContext): ToolSpec[] {
           line: 'identity, plan, region and lifecycle per tenant; query= resolves a name to its tenantId in one call.',
           notes: 'Secrets are stripped server-side. With query or tenantId the tool pages internally and returns every match without a continuation.',
         },
-        config: { line: 'one tenant\'s full configuration; secrets read "***REDACTED***" — never copy that placeholder into a write.' },
+        config: { line: 'one tenant\'s full configuration; secrets read "***REDACTED***".' },
         config_schema: { line: 'every configuration field\'s name, JSON type, nullability and writability; read it once before manage_tenant_config.' },
         config_backups: { line: 'a tenant\'s pre-write configuration snapshots, newest first (masked diffs; backupId for a revert).' },
       },
@@ -399,9 +399,9 @@ export function catalogSpecs(ctx: CatalogContext): ToolSpec[] {
       name: 'manage_tenant_config',
       title: 'Manage Tenant Configuration',
       summary:
-        'Change a tenant\'s configuration, transactionally and verified: the backend snapshots the row first ' +
-        '(fail-closed), writes, re-reads and rolls back on any drift. Read get_tenants(view="config_schema") once ' +
-        'before a patch. Never send a "***REDACTED***" value.',
+        'Change a tenant\'s configuration: the backend snapshots the row first (fail-closed), writes, re-reads and ' +
+        'rolls back on any drift. Read get_tenants(view="config_schema") once before a patch. "***REDACTED***" is ' +
+        'refused, except inside notificationChannelsJson, where it keeps the stored value.',
       discriminator: { name: 'action' },
       args: {
         tenantId: TenantGuidSchema.describe('The tenant (GUID) whose configuration to change.'),

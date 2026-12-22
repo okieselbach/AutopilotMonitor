@@ -11,6 +11,7 @@ using AutopilotMonitor.Functions.Services.Notifications;
 using AutopilotMonitor.Shared;
 using AutopilotMonitor.Shared.DataAccess;
 using AutopilotMonitor.Shared.Models;
+using AutopilotMonitor.Shared.Models.Notifications;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
@@ -381,6 +382,100 @@ public class TenantConfigPatchServiceTests
         Assert.False(outcome.Success);
         Assert.Equal(PatchFailure.InvalidField, outcome.Failure);
         Assert.Contains("redacted", outcome.Error, StringComparison.OrdinalIgnoreCase);
+        // Never "send the real value": that would put a secret into an assistant's chat.
+        Assert.Contains("Leave the field out", outcome.Error);
+    }
+
+    // ── Channel list written back from a redacted read ──────────────────────
+
+    private static NotificationChannel StoredChannel(string url = "https://hooks.example.com/ops-SECRET") => new()
+    {
+        Id = "ops", Name = "Ops", ProviderType = (int)WebhookProviderType.GenericJson, Url = url,
+        CustomHeadersJson = "{\"X-Api-Key\":\"SECRET\"}", SigningSecret = "SECRET-0123456789",
+    };
+
+    private static TenantConfiguration StoredWithChannel(string url = "https://hooks.example.com/ops-SECRET")
+    {
+        var config = Stored();
+        config.NotificationChannelsJson = NotificationChannel.SerializeList(new[] { StoredChannel(url) });
+        return config;
+    }
+
+    private static JObject ChannelPatch(Action<NotificationChannel> edit)
+    {
+        // What the caller has is the redacted read.
+        var channel = NotificationChannel.ParseList(StoredWithChannel().RedactedCopyForReader().NotificationChannelsJson).Single();
+        edit(channel);
+        return Fields(("notificationChannelsJson", NotificationChannel.SerializeList(new[] { channel })));
+    }
+
+    [Fact]
+    public async Task Patch_ChannelFromARedactedRead_KeepsTheStoredSecrets()
+    {
+        var harness = new Harness(StoredWithChannel());
+
+        var outcome = await harness.Sut.ApplyFieldPatchAsync(TenantId, ChannelPatch(c => c.NotifyOnFailure = true), Ga, "mcp-patch", null);
+
+        Assert.True(outcome.Success, outcome.Error);
+        var stored = NotificationChannel.ParseList(harness.Current!.NotificationChannelsJson).Single();
+        Assert.True(stored.NotifyOnFailure);
+        Assert.Equal(StoredChannel().Url, stored.Url);
+        Assert.Equal(StoredChannel().CustomHeadersJson, stored.CustomHeadersJson);
+        Assert.Equal(StoredChannel().SigningSecret, stored.SigningSecret);
+        Assert.Equal("Channel \"Ops\": NotifyOnFailure on", outcome.MaskedDiff!["NotificationChannelsJson"]);
+        harness.Maintenance.Verify(m => m.LogAuditEntryAsync(
+            TenantId, "PATCH", "TenantConfiguration", TenantId, Ga,
+            It.Is<Dictionary<string, string>?>(d => !d!.Values.Any(v => v.Contains("SECRET")))), Times.Once);
+        Assert.DoesNotContain("SECRET", Assert.Single(harness.Backups).DiffJson);
+    }
+
+    [Fact]
+    public async Task Patch_ChannelFromARedactedRead_AfterALostRace_KeepsTheWinnersSecrets()
+    {
+        var harness = new Harness(StoredWithChannel());
+        var calls = 0;
+        harness.Repo.Setup(r => r.TryReplaceTenantConfigurationAsync(It.IsAny<TenantConfiguration>(), It.IsAny<string>()))
+            .Returns<TenantConfiguration, string>((config, _) =>
+            {
+                harness.Version++;
+                harness.Current = calls++ == 0 ? StoredWithChannel("https://hooks.example.com/moved-SECRET") : config;
+                return Task.FromResult(calls > 1);
+            });
+
+        var outcome = await harness.Sut.ApplyFieldPatchAsync(TenantId, ChannelPatch(c => c.NotifyOnFailure = true), Ga, "mcp-patch", null);
+
+        Assert.True(outcome.Success, outcome.Error);
+        var stored = NotificationChannel.ParseList(harness.Current!.NotificationChannelsJson).Single();
+        Assert.True(stored.NotifyOnFailure);
+        Assert.Equal("https://hooks.example.com/moved-SECRET", stored.Url);
+    }
+
+    [Fact]
+    public async Task Patch_ChannelWithANewDestinationAndTheStoredCredentials_IsRefusedBeforeAnyWrite()
+    {
+        var harness = new Harness(StoredWithChannel());
+
+        var outcome = await harness.Sut.ApplyFieldPatchAsync(
+            TenantId, ChannelPatch(c => c.Url = "https://elsewhere.example.com/hook"), Ga, "mcp-patch", null);
+
+        Assert.False(outcome.Success);
+        Assert.Equal(PatchFailure.ValidationFailed, outcome.Failure);
+        Assert.Contains("new destination", outcome.Error);
+        Assert.DoesNotContain("SECRET", outcome.Error);
+        Assert.Empty(harness.Backups);
+        Assert.Equal(0, harness.ReplaceCalls);
+    }
+
+    [Fact]
+    public async Task Patch_ChannelFromARedactedRead_Unedited_ChangesNothing()
+    {
+        var harness = new Harness(StoredWithChannel());
+
+        var outcome = await harness.Sut.ApplyFieldPatchAsync(TenantId, ChannelPatch(_ => { }), Ga, "mcp-patch", null);
+
+        Assert.True(outcome.Success, outcome.Error);
+        Assert.Empty(outcome.AppliedFields);
+        Assert.Equal(0, harness.ReplaceCalls);
     }
 
     [Fact]
@@ -815,51 +910,6 @@ public class TenantConfigPatchServiceTests
 
         Assert.Equal(expected, schema.Select(f => f.Name).ToList());
         Assert.Equal(schema.Count, schema.Select(f => f.Name).Distinct().Count());
-    }
-
-    /// <summary>
-    /// The full-model PUT (config/{tenantId}) must honour the same deny-list as the field
-    /// patch: a client body carrying ProDowngradedUtc (retention-downgrade grace anchor),
-    /// OnboardedAt, DomainName, plan/trial or provenance fields must not change the stored
-    /// values. Driven by the deny-list itself so a new denied field is covered automatically.
-    /// </summary>
-    [Fact]
-    public void PreserveDeniedFields_OverwritesEveryDeniedModelPropertyFromStored()
-    {
-        var props = typeof(TenantConfiguration)
-            .GetProperties(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance)
-            .Where(p => p.CanWrite && TenantConfigPatchService.BaseDeniedFields.Contains(p.Name))
-            .ToList();
-        Assert.Contains(props, p => p.Name == "ProDowngradedUtc");
-        Assert.Contains(props, p => p.Name == "OnboardedAt");
-        Assert.Contains(props, p => p.Name == "DomainName");
-
-        var stored = new TenantConfiguration { TenantId = "t1" };
-        var incoming = new TenantConfiguration { TenantId = "t1" };
-        foreach (var p in props)
-        {
-            p.SetValue(stored, Distinct(p.PropertyType, 1));
-            p.SetValue(incoming, Distinct(p.PropertyType, 2));
-            Assert.NotEqual(p.GetValue(stored), p.GetValue(incoming));
-        }
-
-        TenantConfigPatchService.PreserveDeniedFields(incoming, stored);
-
-        foreach (var p in props)
-            Assert.Equal(p.GetValue(stored), p.GetValue(incoming));
-    }
-
-    private static object Distinct(Type t, int seed)
-    {
-        var u = Nullable.GetUnderlyingType(t) ?? t;
-        if (u == typeof(string)) return $"value-{seed}";
-        if (u == typeof(bool)) return seed % 2 == 0;
-        if (u == typeof(int)) return seed;
-        if (u == typeof(long)) return (long)seed;
-        if (u == typeof(DateTime)) return new DateTime(2026, 1, seed, 0, 0, 0, DateTimeKind.Utc);
-        if (u == typeof(DateTimeOffset)) return new DateTimeOffset(2026, 1, seed, 0, 0, 0, TimeSpan.Zero);
-        if (u.IsEnum) return Enum.GetValues(u).GetValue(seed % Enum.GetValues(u).Length)!;
-        throw new NotSupportedException($"Add a Distinct() case for {u.Name}");
     }
 
     [Fact]

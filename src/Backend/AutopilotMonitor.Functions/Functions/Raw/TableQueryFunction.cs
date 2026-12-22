@@ -22,9 +22,9 @@ namespace AutopilotMonitor.Functions.Functions.Raw
 
         // Tables that must never be exposed: Constants.TableNames.CredentialBearing (push endpoints
         // + key material + hashed secrets — together with the VAPID key a send capability for
-        // somebody's phone, and this surface feeds AI-assistant transcripts via MCP query_table).
-        // Consider adding TenantConfiguration, AdminConfiguration, BootstrapSessions before more
-        // users hold Global Admin; PushChannelRoutingTests pins the credential-bearing set.
+        // somebody's phone — and bootstrap codes, whose row key is the credential). This surface feeds
+        // AI-assistant transcripts via MCP query_table. A table that only has secret columns stays
+        // readable with those hidden (StoredSecrets.InRow). PushChannelRoutingTests pins the set.
         internal static readonly HashSet<string> _blacklistedTables =
             new(Constants.TableNames.CredentialBearing, StringComparer.OrdinalIgnoreCase);
 
@@ -76,7 +76,7 @@ namespace AutopilotMonitor.Functions.Functions.Raw
             FunctionContext context)
         {
             // Authorization is the catalog (GlobalAdminOnly) + PolicyEnforcementMiddleware; in-body re-check
-            // so a middleware regression can never turn this into a secret-bearing table dump.
+            // so a middleware regression can never turn this into a dump of every table.
             if (await RawGlobalAdminGate.DenyUnlessGlobalAdminAsync(req, context) is { } denied)
                 return denied;
 
@@ -143,7 +143,7 @@ namespace AutopilotMonitor.Functions.Functions.Raw
                 // fields= is not part of the continuation fingerprint; BuildNextLink echoes it, so a
                 // follow-up page keeps the projection.
                 var entities = RawEntityProjection.Project(
-                    visible.Select(RawEntityProjection.ToDictionary), fields);
+                    visible.Select(e => StoredSecrets.InRow(actualTableName, RawEntityProjection.ToDictionary(e))), fields);
 
                 string? nextLink = null;
                 if (!string.IsNullOrEmpty(nextRawToken))

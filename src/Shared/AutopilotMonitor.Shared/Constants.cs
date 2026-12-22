@@ -2056,7 +2056,7 @@ namespace AutopilotMonitor.Shared
 
             /// <summary>
             /// Tables whose rows are credentials (push endpoints, key material, hashed secrets,
-            /// unsubscribe tokens). Denied on the raw table surface (GET global/raw/tables, MCP
+            /// unsubscribe tokens, bootstrap codes and tokens). Denied on the raw table surface (GET global/raw/tables, MCP
             /// query_table) so a Global Admin's AI assistant can never receive a send capability for
             /// someone's phone, nor a subscriber's address and the token that ends the subscription.
             /// </summary>
@@ -2065,6 +2065,7 @@ namespace AutopilotMonitor.Shared
                 PushDevices,
                 PushPairingGrants,
                 EmailUpdateSubscriptions,
+                BootstrapSessions,
             };
         }
 

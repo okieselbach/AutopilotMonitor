@@ -254,54 +254,99 @@ namespace AutopilotMonitor.Shared.Models.Notifications
         }
 
         /// <summary>
-        /// Restores channel secrets that came back as the redaction sentinel, matching by
-        /// <see cref="Id"/> against <paramref name="existingJson"/>. Defense-in-depth for the
-        /// case where a redacted read-only view is round-tripped on a save: without this, the
-        /// literal "***REDACTED***" would be persisted as the destination.
+        /// Puts the stored secrets back into a channel list that was read redacted: the placeholder in a
+        /// channel means "keep what is stored for this id", in place of the whole list "keep the list".
+        /// A list without a placeholder comes back unchanged.
         /// <para>
-        /// Returns the candidate JSON unchanged when it carries no sentinel. A sentinel in place
-        /// of the WHOLE list (unparseable-blob redaction) means "keep what is stored". Sentinels
-        /// that cannot be matched to a stored channel are left in place — an unresolvable
-        /// placeholder destination simply fails validation, which is louder than silently
-        /// substituting somebody else's endpoint.
+        /// <paramref name="error"/> names a placeholder that stands for nothing (unknown id, a field that
+        /// is not set, a value that only contains it). It also refuses to keep headers or the signing
+        /// secret when the destination changes: stored credentials would go to an address nobody entered
+        /// them for. The caller must not write the result when it is set.
         /// </para>
         /// </summary>
-        public static string RestoreRedactedList(string? candidateJson, string? existingJson)
+        public static string RestoreRedactedList(string? candidateJson, string? existingJson, out string? error)
         {
+            error = null;
             if (candidateJson == null)
                 return string.Empty;
 
             if (candidateJson == Constants.RedactedSecretPlaceholder)
                 return existingJson ?? string.Empty;
 
-            if (candidateJson.Length == 0
-                || candidateJson.IndexOf(Constants.RedactedSecretPlaceholder, StringComparison.Ordinal) < 0)
-            {
+            if (!HasPlaceholder(candidateJson))
                 return candidateJson;
-            }
 
+            // ParseList drops entries it cannot use. Such a list goes back as sent, so the validation names
+            // what is wrong with it instead of a channel disappearing here.
             var incoming = ParseList(candidateJson);
-            if (incoming.Count == 0)
+            if (incoming.Count != CountEntries(candidateJson))
                 return candidateJson;
 
-            var existingById = new Dictionary<string, NotificationChannel>(StringComparer.OrdinalIgnoreCase);
-            foreach (var stored in ParseList(existingJson))
-                existingById[stored.Id] = stored;
-
+            var stored = ParseList(existingJson);
             foreach (var channel in incoming)
             {
-                if (!existingById.TryGetValue(channel.Id, out var stored))
+                if (!HasPlaceholder(channel.Url) && !HasPlaceholder(channel.CustomHeadersJson) && !HasPlaceholder(channel.SigningSecret))
                     continue;
 
-                if (channel.Url == Constants.RedactedSecretPlaceholder)
-                    channel.Url = stored.Url;
-                if (channel.CustomHeadersJson == Constants.RedactedSecretPlaceholder)
-                    channel.CustomHeadersJson = stored.CustomHeadersJson;
-                if (channel.SigningSecret == Constants.RedactedSecretPlaceholder)
-                    channel.SigningSecret = stored.SigningSecret;
+                var label = string.IsNullOrWhiteSpace(channel.Name) ? channel.Id : channel.Name;
+                var known = stored.Find(c => string.Equals(c.Id, channel.Id, StringComparison.OrdinalIgnoreCase));
+                if (known == null)
+                {
+                    error = $"channel \"{label}\": no stored channel has the id \"{channel.Id}\", so " +
+                            $"\"{Constants.RedactedSecretPlaceholder}\" stands for nothing. Send the real value.";
+                    return candidateJson;
+                }
+
+                var keepsCredentials = HasPlaceholder(channel.CustomHeadersJson) || HasPlaceholder(channel.SigningSecret);
+                if (!TryRestore(channel.Url, known.Url, out var url)
+                    || !TryRestore(channel.CustomHeadersJson, known.CustomHeadersJson, out var headers)
+                    || !TryRestore(channel.SigningSecret, known.SigningSecret, out var signingSecret))
+                {
+                    error = $"channel \"{label}\": \"{Constants.RedactedSecretPlaceholder}\" keeps a stored value only where " +
+                            "one is stored and only as the whole value.";
+                    return candidateJson;
+                }
+
+                if (keepsCredentials && !string.Equals(url, known.Url, StringComparison.Ordinal))
+                {
+                    error = $"channel \"{label}\": a new destination needs its headers and signing secret sent again; " +
+                            "the stored ones are kept only for the stored destination.";
+                    return candidateJson;
+                }
+
+                channel.Url = url;
+                channel.CustomHeadersJson = headers;
+                channel.SigningSecret = signingSecret;
             }
 
-            return SerializeList(incoming);
+            // Written by another client the same list reads differently (key order, defaults): not a change.
+            var restored = SerializeList(incoming);
+            return existingJson != null && restored == SerializeList(stored) ? existingJson : restored;
+
+            static bool TryRestore(string? value, string? storedValue, out string? result)
+            {
+                result = value;
+                if (!HasPlaceholder(value))
+                    return true;
+                result = storedValue;
+                return value == Constants.RedactedSecretPlaceholder && !string.IsNullOrEmpty(storedValue);
+            }
+        }
+
+        private static bool HasPlaceholder(string? value)
+            => value != null && value.IndexOf(Constants.RedactedSecretPlaceholder, StringComparison.Ordinal) >= 0;
+
+        private static int CountEntries(string json)
+        {
+            try
+            {
+                using var document = JsonDocument.Parse(json);
+                return document.RootElement.ValueKind == JsonValueKind.Array ? document.RootElement.GetArrayLength() : -1;
+            }
+            catch (JsonException)
+            {
+                return -1;
+            }
         }
     }
 }

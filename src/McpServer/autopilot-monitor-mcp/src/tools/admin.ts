@@ -1555,9 +1555,9 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
 
   // ── Admin Diagnostic Tools ────────────────────────────────────────────
   // Security note: query_table and query_logs(source="telemetry") accept arbitrary OData/KQL
-  // expressions AND can read secret-bearing tables (e.g. TenantConfiguration). They are
-  // therefore gated on `strictGa` (real Global Admin only), NOT the broader platform scope —
-  // a read-only GlobalReader must not bypass the config-secret redaction via raw table access.
+  // expressions over every tenant's rows. They are therefore gated on `strictGa` (real Global
+  // Admin only), NOT the broader platform scope. The backend hides secret columns in raw rows,
+  // because this answer ends up in a transcript.
   // The backend endpoints (global/raw/tables, global/raw/logs) are GlobalAdminOnly to match.
 
   // query_table — real Global Admin only (strictGa); not registered for anyone else.

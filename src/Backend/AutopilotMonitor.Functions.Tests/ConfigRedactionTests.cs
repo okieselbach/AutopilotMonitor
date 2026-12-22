@@ -85,46 +85,23 @@ public class ConfigRedactionTests
         Assert.Equal("https://acct.blob.core.windows.net/c?sig=secret", cfg.DiagnosticsBlobSasUrl); // original intact
     }
 
-    // ── Save-guard: a redacted view round-tripped on save must NOT overwrite real secrets ──
-
     [Fact]
-    public void TenantConfiguration_RestoreRedactedSecrets_RecoversRealValuesFromExisting()
+    public void ConfigSecretFields_NamesExactlyWhatTheRedactorsHide()
     {
-        var existing = new TenantConfiguration
+        var hidden = Hidden(new TenantConfiguration(), c => c.RedactedCopyForReader())
+            .Concat(Hidden(new AdminConfiguration(), c => c.RedactedCopyForReader()));
+
+        Assert.Equal(hidden.OrderBy(n => n, StringComparer.Ordinal),
+            ConfigSecretFields.Values.Concat(ConfigSecretFields.ChannelLists).OrderBy(n => n, StringComparer.Ordinal));
+
+        static IEnumerable<string> Hidden<T>(T config, Func<T, T> redact) where T : class
         {
-            DiagnosticsBlobSasUrl = "https://acct.blob.core.windows.net/c?sig=real",
-            WebhookUrl = "https://hooks.example/real",
-            WebhookCustomHeadersJson = "{\"X-Api-Key\":\"real\"}",
-            DomainName = "contoso.com",
-        };
-
-        // Simulate the read-only reader view being saved back unchanged.
-        var incoming = existing.RedactedCopyForReader();
-        Assert.Equal(Constants.RedactedSecretPlaceholder, incoming.WebhookUrl); // sanity: it really is redacted
-
-        incoming.RestoreRedactedSecretsFrom(existing);
-
-        Assert.Equal(existing.DiagnosticsBlobSasUrl, incoming.DiagnosticsBlobSasUrl);
-        Assert.Equal(existing.WebhookUrl, incoming.WebhookUrl);
-        Assert.Equal(existing.WebhookCustomHeadersJson, incoming.WebhookCustomHeadersJson);
-    }
-
-    [Fact]
-    public void TenantConfiguration_RestoreRedactedSecrets_KeepsGenuineNewValues()
-    {
-        // A real edit (non-placeholder) must be preserved — restore only swaps the sentinel.
-        var existing = new TenantConfiguration { WebhookUrl = "https://hooks.example/old" };
-        var incoming = new TenantConfiguration
-        {
-            WebhookUrl = "https://hooks.example/NEW",      // genuine change
-            DiagnosticsBlobSasUrl = Constants.RedactedSecretPlaceholder, // untouched in UI
-        };
-        existing.DiagnosticsBlobSasUrl = "https://acct.blob.core.windows.net/c?sig=old";
-
-        incoming.RestoreRedactedSecretsFrom(existing);
-
-        Assert.Equal("https://hooks.example/NEW", incoming.WebhookUrl);                 // genuine edit kept
-        Assert.Equal("https://acct.blob.core.windows.net/c?sig=old", incoming.DiagnosticsBlobSasUrl); // placeholder restored
+            foreach (var p in WritableStringProps(typeof(T)))
+                p.SetValue(config, "POPULATED_SECRET_VALUE");
+            var redacted = redact(config);
+            return WritableStringProps(typeof(T))
+                .Where(p => (string?)p.GetValue(redacted) == Constants.RedactedSecretPlaceholder).Select(p => p.Name).ToList();
+        }
     }
 
     [Fact]

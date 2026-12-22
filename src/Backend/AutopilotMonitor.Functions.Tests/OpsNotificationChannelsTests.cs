@@ -211,7 +211,7 @@ public class OpsNotificationChannelsTests
         });
 
         var restored = NotificationChannel.ParseList(
-            NotificationChannel.RestoreRedactedList(roundTripped, stored)).Single();
+            NotificationChannel.RestoreRedactedList(roundTripped, stored, out _)).Single();
 
         Assert.Equal("https://sales.example/hook", restored.Url);
         Assert.Equal("Sales renamed", restored.Name); // non-secret edits survive
@@ -222,7 +222,7 @@ public class OpsNotificationChannelsTests
     {
         var stored = NotificationChannel.SerializeList(new[] { Channel("sales") });
 
-        Assert.Equal(stored, NotificationChannel.RestoreRedactedList(Constants.RedactedSecretPlaceholder, stored));
+        Assert.Equal(stored, NotificationChannel.RestoreRedactedList(Constants.RedactedSecretPlaceholder, stored, out _));
     }
 
     [Fact]
@@ -230,7 +230,7 @@ public class OpsNotificationChannelsTests
     {
         var candidate = NotificationChannel.SerializeList(new[] { Channel("sales") });
 
-        Assert.Equal(candidate, NotificationChannel.RestoreRedactedList(candidate, ""));
+        Assert.Equal(candidate, NotificationChannel.RestoreRedactedList(candidate, "", out _));
     }
 
     // ── Dispatch scope ────────────────────────────────────────────────────
