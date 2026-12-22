@@ -72,6 +72,49 @@ describe('search_knowledge(source="error_code")', () => {
   });
 });
 
+describe('search_knowledge(source="error_code"), a code the catalog lacks', () => {
+  const withRules = (rules: SearchDocument[]) => captureTools({
+    ...ROLES.tenantUser,
+    knowledgeBase: {
+      name: 'stub', semanticCapable: true, size: rules.length, index: async () => {}, search: async () => [],
+      lexicalMatch: (needles) => scanLexical(rules, needles),
+    },
+  }).search_knowledge.handler;
+
+  it('names the event type whose description explains it, in every spelling of the code', async () => {
+    // The code Windows writes when the user skips the Hello setup; no Microsoft page lists it.
+    for (const query of ['0x801C044F', '801c044f', '-2145647537', '2149319759']) {
+      const body = json(await lookup(query));
+      expect(body, query).toMatchObject({ found: false, normalizedHex: '0x801c044f', note: 'Not in the catalog, but named here:' });
+      const types = body.eventTypes as Array<{ eventType: string; description: string }>;
+      expect(types.map((t) => t.eventType), query).toEqual(['hello_skipped']);
+      expect(types[0].description).toMatch(/skipped Windows Hello/);
+      expect(body).not.toHaveProperty('rules');
+    }
+  });
+
+  it('names the rules and IME patterns that carry it as hex or as signed decimal', async () => {
+    const doc = (id: string, text: string, metadata: Record<string, unknown>): SearchDocument => ({ id, text, metadata: metadata as SearchDocument['metadata'] });
+    const handler = withRules([
+      doc('ANALYZE-X-001', 'Fails with 0x8ABCDEF1.', { type: 'analyze-rule', title: 'By hex' }),
+      doc('IME-X', 'error code -1967333647 logged', { type: 'ime-log-pattern', description: 'By decimal' }),
+      doc('ANALYZE-X-002', 'Another code, 0x8ABCDEF2.', { type: 'analyze-rule', title: 'Other' }),
+    ]);
+
+    const body = json(await handler({ source: 'error_code', query: '0x8ABCDEF1' }));
+
+    expect(body.rules).toEqual([{ id: 'ANALYZE-X-001', title: 'By hex' }, { id: 'IME-X', title: 'By decimal' }]);
+    expect(body).not.toHaveProperty('eventTypes');
+  });
+
+  it('stays a plain miss when nothing names it, and leaves a catalogued code alone', async () => {
+    const handler = withRules([{ id: 'ANALYZE-X-001', text: 'names 0x87D30067', metadata: { type: 'analyze-rule', title: 'x' } }]);
+    expect(json(await handler({ source: 'error_code', query: '0xDEADBEEF' })))
+      .toEqual({ found: false, input: '0xDEADBEEF', normalizedHex: '0xdeadbeef', note: 'Unknown code — not in the catalog.' });
+    expect(json(await handler({ source: 'error_code', query: '0x87D30067' }))).not.toHaveProperty('rules');
+  });
+});
+
 describe('search_knowledge(source="rules") error-code fallback', () => {
   /** A stub knowledge base whose semantic search finds nothing and whose lexical scan sees one rule. */
   function stubKnowledgeBase(rules: SearchDocument[]): SearchProvider {

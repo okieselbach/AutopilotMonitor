@@ -53,6 +53,16 @@ describe('windowDates: a backend keyed by UTC day', () => {
     expect(windowDates({ from: '2026-12-01T23:30:00Z', to: '2026-12-10T08:00:00+02:00' }, NOW))
       .toEqual({ from: '2026-12-01', to: '2026-12-10' });
   });
+
+  it('ends at the instant a date-time names, and with the whole day a date names', () => {
+    // The backend counts the last day in full: midnight must not add the day it begins.
+    expect(windowDates({ from: '2026-12-13', to: '2026-12-20T00:00:00Z' }, NOW)).toEqual({ from: '2026-12-13', to: '2026-12-19' });
+    expect(windowDates({ to: '2026-12-20T02:00:00+02:00' }, NOW).to).toBe('2026-12-19');
+    expect(windowDates({ to: '2026-12-20T00:00:01Z' }, NOW).to).toBe('2026-12-20');
+    expect(windowDates({ to: '2026-12-20' }, NOW).to).toBe('2026-12-20');
+    // Seven days up to midnight are seven calendar days.
+    expect(windowDates({ days: 7, to: '2026-12-20T00:00:00Z' }, NOW)).toEqual({ from: '2026-12-13', to: '2026-12-19' });
+  });
 });
 
 describe('windowDays: a backend that counts back from now', () => {

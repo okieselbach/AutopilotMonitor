@@ -681,12 +681,18 @@ export function windowBounds(args: WindowArgs, now = Date.now()): { from?: strin
   return { from: new Date(end - args.days * DAY_MS).toISOString(), to: args.to };
 }
 
-/** windowBounds as UTC calendar days (yyyy-MM-dd), for a backend that keys its rows by day. */
+/**
+ * windowBounds as UTC calendar days (yyyy-MM-dd), for a backend that keys its rows by day and counts the last
+ * day in full. A date-time ends the window at that instant, so midnight ends it with the day before; a plain
+ * date names its day.
+ */
 export function windowDates(args: WindowArgs, now = Date.now()): { from?: string; to?: string } {
   const bounds = windowBounds(args, now);
-  const day = (name: string, v: string | undefined) =>
-    (v === undefined ? undefined : new Date(instant(name, v)).toISOString().slice(0, 10));
-  return { from: day('from', bounds.from), to: day('to', bounds.to) };
+  const day = (ms: number) => new Date(ms).toISOString().slice(0, 10);
+  return {
+    from: bounds.from === undefined ? undefined : day(instant('from', bounds.from)),
+    to: bounds.to === undefined ? undefined : day(instant('to', bounds.to) - (/^\d{4}-\d{2}-\d{2}$/.test(bounds.to) ? 0 : 1)),
+  };
 }
 
 /**

@@ -421,7 +421,7 @@ namespace AutopilotMonitor.Functions.Services.SessionCopy
             return null;
         }
 
-        private static string Shorten(string value) => value.Length > 40 ? value.Substring(0, 40) + "…" : value;
+        private static string Shorten(string value) => SessionCopyPlanner.Shorten(value, 40);
 
         private static List<TableEntity> Annotations(
             SessionCopyPlan plan, string source, string sourceSession, string target, bool scrub, int days, DateTime now)
@@ -549,7 +549,7 @@ namespace AutopilotMonitor.Functions.Services.SessionCopy
                     SoftwareNames = Cap("softwareNames", free.SoftwareNames, MaxListedSoftwareNames),
                     FailureReason = free.FailureReason,
                     SampleMessages = Cap("sampleMessages", samples, MaxListedSampleMessages).ToDictionary(s => s.Key, s => s.Value, StringComparer.Ordinal),
-                    SourceNotes = free.SourceNotes.Select(n => n.Length > MaxSourceNoteChars ? n.Substring(0, MaxSourceNoteChars) + "…" : n).ToList(),
+                    SourceNotes = free.SourceNotes.Select(n => SessionCopyPlanner.Shorten(n, MaxSourceNoteChars)).ToList(),
                 },
                 SessionRow = plan.SessionRow,
             };

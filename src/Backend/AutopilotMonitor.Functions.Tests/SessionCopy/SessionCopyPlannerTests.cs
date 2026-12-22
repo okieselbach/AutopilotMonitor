@@ -215,6 +215,26 @@ public class SessionCopyPlannerTests
     }
 
     [Fact]
+    public void A_value_the_plan_cuts_says_that_it_goes_on()
+    {
+        var rows = StandardRows();
+        var session = rows.Single(r => r.Table == Constants.TableNames.Sessions);
+        session.Values["FailureReason"] = new string('a', 121);
+        session.Values["OsName"] = new string('b', 120);
+        rows.Add(Event(90, Started, "cut_message", "{}", new string('c', 161)));
+        rows.Add(Event(91, Started, "whole_message", "{}", new string('d', 160)));
+
+        var plan = Plan(Source(rows));
+
+        Assert.Equal(new string('a', 120) + "…", plan.SessionRow["FailureReason"]);
+        Assert.Equal(new string('b', 120), plan.SessionRow["OsName"]);
+        Assert.Equal(new string('c', 160) + "…", plan.FreeStrings.SampleMessages["cut_message"]);
+        Assert.Equal(new string('d', 160), plan.FreeStrings.SampleMessages["whole_message"]);
+        // Only the report is cut, never the row that is written.
+        Assert.Equal(new string('a', 121), Single(plan, Constants.TableNames.Sessions).GetString("FailureReason"));
+    }
+
+    [Fact]
     public void Counters_without_a_contributions_row_block()
     {
         var rows = StandardRows().Where(r => r.Table != Constants.TableNames.SessionInventoryContributions).ToList();

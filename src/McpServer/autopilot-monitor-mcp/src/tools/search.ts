@@ -11,6 +11,7 @@ import type {
   SearchSessionsResponse,
 } from '../generated/wire-types.generated.js';
 import { ALL_EVENT_TYPES } from '../resource-catalog.js';
+import { EVENT_TYPE_DESCRIPTIONS } from '../event-type-descriptions.js';
 import { scanLexical } from '../search-provider.js';
 import { errorCodeSearchDocuments, lookupErrorCode } from '../error-code-catalog.js';
 
@@ -767,6 +768,31 @@ export function extractErrorCodeNeedles(query: string): string[] {
     if (/[a-f]/i.test(m[1])) needles.add(m[1].toLowerCase());
   }
   return [...needles];
+}
+
+/** Rules and IME patterns an unknown code's answer names. */
+const MAX_NAMED_RULES = 5;
+
+/**
+ * What else names a code the catalog lacks: the event types whose description carries it, and the rules and IME
+ * patterns whose text does (they also write an HRESULT as its signed decimal). Empty when nothing does.
+ */
+export function codeNamedElsewhere(hex: string | undefined, knowledgeBase?: SearchProvider): Record<string, unknown> {
+  if (!hex) return {};
+  const digits = hex.slice(2);
+  const signed = parseInt(digits, 16) | 0;
+  const eventTypes = Object.entries(EVENT_TYPE_DESCRIPTIONS)
+    .filter(([, description]) => description.toLowerCase().includes(digits))
+    .map(([eventType, description]) => ({ eventType, description }));
+  const rules = (knowledgeBase?.lexicalMatch?.(signed < 0 ? [digits, String(signed)] : [digits]) ?? [])
+    .slice(0, MAX_NAMED_RULES)
+    .map(({ id, metadata }) => ({ id, title: metadata.title ?? metadata.description }));
+  if (eventTypes.length === 0 && rules.length === 0) return {};
+  return {
+    note: 'Not in the catalog, but named here:',
+    ...(eventTypes.length > 0 ? { eventTypes } : {}),
+    ...(rules.length > 0 ? { rules } : {}),
+  };
 }
 
 /** Rule and pattern ids one query contributes to the exact-id match. */
@@ -1708,8 +1734,9 @@ export function addSearchOperations(reg: OperationRegistry, ctx: CatalogContext)
     argPolicy: { query: 'text' },
     run: async (args) => {
       const result = lookupErrorCode(args.query);
-      if (!result.found) logSearchZeroHit('search_knowledge.error_code', args.query, { normalizedHex: result.normalizedHex });
-      return toolResultText(result, MAX_RESULT_SIZE_CHARS.small);
+      if (result.found) return toolResultText(result, MAX_RESULT_SIZE_CHARS.small);
+      logSearchZeroHit('search_knowledge.error_code', args.query, { normalizedHex: result.normalizedHex });
+      return toolResultText({ ...result, ...codeNamedElsewhere(result.normalizedHex, knowledgeBase) }, MAX_RESULT_SIZE_CHARS.small);
     },
   }));
 

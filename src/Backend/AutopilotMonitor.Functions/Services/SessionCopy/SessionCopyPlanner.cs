@@ -643,7 +643,7 @@ namespace AutopilotMonitor.Functions.Services.SessionCopy
                 if (type.Length == 0 || samples.ContainsKey(type))
                     continue;
                 var message = (e.GetString("Message") ?? string.Empty).Replace('\r', ' ').Replace('\n', ' ');
-                samples[type] = message.Length > 160 ? message.Substring(0, 160) : message;
+                samples[type] = Shorten(message, 160);
             }
             return new SessionCopyFreeStrings
             {
@@ -670,8 +670,11 @@ namespace AutopilotMonitor.Functions.Services.SessionCopy
                         null => string.Empty,
                         _ => Convert.ToString(v.Value, CultureInfo.InvariantCulture) ?? string.Empty,
                     };
-                    return text.Length > 120 ? text.Substring(0, 120) : text;
+                    return Shorten(text, 120);
                 }, StringComparer.Ordinal);
+
+        /// <summary>The ellipsis tells a reader of the plan that the value goes on (a cut JSON column looks broken).</summary>
+        internal static string Shorten(string value, int max) => value.Length > max ? value.Substring(0, max) + "…" : value;
 
         private static string Fingerprint(SessionCopyPlanInput input, List<SessionCopyRow> rows, List<SoftwareInventoryItem> counters, string? note)
         {
