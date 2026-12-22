@@ -383,6 +383,8 @@ export interface OptOutSignal {
 export interface OperationCall {
   declared: ReadonlySet<string>;
   args: Readonly<Record<string, unknown>>;
+  /** The operation changes nothing (readOnlyHint). */
+  readOnly: boolean;
 }
 
 /**

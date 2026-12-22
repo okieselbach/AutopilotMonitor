@@ -8,7 +8,7 @@
  * layer only picks what a view shows, states the full length of every list the summary cuts, names tenants, folds an
  * account's counter rows into sums per tool and per day, and turns absent values into explicit nulls (the wire omits
  * them, which reads as "not applicable"). A quota window is { used, limit }: limit 0 = unlimited, used null = the
- * counter could not be read.
+ * counter could not be read. Days leave as yyyy-MM-dd like in every other metric; the counters key them yyyyMMdd.
  */
 
 import type {
@@ -45,6 +45,11 @@ function quotaWindow(used: number, limit: number): QuotaWindow {
 
 const dayKey = (d: Date) => d.toISOString().slice(0, 10).replace(/-/g, '');
 
+/** A counter's day key (yyyyMMdd) as an ISO day; anything else as it is. */
+const isoDay = (key: string): string => key.replace(/^(\d{4})(\d{2})(\d{2})$/, '$1-$2-$3');
+const isoWindow = (from: string, to: string) => ({ from: isoDay(from), to: isoDay(to) });
+const isoDated = <T extends { date: string }>(rows: readonly T[]): T[] => rows.map((row) => ({ ...row, date: isoDay(row.date) }));
+
 /** The trailing window of `days` whole UTC days ending today, as yyyyMMdd — the overview's own window. */
 export function usageWindow(days: number, now: Date = new Date()): { from: string; to: string } {
   const from = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() - (days - 1)));
@@ -55,12 +60,12 @@ export function usageWindow(days: number, now: Date = new Date()): { from: strin
 
 function overviewHead(data: GetGlobalMcpUsageOverviewResponse) {
   return {
-    window: { from: data.dateFrom, to: data.dateTo },
+    window: isoWindow(data.dateFrom, data.dateTo),
     includesPlatformAdmins: data.includesPlatformAdmins,
     telemetry: {
       requestsAvailable: data.telemetry.requestsAvailable,
       mcpLogAvailable: data.telemetry.mcpLogAvailable,
-      mcpLogFrom: data.telemetry.mcpLogFrom ?? null,
+      mcpLogFrom: data.telemetry.mcpLogFrom ? isoDay(data.telemetry.mcpLogFrom) : null,
       partial: data.telemetry.partial ?? false,
     },
   };
@@ -104,7 +109,7 @@ function accountRow(a: McpUsageAccountItem) {
     month: a.quota ? quotaWindow(a.quota.monthlyUsed, a.quota.monthlyLimit) : null,
     calls: a.calls,
     requests: a.requests,
-    peakDay: a.peakDay ?? null,
+    peakDay: a.peakDay ? isoDay(a.peakDay) : null,
     peakDayRequests: a.peakDayRequests ?? null,
     quotaHits: a.quotaHits,
     topTools: a.topTools,
@@ -114,7 +119,7 @@ function accountRow(a: McpUsageAccountItem) {
 
 function quotaHitRow(h: McpUsageQuotaHitItem, domainName: string | null) {
   return {
-    date: h.date,
+    date: isoDay(h.date),
     tenantId: h.tenantId,
     domainName,
     principal: h.principal ?? null,
@@ -192,7 +197,7 @@ export function shapeOverview(data: GetGlobalMcpUsageOverviewResponse, view: Ove
         })),
       };
     case 'daily':
-      return { ...head, daily: data.daily };
+      return { ...head, daily: isoDated(data.daily) };
   }
 }
 
@@ -203,7 +208,7 @@ export function shapeOrganization(data: GetMcpOrganizationUsageResponse): Record
   return {
     view: 'organization',
     tenantId: data.tenantId,
-    window: { from: data.dateFrom, to: data.dateTo },
+    window: isoWindow(data.dateFrom, data.dateTo),
     plan: data.quota.tenantPlan,
     today: quotaWindow(data.quota.dailyUsed, data.quota.dailyLimit),
     month: quotaWindow(data.quota.monthlyUsed, data.quota.monthlyLimit),
@@ -216,7 +221,7 @@ export function shapeOrganization(data: GetMcpOrganizationUsageResponse): Record
       requestsThisMonth: u.requestsThisMonth,
       lastRequestAt: u.lastRequestAt ?? null,
     })),
-    daily: data.daily,
+    daily: isoDated(data.daily),
   };
 }
 
@@ -259,9 +264,9 @@ export function shapeAccount(data: GetMcpUserUsageResponse, window: { from: stri
     userId: data.userId,
     principal: newest?.userPrincipalName || null,
     tenantId: newest?.tenantId || null,
-    window,
+    window: isoWindow(window.from, window.to),
     requests: byTool.reduce((sum, t) => sum + t.requests, 0),
     byTool,
-    byDay: [...days.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([date, requests]) => ({ date, requests })),
+    byDay: [...days.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([date, requests]) => ({ date: isoDay(date), requests })),
   };
 }

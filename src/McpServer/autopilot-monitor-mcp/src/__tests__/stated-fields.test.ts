@@ -94,14 +94,14 @@ describe('a figure the API leaves out is said as null where the notes explain it
     stubApi([[/time-attribution/, { success: true }]]);
     const result = await runWithCaller(GA, () => callTool(ROLES.globalAdmin, 'get_session', { view: 'timing', sessionId: SESSION }));
 
-    expect(JSON.parse(resultText(result))).toEqual({ success: true, breakdown: null });
+    expect(JSON.parse(resultText(result))).toEqual({ breakdown: null });
   });
 
   it('get_metrics(metric="devices") for a serial number without history', async () => {
     stubApi([[/device-history/, { success: true }]]);
     const result = await runWithCaller(GA, () => callTool(ROLES.globalAdmin, 'get_metrics', { metric: 'devices', serialNumber: 'SN-0001' }));
 
-    expect(JSON.parse(resultText(result))).toEqual({ success: true, history: null });
+    expect(JSON.parse(resultText(result))).toEqual({ history: null });
   });
 
   it('get_platform(view="maintenance") for a task that runs only on request', async () => {

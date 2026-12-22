@@ -4,6 +4,7 @@ using AutopilotMonitor.Functions.DataAccess.TableStorage;
 using AutopilotMonitor.Functions.Helpers;
 using AutopilotMonitor.Functions.Pagination;
 using AutopilotMonitor.Functions.Security;
+using AutopilotMonitor.Functions.Services.Deletion;
 using AutopilotMonitor.Shared;
 using AutopilotMonitor.Shared.DataAccess;
 using AutopilotMonitor.Shared.Models;
@@ -332,13 +333,19 @@ namespace AutopilotMonitor.Functions.Services
         internal static string DeletionExclusionClause()
             => $"Action ne '{AuditLogDeletionStartedAction}' and Action ne '{AuditLogDeletionCompletedAction}'";
 
+        // Only what the retention deleted on its own: its deletion_started rows fall under the performer
+        // exclusion already, its deletion_completed rows carry RetentionPerformer. The rows of a deletion an
+        // admin started name the admin and stay.
+        internal static string RetentionDeletionExclusionClause()
+            => $"(Action ne '{AuditLogDeletionCompletedAction}' or PerformedBy ne '{SessionDeletionHandler.RetentionPerformer}')";
+
         // Escapes a string literal for an OData filter (single quotes are doubled).
         private static string EscapeOData(string value) => value.Replace("'", "''");
 
-        // Appends optional exact-match field-filter clauses (action / performedBy /
-        // entityType / entityId). Shared by the tenant and global filter builders so
-        // both audit views filter identically — a drift would silently scope the two
-        // paths differently. Each non-empty value becomes a server-side `eq` clause.
+        // Appends the optional field-filter clauses (action / performedBy / entityType /
+        // entityId as server-side `eq`, plus the retention-deletion exclusion). Shared by
+        // the tenant and global filter builders so both audit views filter identically — a
+        // drift would silently scope the two paths differently.
         private static void AppendAuditFieldFilters(List<string> clauses, AuditLogQueryFilters? filters)
         {
             if (filters == null) return;
@@ -350,6 +357,8 @@ namespace AutopilotMonitor.Functions.Services
                 clauses.Add($"EntityType eq '{EscapeOData(filters.EntityType!)}'");
             if (!string.IsNullOrEmpty(filters.EntityId))
                 clauses.Add($"EntityId eq '{EscapeOData(filters.EntityId!)}'");
+            if (filters.ExcludeRetentionDeletions)
+                clauses.Add(RetentionDeletionExclusionClause());
         }
 
         internal static string BuildAuditLogFilterWithRowKeyBound(

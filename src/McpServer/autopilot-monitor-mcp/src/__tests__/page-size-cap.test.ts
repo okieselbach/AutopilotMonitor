@@ -85,11 +85,20 @@ describe('rowCharsOf', () => {
     expect(rowCharsOf('/api/x?fields=sessionId%2Cstatus', 1_900, lean)).toBeUndefined();
     expect(rowCharsOf(`/api/x?fields=${encodeURIComponent(LEAN_SESSION_FIELDS.join(','))}`, 1_900)).toBeUndefined();
   });
+
+  it('counts the lean rows with a bounded column as lean, but no other key beside them', () => {
+    const path = (...keys: string[]) => `/api/x?fields=${encodeURIComponent([...LEAN_SESSION_FIELDS, ...keys].join(','))}`;
+    expect(rowCharsOf(path('rebootCount', 'osBuild'), 1_900, lean)).toBe(600);
+    expect(rowCharsOf(path('connectionType'), 1_900, lean)).toBeUndefined();
+    expect(rowCharsOf('/api/x?fields=rebootCount', 1_900, lean)).toBeUndefined();
+  });
 });
 
 describe('a session list without fields= takes the pageSize that fits', () => {
   it.each([
-    { name: 'find_sessions(by="filters")', tool: 'find_sessions', args: { by: 'filters' }, path: '/api/global/search/sessions', fits: 142 },
+    { name: 'find_sessions(by="filters"), lean rows', tool: 'find_sessions', args: { by: 'filters' }, path: '/api/global/search/sessions', fits: 450 },
+    { name: 'find_sessions(by="filters"), lean rows plus a bounded column', tool: 'find_sessions', args: { by: 'filters', rebootCountMin: 5 }, path: '/api/global/search/sessions', fits: 450 },
+    { name: 'find_sessions(by="filters"), fields="all"', tool: 'find_sessions', args: { by: 'filters', fields: 'all' }, path: '/api/global/search/sessions', fits: 142 },
     { name: 'find_sessions(by="filters", format="raw")', tool: 'find_sessions', args: { by: 'filters', format: 'raw' }, path: '/api/global/raw/sessions', fits: 142 },
     { name: 'find_sessions(by="event"), lean rows', tool: 'find_sessions', args: { by: 'event', eventType: 'app_install_failed' }, path: '/api/global/search/sessions-by-event', fits: 300 },
     { name: 'find_sessions(by="event"), fields="all"', tool: 'find_sessions', args: { by: 'event', eventType: 'app_install_failed', fields: 'all' }, path: '/api/global/search/sessions-by-event', fits: 94 },
@@ -106,16 +115,19 @@ describe('a session list without fields= takes the pageSize that fits', () => {
     expect(body.capNote).toContain('a fields= projection with fewer keys takes larger pages');
   });
 
-  it('get_metrics(metric="fleet") at pageSize 200 asks for 142 rows and the overview says so', async () => {
+  it('get_metrics(metric="fleet") takes its largest page of 200 as asked: its rows are lean', async () => {
     const sent = stubFetch((url) => (url.pathname === '/api/global/sessions' ? withNext(url) : { success: true, stats: {} }));
 
     const body = bodyOf(await call('get_metrics', { metric: 'fleet', pageSize: 200 }));
 
-    expect(sentPageSize(sent, '/api/global/sessions')).toBe('142');
-    expect(body).toMatchObject({ cappedPageSize: 142, capNote: expect.stringContaining('pageSize 200 was lowered to 142') });
-    // get_metrics has no fields= argument: the note must not point at one.
-    expect(body.capNote).not.toContain('fields=');
-    expect(body.capNote).toMatch(/nextLink continues at 142\.$/);
+    expect(sentPageSize(sent, '/api/global/sessions')).toBe('200');
+    expect(body).not.toHaveProperty('cappedPageSize');
+  });
+
+  it('a list without a fields= argument is not told to use one', () => {
+    const { mark } = capPageSize('/api/x?pageSize=1000', 1_900, 300_000, false);
+    expect(mark?.capNote).toMatch(/nextLink continues at 142\.$/);
+    expect(mark?.capNote).not.toContain('fields=');
   });
 
   it.each([
@@ -152,13 +164,13 @@ describe('a session list without fields= takes the pageSize that fits', () => {
 
     const body = bodyOf(await call('find_sessions', { by: 'filters', pageSize: 1000 }));
 
-    expect(sent.map((url) => url.searchParams.get('pageSize'))).toEqual(['142', '71']);
-    expect(body).toMatchObject({ cappedPageSize: 142, retriedWithPageSize: 71 });
+    expect(sent.map((url) => url.searchParams.get('pageSize'))).toEqual(['450', '225']);
+    expect(body).toMatchObject({ cappedPageSize: 450, retriedWithPageSize: 225 });
   });
 
   it.each([
     { name: 'find_sessions(by="cve")', tool: 'find_sessions', args: { by: 'cve', cveId: 'CVE-2025-0411', pageSize: 1000 }, path: '/api/global/search/sessions-by-cve', fits: '225' },
-    { name: 'get_metrics(metric="fleet")', tool: 'get_metrics', args: { metric: 'fleet', pageSize: 200 }, path: '/api/global/sessions', fits: '142' },
+    { name: 'find_sessions(by="filters")', tool: 'find_sessions', args: { by: 'filters', pageSize: 1000 }, path: '/api/global/search/sessions', fits: '450' },
   ])('$name on a page that ends the list asks for the lowered size but carries no marker', async ({ tool, args, path, fits }) => {
     const sent = stubFetch((url) => (url.pathname === path ? ONE_ROW : { success: true, stats: {} }));
 

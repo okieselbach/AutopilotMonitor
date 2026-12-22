@@ -6,8 +6,9 @@ namespace AutopilotMonitor.Functions.Functions.Admin
 {
     /// <summary>
     /// Parses the optional audit-log field filters (<c>action</c> / <c>performedBy</c>
-    /// / <c>entityType</c> / <c>entityId</c>) from the request query and projects them
-    /// into both the storage <see cref="AuditLogQueryFilters"/> and the pagination
+    /// / <c>entityType</c> / <c>entityId</c> / <c>excludeRetentionDeletions</c>) from the
+    /// request query and projects them into both the storage
+    /// <see cref="AuditLogQueryFilters"/> and the pagination
     /// extras (key/value pairs folded into the continuation fingerprint and echoed on
     /// <c>nextLink</c>). Shared by the tenant and global audit endpoints so both apply
     /// the exact same filter surface — a drift would let one view honour a filter the
@@ -21,6 +22,7 @@ namespace AutopilotMonitor.Functions.Functions.Admin
             PerformedBy = NullIfEmpty(query["performedBy"]),
             EntityType = NullIfEmpty(query["entityType"]),
             EntityId = NullIfEmpty(query["entityId"]),
+            ExcludeRetentionDeletions = string.Equals(query["excludeRetentionDeletions"], "true", StringComparison.OrdinalIgnoreCase),
         };
 
         /// <summary>
@@ -35,6 +37,7 @@ namespace AutopilotMonitor.Functions.Functions.Admin
             Add(extras, "performedBy", filters.PerformedBy);
             Add(extras, "entityType", filters.EntityType);
             Add(extras, "entityId", filters.EntityId);
+            Add(extras, "excludeRetentionDeletions", filters.ExcludeRetentionDeletions ? "true" : null);
             return extras;
         }
 

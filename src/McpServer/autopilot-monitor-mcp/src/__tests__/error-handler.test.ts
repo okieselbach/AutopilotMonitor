@@ -202,7 +202,7 @@ describe('toolError: timeout advice inside an operation', () => {
   const timeout = new DOMException('The operation was aborted due to timeout', 'TimeoutError');
   const adviceIn = async (declared: string[], args: Record<string, unknown>) =>
     (await runWithToolCallContext(
-      createToolCallContext('demo', 'cid', undefined, { declared: new Set(declared), args }),
+      createToolCallContext('demo', 'cid', undefined, { declared: new Set(declared), args, readOnly: true }),
       () => toolError('demo', args, timeout),
     )).content[0].text;
 

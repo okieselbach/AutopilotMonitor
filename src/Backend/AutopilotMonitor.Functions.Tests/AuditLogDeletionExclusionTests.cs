@@ -1,4 +1,7 @@
+using System.Collections.Specialized;
+using AutopilotMonitor.Functions.Functions.Admin;
 using AutopilotMonitor.Functions.Services;
+using AutopilotMonitor.Shared.DataAccess;
 
 namespace AutopilotMonitor.Functions.Tests;
 
@@ -61,5 +64,45 @@ public class AuditLogDeletionExclusionTests
         // the new clause — both noise sources stay filtered.
         var with = TableStorageService.BuildAuditLogFilter(Tenant.ToString(), null, null, excludeDeletions: true);
         Assert.Contains("PerformedBy ne 'System.Maintenance'", with);
+    }
+
+    // ── Only what the retention deleted on its own ──────────────────────────────
+
+    private const string RetentionClause = "(Action ne 'deletion_completed' or PerformedBy ne 'system (maintenance)')";
+
+    [Fact]
+    public void Retention_exclusion_is_the_same_clause_on_both_paths_and_only_when_requested()
+    {
+        var filters = new AuditLogQueryFilters { ExcludeRetentionDeletions = true };
+        var tenant = TableStorageService.BuildAuditLogFilter(Tenant.ToString(), null, null, excludeDeletions: false, filters);
+        var global = TableStorageService.BuildAuditLogFilterWithRowKeyBound(
+            Tenant.ToString(), null, null, rowKeyBound: null, excludeDeletions: false, filters);
+
+        // One parenthesised clause: without the brackets the "or" would undo every other clause of the filter.
+        Assert.Contains(" and " + RetentionClause, tenant);
+        Assert.Contains(" and " + RetentionClause, global);
+        // A deletion an admin started is an admin action: its rows are not excluded by action alone.
+        Assert.DoesNotContain("deletion_started", tenant);
+
+        var without = TableStorageService.BuildAuditLogFilter(
+            Tenant.ToString(), null, null, excludeDeletions: false, new AuditLogQueryFilters { Action = "config_updated" });
+        Assert.DoesNotContain("system (maintenance)", without);
+    }
+
+    [Theory]
+    [InlineData("true", true)]
+    [InlineData("TRUE", true)]
+    [InlineData("false", false)]
+    [InlineData("", false)]
+    public void Retention_exclusion_travels_from_the_query_into_the_next_link(string value, bool excluded)
+    {
+        var parsed = AuditLogFilterRequest.Parse(new NameValueCollection { { "excludeRetentionDeletions", value } });
+        Assert.Equal(excluded, parsed.ExcludeRetentionDeletions);
+        Assert.Equal(!excluded, parsed.IsEmpty);
+
+        // The extras are bound into the continuation fingerprint and echoed on nextLink: a follow-up page
+        // that lost the flag would list the deletions again.
+        var extras = AuditLogFilterRequest.ToExtras(parsed);
+        Assert.Equal(excluded, extras.Contains(new KeyValuePair<string, string?>("excludeRetentionDeletions", "true")));
     }
 }

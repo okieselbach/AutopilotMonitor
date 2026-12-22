@@ -1448,6 +1448,22 @@ export function rankKeywordHits(hits: SearchResult[], terms: string[], corpusSiz
 }
 
 /**
+ * Folds the docs sections that name an error code verbatim into the semantic results, best score first. They all
+ * score 1, so the order among them is a choice: a guide says what to do about the code, the changelog only that
+ * something about it changed, so changelog sections stand behind. scripts/eval-docs-search.ts measures this function,
+ * not a copy.
+ */
+export function foldErrorCodeHits(results: SearchResult[], hits: SearchResult[]): SearchResult[] {
+  const byId = new Map(results.map((r) => [r.id, r] as const));
+  for (const hit of hits) {
+    const existing = byId.get(hit.id);
+    if (!existing || hit.score > existing.score) byId.set(hit.id, hit);
+  }
+  const isChangelog = (r: SearchResult) => Number(r.metadata.section === 'changelog');
+  return [...byId.values()].sort((a, b) => b.score - a.score || isChangelog(a) - isChangelog(b));
+}
+
+/**
  * Puts the docs keyword-fallback hits into the semantic result list; scripts/eval-docs-search.ts measures this
  * function, not a copy. Free slots are filled at the tail, so semantic hits keep the head. With no free slot and
  * a weak semantic head, the keyword hits take the front, keeping one semantic hit so a weak-but-correct one is
@@ -1735,13 +1751,9 @@ export function addSearchOperations(reg: OperationRegistry, ctx: CatalogContext)
         const needles = extractErrorCodeNeedles(query);
         const errorCodeHitIds = new Set<string>();
         if (needles.length > 0 && docsIndex.lexicalMatch) {
-          const byId = new Map(results.map((r) => [r.id, r] as const));
-          for (const hit of docsIndex.lexicalMatch(needles)) {
-            errorCodeHitIds.add(hit.id);
-            const existing = byId.get(hit.id);
-            if (!existing || hit.score > existing.score) byId.set(hit.id, hit);
-          }
-          results = [...byId.values()].sort((a, b) => b.score - a.score);
+          const hits = docsIndex.lexicalMatch(needles);
+          for (const hit of hits) errorCodeHitIds.add(hit.id);
+          results = foldErrorCodeHits(results, hits);
         }
 
         if (section) {

@@ -47,6 +47,9 @@ namespace AutopilotMonitor.Functions.Services.Deletion
 
         private const string CompletedAuditAction = "deletion_completed";
 
+        /// <summary>Performer of the <c>deletion_completed</c> row of a session the retention deleted on its own.</summary>
+        internal const string RetentionPerformer = "system (maintenance)";
+
         // Verification-failure sample cap moved to DeletionProgressConstants so the
         // log line, the persisted progress-blob field, and the downstream OpsEvent all
         // use the same projection.
@@ -756,7 +759,7 @@ namespace AutopilotMonitor.Functions.Services.Deletion
         private static string FormatCompletedPerformer(DeletionActor createdBy)
         {
             if (string.Equals(createdBy.Type, "maintenance", StringComparison.OrdinalIgnoreCase))
-                return "system (maintenance)";
+                return RetentionPerformer;
             if (string.Equals(createdBy.Type, "admin", StringComparison.OrdinalIgnoreCase)
                 && !string.IsNullOrWhiteSpace(createdBy.Actor))
                 return $"system (admin: {createdBy.Actor})";

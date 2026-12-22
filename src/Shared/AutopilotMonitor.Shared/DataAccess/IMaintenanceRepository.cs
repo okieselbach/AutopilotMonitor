@@ -240,11 +240,11 @@ namespace AutopilotMonitor.Shared.DataAccess
     }
 
     /// <summary>
-    /// Optional exact-match field filters for audit-log queries. Each non-empty
-    /// value is folded into the server-side OData filter (and the pagination
-    /// fingerprint by the calling function), so a filtered query never falls back
-    /// to in-memory scanning and pagination tokens stay bound to the filter set.
-    /// All matches are case-sensitive equality on the stored column.
+    /// Optional field filters for audit-log queries. Each one that is set is folded
+    /// into the server-side OData filter (and the pagination fingerprint by the
+    /// calling function), so a filtered query never falls back to in-memory scanning
+    /// and pagination tokens stay bound to the filter set. The four columns match by
+    /// case-sensitive equality on the stored value.
     /// </summary>
     public class AuditLogQueryFilters
     {
@@ -260,12 +260,19 @@ namespace AutopilotMonitor.Shared.DataAccess
         /// <summary>Exact match on the <c>EntityId</c> column (the affected entity's id).</summary>
         public string? EntityId { get; set; }
 
+        /// <summary>
+        /// Leaves out the row the retention writes for each session it deletes on its own. A deletion an admin
+        /// started stays, unlike with the audit page's exclude-deletions view, which drops both.
+        /// </summary>
+        public bool ExcludeRetentionDeletions { get; set; }
+
         /// <summary>True when no filter field is set — callers can skip the filter plumbing entirely.</summary>
         public bool IsEmpty =>
             string.IsNullOrEmpty(Action) &&
             string.IsNullOrEmpty(PerformedBy) &&
             string.IsNullOrEmpty(EntityType) &&
-            string.IsNullOrEmpty(EntityId);
+            string.IsNullOrEmpty(EntityId) &&
+            !ExcludeRetentionDeletions;
     }
 
     public class AuditLogEntry

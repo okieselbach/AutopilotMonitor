@@ -65,11 +65,14 @@ const ROLES: Role[] = [
   // Platform roles raised 2026-12-21 by 205 chars: get_tenants(view="list") filters by detectionImprovementOptOut, so
   // the tenants that platform scope leaves out of session, event and device lists are one call away instead of a
   // scan of every tenant. Every role lowered by 3 chars: vulnerabilities count affected sessions, not devices.
-  { label: 'global-admin', isGlobalAdmin: true, isGlobalReader: false, maxCatalogChars: 45_145 },
-  { label: 'global-reader', isGlobalAdmin: false, isGlobalReader: true, maxCatalogChars: 32_522 },
-  { label: 'tenant-admin', isGlobalAdmin: false, isGlobalReader: false, tenantRole: 'Admin', maxCatalogChars: 23_320 },
-  { label: 'tenant-user', isGlobalAdmin: false, isGlobalReader: false, maxCatalogChars: 22_409 },
-  { label: 'delegated', isGlobalAdmin: false, isGlobalReader: false, delegatedTenantIds: ['11111111-1111-4111-8111-111111111111'], maxCatalogChars: 24_289 },
+  // Raised 2026-12-22 by 84 chars per role: query_logs(source="audit") leaves out the sessions the retention deleted
+  // on its own and takes includeDeletions (1,128 of the 1,283 rows of six days were such deletions, a first page held
+  // nothing else); the fields text lost its list of the searches that answer lean rows, since all of them do.
+  { label: 'global-admin', isGlobalAdmin: true, isGlobalReader: false, maxCatalogChars: 45_229 },
+  { label: 'global-reader', isGlobalAdmin: false, isGlobalReader: true, maxCatalogChars: 32_606 },
+  { label: 'tenant-admin', isGlobalAdmin: false, isGlobalReader: false, tenantRole: 'Admin', maxCatalogChars: 23_404 },
+  { label: 'tenant-user', isGlobalAdmin: false, isGlobalReader: false, maxCatalogChars: 22_493 },
+  { label: 'delegated', isGlobalAdmin: false, isGlobalReader: false, delegatedTenantIds: ['11111111-1111-4111-8111-111111111111'], maxCatalogChars: 24_373 },
 ];
 
 /**

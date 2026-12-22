@@ -147,7 +147,7 @@ describe('lists that can answer an empty page with a nextLink scan on past it', 
     expect(listPages).toHaveLength(2);
     expect(listPages[1].searchParams.get('continuation')).toBe('c2');
     const body = JSON.parse(resultText(result)) as Record<string, unknown>;
-    expect(body[rows]).toEqual([{ sessionId: SESSION }]);
+    expect(body[rows]).toMatchObject([{ sessionId: SESSION }]);
     expect(body.scannedPages).toBe(2);
   });
 

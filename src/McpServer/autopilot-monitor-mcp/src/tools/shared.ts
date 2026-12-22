@@ -389,7 +389,7 @@ export interface ToolResult {
  * own nextLink is deliberately withheld — following it would skip the rows that were dropped.
  */
 export function toolResultText(data: unknown, maxResultSizeChars: number): ToolResult {
-  const text = stringifyResult(data);
+  const text = stringifyResult(withoutSuccessFlag(data));
   if (text.length <= maxResultSizeChars) {
     return {
       content: [{ type: 'text' as const, text }],
@@ -397,6 +397,18 @@ export function toolResultText(data: unknown, maxResultSizeChars: number): ToolR
     };
   }
   return overflowResult(data, text.length, maxResultSizeChars);
+}
+
+/**
+ * The backend puts `success: true` on about half of its answers. On a read it says nothing, since a failure is an
+ * error result, and beside a session it reads like the enrollment's outcome: a reading operation leaves it out. A
+ * write keeps it, there it is the confirmation.
+ */
+function withoutSuccessFlag(data: unknown): unknown {
+  if (getCurrentOperation()?.readOnly !== true) return data;
+  if (typeof data !== 'object' || data === null || (data as { success?: unknown }).success !== true) return data;
+  const { success: _success, ...rest } = data as Record<string, unknown>;
+  return rest;
 }
 
 /** The top-level list a page carries (its largest array-valued property), if any. */

@@ -101,6 +101,7 @@ const LEAN = [
   'startedAt', 'completedAt', 'durationSeconds', 'enrollmentType', 'agentVersion', 'geoCountry',
 ];
 const indexRoutes = [
+  ['filters', { by: 'filters', status: 'Failed' }, LEAN, '/api/global/search/sessions'],
   ['event', EVENT, LEAN, '/api/global/search/sessions-by-event'],
   ['cve', CVE, [...LEAN, 'cve'], '/api/global/search/sessions-by-cve'],
 ] as const;
@@ -160,8 +161,7 @@ describe.each(indexRoutes)('find_sessions(by="%s") rows', (by, args, lean, path)
 describe('find_sessions(by="filters") fields', () => {
   const link = (query: string) => `/api/global/search/sessions?pageSize=50&continuation=tok&status=Failed&${query}`;
 
-  it('stays full rows without fields, refuses an unknown key and sends none for "all"', async () => {
-    expect((await findSessions({ by: 'filters', status: 'Failed' })).requests[0].searchParams.has('fields')).toBe(false);
+  it('refuses an unknown key and sends none for "all"', async () => {
     expect((await findSessions({ by: 'filters', fields: 'geoCity' })).text).toMatch(/unknown key "geoCity"/);
     expect((await findSessions({ by: 'filters', fields: 'all', continuation: link('fields=sessionId') })).requests[0].searchParams.has('fields')).toBe(false);
   });
@@ -177,6 +177,58 @@ describe('find_sessions(by="filters") fields', () => {
 
     expect(call.requests[0].pathname).toBe('/api/global/raw/sessions');
     expect(call.requests[0].searchParams.get('fields')).toBe('SessionId,OsEdition');
+  });
+
+  it('format="raw" without fields answers every stored column, empty ones included, and no marker', async () => {
+    const row = { RowKey: 'r1', SessionId: 's1', FailureReason: '' };
+    const call = await findSessions({ by: 'filters', format: 'raw' }, () => ({ success: true, count: 1, sessions: [row] }));
+
+    expect(call.requests[0].searchParams.has('fields')).toBe(false);
+    expect(call.body.sessions).toEqual([row]);
+    expect(call.body).not.toHaveProperty('omittedFields');
+  });
+
+  // An exact filter names its value; a range or a prefix leaves it open, so the row has to say it.
+  it.each([
+    [{ rebootCountMin: 5 }, ['rebootCount']],
+    [{ rebootCountMin: 2, rebootCountMax: 4, osBuild: '26100' }, ['osBuild', 'rebootCount']],
+    [{ imeAgentVersionPrefix: '1.109.' }, ['imeAgentVersion']],
+    [{ imeAgentVersion: '1.109.102.0', connectionType: 'WiFi' }, []],
+  ])('lean rows of %j also carry %j', async (filter, columns) => {
+    const call = await findSessions({ by: 'filters', ...filter });
+
+    expect(call.requests[0].searchParams.get('fields')).toBe([...LEAN, ...columns].join(','));
+    expect(call.body.omittedFields).toEqual(omittedFrom([...LEAN, ...columns]));
+  });
+});
+
+describe('full session rows leave out the columns without a value', () => {
+  // Cut from a full row as the search routes answer it: most of the text columns of a session that went well are empty.
+  const FULL = {
+    sessionId: 's1', status: 'Succeeded', failureReason: '', failureSource: '', reconcileReason: '', deletionState: '',
+    rebootCount: 0, isCloudPc: false, osBuild: '26200.8524',
+  };
+  const TRIMMED = { sessionId: 's1', status: 'Succeeded', rebootCount: 0, isCloudPc: false, osBuild: '26200.8524' };
+  const reply = () => ({ success: true, count: 1, sessions: [FULL] });
+
+  it.each([{ by: 'filters' }, EVENT, CVE])('fields="all" of %j', async (args) => {
+    expect((await findSessions({ ...args, fields: 'all' }, reply)).body.sessions).toEqual([TRIMMED]);
+  });
+
+  it('a projected row keeps them: the caller named the column, or the marker did not list it', async () => {
+    expect((await findSessions({ by: 'filters' }, reply)).body.sessions).toEqual([FULL]);
+    expect((await findSessions({ by: 'filters', fields: 'sessionId,failureReason' }, reply)).body.sessions).toEqual([FULL]);
+  });
+
+  it('get_session(view="record"), whose session stands in one envelope', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => {
+      const body = { success: true, session: FULL };
+      return { ok: true, status: 200, json: async () => body, text: async () => JSON.stringify(body) } as unknown as Response;
+    }));
+    const { handler, inputSchema } = captureTools(ROLES.globalAdmin).get_session;
+    const result = await runWithCaller(GA, () => handler(inputSchema.parse({ view: 'record', sessionId: '0f0f0f0f-1111-4222-8333-444444444444' })));
+
+    expect(JSON.parse(result.content[0].text)).toEqual({ session: TRIMMED, analysis: null });
   });
 });
 
@@ -217,11 +269,12 @@ describe('find_sessions(by="location") fields', () => {
     expect(call.body.sessions).toEqual([{ connectionType: 'WiFi', autopilotGroupTag: null }]);
   });
 
-  it('"all" answers the full rows as they are', async () => {
+  it('"all" answers the full rows without their empty columns', async () => {
     const call = await findSessions({ ...LOCATION, fields: 'all' }, reply);
 
     expect(call.requests[0].searchParams.get('full')).toBe('1');
-    expect(call.body.sessions).toEqual([full(1)]);
+    const { failureReason: _empty, ...row } = full(1);
+    expect(call.body.sessions).toEqual([row]);
   });
 
   it('the nextLink keeps the projection, and a follow-up with its own fields replaces it', async () => {

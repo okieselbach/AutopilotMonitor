@@ -87,7 +87,7 @@ describe('toolResultText: advice inside an operation', () => {
   const blob = { blob: 'x'.repeat(CAP + 1) };
   const adviceIn = async (declared: string[], args: Record<string, unknown>) =>
     bodyOf(await runWithToolCallContext(
-      createToolCallContext('demo', 'cid', undefined, { declared: new Set(declared), args }),
+      createToolCallContext('demo', 'cid', undefined, { declared: new Set(declared), args, readOnly: true }),
       () => toolResultText(blob, CAP),
     )).advice;
 

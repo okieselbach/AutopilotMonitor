@@ -366,7 +366,7 @@ describe('every metric with a window states it', () => {
         totals: { requests: 0 } as GetGlobalMcpUsageOverviewResponse['totals'],
         tools: [], tenants: [], quotaHits: [], minuteLimits: { accounts: [] },
       } satisfies Partial<GetGlobalMcpUsageOverviewResponse>,
-      start: '20261213',
+      start: '2026-12-13',
     },
   };
 

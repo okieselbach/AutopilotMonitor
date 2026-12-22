@@ -61,19 +61,29 @@ const TIME: TimeAttributionMetricsResponse = {
   daily: [aggregate('user_driven', '2026-12-01'), aggregate('user_driven', '2026-12-02'), aggregate('whiteglove', '2026-12-01')],
 };
 
-function cell(version: string, patternId: string): ImePatternHealthCell {
-  return { version, patternId, sessions: 10, sessionsWithHit: 9, hits: 12, rate: 0.9 };
+function cell(version: string, patternId: string, sessions: number, sessionsWithHit: number): ImePatternHealthCell {
+  return { version, patternId, sessions, sessionsWithHit, hits: 2 * sessionsWithHit, rate: sessionsWithHit / sessions };
 }
 
+// Two versions as the route answers them: IME-A drops on the newer one, IME-B rises, IME-LATE shipped after the
+// first sessions of a version were counted, IME-OLD is retired and only the statistics still know it.
 const IME: ImePatternHealthResponse = {
   baselineVersion: '1.90.0.1',
   minBaselineSessions: 20,
   expectedHitRate: 0.5,
   minCandidateSessions: 10,
-  catalog: { source: 'github', patternCount: 2 },
+  catalog: { source: 'github', patternCount: 3 },
   versions: [{ version: '1.90.0.1', sessions: 30 }, { version: '1.91.0.1', sessions: 12 }],
-  patterns: [{ patternId: 'IME-A', enabled: true, baselineRate: 0.9, expected: true }, { patternId: 'IME-B', enabled: true, baselineRate: 0.9, expected: true }],
-  cells: [cell('1.90.0.1', 'IME-A'), cell('1.90.0.1', 'IME-B'), cell('1.91.0.1', 'IME-A'), cell('1.91.0.1', 'IME-B')],
+  patterns: [
+    { patternId: 'IME-A', category: 'always', enabled: true, baselineRate: 29 / 30, expected: true },
+    { patternId: 'IME-B', category: 'always', enabled: true, baselineRate: 11 / 30, expected: false },
+    { patternId: 'IME-LATE', category: 'currentPhase', enabled: true, baselineRate: 20 / 29, expected: true },
+    { patternId: 'IME-OLD', enabled: false, expected: false },
+  ],
+  cells: [
+    cell('1.90.0.1', 'IME-A', 30, 29), cell('1.90.0.1', 'IME-B', 30, 11), cell('1.90.0.1', 'IME-LATE', 29, 20),
+    cell('1.91.0.1', 'IME-A', 12, 7), cell('1.91.0.1', 'IME-B', 12, 8), cell('1.91.0.1', 'IME-LATE', 11, 7),
+  ],
   alerts: [],
   generatedAt: '2026-12-19T00:00:00Z',
 };
@@ -238,35 +248,58 @@ describe('get_metrics(metric="time"): daily rows by scope', () => {
 });
 
 describe('shapeImePatternHealth', () => {
-  const { cells: _cells, ...summary } = IME;
+  const { cells: _cells, patterns: _patterns, ...summary } = IME;
+  // Rates to four decimals; enabled only where it is false.
+  const A = { patternId: 'IME-A', category: 'always', expected: true, baselineRate: 0.9667 };
+  const B = { patternId: 'IME-B', category: 'always', expected: false, baselineRate: 0.3667 };
+  const LATE = { patternId: 'IME-LATE', category: 'currentPhase', expected: true, baselineRate: 0.6897 };
+  const OLD = { patternId: 'IME-OLD', expected: false, enabled: false };
 
   it('omits the matrix without a filter and keeps versions, patterns and alerts', () => {
     expect(shapeImePatternHealth(IME, {})).toEqual({
       ...summary,
-      cellsNote: '4 cells (hit rate per IME version and pattern) omitted: pass imeAgentVersion or patternId.',
+      patterns: [A, B, LATE, OLD],
+      cellsNote: '6 cells (hit rate per IME version and pattern) omitted: pass imeAgentVersion or patternId.',
     });
   });
 
-  it('keeps the cells of one version, one pattern or both', () => {
-    expect(shapeImePatternHealth(IME, { imeAgentVersion: '1.91.0.1' }).cells).toEqual([cell('1.91.0.1', 'IME-A'), cell('1.91.0.1', 'IME-B')]);
-    expect(shapeImePatternHealth(IME, { patternId: 'IME-B' }).cells).toEqual([cell('1.90.0.1', 'IME-B'), cell('1.91.0.1', 'IME-B')]);
-    expect(shapeImePatternHealth(IME, { imeAgentVersion: '1.90.0.1', patternId: 'IME-A' }).cells).toEqual([cell('1.90.0.1', 'IME-A')]);
+  it('one version: each pattern once, its rate there beside the baseline, the largest drop first', () => {
+    const shaped = shapeImePatternHealth(IME, { imeAgentVersion: '1.91.0.1' });
+
+    expect(shaped).not.toHaveProperty('cells');
+    expect(shaped.versions).toEqual([IME.versions[1]]);
+    expect(shaped.patterns).toEqual([
+      { ...A, rate: 0.5833, sessionsWithHit: 7, hits: 14 },
+      // Counted in 11 of the version's 12 sessions: only then the row names its own number.
+      { ...LATE, rate: 0.6364, sessionsWithHit: 7, hits: 14, sessions: 11 },
+      { ...B, rate: 0.6667, sessionsWithHit: 8, hits: 16 },
+      OLD, // no count on this version, so nothing to compare
+    ]);
+    expect(shaped.axesNote).toBe('1 other versions omitted: the call without the filter lists them all.');
   });
 
-  it('keeps of the filtered axis the named entry and says how many it left out; the other axis stays whole', () => {
-    const byPattern = shapeImePatternHealth(IME, { patternId: 'IME-B' });
-    expect(byPattern.patterns).toEqual([IME.patterns[1]]);
-    expect(byPattern.versions).toEqual(IME.versions);
-    expect(byPattern.axesNote).toBe('1 other patterns omitted: the call without the filter lists them all.');
+  it('one pattern: one cell per version, without the id every cell would repeat', () => {
+    const shaped = shapeImePatternHealth(IME, { patternId: 'IME-B' });
 
-    const byVersion = shapeImePatternHealth(IME, { imeAgentVersion: '1.91.0.1' });
-    expect(byVersion.versions).toEqual([IME.versions[1]]);
-    expect(byVersion.patterns).toEqual(IME.patterns);
-    expect(byVersion.axesNote).toBe('1 other versions omitted: the call without the filter lists them all.');
+    expect(shaped.patterns).toEqual([B]);
+    expect(shaped.versions).toEqual(IME.versions);
+    expect(shaped.cells).toEqual([
+      { version: '1.90.0.1', sessions: 30, sessionsWithHit: 11, hits: 22, rate: 0.3667 },
+      { version: '1.91.0.1', sessions: 12, sessionsWithHit: 8, hits: 16, rate: 0.6667 },
+    ]);
+    expect(shaped.axesNote).toBe('3 other patterns (1 retired) omitted: the call without the filter lists them all.');
+  });
 
-    const both = shapeImePatternHealth(IME, { imeAgentVersion: '1.90.0.1', patternId: 'IME-A' });
-    expect(both.axesNote).toBe('1 other versions and 1 other patterns omitted: the call without the filter lists them all.');
-    expect(both.alerts).toEqual(IME.alerts);
+  it('both filters: the one pattern of the one version, and what each axis left out', () => {
+    const shaped = shapeImePatternHealth(IME, { imeAgentVersion: '1.90.0.1', patternId: 'IME-A' });
+
+    expect(shaped.patterns).toEqual([{ ...A, rate: 0.9667, sessionsWithHit: 29, hits: 58 }]);
+    expect(shaped.axesNote).toBe('1 other versions and 3 other patterns (1 retired) omitted: the call without the filter lists them all.');
+  });
+
+  it('rounds the baseline rate of an alert like every other rate', () => {
+    const alert = { version: '1.91.0.1', patternId: 'IME-A', baselineVersion: '1.90.0.1', baselineRate: 29 / 30, sessions: 12, flaggedAt: '2026-12-19T00:00:00Z' };
+    expect(shapeImePatternHealth({ ...IME, alerts: [alert] }, {}).alerts).toEqual([{ ...alert, baselineRate: 0.9667 }]);
   });
 
   it('says where the valid values are when nothing matches, and keeps both axes whole', () => {
@@ -275,7 +308,7 @@ describe('shapeImePatternHealth', () => {
     expect(shaped.cells).toEqual([]);
     expect(shaped.cellsNote).toBe('No cell matches: take the version from versions[] and the patternId from patterns[].');
     expect(shaped.versions).toEqual(IME.versions);
-    expect(shaped.patterns).toEqual(IME.patterns);
+    expect(shaped.patterns).toEqual([A, B, LATE, OLD]);
     expect(shaped).not.toHaveProperty('axesNote');
   });
 });
@@ -287,6 +320,6 @@ describe('get_metrics(metric="ime_patterns")', () => {
 
     expect(sent[0].url.pathname).toBe('/api/metrics/ime-pattern-health');
     expect(sent[0].url.search).toBe('');
-    expect(body.cells).toEqual([cell('1.90.0.1', 'IME-A'), cell('1.91.0.1', 'IME-A')]);
+    expect((body.cells as Array<{ version: string }>).map((c) => c.version)).toEqual(['1.90.0.1', '1.91.0.1']);
   });
 });

@@ -85,7 +85,7 @@ describe('get_session(view="diagnostics")', () => {
     expect(apiFetchMock).toHaveBeenCalledTimes(1); // fails before minting a ticket
   });
 
-  it('mints a ticket and returns an absolute downloadUrl + a pointer to the layout resource', async () => {
+  it('mints a ticket and returns an absolute downloadUrl; how to use it stands once, in the notes', async () => {
     apiFetchMock
       .mockResolvedValueOnce(sessionEnvelope('AgentDiagnostics-x.zip'))
       .mockResolvedValueOnce({
@@ -104,10 +104,11 @@ describe('get_session(view="diagnostics")', () => {
     expect(payload.downloadUrl).toBe(`${API_BASE_URL}/api/diagnostics/download?t=ABC`);
     expect(payload.sizeBytes).toBe(12345);
     expect(payload.destination).toBe('CustomerSas');
-    // The ~5k-character layout is a static resource, read once per conversation — not repeated per ticket.
-    expect(payload.zipMap).toBeUndefined();
-    expect(payload.zipLayoutResource).toContain('diag_zip_layout');
-    expect(payload.instructions).toMatch(/no auth header/i);
+    expect(payload.expiresAt).toBe('2026-06-22T10:10:00Z');
+    for (const key of ['instructions', 'zipLayoutResource', 'zipMap']) expect(payload).not.toHaveProperty(key);
+    const notes = res.content.map((block) => block.text).find((text) => text.startsWith('Notes: '));
+    expect(notes).toMatch(/without an auth header .*until expiresAt/);
+    expect(notes).toContain('get_resource(name="diag_zip_layout")');
   });
 
   it('POSTs blobName in the body and scopes the ticket with tenantId', async () => {

@@ -369,7 +369,7 @@ export function registerOperationTool(server: McpServer, spec: ToolSpec, registr
           if (error instanceof InvalidArgumentsError) throw error;
           return toolError(label, args, error);
         }
-      }, argPolicies.get(opKey), { declared: declaredArgs.get(opKey)!, args });
+      }, argPolicies.get(opKey), { declared: declaredArgs.get(opKey)!, args, readOnly: op.annotations.readOnlyHint === true });
     } catch (error: unknown) {
       if (error instanceof InvalidArgumentsError) return invalidArguments(label, error.message);
       throw error;

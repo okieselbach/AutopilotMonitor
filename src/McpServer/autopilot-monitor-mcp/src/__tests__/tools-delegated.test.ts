@@ -15,6 +15,7 @@ import { z } from 'zod';
 import { runWithCaller } from '../client.js';
 import { tenantIdDescription } from '../tools/shared.js';
 import { delegatedTenantListView } from '../tools/admin.js';
+import { LEAN_SESSION_FIELDS } from '../tools/session-fields.js';
 import type { CatalogContext } from '../tools/catalog.js';
 import { callTool, captureTools, resultText, ROLES, type ToolCallResult } from './helpers/catalog-harness.js';
 
@@ -337,11 +338,32 @@ describe('get_metrics(metric="fleet") — the ONE delegated operation without a 
     expect(urls.every((u) => !u.includes('tenantId='))).toBe(true);
     const body = JSON.parse(resultText(r));
     expect(body.stats).toEqual({ days: 7, activeCount: 1 });
-    expect(body.sessions).toEqual([{ sessionId: 's1' }]);
+    expect(body.sessions).toMatchObject([{ sessionId: 's1' }]);
     expect(body.nextLink).toContain('/api/global/sessions');
     expect(body.managedTenants).toEqual([MANAGED, 'cccc-3333', 'dddd-4444']);
     expect(body).not.toHaveProperty('quotaExcludedTenants');
     expect(body).not.toHaveProperty('quotaNote');
+  });
+
+  it('answers the lean rows of every session list and says, on its first page, where the other columns are', async () => {
+    const full = { sessionId: 's1', status: 'Failed', failureReason: 'enrollment_failed', osBuild: '26200.8524', failureSnapshotJson: '' };
+    stubFleetFetch({
+      '/api/global/stats/sessions': { success: true, stats: { days: 7 } },
+      '/api/global/sessions': { success: true, count: 1, sessions: [full] },
+    });
+    const first = JSON.parse(resultText(await call(ROLES.delegated, MSP, 'get_metrics', { metric: 'fleet' })));
+    const next = JSON.parse(resultText(await call(ROLES.delegated, MSP, 'get_metrics',
+      { metric: 'fleet', continuation: '/api/global/sessions?days=7&pageSize=25&continuation=abc' })));
+
+    for (const page of [first, next]) {
+      expect(Object.keys(page.sessions[0])).toEqual([...LEAN_SESSION_FIELDS]);
+      expect(page.sessions[0]).toMatchObject({ sessionId: 's1', status: 'Failed', failureReason: 'enrollment_failed' });
+    }
+    expect(first.omittedFields).toContain('osBuild');
+    // The operation takes no fields=, so its marker names the search that does.
+    expect(first.omittedNote).toContain('find_sessions(by="filters") lists the same sessions with the columns its fields= names');
+    expect(first.omittedNote).not.toContain('Re-run with fields=');
+    expect(next).not.toHaveProperty('omittedFields');
   });
 
   it('a follow-up page fetches only the session list (stats are first-page only) and never carries quota-exclusion keys', async () => {

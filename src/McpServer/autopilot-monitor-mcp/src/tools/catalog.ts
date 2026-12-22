@@ -125,18 +125,20 @@ export function catalogSpecs(ctx: CatalogContext): ToolSpec[] {
         diagnostics: {
           line: 'a ~10-minute download URL for the agent diagnostics ZIP (agent and IME logs, DecisionCore journal); needs a client that can download and unzip.',
           notes:
-            'Download without an auth header and unzip locally; the backend never parses the archive. Read the files in ' +
-            'the order of get_resource(name="diag_zip_layout"); AppWorkload*.log can be hundreds of MB — grep it, never ' +
-            'read it whole. Correlating the agent log with query_events is the strongest root-cause path. ' +
-            'available=false: no package was uploaded (upload mode Off, or OnFailure on a successful session) — ' +
-            'continue with the backend telemetry.',
+            'Download from downloadUrl without an auth header (it carries a signed ticket until expiresAt; call this view ' +
+            'again for a fresh one) and unzip locally; the backend never parses the archive. Read the files in the order of ' +
+            'get_resource(name="diag_zip_layout"); AppWorkload*.log can be hundreds of MB — grep it, never read it whole. ' +
+            'Correlating the agent log with query_events is the strongest root-cause path; search_knowledge(source="rules") ' +
+            'finds the rules and patterns for what it shows.',
         },
         export: {
           line: 'a ~10-minute download URL for every stored row of a session of your own tenant, to fill a local emulator; sessions of other tenants are refused.',
           notes:
-            'Takes no tenantId: the session must belong to your own tenant. For a session of another tenant, copy it ' +
-            'into your own tenant with manage_session(action="copy") first, which replaces its identities, then export ' +
-            'the copy.',
+            'Download from downloadUrl without an auth header (it carries a signed ticket until expiresAt; call this view ' +
+            'again for a fresh one) and save it as fileName: gzip-compressed JSON with every stored row of the session, each ' +
+            'column with its storage type, built when you download it. Takes no tenantId: the session must belong to your ' +
+            'own tenant. For a session of another tenant, copy it into your own tenant with manage_session(action="copy") ' +
+            'first, which replaces its identities, then export the copy.',
         },
       },
     },
@@ -222,7 +224,7 @@ export function catalogSpecs(ctx: CatalogContext): ToolSpec[] {
       operations: {
         filters: {
           line: 'by status, device, versions, dates, network, Autopilot profile or deviceProperties; format="raw" returns the literal stored rows.',
-          notes: `${FILLED_PAGE_NOTE} A full session row is ~1.8 KB: for counting pass a lean fields= projection.`,
+          notes: `${FILLED_PAGE_NOTE} For counting, fields="sessionId,status" is enough.`,
         },
         event: {
           line: 'sessions that contain an event type (e.g. app_install_failed), from the event-type index.',
@@ -310,9 +312,6 @@ export function catalogSpecs(ctx: CatalogContext): ToolSpec[] {
         },
         telemetry: {
           line: 'KQL against a telemetry store (store=backend|web|mcp); summarize and take instead of retrying a timeout.',
-          notes:
-            'partial=true: the store cut the result (partialReason). There is no continuation: narrow the window, ' +
-            'summarize, cap with take.',
         },
       },
     },
@@ -649,7 +648,7 @@ function metricsSpec(ctx: CatalogContext, tenantId: z.ZodType, continuation: z.Z
             'reEnrolled7d = the same device registered another terminal session within 7 days (reEnrollRatePct null below ' +
             '20 eligible). Overrides count against the PRIOR path. A Succeeded path with a Failed-level re-enrollment rate ' +
             'reconciles too boldly; a rising sweep:* or maxlife:* share is an agent-liveness signal. lift and ' +
-            'reEnrollRatePct null = withheld. Rows come from the 4-hourly maintenance sweep (computedAt).',
+            'reEnrollRatePct null = withheld. Rows come from the 4-hourly maintenance sweep (computedAt).' + optOutCounted,
         },
         ime_patterns: {
           line: 'IME log-pattern drift per IME version and the open drift alerts.',
@@ -661,7 +660,10 @@ function metricsSpec(ctx: CatalogContext, tenantId: z.ZodType, continuation: z.Z
             'not those of flaggedAt. Figures are cumulative since the agent began sending pattern counts, without a ' +
             'window. versions[].sessions = sessions that sent pattern counts on that version (the most any pattern saw); ' +
             'fleetSessions = every session seen on it. Versions without pattern counts are missing here: ' +
-            'get_metrics(metric="ime_versions") lists them all. Next for an alert: find_sessions with imeAgentVersion, ' +
+            'get_metrics(metric="ime_versions") lists them all. With imeAgentVersion each pattern row carries rate, ' +
+            'sessionsWithHit and hits on that version beside baselineRate, the largest drop first; sessions stands in a ' +
+            'row only when fewer sessions counted that pattern. enabled=false marks a retired pattern. ' +
+            'Next for an alert: find_sessions with imeAgentVersion, ' +
             'get_session(view="diagnostics"), validate the pattern against the real IME log, fix rules/ime-log-patterns.',
         },
         growth: { line: 'signups per day and whether they started enrolling; segments and plans.' },

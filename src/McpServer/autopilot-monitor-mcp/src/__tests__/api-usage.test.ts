@@ -103,7 +103,7 @@ describe('shapeOverview — summary', () => {
     const out = shapeOverview(overview(), 'summary');
 
     expect(out.view).toBe('summary');
-    expect(out.window).toEqual({ from: '20261007', to: '20261105' });
+    expect(out.window).toEqual({ from: '2026-10-07', to: '2026-11-05' });
     expect(out.telemetry).toEqual({ requestsAvailable: true, mcpLogAvailable: true, mcpLogFrom: null, partial: false });
     expect(out.totals).toMatchObject({ calls: 40, mcpOnlyCalls: 4, requests: 24, limitAccounts: 1 });
     expect(out.lists).toEqual({ tools: 2, tenants: 2, quotaHits: 1, minuteLimits: 2 });
@@ -117,7 +117,8 @@ describe('shapeOverview — summary', () => {
     expect(contoso).toMatchObject({ domainName: 'contoso.com', plan: 'community', accounts: 1, today: { used: 30, limit: 100 }, month: { used: 90, limit: 250 } });
     expect(unnamed.domainName).toBeNull();
 
-    expect((out.quotaHits as Array<Record<string, unknown>>)[0]).toMatchObject({ domainName: 'contoso.com', principal: 'alice@contoso.com', used: 50, limit: 50 });
+    expect((out.quotaHits as Array<Record<string, unknown>>)[0]).toMatchObject(
+      { date: '2026-11-05', domainName: 'contoso.com', principal: 'alice@contoso.com', used: 50, limit: 50 });
     const minuteLimits = out.minuteLimits as { mcpServerLimit: number; accounts: Array<Record<string, unknown>> };
     expect(minuteLimits.mcpServerLimit).toBe(60);
     expect(minuteLimits.accounts.map((m) => [m.principal, m.domainName, m.sharePercent])).toEqual([
@@ -142,7 +143,7 @@ describe('shapeOverview — summary', () => {
     }), 'summary');
 
     expect(out.totals).toMatchObject({ calls: null, mcpOnlyCalls: null, requests: 24 });
-    expect(out.telemetry).toEqual({ requestsAvailable: false, mcpLogAvailable: false, mcpLogFrom: '20261020', partial: true });
+    expect(out.telemetry).toEqual({ requestsAvailable: false, mcpLogAvailable: false, mcpLogFrom: '2026-10-20', partial: true });
   });
 });
 
@@ -154,6 +155,8 @@ describe('shapeOverview — one list in full', () => {
     const [only] = out.tenants as Array<{ accounts: Array<Record<string, unknown>> }>;
     expect(only.accounts.map((a) => a.principal)).toEqual(['alice@contoso.com', 'carol@contoso.com']);
     expect(only.accounts[0]).toMatchObject({ plan: 'community', today: { used: 12, limit: 50 }, month: { used: 40, limit: 250 }, role: null });
+    expect(shapeOverview(overview({ tenants: [tenant(TENANT_A, 'contoso.com', [account('alice@contoso.com', { peakDay: '20261103' })])] }), 'tenants'))
+      .toMatchObject({ tenants: [{ accounts: [{ peakDay: '2026-11-03' }] }] });
     expect(only.accounts[1]).toMatchObject({ today: { used: null, limit: 50 }, month: { used: null, limit: 250 } });
   });
 
@@ -164,7 +167,8 @@ describe('shapeOverview — one list in full', () => {
 
     expect(shapeOverview(data, 'quotaHits').quotaHits).toHaveLength(1);
     expect(shapeOverview(data, 'minuteLimits')).toMatchObject({ mcpServerLimit: 60 });
-    expect(shapeOverview(data, 'daily').daily).toEqual(data.daily);
+    // The counters key a day yyyyMMdd; the answer writes it like every other metric, the counts stay.
+    expect(shapeOverview(data, 'daily').daily).toEqual(data.daily.map((day) => ({ ...day, date: '2026-11-05' })));
     for (const view of ['tools', 'tenants', 'quotaHits', 'minuteLimits', 'daily'] as const) {
       expect(shapeOverview(data, view)).not.toHaveProperty('totals');
     }
@@ -187,6 +191,7 @@ describe('shapeOrganization', () => {
 
     const out = shapeOrganization(data);
     expect(out).toMatchObject({ view: 'organization', plan: 'community', today: { used: 10, limit: 100 }, month: { used: 42, limit: 250 }, requests: 42 });
+    expect(out).toMatchObject({ window: { from: '2026-11-01', to: '2026-11-05' }, daily: [{ date: '2026-11-05', requests: 10 }] });
     expect((out.accounts as Array<Record<string, unknown>>)[1]).toEqual(
       { principal: null, userId: 'oid-2', requestsInRange: 2, requestsToday: 0, requestsThisMonth: 2, lastRequestAt: null });
   });
@@ -212,12 +217,12 @@ describe('shapeAccount', () => {
       { tool: 'get_session.summary', requests: 18, paths: [{ path: 'sessions/{id}', requests: 9 }, { path: 'sessions/{id}/events', requests: 9 }] },
       { tool: NO_TOOL, requests: 1, paths: [{ path: 'auth/me', requests: 1 }] },
     ]);
-    expect(out.byDay).toEqual([{ date: '20261104', requests: 6 }, { date: '20261105', requests: 13 }]);
+    expect(out.byDay).toEqual([{ date: '2026-11-04', requests: 6 }, { date: '2026-11-05', requests: 13 }]);
   });
 
   it('answers an account without rows with zeros, not an error', () => {
     expect(shapeAccount({ userId: OID, records: [] }, { from: '20261105', to: '20261105' }))
-      .toEqual({ view: 'account', userId: OID, principal: null, tenantId: null, window: { from: '20261105', to: '20261105' }, requests: 0, byTool: [], byDay: [] });
+      .toEqual({ view: 'account', userId: OID, principal: null, tenantId: null, window: { from: '2026-11-05', to: '2026-11-05' }, requests: 0, byTool: [], byDay: [] });
   });
 });
 

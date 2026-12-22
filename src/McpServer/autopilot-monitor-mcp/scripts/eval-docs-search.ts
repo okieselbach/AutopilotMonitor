@@ -3,7 +3,7 @@
  *
  * Exists because a single anecdote is not evidence: a change that fixes one query says nothing about how many it
  * breaks. This script replays the handler's ranking over the published docs with the shipped building blocks
- * (extractDistinctiveTerms, rankKeywordHits, mergeKeywordHits, WEAK_SEMANTIC_SCORE), varies one decision per
+ * (extractDistinctiveTerms, foldErrorCodeHits, rankKeywordHits, mergeKeywordHits, WEAK_SEMANTIC_SCORE), varies one decision per
  * strategy, and compares each strategy with the one before the keyword weight, call by call.
  *
  * It proves itself before it compares: the shipped strategy has to give the real handler's answer for every
@@ -31,6 +31,7 @@ import { VectorSearchProvider } from '../src/vector-search-provider.js';
 import {
   extractDistinctiveTerms,
   extractErrorCodeNeedles,
+  foldErrorCodeHits,
   KEYWORD_MIN_SHARE,
   mergeKeywordHits,
   rankKeywordHits,
@@ -225,14 +226,7 @@ function answer(c: Candidates, call: Call, s: Strategy, corpusSize: number): Hit
   const { topK, minScore, section } = call;
   const fetchK = section ? topK * 4 : topK;
   let results = c.semantic.filter((r) => r.score >= minScore).slice(0, fetchK);
-  if (c.needleHits.length > 0) {
-    const byId = new Map(results.map((r) => [r.id, r] as const));
-    for (const hit of c.needleHits) {
-      const existing = byId.get(hit.id);
-      if (!existing || hit.score > existing.score) byId.set(hit.id, hit);
-    }
-    results = [...byId.values()].sort((a, b) => b.score - a.score);
-  }
+  if (c.needleHits.length > 0) results = foldErrorCodeHits(results, c.needleHits);
   if (section) results = results.filter((r) => r.metadata.section === section);
   results = results.slice(0, topK);
 

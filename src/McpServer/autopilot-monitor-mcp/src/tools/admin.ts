@@ -3,7 +3,7 @@ import { ApiError, apiFetch, buildQuery, DEFAULT_FIRST_PAGE_SIZE, effectivePageS
 import { defineOp, type OperationRegistry } from './operation-tool.js';
 import type { CatalogContext } from './catalog.js';
 import { getResourceContent, withEventTypeNote, RESOURCE_NAMES } from '../resource-catalog.js';
-import { ALL_FIELDS, LEAN_LOCATION_ROW_KEYS, LOCATION_NOTE, LOCATION_ROW_KEYS, SESSION_FIELDS_DESCRIPTION, SESSION_ROW_CHARS, leanRowsOmission, locationProjection, parseSessionFields, projectRow, rowCharsOf, withProjection } from './session-fields.js';
+import { ALL_FIELDS, FLEET_WAY_BACK, LEAN_LOCATION_ROW_KEYS, LEAN_SESSION_FIELDS, LOCATION_NOTE, LOCATION_ROW_KEYS, SESSION_FIELDS_DESCRIPTION, SESSION_ROW_CHARS, leanRowsOmission, locationProjection, parseSessionFields, projectRow, withoutEmptyColumns, withProjection } from './session-fields.js';
 import { InvalidArgumentsError, READ_ONLY, READ_ONLY_OPEN, MUTATING, MAX_RESULT_SIZE_CHARS, LEAN_RAW_EVENT_FIELDS, LEAN_RAW_EVENT_OMISSION, leanFieldSelection, withEventLogTimeNote, sharedRanks, calendarWindow, rollingWindow, scanCappedPage, toolResultText, SessionIdSchema, TenantGuidSchema, ObjectIdSchema, tenantIdDescription, pageSizeDescription, CONTINUATION_DESCRIPTION, ContinuationSchema, trailingWindow, boundedWindowInput, windowBounds, windowDates, windowTimespan, offsetPageRequest, offsetNextLink, type OffsetPage, type PageSizeCapMark } from './shared.js';
 import { API_BASE_URL } from '../config.js';
 import { collectDeploymentState } from '../deployment-state.js';
@@ -90,8 +90,10 @@ export function buildFleetOverview(
     ...(managedTenants ? { managedTenants } : {}),
     ...(stats ? { stats: stats.stats } : {}),
     count: sessions.count,
-    sessions: sessions.sessions,
+    // The route takes no fields=, so the tool keeps the lean keys of every other session list.
+    sessions: (sessions.sessions ?? []).map((row) => projectRow({ ...row }, LEAN_SESSION_FIELDS)),
     ...(sessions.nextLink ? { nextLink: sessions.nextLink } : {}),
+    ...(stats ? leanRowsOmission(LEAN_SESSION_FIELDS, '', FLEET_WAY_BACK) : {}),
     // How the scan found the page: an empty page with a nextLink is only honest with moreToScan.
     ...(scannedPages !== undefined ? { scannedPages } : {}),
     ...(moreToScan ? { moreToScan, recallNote } : {}),
@@ -103,6 +105,7 @@ import { shapeVerdictCalibration } from '../verdict-calibration-shape.js';
 import { MCP_USAGE_VIEWS, shapeAccount, shapeOrganization, shapeOverview, usageWindow } from '../api-usage-shape.js';
 import { TENANT_ACTIVITY_CAPS, TENANT_ACTIVITY_VIEWS, shapeTenantActivity } from '../tenant-activity-shape.js';
 import { shapeAgentEfficiency, shapeGeography, shapeUsageMetrics } from '../metrics-shape.js';
+import { withParsedDetails } from '../json-text.js';
 import type {
   AgentEfficiencyMetricsResponse,
   AppMetricsResponse,
@@ -523,6 +526,15 @@ const UNMATCHED_SOFTWARE_PATH = '/api/vulnerability/unmatched-software';
 /** The platform team's annotation lane, the one manage_session(action="annotate") writes; tenants never see it. */
 const PLATFORM_ANNOTATION_LANE = 'globaladmin' satisfies AnnotationLane;
 
+/** What an incomplete telemetry result needs said; a complete one carries no word of it. */
+const PARTIAL_QUERY_NOTE =
+  'The store cut this result (partialReason) and there is no continuation: narrow the window, summarize, or cap with take.';
+
+/** The marker of an audit page without the retention's own deletions. */
+const RETENTION_DELETIONS_NOTE =
+  'Sessions the retention deleted on its own are left out: includeDeletions=true lists them too. Deletions an admin ' +
+  'started are in the list.';
+
 export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext): void {
   const { ga, strictGa, delegated } = ctx;
   // get_metrics(metric="mcp_usage") — platform scope only (GA and Global Reader); not registered for tenant users
@@ -661,7 +673,9 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
         totalCount: data?.totalCount ?? all.length,
         count: slice.length,
         offset: page.offset,
-        sessions: keys ? slice.map((row) => projectRow(row as Record<string, unknown>, keys)) : slice,
+        sessions: keys
+          ? slice.map((row) => projectRow(row as Record<string, unknown>, keys))
+          : shown === ALL_FIELDS ? slice.map(withoutEmptyColumns) : slice,
         nextLink: offsetNextLink(page, all.length),
       };
       return toolResultText(
@@ -845,7 +859,7 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
         // guard against an empty page with a nextLink and retries a timeout with a halved pageSize.
         scanCappedPage<SessionListResponse>(
           sessionsPath, FLEET_SESSIONS_PATH, effectivePageSize(pageSize, continuation),
-          rowCharsOf(sessionsPath, SESSION_ROW_CHARS.full), MAX_RESULT_SIZE_CHARS.sessions, false),
+          SESSION_ROW_CHARS.lean, MAX_RESULT_SIZE_CHARS.sessions, false),
         firstPage
           ? (apiFetch<SessionStatsResponse>(`/api/global/stats/sessions${buildQuery({ days })}`))
           : Promise.resolve(undefined),
@@ -981,26 +995,38 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
       performedBy: z.string().optional().describe('Exact-match filter on the actor UPN that performed the action (e.g. "alice@contoso.com").'),
       entityType: z.string().optional().describe('Exact-match filter on the affected entity type (e.g. "TenantConfiguration", "Device", "User").'),
       entityId: z.string().optional().describe('Exact-match filter on the affected entity id (e.g. a tenantId, deviceId, or report id).'),
+      includeDeletions: z.boolean().optional().default(false)
+        .describe('true: also the sessions the retention deleted on its own.'),
       pageSize: z.coerce.number().int().min(1).max(1000).optional()
         .describe(pageSizeDescription(DEFAULT_FIRST_PAGE_SIZE)),
       continuation: ContinuationSchema.optional()
         .describe(CONTINUATION_DESCRIPTION),
     },
-    argPolicy: { action: 'plain', performedBy: 'shape', entityType: 'plain', entityId: 'shape' },
+    argPolicy: { action: 'plain', performedBy: 'shape', entityType: 'plain', entityId: 'shape', includeDeletions: 'plain' },
     run: async (args) => {
-      const { tenantId: rawTenantId, action, performedBy, entityType, entityId, continuation } = args;
+      const { tenantId: rawTenantId, action, performedBy, entityType, entityId, includeDeletions, continuation } = args;
+      // The retention writes one row per deleted session, nine of ten rows of a week. A read that names the
+      // action, the actor or the entity gets what it names; the backend's nextLink keeps the choice.
+      const withoutRetention = !includeDeletions && action === undefined && performedBy === undefined && entityId === undefined;
       const pageSize = pageSizeForCall(args.pageSize, continuation, DEFAULT_FIRST_PAGE_SIZE);
       const tenantId = enforceDelegatedTenantForPage(rawTenantId, continuation);
       const { from: dateFrom, to: dateTo } = windowBounds(args);
       const basePath = pickGlobalOrTenantPath('/api/global/audit/logs', '/api/audit/logs', tenantId);
       const path = followNextLink(
         basePath,
-        { tenantId, dateFrom, dateTo, action, performedBy, entityType, entityId, pageSize },
+        {
+          tenantId, dateFrom, dateTo, action, performedBy, entityType, entityId, pageSize,
+          excludeRetentionDeletions: withoutRetention ? 'true' : undefined,
+        },
         continuation,
         { pageSize },
       );
       const data = await apiFetch<AuditLogListResponse>(path);
-      return toolResultText(data, MAX_RESULT_SIZE_CHARS.adminStream);
+      return toolResultText({
+        ...data,
+        logs: withParsedDetails(data.logs),
+        ...(withoutRetention && !continuation ? { omittedNote: RETENTION_DELETIONS_NOTE } : {}),
+      }, MAX_RESULT_SIZE_CHARS.adminStream);
     },
   }));
 
@@ -1034,7 +1060,7 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
         { pageSize },
       );
       const data = await apiFetch<OpsEventListResponse>(path);
-      return toolResultText(data, MAX_RESULT_SIZE_CHARS.adminStream);
+      return toolResultText({ ...data, events: withParsedDetails(data.events) }, MAX_RESULT_SIZE_CHARS.adminStream);
     },
   }));
 
@@ -1603,7 +1629,7 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
         // The backend enforces the budget; the client only needs to outlast it (token mint + transfer margin).
         signal: AbortSignal.timeout((budget + 15) * 1000),
       });
-      return toolResultText(data, MAX_RESULT_SIZE_CHARS.rawTable);
+      return toolResultText(data.partial ? { ...data, partialNote: PARTIAL_QUERY_NOTE } : data, MAX_RESULT_SIZE_CHARS.rawTable);
     },
   }));
 

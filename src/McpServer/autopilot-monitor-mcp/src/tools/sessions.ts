@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { ApiError, apiFetch, buildQuery, jsonBody, DEFAULT_FIRST_PAGE_SIZE, effectivePageSize, enforceDelegatedTenant, enforceDelegatedTenantForPage, followNextLink, nextLinkPathArg, pageSizeForCall, pickGlobalOrTenantPath, scanWithTimeoutFallback } from '../client.js';
 import { defineOp, type OperationRegistry } from './operation-tool.js';
 import type { CatalogContext } from './catalog.js';
-import { ALL_FIELDS, CVE_ROW_KEY, LEAN_CVE_FIELDS, LEAN_CVE_NOTE, LEAN_SESSION_FIELDS, SESSION_FIELDS_DESCRIPTION, SESSION_ROW_CHARS, leanRowsOmission, parseSessionFields, projectionFor, rowCharsOf, withoutProjection } from './session-fields.js';
+import { ALL_FIELDS, CVE_ROW_KEY, LEAN_CVE_FIELDS, LEAN_CVE_NOTE, LEAN_SESSION_FIELDS, SESSION_FIELDS_DESCRIPTION, SESSION_ROW_CHARS, leanFieldsFor, leanRowsOmission, parseSessionFields, projectionFor, rowCharsOf, trimFullRows, withoutEmptyColumns, withoutProjection } from './session-fields.js';
 import { InvalidArgumentsError, READ_ONLY, MAX_RESULT_SIZE_CHARS, LEAN_EVENT_FIELDS, LEAN_EVENT_OMISSION, leanFieldSelection, SUMMARY_EVENT_FIELDS, scanCappedPage, toolResultText, SessionIdSchema, isBenignHealthDetectionReport, foreignSuccessRunIds, isCorrectedForeignFailure, tenantIdDescription, pageSizeDescription, CONTINUATION_DESCRIPTION, ContinuationSchema, supportOnlyNotice, boundedWindowInput, trailingWindow, windowBounds, rollingWindow, withEventLogTimeNote, sharedRanks } from './shared.js';
 import { lookupErrorCode } from '../error-code-catalog.js';
 import { withEventTypeNote, assertKnownDevicePropertyKeys } from '../resource-catalog.js';
@@ -21,6 +21,8 @@ import type {
   GetSessionDiagnosisResponse,
   GetSessionEventsResponse,
   GetSessionResponse,
+  ImePatternHealthCell,
+  ImePatternHealthPattern,
   ImePatternHealthResponse,
   ImeVersionHistoryEntry,
   ImeVersionHistoryLeanEntry,
@@ -225,9 +227,13 @@ export function addSessionOperations(reg: OperationRegistry, ctx: CatalogContext
     run: async (args) => {
       const { format, deviceProperties, tenantId: rawTenantId, pageSize: explicitPageSize, continuation, days, from, to, fields: rawFields, ...filters } = args;
       const { from: startedAfter, to: startedBefore } = windowBounds({ days, from, to });
-      // The summary rows take the checked session keys; format="raw" projects literal PascalCase columns.
+      // The summary rows take the checked session keys, lean ones without fields=; format="raw" projects
+      // literal PascalCase columns and answers every column without fields=.
       const requested = format === 'raw' ? undefined : parseSessionFields(rawFields);
-      const fields = format === 'raw' ? rawFields : projectionFor(requested, continuation, []).fields;
+      const leanFields = leanFieldsFor(filters);
+      const { fields, leanDefaultApplied } = format === 'raw'
+        ? { fields: rawFields, leanDefaultApplied: false }
+        : projectionFor(requested, continuation, leanFields);
       const rest = { ...filters, fields, startedAfter, startedBefore };
       const pageSize = pageSizeForCall(explicitPageSize, continuation, DEFAULT_FIRST_PAGE_SIZE);
       // Delegated (MSP): require a managed tenantId (no aggregate); a page-2 call carries it inside the
@@ -267,9 +273,10 @@ export function addSessionOperations(reg: OperationRegistry, ctx: CatalogContext
       // match, which leaves an empty page with a nextLink (`partial`). Auto-exhaust forward so the model
       // never sees a misleading empty-but-continuable page; a timeout is retried once with a halved
       // pageSize on the same cursor.
-      const data = await scanCappedPage(
-        path, basePath, effectivePageSize(pageSize, continuation), rowCharsOf(path, SESSION_ROW_CHARS.full), MAX_RESULT_SIZE_CHARS.sessions);
-      return toolResultText(data, MAX_RESULT_SIZE_CHARS.sessions);
+      const rowChars = rowCharsOf(path, SESSION_ROW_CHARS.full, { keys: LEAN_SESSION_FIELDS, chars: SESSION_ROW_CHARS.lean });
+      const page = await scanCappedPage(path, basePath, effectivePageSize(pageSize, continuation), rowChars, MAX_RESULT_SIZE_CHARS.sessions);
+      const data = trimFullRows(page, path);
+      return toolResultText(leanDefaultApplied ? { ...data, ...leanRowsOmission(leanFields) } : data, MAX_RESULT_SIZE_CHARS.sessions);
     },
   }));
 
@@ -309,7 +316,7 @@ export function addSessionOperations(reg: OperationRegistry, ctx: CatalogContext
       const path = requested === ALL_FIELDS ? withoutProjection(followed) : followed;
       const rowChars = rowCharsOf(path, SESSION_ROW_CHARS.full, { keys: LEAN_SESSION_FIELDS, chars: SESSION_ROW_CHARS.lean });
       const page = await scanCappedPage(path, basePath, effectivePageSize(pageSize, continuation), rowChars, MAX_RESULT_SIZE_CHARS.indexSessions);
-      const data = withEventTypeNote(page, eventType, !continuation);
+      const data = withEventTypeNote(trimFullRows(page, path), eventType, !continuation);
       return toolResultText(leanDefaultApplied ? { ...data, ...leanRowsOmission(LEAN_SESSION_FIELDS) } : data, MAX_RESULT_SIZE_CHARS.indexSessions);
     },
   }));
@@ -332,7 +339,8 @@ export function addSessionOperations(reg: OperationRegistry, ctx: CatalogContext
       const sessionPromise = apiFetch<GetSessionResponse>(`/api/sessions/${sessionId}${q}`);
       if (!includeAnalysis) {
         const sessionOnly = await sessionPromise;
-        return toolResultText({ ...supportOnlyNotice(sessionOnly), session: sessionOnly, analysis: null }, MAX_RESULT_SIZE_CHARS.small);
+        return toolResultText(
+          { ...supportOnlyNotice(sessionOnly), session: withoutEmptyColumns(sessionOnly.session), analysis: null }, MAX_RESULT_SIZE_CHARS.small);
       }
       // Fetch session + analysis in parallel (was sequential). Substitute
       // {{token}} placeholders so the raw explanation/remediation text never
@@ -345,7 +353,8 @@ export function addSessionOperations(reg: OperationRegistry, ctx: CatalogContext
           throw err;
         });
       const [sessionData, analysisData] = await Promise.all([sessionPromise, analysisPromise]);
-      return toolResultText({ ...supportOnlyNotice(sessionData), session: sessionData, analysis: analysisData }, MAX_RESULT_SIZE_CHARS.small);
+      return toolResultText(
+        { ...supportOnlyNotice(sessionData), session: withoutEmptyColumns(sessionData.session), analysis: analysisData }, MAX_RESULT_SIZE_CHARS.small);
     },
   }));
 
@@ -404,17 +413,6 @@ export function addSessionOperations(reg: OperationRegistry, ctx: CatalogContext
         sizeBytes: ticket.sizeBytes ?? null,
         downloadUrl,
         expiresAt: ticket.expiresAt,
-        instructions:
-          'Download the ZIP from downloadUrl with NO auth header (it carries a short-lived signed ' +
-          'ticket). Unzip it locally and analyze on your side — the backend does not parse it. ' +
-          'Read files in the priority order of the diag_zip_layout resource (zipLayoutResource); ' +
-          'AppWorkload*.log can be huge → grep only. Then correlate the agent log timeline against ' +
-          'backend events (query_events(mode="timeline") / query_events(mode="raw")) and look up rules/patterns via ' +
-          'search_knowledge. The download URL expires at expiresAt — re-call this tool for a fresh ' +
-          'one if needed.',
-        // The layout is static per deployment: one resource read per conversation instead of
-        // ~5k characters repeated on every ticket.
-        zipLayoutResource: 'get_resource(name="diag_zip_layout")',
       }, MAX_RESULT_SIZE_CHARS.small);
     },
   }));
@@ -440,10 +438,6 @@ export function addSessionOperations(reg: OperationRegistry, ctx: CatalogContext
         fileName: ticket.fileName,
         downloadUrl,
         expiresAt: ticket.expiresAt,
-        instructions:
-          'Download from downloadUrl with NO auth header (it carries a short-lived signed ticket) and save it as ' +
-          'fileName: gzip-compressed JSON with every stored row of the session, each column with its storage type, ' +
-          'built when you download it. The URL expires at expiresAt; call this view again for a fresh one.',
       }, MAX_RESULT_SIZE_CHARS.small);
     },
   }));
@@ -789,8 +783,9 @@ export function addSessionOperations(reg: OperationRegistry, ctx: CatalogContext
       // The backend fills the page past opted-out tenants and the CVSS / risk filters within a budget per
       // call; a page that spends it before the first match comes back empty with a nextLink (`partial`).
       const rowChars = rowCharsOf(path, SESSION_ROW_CHARS.fullCve, { keys: LEAN_CVE_FIELDS, chars: SESSION_ROW_CHARS.leanCve });
-      const data = await scanCappedPage<CveSessionListResponse>(
+      const page = await scanCappedPage<CveSessionListResponse>(
         path, basePath, effectivePageSize(pageSize, continuation), rowChars, MAX_RESULT_SIZE_CHARS.indexSessions);
+      const data = trimFullRows(page, path);
       return toolResultText(leanDefaultApplied ? { ...data, ...leanRowsOmission(LEAN_SESSION_FIELDS, LEAN_CVE_NOTE) } : data, MAX_RESULT_SIZE_CHARS.indexSessions);
     },
   }));
@@ -881,6 +876,42 @@ export function shapeOutcomes(data: MetricsSummaryResponse, requestedAt: number)
   };
 }
 
+/** A hit rate to four decimals: 0.7639 says as much as 0.763859649122807. */
+const hitRate = (rate: number): number => Math.round(rate * 10_000) / 10_000;
+
+/** One pattern as a row: enabled only when it is false (a retired pattern still in the statistics), rates rounded. */
+function patternRow({ enabled, baselineRate, ...pattern }: ImePatternHealthPattern): Record<string, unknown> {
+  return {
+    ...pattern,
+    ...(enabled ? {} : { enabled }),
+    ...(baselineRate === undefined ? {} : { baselineRate: hitRate(baselineRate) }),
+  };
+}
+
+/**
+ * The patterns of one IME version, each in one row with its hit rate there beside the baseline's, the largest drop
+ * against the baseline first; a pattern without a count or a baseline comes last. sessions stands in a row only when
+ * fewer sessions counted this pattern than the version has (a pattern that shipped later).
+ */
+function versionPatternRows(
+  patterns: readonly ImePatternHealthPattern[], cells: readonly ImePatternHealthCell[], versionSessions: number | undefined,
+): Record<string, unknown>[] {
+  const byPattern = new Map(cells.map((cell) => [cell.patternId, cell]));
+  const change = ({ patternId, baselineRate }: ImePatternHealthPattern): number => {
+    const cell = byPattern.get(patternId);
+    return cell === undefined || baselineRate === undefined ? Infinity : cell.rate - baselineRate;
+  };
+  return [...patterns].sort((a, b) => {
+    const [x, y] = [change(a), change(b)];
+    return x === y ? a.patternId.localeCompare(b.patternId) : x - y;
+  }).map((pattern) => {
+    const cell = byPattern.get(pattern.patternId);
+    if (cell === undefined) return patternRow(pattern);
+    const { version: _version, patternId: _patternId, sessions, rate, ...counts } = cell;
+    return { ...patternRow(pattern), rate: hitRate(rate), ...counts, ...(sessions === versionSessions ? {} : { sessions }) };
+  });
+}
+
 /**
  * get_metrics(metric="ime_patterns") with the hit-rate matrix (one cell per IME version and pattern,
  * 1,344 cells and 179k characters measured) only for one version or one pattern. The open drift alerts
@@ -894,31 +925,42 @@ export function shapeImePatternHealth(
   filter: { imeAgentVersion?: string; patternId?: string },
 ): Record<string, unknown> {
   const { imeAgentVersion, patternId } = filter;
-  const { cells: allCells = [], versions: allVersions = [], patterns: allPatterns = [], ...rest } = data;
+  const { cells: allCells = [], versions: allVersions = [], patterns: allPatterns = [], alerts = [], ...head } = data;
+  const rest = { ...head, alerts: alerts.map((alert) => ({ ...alert, baselineRate: hitRate(alert.baselineRate) })) };
   if (imeAgentVersion === undefined && patternId === undefined) {
     return {
       ...rest,
       versions: allVersions,
-      patterns: allPatterns,
+      patterns: allPatterns.map(patternRow),
       cellsNote: `${allCells.length} cells (hit rate per IME version and pattern) omitted: pass imeAgentVersion or patternId.`,
     };
   }
   const cells = allCells.filter((cell) =>
     (imeAgentVersion === undefined || cell.version === imeAgentVersion) && (patternId === undefined || cell.patternId === patternId));
   if (cells.length === 0) {
-    return { ...rest, versions: allVersions, patterns: allPatterns, cells, cellsNote: 'No cell matches: take the version from versions[] and the patternId from patterns[].' };
+    return {
+      ...rest, versions: allVersions, patterns: allPatterns.map(patternRow), cells,
+      cellsNote: 'No cell matches: take the version from versions[] and the patternId from patterns[].',
+    };
   }
   const versions = imeAgentVersion === undefined ? allVersions : allVersions.filter((v) => v.version === imeAgentVersion);
   const patterns = patternId === undefined ? allPatterns : allPatterns.filter((p) => p.patternId === patternId);
+  // The statistics keep a retired pattern that the catalog count above no longer has.
+  const others = allPatterns.filter((p) => !patterns.includes(p));
+  const retired = others.filter((p) => !p.enabled).length;
   const left = [
     ...(versions.length < allVersions.length ? [`${allVersions.length - versions.length} other versions`] : []),
-    ...(patterns.length < allPatterns.length ? [`${allPatterns.length - patterns.length} other patterns`] : []),
+    ...(others.length > 0 ? [`${others.length} other patterns${retired > 0 ? ` (${retired} retired)` : ''}`] : []),
   ];
   return {
     ...rest,
     versions,
-    patterns,
-    cells,
+    ...(imeAgentVersion === undefined
+      ? {
+          patterns: patterns.map(patternRow),
+          cells: cells.map(({ patternId: _patternId, rate, ...cell }) => ({ ...cell, rate: hitRate(rate) })),
+        }
+      : { patterns: versionPatternRows(patterns, cells, versions[0]?.sessions) }),
     ...(left.length > 0 ? { axesNote: `${left.join(' and ')} omitted: the call without the filter lists them all.` } : {}),
   };
 }

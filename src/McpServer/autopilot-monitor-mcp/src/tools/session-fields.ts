@@ -1,7 +1,7 @@
 /**
- * The fields= projection of find_sessions' session lists: the keys a row can keep, the lean
- * default of the event, CVE and location searches, and the marker a lean page carries, so a
- * left-out column is announced, never silent.
+ * The fields= projection of the session lists: the keys a row can keep, the lean default every
+ * find_sessions search and the fleet list answer without fields=, and the marker a lean page
+ * carries, so a left-out column is announced, never silent.
  */
 import { nextLinkParam } from '../client.js';
 import { InvalidArgumentsError } from './shared.js';
@@ -23,7 +23,9 @@ export const SESSION_ROW_CHARS = { full: 1_900, lean: 600, leanCve: 800, fullCve
 export function rowCharsOf(path: string, full: number, lean?: { keys: readonly string[]; chars: number }): number | undefined {
   const fields = nextLinkParam(path, 'fields');
   if (!fields) return full;
-  return lean !== undefined && fields === lean.keys.join(',') ? lean.chars : undefined;
+  // A few columns a search bounded ride along with the lean rows (leanFieldsFor) without outgrowing their estimate.
+  const keys = fields.split(',').filter((key) => lean?.keys.includes(key) || !BOUNDED_COLUMNS.has(key));
+  return lean !== undefined && keys.join(',') === lean.keys.join(',') ? lean.chars : undefined;
 }
 
 /**
@@ -46,13 +48,29 @@ export const CVE_ROW_KEY = 'cve';
 export const ALL_FIELDS = 'all';
 
 /**
- * Lean default of by="event" and by="cve" (chosen 2026-12-20): who, what, when, why it failed,
- * which agent and where; about a third of the ~1.5 KB a full session row takes.
+ * Lean default of every session list (by="event" and by="cve" since 2026-12-20, by="filters" and the fleet
+ * list since 2026-12-22): who, what, when, why it failed, which agent and where; about a quarter of the
+ * ~1.8 KB a full session row takes.
  */
 export const LEAN_SESSION_FIELDS: readonly string[] = [
   'sessionId', 'tenantId', 'status', 'failureReason', 'deviceName', 'serialNumber', 'manufacturer', 'model',
   'startedAt', 'completedAt', 'durationSeconds', 'enrollmentType', 'agentVersion', 'geoCountry',
 ];
+
+/** The by="filters" arguments that bound a column by a range or a prefix, and the column they bound. */
+const BOUNDED_BY: Readonly<Record<string, string>> = {
+  osBuild: 'osBuild', imeAgentVersionPrefix: 'imeAgentVersion', rebootCountMin: 'rebootCount', rebootCountMax: 'rebootCount',
+};
+const BOUNDED_COLUMNS: ReadonlySet<string> = new Set(Object.values(BOUNDED_BY));
+
+/**
+ * The lean keys of one by="filters" search. An exact filter names its value, so the row need not repeat it; a
+ * search for "5 reboots or more" still has to say how many it was, so a bounded column joins the lean ones.
+ */
+export function leanFieldsFor(filters: Readonly<Record<string, unknown>>): readonly string[] {
+  const bounded = Object.entries(BOUNDED_BY).filter(([arg]) => filters[arg] !== undefined).map(([, column]) => column);
+  return [...LEAN_SESSION_FIELDS, ...new Set(bounded)];
+}
 
 /** by="cve" keeps this CVE on each device in its lean rows. */
 export const LEAN_CVE_FIELDS: readonly string[] = [...LEAN_SESSION_FIELDS, CVE_ROW_KEY];
@@ -78,8 +96,8 @@ const ANNOTATED: Record<string, string> = {
 export const SESSION_FIELDS_DESCRIPTION =
   `Comma-separated projection keys: ${SESSION_FIELD_KEYS.map((key) => ANNOTATED[key] ?? key).join(', ')}. ` +
   'A key newer than the recording agent is null. by=cve adds cve (software, CVSS, KEV, EPSS, priority, risk of the CVE ' +
-  `on that device), by=location ${LOCATION_ROW_KEYS.join(', ')}. "all" = full rows. Default: full rows (filters), lean ` +
-  'rows that name what they omit (event, cve, location). format=raw: PascalCase column names.';
+  `on that device), by=location ${LOCATION_ROW_KEYS.join(', ')}. "all" = full rows. Default: lean rows that name ` +
+  'what they omit. format=raw: PascalCase column names.';
 
 /**
  * fields= checked against the keys an operation can project: every key known (case-insensitive,
@@ -147,20 +165,41 @@ export function locationProjection(requested: ReturnType<typeof parseSessionFiel
 
 export const LOCATION_NOTE = ' fields="all" also brings the Delivery Optimization byte counters.';
 
+/** The way back to a left-out column where the operation itself takes fields=. */
+const REREAD_WITH_FIELDS =
+  'Re-run with fields= naming the keys you need (e.g. "sessionId,deviceName,status,connectionType,osBuild"), or ' +
+  'fields="all" for the full rows, which also carry columns no key names (osEdition, failureSource, lastEventAt, …) and ' +
+  'leave out a column without a value; a nextLink keeps the projection.';
+
+/** The way back from get_metrics(metric="fleet"), which takes no fields=. */
+export const FLEET_WAY_BACK = 'find_sessions(by="filters") lists the same sessions with the columns its fields= names.';
+
 /**
  * In-band marker merged into a lean first page: which session keys the rows leave out and the call
  * that brings them back. Later pages keep the projection through their nextLink without repeating it.
  */
-export function leanRowsOmission(shown: readonly string[], routeNote = ''): { omittedFields: string[]; omittedNote: string } {
+export function leanRowsOmission(
+  shown: readonly string[], routeNote = '', wayBack = REREAD_WITH_FIELDS,
+): { omittedFields: string[]; omittedNote: string } {
   const omittedFields = SESSION_FIELD_KEYS.filter((key) => !shown.includes(key));
   return {
     omittedFields,
     omittedNote:
-      `Lean rows: the ${omittedFields.length} keys in omittedFields are left out. Re-run with fields= naming the keys you ` +
-      'need (e.g. "sessionId,deviceName,status,connectionType,osBuild"), or fields="all" for the full rows, which also ' +
-      `carry columns no key names (osEdition, failureSource, lastEventAt, …); a nextLink keeps the projection.${routeNote} ` +
+      `Lean rows: the ${omittedFields.length} keys in omittedFields are left out. ${wayBack}${routeNote} ` +
       'One session in full: get_session(view="record").',
   };
+}
+
+/** A full session row without its empty columns: eight of its 57 hold an empty string, which says as much as no key. */
+export function withoutEmptyColumns(row: object): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(row).filter(([, value]) => value !== ''));
+}
+
+/** A session page as answered: full rows (a request without a projection) lose their empty columns. */
+export function trimFullRows<T extends object>(page: T, path: string): T {
+  const { sessions } = page as { sessions?: unknown };
+  if (nextLinkParam(path, 'fields') || !Array.isArray(sessions)) return page;
+  return { ...page, sessions: sessions.map((row: object) => withoutEmptyColumns(row)) };
 }
 
 /** A row kept to `keys` in their order; a key the row lacks is null, as in the backend projection. */
