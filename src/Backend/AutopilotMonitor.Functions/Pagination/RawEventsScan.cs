@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using AutopilotMonitor.Shared.Models;
@@ -91,6 +92,9 @@ namespace AutopilotMonitor.Functions.Pagination
             var events = new List<IReadOnlyDictionary<string, object?>>();
             var scanned = 0;
             var partial = false;
+            // The index can name a session twice (its start moved between two writes), possibly far apart: reading
+            // its events again would return every one of them twice.
+            var seen = new HashSet<(string TenantId, string SessionId)>();
 
             while (true)
             {
@@ -98,8 +102,9 @@ namespace AutopilotMonitor.Functions.Pagination
                 scanned += chunk.Items.Count;
                 remaining -= chunk.Items.Count;
 
-                if (chunk.Items.Count > 0)
-                    events.AddRange(await FanOutAsync(chunk.Items, fetchSessionEvents, options.MaxParallel));
+                var sessions = chunk.Items.Where(e => seen.Add((e.TenantId, e.SessionId))).ToList();
+                if (sessions.Count > 0)
+                    events.AddRange(await FanOutAsync(sessions, fetchSessionEvents, options.MaxParallel));
 
                 token = string.IsNullOrEmpty(chunk.NextRawToken) ? null : chunk.NextRawToken;
 

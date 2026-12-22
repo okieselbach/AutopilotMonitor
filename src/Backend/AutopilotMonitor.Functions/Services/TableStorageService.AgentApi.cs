@@ -14,113 +14,6 @@ namespace AutopilotMonitor.Functions.Services
 {
     public partial class TableStorageService
     {
-        // ===== EVENT TYPE INDEX =====
-
-        /// <summary>
-        /// Upserts entries into the EventTypeIndex table for each distinct event type in the batch.
-        /// PartitionKey = {tenantId}_{eventType}, RowKey = {invertedTicks}_{sessionId}
-        /// This enables efficient "find all sessions with event X" queries.
-        /// </summary>
-        public async Task UpsertEventTypeIndexBatchAsync(string tenantId, string sessionId, IEnumerable<AutopilotMonitor.Shared.Models.EnrollmentEvent> events)
-        {
-            try
-            {
-                var eventList = events.ToList();
-                if (eventList.Count == 0) return;
-
-                var tableClient = _tableServiceClient.GetTableClient(Constants.TableNames.EventTypeIndex);
-
-                // Obtain stable StartedAt for deterministic RowKey (one GET per batch call)
-                DateTime startedAt;
-                try
-                {
-                    var sessionsTable = _tableServiceClient.GetTableClient(Constants.TableNames.Sessions);
-                    var sessionEntity = await sessionsTable.GetEntityAsync<TableEntity>(tenantId, sessionId,
-                        select: new[] { "StartedAt" });
-                    startedAt = sessionEntity.Value.GetDateTimeOffset("StartedAt")?.UtcDateTime ?? DateTime.UtcNow;
-                }
-                catch (RequestFailedException ex) when (ex.Status == 404)
-                {
-                    startedAt = eventList.Min(e => e.Timestamp);
-                }
-
-                // Same shape as the SessionsIndex key so per-event-type listings share the
-                // newest-first ordering (partial-class sibling in TableStorageService.Sessions.cs).
-                var rowKey = ComputeIndexRowKey(startedAt, sessionId);
-
-                var groups = eventList.GroupBy(e => e.EventType);
-
-                foreach (var group in groups)
-                {
-                    var eventType = group.Key;
-                    var partitionKey = $"{tenantId}_{eventType}";
-
-                    var batchMaxSeverity = (int)group.Max(e => e.Severity);
-                    var batchSources = group
-                        .Where(e => !string.IsNullOrEmpty(e.Source))
-                        .Select(e => e.Source!)
-                        .Distinct(StringComparer.OrdinalIgnoreCase)
-                        .ToHashSet(StringComparer.OrdinalIgnoreCase);
-
-                    for (int retry = 0; retry < 3; retry++)
-                    {
-                        try
-                        {
-                            int existingMaxSeverity = -2;
-                            var existingSources = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                            ETag etag = default;
-                            bool exists = false;
-
-                            try
-                            {
-                                var existing = await tableClient.GetEntityAsync<TableEntity>(partitionKey, rowKey);
-                                existingMaxSeverity = existing.Value.GetInt32("MaxSeverity") ?? -2;
-                                var sourcesStr = existing.Value.GetString("Sources") ?? "";
-                                if (!string.IsNullOrEmpty(sourcesStr))
-                                {
-                                    foreach (var s in sourcesStr.Split(','))
-                                        existingSources.Add(s.Trim());
-                                }
-                                etag = existing.Value.ETag;
-                                exists = true;
-                            }
-                            catch (RequestFailedException ex2) when (ex2.Status == 404) { }
-
-                            var mergedMaxSeverity = Math.Max(existingMaxSeverity, batchMaxSeverity);
-                            existingSources.UnionWith(batchSources);
-                            var mergedSources = string.Join(",", existingSources.OrderBy(s => s, StringComparer.OrdinalIgnoreCase));
-                            var mergedSeverityName = ((AutopilotMonitor.Shared.Models.EventSeverity)mergedMaxSeverity).ToString();
-
-                            var entity = new TableEntity(partitionKey, rowKey)
-                            {
-                                ["SessionId"] = sessionId,
-                                ["TenantId"] = tenantId,
-                                ["EventType"] = eventType,
-                                ["MaxSeverity"] = mergedMaxSeverity,
-                                ["MaxSeverityName"] = mergedSeverityName,
-                                ["Sources"] = mergedSources,
-                            };
-
-                            if (exists)
-                                await tableClient.UpdateEntityAsync(entity, etag, TableUpdateMode.Replace);
-                            else
-                                await tableClient.UpsertEntityAsync(entity);
-
-                            break;
-                        }
-                        catch (RequestFailedException ex3) when (ex3.Status == 412 && retry < 2)
-                        {
-                            // ETag conflict — retry with fresh read
-                        }
-                    }
-                }
-            }
-            catch (Exception ex)
-            {
-                _logger.LogWarning(ex, "Failed to upsert EventTypeIndex for session {SessionId}", sessionId);
-            }
-        }
-
         // ===== DEVICE SNAPSHOT =====
 
         private static readonly HashSet<string> _deviceSnapshotEventTypes = new(StringComparer.OrdinalIgnoreCase)
@@ -872,10 +765,10 @@ namespace AutopilotMonitor.Functions.Services
         }
 
         /// <summary>
-        /// How much later than its session's start an EventTypeIndex key can lie. The row keeps the start the session
-        /// had when it was written; an event from before that start moves the session back afterwards (by up to
-        /// <see cref="MaxStartedAtBackwardShift"/> each time) and rewrites its SessionsIndex row, not this one. A start
-        /// never moves forward. Measured on 1,389 rows: 4 keys later, the most 2.3 hours, none earlier.
+        /// How much later than its session's start an EventTypeIndex key can lie. A start moves back (by up to
+        /// <see cref="MaxStartedAtBackwardShift"/> each time), never forward, and its rows move along. Rows from before
+        /// they did, and those of a move that failed, keep the former start: on 1,389 such rows 4 keys were later,
+        /// the most 2.3 hours.
         /// A property, not a field: static fields of the other parts of this class may not be set yet when one of
         /// this part is.
         /// </summary>

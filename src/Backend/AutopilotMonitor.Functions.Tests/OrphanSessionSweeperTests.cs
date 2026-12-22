@@ -54,6 +54,9 @@ public class OrphanSessionSweeperTests
         public readonly HashSet<(string TenantId, string SessionId)> IndexKeys = new();
         public readonly Dictionary<string, int> RowsPerTable = new(StringComparer.Ordinal);
         public readonly AdminConfiguration Config = new AdminConfiguration();
+        /// <summary>What the index drain finds besides <see cref="IndexKeys"/>, and the bounds each drain was given.</summary>
+        public readonly EventTypeIndexReconcile Index = new();
+        public readonly List<(DateTime WrittenBefore, DateTime? NewSince)> IndexReconciles = new();
 
         public DateTime Clock = Now;
         public TimeSpan Budget = TimeSpan.FromMinutes(5);
@@ -88,8 +91,13 @@ public class OrphanSessionSweeperTests
             Maint.Setup(m => m.DeleteEventSessionIndexHandleAsync(TenantId, It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
                 .Callback<string, string, string, CancellationToken>((_, s, _, _) => Log.Add($"handle:{s}"))
                 .ReturnsAsync(() => !HandleDeleteFails);
-            Maint.Setup(m => m.GetEventTypeIndexSessionKeysAsync(It.IsAny<CancellationToken>()))
-                .ReturnsAsync(() => new HashSet<(string, string)>(IndexKeys));
+            Maint.Setup(m => m.ReconcileEventTypeIndexAsync(It.IsAny<DateTime>(), It.IsAny<DateTime?>(), It.IsAny<TimeSpan>(), It.IsAny<CancellationToken>()))
+                .ReturnsAsync((DateTime writtenBefore, DateTime? newSince, TimeSpan _, CancellationToken _) =>
+                {
+                    IndexReconciles.Add((writtenBefore, newSince));
+                    Index.SessionKeys.UnionWith(IndexKeys);
+                    return Index;
+                });
 
             Vuln.Setup(v => v.GetSessionInventoryContributionsAsync(TenantId, It.IsAny<string>(), It.IsAny<CancellationToken>()))
                 .ReturnsAsync((string _, string s, CancellationToken _) =>
@@ -472,6 +480,26 @@ public class OrphanSessionSweeperTests
 
         var second = await h.RunCoreAsync();
         Assert.Null(second.Reconcile);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("2026-10-04T08:45:00.0000000Z")]
+    public async Task Reconcile_merges_duplicate_rows_a_day_old_and_calls_those_since_the_last_run_new(string? lastRun)
+    {
+        var h = new Harness();
+        h.Config.OrphanDeepCheckLastRunUtc = lastRun ?? string.Empty;
+        h.Index.DuplicateRows = 7;
+        h.Index.NewDuplicateRows = 2;
+        h.Index.MergedRows = 5;
+
+        var result = await h.RunCoreAsync(forceDeepCheck: true);
+
+        // The previous run left rows of its last day alone: they are new to this one.
+        DateTime? newSince = lastRun == null ? null : new DateTime(2026, 10, 3, 8, 45, 0, DateTimeKind.Utc);
+        Assert.Equal((Now - OrphanSessionSweeper.IngestGrace, newSince), Assert.Single(h.IndexReconciles));
+        Assert.Equal((7, 2, 5), (result.Reconcile!.DuplicateIndexRows, result.Reconcile.NewDuplicateIndexRows, result.Reconcile.MergedIndexRows));
+        Assert.Equal(OpsEventSeverity.Warning, Assert.Single(h.Ops, e => e.EventType == OpsEventTypes.OrphanReconcileCompleted).Severity);
     }
 
     // ============================================================ RunAsync: lease + ops events

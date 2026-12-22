@@ -198,6 +198,9 @@ namespace AutopilotMonitor.Functions.Services
                     {
                         indexSessions = result.Reconcile.IndexSessions,
                         residueSessions = result.Reconcile.ResidueSessions,
+                        duplicateIndexRows = result.Reconcile.DuplicateIndexRows,
+                        newDuplicateIndexRows = result.Reconcile.NewDuplicateIndexRows,
+                        mergedIndexRows = result.Reconcile.MergedIndexRows,
                         durationMs = result.Reconcile.DurationMs,
                     },
                 });
@@ -213,16 +216,21 @@ namespace AutopilotMonitor.Functions.Services
                 null, Maintenance.OrphanSessionSweeper.Actor, new { reason = "lease held by another run", triggeredBy });
 
         /// <summary>
-        /// Weekly read-only reconciliation of EventTypeIndex against the Sessions keys. Info at
-        /// zero residue; Warning with a capped sample otherwise — residue means rows exist for a
+        /// Weekly reconciliation of EventTypeIndex. Warning on residue, with a capped sample: rows of a
         /// session that has neither a Sessions row nor a handle, which the sweep cannot reach on its own.
+        /// Warning also on duplicate index rows written since the previous one: they are merged, but the
+        /// writers should not leave any. Info otherwise, also while older duplicates are being merged.
         /// </summary>
         public Task RecordOrphanReconcileCompletedAsync(Maintenance.OrphanReconcileResult result)
             => WriteAsync(OpsEventCategory.Maintenance, OpsEventTypes.OrphanReconcileCompleted,
-                result.ResidueSessions == 0 ? OpsEventSeverity.Info : OpsEventSeverity.Warning,
-                result.ResidueSessions == 0
-                    ? $"Orphan reconciliation: no residue across {result.IndexSessions} indexed sessions ({result.DurationMs}ms)"
-                    : $"Orphan reconciliation: {result.ResidueSessions} indexed sessions without a Sessions row or a handle ({result.DurationMs}ms)",
+                result.ResidueSessions == 0 && result.NewDuplicateIndexRows == 0 ? OpsEventSeverity.Info : OpsEventSeverity.Warning,
+                (result.ResidueSessions == 0
+                    ? $"Orphan reconciliation: no residue across {result.IndexSessions} indexed sessions"
+                    : $"Orphan reconciliation: {result.ResidueSessions} indexed sessions without a Sessions row or a handle")
+                + (result.DuplicateIndexRows == 0
+                    ? string.Empty
+                    : $"; {result.DuplicateIndexRows} duplicate index rows, {result.NewDuplicateIndexRows} of them new, {result.MergedIndexRows} merged")
+                + $" ({result.DurationMs}ms)",
                 null, Maintenance.OrphanSessionSweeper.Actor,
                 new
                 {
@@ -230,6 +238,10 @@ namespace AutopilotMonitor.Functions.Services
                     residueSessions = result.ResidueSessions,
                     sample = result.Sample.Select(k => new { tenantId = k.TenantId, sessionId = k.SessionId }).ToList(),
                     sampleTruncated = result.ResidueSessions > result.Sample.Count,
+                    duplicateIndexRows = result.DuplicateIndexRows,
+                    newDuplicateIndexRows = result.NewDuplicateIndexRows,
+                    mergedIndexRows = result.MergedIndexRows,
+                    mergeBudgetExhausted = result.MergeBudgetExhausted,
                     durationMs = result.DurationMs,
                 });
 

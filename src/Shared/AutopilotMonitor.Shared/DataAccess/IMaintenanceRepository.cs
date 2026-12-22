@@ -184,12 +184,12 @@ namespace AutopilotMonitor.Shared.DataAccess
         Task<int> DeleteOrphanSessionRowsAsync(string table, string tenantId, string sessionId, System.Threading.CancellationToken ct = default);
 
         /// <summary>
-        /// Distinct (tenantId, sessionId) pairs present in EventTypeIndex — the input of the weekly
-        /// reconciliation (a full projected drain, roughly 65 rows per session). The tenant comes
-        /// from the TenantId column, falling back to the PartitionKey prefix for rows written
-        /// before that column existed.
+        /// The storage side of the weekly reconciliation, in one full drain of EventTypeIndex (roughly 65 rows per
+        /// session): which sessions the index names, and the rows that name a session twice under one event type,
+        /// merged into one. Sessions written after <paramref name="writtenBefore"/> are not merged, and merging ends
+        /// after <paramref name="mergeBudget"/>. Duplicates written after <paramref name="newSince"/> count as new.
         /// </summary>
-        Task<HashSet<(string TenantId, string SessionId)>> GetEventTypeIndexSessionKeysAsync(System.Threading.CancellationToken ct = default);
+        Task<EventTypeIndexReconcile> ReconcileEventTypeIndexAsync(DateTime writtenBefore, DateTime? newSince, TimeSpan mergeBudget, System.Threading.CancellationToken ct = default);
 
         // --- Session Tombstones (F2 device-journey sweep input) ---
         /// <summary>
@@ -237,6 +237,25 @@ namespace AutopilotMonitor.Shared.DataAccess
         /// marker across runs: a rerun after a crash skips the decrements and only removes the rows.
         /// </summary>
         public bool InventoryDecremented { get; set; }
+    }
+
+    /// <summary>What one drain of EventTypeIndex found and merged.</summary>
+    public sealed class EventTypeIndexReconcile
+    {
+        /// <summary>Every (tenant, session) the index names. The tenant comes from the TenantId column, or from the PartitionKey of older rows.</summary>
+        public HashSet<(string TenantId, string SessionId)> SessionKeys { get; } = new HashSet<(string TenantId, string SessionId)>();
+
+        /// <summary>Rows beyond the first of a session and event type.</summary>
+        public int DuplicateRows { get; set; }
+
+        /// <summary>Those of <see cref="DuplicateRows"/> written since the previous run: the writers keep a session to one row, so any is a finding.</summary>
+        public int NewDuplicateRows { get; set; }
+
+        /// <summary>Those of <see cref="DuplicateRows"/> merged into the row that stays.</summary>
+        public int MergedRows { get; set; }
+
+        /// <summary>True when the merge budget ended before the last duplicate.</summary>
+        public bool BudgetExhausted { get; set; }
     }
 
     /// <summary>

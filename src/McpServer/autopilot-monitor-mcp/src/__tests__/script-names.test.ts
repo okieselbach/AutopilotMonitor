@@ -77,6 +77,48 @@ describe('script names', () => {
     expect(lookups(sent)).toHaveLength(1);
   });
 
+  it('join rows that leave out the type the read filters by, and say what else a projection must carry', async () => {
+    const lean = (keys: string[]) => EVENTS.slice(0, 2).map((e) => ({
+      message: e.message, ...(keys.length > 0 ? { data: Object.fromEntries(keys.map((k) => [k, (e.data as Record<string, unknown>)[k]])) } : {}),
+    }));
+    const args = { mode: 'timeline', eventType: 'script_completed', tenantId: TENANT };
+
+    let sent = backend(KNOWN, lean(['policyId', 'scriptType']));
+    const full = await read('query_events', { ...args, fields: 'message,data.policyId,data.scriptType' });
+    expect(named(full.events)).toEqual(WITH_NAMES.slice(0, 2));
+    expect(full.events[0]).not.toHaveProperty('eventType');
+    expect(full).not.toHaveProperty('scriptNameNote');
+
+    sent = backend(KNOWN, lean([]));
+    expect((await read('query_events', { ...args, fields: 'message' })).scriptNameNote).toBe('scriptName needs data.policyId and data.scriptType in fields.');
+    expect(lookups(sent)).toHaveLength(0);
+
+    backend(KNOWN, lean(['policyId']));
+    expect((await read('query_events', { ...args, tenantId: undefined, fields: 'message,data.policyId' })).scriptNameNote)
+      .toBe('scriptName needs data.policyId and data.scriptType in fields and tenantId.');
+
+    // Another type, or full rows that simply name no script, need no hint.
+    backend(KNOWN, [{ message: 'app' }]);
+    expect(await read('query_events', { ...args, eventType: 'app_install_failed', fields: 'message' })).not.toHaveProperty('scriptNameNote');
+    backend(KNOWN, [{ eventType: 'script_completed', message: 'old agent', data: {} }]);
+    expect(await read('query_events', args)).not.toHaveProperty('scriptNameNote');
+  });
+
+  it('take the tenant of a platform read from the next page link when the rows leave it out', async () => {
+    const sent = stubBackend((url) => url.pathname === NAMES ? KNOWN : {
+      success: true, sessionId: SESSION, count: 1, events: EVENTS.slice(0, 1), nextLink: `/api/sessions/${SESSION}/events?pageSize=1&continuation=x&tenantId=${TENANT}&eventType=script_completed`,
+    });
+
+    const first = await read('query_events', { mode: 'timeline', eventType: 'script_completed', pageSize: 1 });
+    expect(named(first.events)).toEqual(WITH_NAMES.slice(0, 1));
+
+    // The last page has no link of its own; the one it was reached by names the tenant and the type.
+    const last = stubBackend((url) => url.pathname === NAMES ? KNOWN : { success: true, sessionId: SESSION, count: 1, events: [{ message: 'script r1', data: EVENTS[1].data }] });
+    const second = await read('query_events', { mode: 'timeline', sessionId: undefined, continuation: first.nextLink });
+    expect(named(second.events)).toEqual([['script r1', 'Fix time zone']]);
+    expect([lookups(sent).length, lookups(last).length]).toEqual([1, 1]);
+  });
+
   it('take the tenant of a platform read from its rows or its argument, and ask nothing without one', async () => {
     const args = { mode: 'timeline', eventType: 'script_completed' };
     let sent = backend(KNOWN, EVENTS.map((e) => ({ ...e, tenantId: TENANT })));

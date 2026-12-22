@@ -203,4 +203,20 @@ public class RawEventsScanTests
         await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() =>
             RawEventsScan.RunAsync(index.Fetch, OneRowPerSession(), null, new RawEventsScanOptions { MaxParallel = 0 }));
     }
+
+    [Fact]
+    public async Task A_session_the_index_names_again_in_a_later_chunk_is_read_once()
+    {
+        var index = new ScriptedIndex().Then("tok1", "s1", "s2").Then("tok2", "s1").Then(null, "s3", "s2");
+        var read = new List<string>();
+
+        var result = await RawEventsScan.RunAsync(index.Fetch,
+            entry => { lock (read) read.Add(entry.SessionId); return OneRowPerSession()(entry); },
+            startToken: null, new RawEventsScanOptions { PageSize = 10, ChunkSize = 2 }, Clock(0));
+
+        Assert.Equal(new[] { "s1", "s2", "s3" }, result.Events.Select(e => (string)e["SessionId"]!));
+        Assert.Equal(new[] { "s1", "s2", "s3" }, read.Order(StringComparer.Ordinal));
+        // The page still counts index rows, so its size and cursor stay what they were.
+        Assert.Equal((5, 3), (result.ScannedIndexRows, index.Calls.Count));
+    }
 }

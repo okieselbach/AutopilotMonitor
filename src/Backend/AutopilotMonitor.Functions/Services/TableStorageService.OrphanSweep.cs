@@ -106,30 +106,6 @@ namespace AutopilotMonitor.Functions.Services
             return keys.Count;
         }
 
-        public async Task<HashSet<(string TenantId, string SessionId)>> GetEventTypeIndexSessionKeysAsync(CancellationToken ct = default)
-        {
-            var client = _tableServiceClient.GetTableClient(Constants.TableNames.EventTypeIndex);
-            var keys = new HashSet<(string TenantId, string SessionId)>();
-            await foreach (var row in client.QueryAsync<TableEntity>(
-                maxPerPage: 1000, select: new[] { "PartitionKey", "SessionId", "TenantId" }, cancellationToken: ct))
-            {
-                var sessionId = row.GetString("SessionId");
-                if (string.IsNullOrEmpty(sessionId)) continue; // the readers skip such rows as well
-
-                var tenantId = row.GetString("TenantId");
-                if (string.IsNullOrEmpty(tenantId))
-                {
-                    // Rows older than the TenantId column: PartitionKey is {tenantId}_{eventType} and a
-                    // tenant id (a GUID) never contains an underscore.
-                    var cut = row.PartitionKey.IndexOf('_');
-                    if (cut <= 0) continue;
-                    tenantId = row.PartitionKey.Substring(0, cut);
-                }
-                keys.Add((tenantId!, sessionId!));
-            }
-            return keys;
-        }
-
         private static OrphanSessionHandle ToHandle(TableEntity row) => new OrphanSessionHandle
         {
             TenantId = row.PartitionKey,

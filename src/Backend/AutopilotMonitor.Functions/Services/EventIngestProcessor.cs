@@ -122,11 +122,9 @@ namespace AutopilotMonitor.Functions.Services
             var indexTenantId = request.TenantId;
             var indexSessionId = request.SessionId;
             var indexEvents = storedEvents.ToList();
-            _ = Task.WhenAll(
-                _sessionRepo.UpsertEventTypeIndexBatchAsync(indexTenantId, indexSessionId, indexEvents),
-                _sessionRepo.UpsertDeviceSnapshotAsync(indexTenantId, indexSessionId, indexEvents)
-            ).ContinueWith(t => _logger.LogWarning(t.Exception?.InnerException,
-                "Index update failed (non-fatal)"), TaskContinuationOptions.OnlyOnFaulted);
+            _ = _sessionRepo.UpsertDeviceSnapshotAsync(indexTenantId, indexSessionId, indexEvents)
+                .ContinueWith(t => _logger.LogWarning(t.Exception?.InnerException,
+                    "Device snapshot update failed (non-fatal)"), TaskContinuationOptions.OnlyOnFaulted);
 
             var imeVersionEvent = request.Events.FirstOrDefault(e =>
                 e.EventType == "ime_agent_version" && e.Data?.ContainsKey("agentVersion") == true);
@@ -234,6 +232,12 @@ namespace AutopilotMonitor.Functions.Services
                     rebootIncrement: isTerminalBatch ? 0 : classification.RebootCount,
                     upload: storedEvents);
             }
+
+            // After the two session writes above: they move the start back when this batch carries an earlier event,
+            // and the start is part of the index key. Not awaited, the agent does not wait for it.
+            _ = _sessionRepo.UpsertEventTypeIndexBatchAsync(indexTenantId, indexSessionId, indexEvents)
+                .ContinueWith(t => _logger.LogWarning(t.Exception?.InnerException,
+                    "Event type index update failed (non-fatal)"), TaskContinuationOptions.OnlyOnFaulted);
 
             // IME pattern-drift loop: the agent's session-end histogram (every enabled pattern,
             // zeros included) folds into the global per-IME-version statistics, filtered to the

@@ -121,4 +121,18 @@ public class OrphanSweepOpsEventTests
         Assert.Contains("\"sessionId\":\"s2\"", saved[1].Details);
         Assert.Contains("\"sampleTruncated\":false", saved[1].Details);
     }
+
+    [Fact]
+    public async Task OrphanReconcileCompleted_warns_only_of_duplicates_written_since_the_last_one()
+    {
+        var (service, saved) = Rig();
+
+        await service.RecordOrphanReconcileCompletedAsync(new OrphanReconcileResult { IndexSessions = 10, DuplicateIndexRows = 900, MergedIndexRows = 900 });
+        await service.RecordOrphanReconcileCompletedAsync(new OrphanReconcileResult { IndexSessions = 10, DuplicateIndexRows = 3, NewDuplicateIndexRows = 1, MergedIndexRows = 2 });
+
+        Assert.Equal(OpsEventSeverity.Info, saved[0].Severity);
+        Assert.Contains("900 duplicate index rows, 0 of them new, 900 merged", saved[0].Message);
+        Assert.Equal(OpsEventSeverity.Warning, saved[1].Severity);
+        Assert.Contains("\"newDuplicateIndexRows\":1", saved[1].Details);
+    }
 }

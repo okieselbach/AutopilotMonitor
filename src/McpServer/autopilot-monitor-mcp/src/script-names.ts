@@ -12,9 +12,27 @@ const MAX_REFS = 200;
 /** Above the backend's own budget of 5 s for a lookup that has to ask Graph. */
 const LOOKUP_TIMEOUT_MS = 7_000;
 
+const isScriptEvent = (event: Partial<EnrollmentEvent>): boolean => SCRIPT_EVENT_TYPES.has(String(event.eventType ?? ''));
+
+/**
+ * For a read of script events whose projection leaves out what names a script: a row without a name must not look like a
+ * script without one.
+ */
+export function scriptNameNote(events: ReadonlyArray<Partial<EnrollmentEvent>>, tenantId: string | undefined): { scriptNameNote?: string } {
+  const nameable = (event: Partial<EnrollmentEvent>) => {
+    const data = (event.data ?? {}) as Record<string, unknown>;
+    return scriptRefOf(event) !== undefined && (data.scriptType ?? data.script_type) !== undefined;
+  };
+  const missing = [
+    ...(events.some((e) => isScriptEvent(e) && !nameable(e)) ? ['data.policyId and data.scriptType in fields'] : []),
+    ...(tenantId || !events.some(isScriptEvent) ? [] : ['tenantId']),
+  ];
+  return missing.length > 0 ? { scriptNameNote: `scriptName needs ${missing.join(' and ')}.` } : {};
+}
+
 /** "Platform:{id}" or "Remediation:{id}", the key the backend answers with; undefined for any other event. */
 export function scriptRefOf(event: Partial<EnrollmentEvent>): string | undefined {
-  if (!SCRIPT_EVENT_TYPES.has(String(event.eventType ?? ''))) return undefined;
+  if (!isScriptEvent(event)) return undefined;
   const data = (event.data ?? {}) as Record<string, unknown>;
   const id = data.policyId ?? data.policy_id;
   if (typeof id !== 'string' || id === '') return undefined;

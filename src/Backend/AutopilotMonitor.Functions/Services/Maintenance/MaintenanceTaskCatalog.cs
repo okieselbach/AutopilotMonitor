@@ -95,7 +95,7 @@ namespace AutopilotMonitor.Functions.Services.Maintenance
             new MaintenanceTaskDefinition(N.TenantRegion, G.Integrations,
                 "Fills in the Entra region of tenants that have none.", MaintenanceCadence.EveryRun),
             new MaintenanceTaskDefinition(N.OrphanSweep, G.Repair,
-                "Removes the rows of sessions whose session row is gone, with the weekly deep check; it also has its own 4-hour timer.",
+                "Removes the rows of sessions whose session row is gone; the weekly deep check also merges duplicate event index rows. Own 4-hour timer.",
                 MaintenanceCadence.OnRequest),
             new MaintenanceTaskDefinition(N.SignalRQuota, G.Checks,
                 "Checks SignalR connections and messages against the plan quota; it also has its own hourly timer.", MaintenanceCadence.OnRequest),

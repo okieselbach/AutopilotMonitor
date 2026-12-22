@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { ApiError, apiFetch, buildQuery, jsonBody, DEFAULT_FIRST_PAGE_SIZE, effectivePageSize, enforceDelegatedTenant, enforceDelegatedTenantForPage, followNextLink, getHomeTenantId, nextLinkPathArg, pageSizeForCall, pickGlobalOrTenantPath, scanWithTimeoutFallback } from '../client.js';
+import { ApiError, apiFetch, buildQuery, jsonBody, DEFAULT_FIRST_PAGE_SIZE, effectivePageSize, enforceDelegatedTenant, enforceDelegatedTenantForPage, followNextLink, getHomeTenantId, nextLinkParam, nextLinkPathArg, pageSizeForCall, pickGlobalOrTenantPath, scanWithTimeoutFallback } from '../client.js';
 import { defineOp, type OperationRegistry } from './operation-tool.js';
 import type { CatalogContext } from './catalog.js';
 import { ALL_FIELDS, CVE_ROW_KEY, LEAN_CVE_FIELDS, LEAN_CVE_NOTE, LEAN_SESSION_FIELDS, SESSION_FIELDS_DESCRIPTION, SESSION_ROW_CHARS, leanFieldsFor, leanRowsOmission, parseSessionFields, projectionFor, rowCharsOf, trimFullRows, withoutEmptyColumns, withoutProjection } from './session-fields.js';
@@ -9,7 +9,7 @@ import { withEventTypeNote, assertKnownDevicePropertyKeys } from '../resource-ca
 import { interpolateAnalysisResults, resolvedPresentationOf } from '../interpolate-rule-template.js';
 import { buildSessionCoverage } from '../session-coverage.js';
 import { buildAppInstalls } from '../session-app-installs.js';
-import { scriptNameField, scriptNamesOf } from '../script-names.js';
+import { scriptNameField, scriptNameNote, scriptNamesOf } from '../script-names.js';
 import { shapeVulnerabilityReport } from '../vulnerability-shape.js';
 import { API_BASE_URL } from '../config.js';
 import type {
@@ -476,6 +476,7 @@ export function addSessionOperations(reg: OperationRegistry, ctx: CatalogContext
       // Default projection follows intent — see leanFieldSelection.
       const { fields, leanDefaultApplied } = leanFieldSelection(explicitFields, continuation, Boolean(eventType || severity || source), LEAN_EVENT_FIELDS);
       const tenantId = enforceDelegatedTenantForPage(rawTenantId, continuation);
+      const filteredType = eventType ?? nextLinkParam(continuation, 'eventType');
       const basePath = `/api/sessions/${sessionId}/events`;
       const path = followNextLink(
         basePath,
@@ -492,11 +493,18 @@ export function addSessionOperations(reg: OperationRegistry, ctx: CatalogContext
         eventType,
         !continuation && !severity && !source,
       ));
-      // Script events that carry their payload get the script's name; the rows, the argument or the caller's own
-      // tenant say whose script it is, and a read that says neither keeps the id.
-      const events = (data as Partial<GetSessionEventsResponse>).events ?? [];
-      const names = await scriptNamesOf(events, events.find((e) => e.tenantId)?.tenantId ?? tenantId ?? (ga ? undefined : getHomeTenantId()));
-      const named = names.size > 0 ? { ...data, events: events.map((e) => ({ ...e, ...scriptNameField(e, names) })) } : data;
+      // Script events that carry their payload get the script's name. A projection can leave out the type, which is then
+      // the one the read filters by, and the tenant, which the argument, the next page or the caller name.
+      const { events = [], nextLink } = data as Partial<GetSessionEventsResponse>;
+      const typed = events.map((e) => (e.eventType === undefined && filteredType ? { ...e, eventType: filteredType } : e));
+      const scriptTenant = events.find((e) => e.tenantId)?.tenantId ?? tenantId ?? nextLinkParam(nextLink ?? continuation, 'tenantId')
+        ?? (ga ? undefined : getHomeTenantId());
+      const names = await scriptNamesOf(typed, scriptTenant);
+      const named = {
+        ...data,
+        ...(names.size > 0 ? { events: events.map((e, i) => ({ ...e, ...scriptNameField(typed[i], names) })) } : {}),
+        ...(filteredType && explicitFields ? scriptNameNote(typed, scriptTenant) : {}),
+      };
       // Announce the omission in-band so a reader of the result knows the payload exists and how to get it.
       return toolResultText(leanDefaultApplied ? { ...named, ...LEAN_EVENT_OMISSION } : named, MAX_RESULT_SIZE_CHARS.events);
     },

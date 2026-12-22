@@ -115,8 +115,8 @@ namespace AutopilotMonitor.Functions.DataAccess.TableStorage
         public Task<int> DeleteOrphanSessionRowsAsync(string table, string tenantId, string sessionId, CancellationToken ct = default)
             => _storage.DeleteOrphanSessionRowsAsync(table, tenantId, sessionId, ct);
 
-        public Task<HashSet<(string TenantId, string SessionId)>> GetEventTypeIndexSessionKeysAsync(CancellationToken ct = default)
-            => _storage.GetEventTypeIndexSessionKeysAsync(ct);
+        public Task<EventTypeIndexReconcile> ReconcileEventTypeIndexAsync(DateTime writtenBefore, DateTime? newSince, TimeSpan mergeBudget, CancellationToken ct = default)
+            => _storage.ReconcileEventTypeIndexAsync(writtenBefore, newSince, mergeBudget, ct);
 
         public Task<List<(string TenantId, string SessionId)>> GetAllSessionTombstoneKeysAsync()
             => _storage.GetAllSessionTombstoneKeysAsync();

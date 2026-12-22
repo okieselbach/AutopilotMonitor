@@ -25,8 +25,9 @@ namespace AutopilotMonitor.Functions.Services.Maintenance
     /// run; every delete is idempotent.
     /// <para>
     /// Once a week (Sunday morning UTC, or on any manual maintenance run) it additionally
-    /// reconciles EventTypeIndex against the Sessions keys, read-only: the proof that nothing
-    /// without a handle is left behind.
+    /// reconciles EventTypeIndex against the Sessions keys: the proof that nothing without a handle
+    /// is left behind. That drain also merges the index rows that name a session twice under one
+    /// event type, the safety net behind the writers that keep it to one.
     /// </para>
     /// </summary>
     public sealed class OrphanSessionSweeper
@@ -50,6 +51,8 @@ namespace AutopilotMonitor.Functions.Services.Maintenance
         /// <summary>A missed Sunday (deploy, outage) does not postpone the reconciliation past this age.</summary>
         public static readonly TimeSpan DeepCheckOverdue = TimeSpan.FromDays(8);
         public const int DeepCheckSampleSize = 20;
+        /// <summary>Time one reconciliation may spend merging duplicate index rows; the rest waits for the next.</summary>
+        public static readonly TimeSpan IndexMergeBudget = TimeSpan.FromMinutes(10);
 
         /// <summary>LastIngestAt of a handle written by hand for a legacy orphan: no ingest ever happened at that time.</summary>
         public static readonly DateTime LegacyHandleLastIngestAt = new DateTime(2000, 1, 1, 0, 0, 0, DateTimeKind.Utc);
@@ -163,7 +166,11 @@ namespace AutopilotMonitor.Functions.Services.Maintenance
                     report.Count("cleaned", result.Cleaned.Count);
                     report.Count("remaining", result.Remaining);
                     if (result.Reconcile != null)
+                    {
                         report.Count("residue", result.Reconcile.ResidueSessions);
+                        report.Count("duplicate index rows", result.Reconcile.DuplicateIndexRows);
+                        report.Count("merged", result.Reconcile.MergedIndexRows);
+                    }
                 }
                 return OrphanSweepOutcome.Ran;
             }
@@ -223,8 +230,9 @@ namespace AutopilotMonitor.Functions.Services.Maintenance
             }
             result.Remaining = candidates.Count - processed;
 
-            if (forceDeepCheck || IsDeepCheckDue(await ReadDeepCheckLastRunAsync().ConfigureAwait(false), now))
-                result.Reconcile = await ReconcileAsync(sessionKeys, handles, now, ct).ConfigureAwait(false);
+            var lastDeepCheck = await ReadDeepCheckLastRunAsync().ConfigureAwait(false);
+            if (forceDeepCheck || IsDeepCheckDue(lastDeepCheck, now))
+                result.Reconcile = await ReconcileAsync(sessionKeys, handles, lastDeepCheck, now, ct).ConfigureAwait(false);
 
             result.DurationMs = sw.ElapsedMilliseconds;
             return result;
@@ -343,23 +351,27 @@ namespace AutopilotMonitor.Functions.Services.Maintenance
         }
 
         /// <summary>
-        /// Read-only: every (tenant, session) in EventTypeIndex that has neither a Sessions row nor
+        /// Every (tenant, session) in EventTypeIndex that has neither a Sessions row nor
         /// a handle (handles are the sweep's own pipeline) is residue — confirmed against the live
         /// Sessions row, because the drains are minutes old. Residue is reported, never cleaned
         /// here: the operator gives it a handle, and the normal path with all its checks does the rest.
+        /// Duplicate rows of one session and event type are merged during the same drain, except for
+        /// sessions still being written; the ones the previous run left for that reason count as new.
         /// </summary>
         private async Task<OrphanReconcileResult> ReconcileAsync(
             HashSet<(string TenantId, string SessionId)> sessionKeys,
             IReadOnlyList<OrphanSessionHandle> handles,
+            DateTime? lastRunUtc,
             DateTime now,
             CancellationToken ct)
         {
             var sw = Stopwatch.StartNew();
-            var indexKeys = await _maintenanceRepo.GetEventTypeIndexSessionKeysAsync(ct).ConfigureAwait(false);
+            var index = await _maintenanceRepo.ReconcileEventTypeIndexAsync(
+                writtenBefore: now - IngestGrace, newSince: lastRunUtc - IngestGrace, IndexMergeBudget, ct).ConfigureAwait(false);
             var handleKeys = new HashSet<(string TenantId, string SessionId)>(handles.Select(h => (h.TenantId, h.SessionId)));
 
             var residue = new List<(string TenantId, string SessionId)>();
-            foreach (var key in indexKeys)
+            foreach (var key in index.SessionKeys)
             {
                 if (sessionKeys.Contains(key) || handleKeys.Contains(key)) continue;
                 ct.ThrowIfCancellationRequested();
@@ -370,9 +382,13 @@ namespace AutopilotMonitor.Functions.Services.Maintenance
 
             var result = new OrphanReconcileResult
             {
-                IndexSessions = indexKeys.Count,
+                IndexSessions = index.SessionKeys.Count,
                 ResidueSessions = residue.Count,
                 Sample = residue.Take(DeepCheckSampleSize).ToList(),
+                DuplicateIndexRows = index.DuplicateRows,
+                NewDuplicateIndexRows = index.NewDuplicateRows,
+                MergedIndexRows = index.MergedRows,
+                MergeBudgetExhausted = index.BudgetExhausted,
                 DurationMs = sw.ElapsedMilliseconds,
             };
             await _opsEvents.RecordOrphanReconcileCompletedAsync(result).ConfigureAwait(false);
@@ -419,6 +435,12 @@ namespace AutopilotMonitor.Functions.Services.Maintenance
         public int IndexSessions { get; set; }
         public int ResidueSessions { get; set; }
         public List<(string TenantId, string SessionId)> Sample { get; set; } = new List<(string TenantId, string SessionId)>();
+        /// <summary>EventTypeIndex rows that name a session again under the same event type.</summary>
+        public int DuplicateIndexRows { get; set; }
+        /// <summary>Those written since the previous reconciliation: a writer left them, so they are a finding.</summary>
+        public int NewDuplicateIndexRows { get; set; }
+        public int MergedIndexRows { get; set; }
+        public bool MergeBudgetExhausted { get; set; }
         public long DurationMs { get; set; }
     }
 

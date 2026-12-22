@@ -86,7 +86,8 @@ namespace AutopilotMonitor.Functions.Services
 
                 // Check if there's an existing index entry with a different RowKey (StartedAt changed)
                 var existingIndexRowKey = sessionEntity.GetString("IndexRowKey");
-                if (!string.IsNullOrEmpty(existingIndexRowKey) && existingIndexRowKey != indexRowKey)
+                var startMoved = !string.IsNullOrEmpty(existingIndexRowKey) && existingIndexRowKey != indexRowKey;
+                if (startMoved)
                 {
                     // StartedAt shifted — delete old index entry
                     try
@@ -115,6 +116,10 @@ namespace AutopilotMonitor.Functions.Services
                     ["IndexRowKey"] = indexRowKey
                 };
                 await sessionsTableClient.UpdateEntityAsync(indexRefUpdate, ETag.All, TableUpdateMode.Merge);
+
+                // The event index carries the start in its keys as well, in the same form.
+                if (startMoved)
+                    await MoveEventTypeIndexRowsAsync(tenantId, sessionId, existingIndexRowKey!, indexRowKey);
                 return true;
             }
             catch (Exception ex)
