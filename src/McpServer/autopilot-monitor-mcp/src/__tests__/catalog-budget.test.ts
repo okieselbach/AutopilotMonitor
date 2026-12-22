@@ -71,11 +71,13 @@ const ROLES: Role[] = [
   // Lowered 2026-12-22 (Global Admin by 274, the member roles by 68, delegated by 82, Global Reader by 1): texts that named values no
   // one writes or filters that never matched are corrected and shorter; every argument of one metric names it, and
   // days names the metrics without a window (9 of 56 refused arguments of five days were days on such a metric).
-  { label: 'global-admin', isGlobalAdmin: true, isGlobalReader: false, maxCatalogChars: 44_955 },
-  { label: 'global-reader', isGlobalAdmin: false, isGlobalReader: true, maxCatalogChars: 32_605 },
-  { label: 'tenant-admin', isGlobalAdmin: false, isGlobalReader: false, tenantRole: 'Admin', maxCatalogChars: 23_336 },
-  { label: 'tenant-user', isGlobalAdmin: false, isGlobalReader: false, maxCatalogChars: 22_425 },
-  { label: 'delegated', isGlobalAdmin: false, isGlobalReader: false, delegatedTenantIds: ['11111111-1111-4111-8111-111111111111'], maxCatalogChars: 24_291 },
+  // Raised 2026-12-22 by 401 (Global Admin) and 409 chars: find_sessions(by="app") and get_session(view="vulnerabilities").
+  // 30 and 4 reads of the raw tables in 30 days answered these questions for the Global Admin; no other role could ask them.
+  { label: 'global-admin', isGlobalAdmin: true, isGlobalReader: false, maxCatalogChars: 45_356 },
+  { label: 'global-reader', isGlobalAdmin: false, isGlobalReader: true, maxCatalogChars: 33_014 },
+  { label: 'tenant-admin', isGlobalAdmin: false, isGlobalReader: false, tenantRole: 'Admin', maxCatalogChars: 23_745 },
+  { label: 'tenant-user', isGlobalAdmin: false, isGlobalReader: false, maxCatalogChars: 22_834 },
+  { label: 'delegated', isGlobalAdmin: false, isGlobalReader: false, delegatedTenantIds: ['11111111-1111-4111-8111-111111111111'], maxCatalogChars: 24_700 },
 ];
 
 /**

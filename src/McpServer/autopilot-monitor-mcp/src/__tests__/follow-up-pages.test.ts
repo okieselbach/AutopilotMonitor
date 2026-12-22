@@ -216,6 +216,10 @@ function listBackend(url: URL): unknown {
     const skip = Number(url.searchParams.get('skip'));
     return { success: true, total: rows.length, software: rows.slice(skip, skip + Number(url.searchParams.get('take'))) };
   }
+  if (url.pathname === '/api/global/apps/sessions') {
+    const offset = Number(url.searchParams.get('offset'));
+    return { success: true, total: rows.length, items: rows.slice(offset, offset + Number(url.searchParams.get('limit'))) };
+  }
   if (SLICED_PATHS.has(url.pathname)) return { success: true, totalCount: rows.length, total: rows.length, sessions: rows, inventory: rows };
   if (url.pathname === '/api/global/metrics/tenant-activity') {
     return { windowDays: 30, totals: {}, daily: [], tenants: rows.map((r) => ({ ...r, stage: 'active', enrollments: 10 - r.n })) };
@@ -237,6 +241,7 @@ const PAGED_LISTS: Array<{ op: string; tool: string; args: Record<string, unknow
   { op: 'find_sessions.filters', tool: 'find_sessions', args: { by: 'filters', status: 'Failed', geoCountry: 'DE' }, path: '/api/global/search/sessions' },
   { op: 'find_sessions.event', tool: 'find_sessions', args: { by: 'event', eventType: 'app_install_failed', tenantId: TENANT }, path: '/api/global/search/sessions-by-event' },
   { op: 'find_sessions.location', tool: 'find_sessions', args: { by: 'location', country: 'DE', city: 'Falkenstein', days: 7, pageSize: 1 }, path: '/api/global/metrics/geographic/sessions' },
+  { op: 'find_sessions.app', tool: 'find_sessions', args: { by: 'app', appName: 'Contoso VPN', status: 'Failed', days: 7, pageSize: 1 }, path: '/api/global/apps/sessions' },
   { op: 'find_sessions.cve', tool: 'find_sessions', args: { by: 'cve', cveId: 'cve-2026-0001', minCvssScore: 7 }, path: '/api/global/search/sessions-by-cve' },
   { op: 'query_events.timeline', tool: 'query_events', args: { mode: 'timeline', sessionId: SESSION, eventType: 'app_install_failed' }, path: `/api/sessions/${SESSION}/events` },
   { op: 'query_events.raw', tool: 'query_events', args: { mode: 'raw', eventType: 'app_install_failed', days: 7 }, path: '/api/global/raw/events' },
@@ -296,6 +301,7 @@ describe('every operation that takes a continuation pages with the nextLink alon
 
 describe('a first page without its subject is refused before any backend call', () => {
   it.each([
+    ['find_sessions(by="app")', { by: 'app' }, 'appName is required unless continuation is the nextLink of a previous by="app" page.'],
     ['find_sessions(by="cve")', { by: 'cve' }, 'cveId is required unless continuation is the nextLink of a previous by="cve" page.'],
     ['find_sessions(by="event")', { by: 'event', continuation: 'c2' }, 'eventType is required unless continuation is the nextLink of a previous by="event" page.'],
   ])('%s', async (_, args, message) => {

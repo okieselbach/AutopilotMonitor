@@ -109,6 +109,9 @@ import { withParsedDetails } from '../json-text.js';
 import type {
   AgentEfficiencyMetricsResponse,
   AppMetricsResponse,
+  AppSessionsResponse,
+  AppsListItem,
+  AppsListResponse,
   AuditLogListResponse,
   CveExposureSummary,
   DeviceJourneyMetricsResponse,
@@ -180,6 +183,7 @@ import {
   RULE_SUBMISSION_DECISIONS,
   RULE_SUBMISSION_KINDS,
   RULE_SUBMISSION_STATUSES,
+  SESSION_STATUSES,
   TENANT_ACTIVITY_STAGES,
   type AnnotationLane,
   type ApiErrorCode,
@@ -191,7 +195,7 @@ export const TIME_SEGMENT_COLUMNS = ['medianSeconds', 'p75Seconds', 'p90Seconds'
 export const TIME_APP_COLUMNS = ['app', 'sessionCount', 'medianSeconds', 'p75Seconds', 'medianSavingSeconds', 'p75SavingSeconds'] as const;
 
 /**
- * One time-attribution row in table form, without loss: the segments as segmentKey -> [median, p75, p90] and the
+ * One time-attribution row in table form, without loss: the duration (total) and the segments as [median, p75, p90] and the
  * blocking apps as rows of TIME_APP_COLUMNS whose first cell is the app's label. The appId of a label stands once
  * in `appIds`; a name that two app ids share gets the id in its label, so no row loses which app it was. The
  * object form repeated every key and the 36-character app id on every app of every day: 111,742 characters for
@@ -201,9 +205,10 @@ function timeRowAsTable(
   row: TimeAttributionDailyAggregate,
   labelOf: (app: TimeAttributionDailyAggregate['topBlockingApps'][number]) => string,
 ): Record<string, unknown> {
-  const { segmentStats = [], topBlockingApps = [], ...rest } = row;
+  const { segmentStats = [], topBlockingApps = [], totalStats, ...rest } = row;
   return {
     ...rest,
+    ...(totalStats ? { total: [totalStats.medianSeconds, totalStats.p75Seconds, totalStats.p90Seconds] } : {}),
     segments: Object.fromEntries(segmentStats.map((s) => [s.segmentKey, [s.medianSeconds, s.p75Seconds, s.p90Seconds]])),
     topBlockingApps: topBlockingApps.map((a) =>
       [labelOf(a), a.sessionCount, a.medianSeconds, a.p75Seconds, a.medianSavingSeconds, a.p75SavingSeconds]),
@@ -538,6 +543,34 @@ const RETENTION_DELETIONS_NOTE =
   'Sessions the retention deleted on its own are left out: includeDeletions=true lists them too. Deletions an admin ' +
   'started are in the list.';
 
+/** The page cap of the app-sessions routes. */
+const APP_SESSIONS_MAX_PAGE = 200;
+/** Similar app names an empty answer lists. */
+const MAX_SIMILAR_APPS = 10;
+/** Window of the app list behind those names across all tenants: a month of it reads too long, a week knows the names. */
+const PLATFORM_APP_LIST_DAYS = 7;
+
+const sameText = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+
+/**
+ * The apps a name could have meant, most installs first: those that contain it (or are contained in it), otherwise
+ * those that share its words, the ones that share most first.
+ */
+export function similarAppNames(apps: readonly AppsListItem[], appName: string): Array<Record<string, unknown>> {
+  const wanted = appName.toLowerCase();
+  const words = wanted.split(/[^\p{L}\p{N}]+/u).filter((w) => w.length > 2);
+  const score = (name: string): number => {
+    if (name.includes(wanted) || wanted.includes(name)) return words.length + 1;
+    return words.filter((w) => name.includes(w)).length;
+  };
+  return apps
+    .map((app) => ({ app, score: score(app.appName.toLowerCase()) }))
+    .filter((c) => c.score > 0)
+    .sort((a, b) => b.score - a.score || b.app.totalInstalls - a.app.totalInstalls)
+    .slice(0, MAX_SIMILAR_APPS)
+    .map(({ app }) => ({ appName: app.appName, installs: app.totalInstalls, failed: app.failed }));
+}
+
 export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext): void {
   const { ga, strictGa, delegated } = ctx;
   // get_metrics(metric="mcp_usage") — platform scope only (GA and Global Reader); not registered for tenant users
@@ -618,6 +651,71 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
       // Every page keeps the first page's window (its nextLink pins the end), so only that page states it.
       const window = continuation ? {} : rollingWindow(days, Date.parse(data.computedAt));
       return toolResultText({ ...window, ...shapeGeography(data) }, MAX_RESULT_SIZE_CHARS.fleetAggregate);
+    },
+  }));
+
+  // find_sessions(by="app") — the installs of one app, one row per enrollment. The route matches the name whole, so
+  // a name written a little differently finds nothing: an empty first page names the apps it could have meant.
+  const appInstallWindow = trailingWindow(365, 30);
+  reg.add('find_sessions', 'app', defineOp({
+    annotations: READ_ONLY,
+    notesFor: appInstallWindow.note,
+    input: {
+      appName: z.string().trim().min(1).max(256).optional()
+        .describe('by=app, required on the first page: the whole app name (a wrong one is answered with similar names).'),
+      status: z.enum(SESSION_STATUSES).extract(['Failed', 'Succeeded']).optional(),
+      tenantId: z.string().optional().describe(tenantIdDescription(ga, delegated)),
+      ...appInstallWindow.input,
+      pageSize: z.coerce.number().int().min(1).max(APP_SESSIONS_MAX_PAGE).optional()
+        .describe(pageSizeDescription(50, APP_SESSIONS_MAX_PAGE)),
+      continuation: ContinuationSchema.optional().describe(CONTINUATION_DESCRIPTION),
+    },
+    argPolicy: { appName: 'shape', status: 'plain' },
+    run: async (args) => {
+      const { appName, continuation } = args;
+      if (appName === undefined && !continuation) {
+        throw new InvalidArgumentsError('appName is required unless continuation is the nextLink of a previous by="app" page.');
+      }
+      const tenantId = enforceDelegatedTenantForPage(args.tenantId, continuation);
+      const prefix = pickGlobalOrTenantPath('/api/global/apps', '/api/apps', tenantId);
+      const days = appInstallWindow.days(args);
+      const requestedAt = Date.now();
+      // Across all tenants the store looks for the name as written; matching it in any case reads every app of every tenant.
+      const platform = ga && !tenantId;
+      const read = async (name?: string, source?: string) => {
+        const page = offsetPageRequest(
+          `${prefix}/sessions`,
+          { appName: name, exactName: platform || undefined, status: args.status?.toLowerCase(), source, days, tenantId },
+          continuation, args.pageSize, 50);
+        const data = await apiFetch<AppSessionsResponse>(withQueryOverrides(page.path, { offset: page.offset, limit: page.pageSize }));
+        return { page, data };
+      };
+      let { page, data } = await read(appName);
+      const listDays = platform ? Math.min(days, PLATFORM_APP_LIST_DAYS) : days;
+      const listed = listDays < days ? `the last ${listDays} days` : 'this window';
+      let similarApps: Array<Record<string, unknown>> | undefined;
+      if (!continuation && data.total === 0) {
+        const { apps = [] } = await apiFetch<AppsListResponse>(`${prefix}/list${buildQuery({ days: listDays, tenantId })}`);
+        // The route answers one installer at a time, Intune first, and across tenants one spelling: a RealmJoin
+        // package or the name in another case is the second try.
+        const other = apps.find((a) => sameText(a.appName, appName!) && (a.source === 'realmjoin' || (platform && a.appName !== appName)));
+        if (other) ({ page, data } = await read(other.appName, other.source));
+        if (data.total === 0) similarApps = similarAppNames(apps, appName!);
+      }
+      return toolResultText({
+        ...(continuation ? {} : rollingWindow(days, requestedAt)),
+        total: data.total,
+        count: data.items.length,
+        offset: page.offset,
+        sessions: data.items.map(({ status, startedAt, durationSeconds, ...row }) =>
+          withoutEmptyColumns({ ...row, installStatus: status, installStartedAt: startedAt, installSeconds: durationSeconds })),
+        ...(similarApps
+          ? { appNameNote: similarApps.length > 0
+              ? `No install matches. Apps of ${listed} with a similar name:`
+              : `No install matches, and no app of ${listed} has a similar name.`, similarApps }
+          : {}),
+        nextLink: offsetNextLink(page, data.total, data.items.length),
+      }, MAX_RESULT_SIZE_CHARS.adminStream);
     },
   }));
 

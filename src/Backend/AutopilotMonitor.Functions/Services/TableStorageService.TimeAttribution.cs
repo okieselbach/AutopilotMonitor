@@ -200,7 +200,7 @@ namespace AutopilotMonitor.Functions.Services
         // internal static: pinned by round-trip tests together with MapToTimeAttributionAggregate.
         internal static TableEntity BuildTimeAttributionAggregateEntity(TimeAttributionDailyAggregate aggregate)
         {
-            return new TableEntity(aggregate.TenantId, $"{aggregate.Date}|{aggregate.EnrollmentClass}")
+            var entity = new TableEntity(aggregate.TenantId, $"{aggregate.Date}|{aggregate.EnrollmentClass}")
             {
                 ["Date"] = aggregate.Date,
                 ["EnrollmentClass"] = aggregate.EnrollmentClass,
@@ -214,6 +214,10 @@ namespace AutopilotMonitor.Functions.Services
                 ["TopBlockingAppsJson"] = JsonSerializer.Serialize(aggregate.TopBlockingApps),
                 ["ComputedAt"] = EnsureUtc(aggregate.ComputedAt),
             };
+            // Absent column = no total known: the mapper must yield null, never 0.
+            if (aggregate.TotalStats != null)
+                entity["TotalStatsJson"] = JsonSerializer.Serialize(aggregate.TotalStats);
+            return entity;
         }
 
         /// <summary>
@@ -289,6 +293,7 @@ namespace AutopilotMonitor.Functions.Services
                 RealmJoinNotStartedCount = entity.GetInt32("RealmJoinNotStartedCount") ?? 0,
                 SegmentStats = DeserializeJsonColumn<TimeAttributionSegmentStat>(entity.GetString("SegmentStatsJson")),
                 TopBlockingApps = DeserializeJsonColumn<TimeAttributionBlockingAppStat>(entity.GetString("TopBlockingAppsJson")),
+                TotalStats = entity.GetString("TotalStatsJson") is { Length: > 0 } total ? JsonSerializer.Deserialize<TimeAttributionTotalStat>(total) : null,
                 ComputedAt = entity.GetDateTimeOffset("ComputedAt")?.UtcDateTime ?? DateTime.MinValue,
             };
         }

@@ -123,10 +123,32 @@ public class FreeTextNameQueryParamTests
         var query = $"?appName={encoded}&days=30&tenantId={TenantId}";
 
         var analyticsRes = await analytics.Run(EndpointHarness.Request(TenantId, queryString: query).Req);
-        var sessionsRes = await sessions.Run(EndpointHarness.Request(TenantId, queryString: query).Req);
+        var sessionsRes = await sessions.Run(EndpointHarness.Request(TenantId, queryString: query).Req, CancellationToken.None);
 
         Assert.Equal(1, Json(analyticsRes).GetProperty("summary").GetProperty("totalInstalls").GetInt32());
         Assert.Equal(1, Json(sessionsRes).GetProperty("total").GetInt32());
+    }
+
+    [Theory]
+    [InlineData("", false, 2)]
+    [InlineData("&exactName=true", true, 1)]
+    [InlineData("&exactName=true&tenantId=" + TenantId, false, 2)]
+    public async Task Global_app_sessions_reads_the_written_name_only_when_asked_across_tenants(string arguments, bool byName, int total)
+    {
+        // The portal's request (no exactName) keeps matching the name in any case.
+        AppInstallSummary Install(string appName) => new() { TenantId = TenantId, SessionId = appName, AppName = appName, Status = "Succeeded", StartedAt = DateTime.UtcNow.AddHours(-2) };
+        var repo = new Mock<IMetricsRepository>();
+        repo.Setup(r => r.GetAppsDashboardSummariesAsync(It.IsAny<DateTime>(), It.IsAny<string?>()))
+            .ReturnsAsync(new List<AppInstallSummary> { Install("Contoso VPN"), Install("contoso vpn"), Install("Other") });
+        repo.Setup(r => r.GetAppInstallsByNameAcrossTenantsAsync(It.IsAny<DateTime>(), "Contoso VPN", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<AppInstallSummary> { Install("Contoso VPN") });
+        var function = new GetGlobalAppSessionsFunction(NullLogger<GetGlobalAppSessionsFunction>.Instance, repo.Object, Sessions(), OptOutDoubles.None());
+
+        var res = await function.Run(EndpointHarness.Request(TenantId, queryString: $"?appName=Contoso+VPN&days=7{arguments}").Req, CancellationToken.None);
+
+        Assert.Equal(total, Json(res).GetProperty("total").GetInt32());
+        repo.Verify(r => r.GetAppInstallsByNameAcrossTenantsAsync(
+            It.Is<DateTime>(d => Math.Abs((DateTime.UtcNow.AddDays(-7) - d).TotalMinutes) < 1), "Contoso VPN", It.IsAny<CancellationToken>()), byName ? Times.Once() : Times.Never());
     }
 
     [Fact]
@@ -138,7 +160,7 @@ public class FreeTextNameQueryParamTests
 
         Assert.Equal(HttpStatusCode.BadRequest, (await analytics.Run(MemberRequest("?days=30"))).StatusCode);
         Assert.Equal(HttpStatusCode.BadRequest,
-            (await globalSessions.Run(EndpointHarness.Request(TenantId, queryString: "?appName=%20&days=30").Req)).StatusCode);
+            (await globalSessions.Run(EndpointHarness.Request(TenantId, queryString: "?appName=%20&days=30").Req, CancellationToken.None)).StatusCode);
     }
 
     [Theory]

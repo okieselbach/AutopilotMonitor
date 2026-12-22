@@ -716,33 +716,29 @@ namespace AutopilotMonitor.Functions.Services
         /// server-side <c>StartedAt ge</c> window, optional column projection. All public variants
         /// (full, geo, app-metrics, apps-dashboard) delegate here so filter semantics stay in
         /// lockstep. sinceUtc is server-derived, so interpolating it is injection-safe.
+        /// <para>
+        /// A failed read throws. An empty list would answer "no app was installed" with a 200 whenever
+        /// the read ran out of its budget, and a maintenance run would store that as a figure.
+        /// </para>
         /// </summary>
         private async Task<List<AppInstallSummary>> QueryAppInstallSummariesAsync(string? tenantId, DateTime? sinceUtc, string[]? select)
         {
             if (!string.IsNullOrEmpty(tenantId))
                 SecurityValidator.EnsureValidGuid(tenantId, nameof(tenantId));
 
-            try
-            {
-                // Cross-tenant + windowed + projected = the aggregate endpoints' shape → shared snapshot.
-                if (string.IsNullOrEmpty(tenantId) && sinceUtc.HasValue && select != null)
-                    return await GetCrossTenantAppSummarySnapshotAsync(sinceUtc.Value);
+            // Cross-tenant + windowed + projected = the aggregate endpoints' shape → shared snapshot.
+            if (string.IsNullOrEmpty(tenantId) && sinceUtc.HasValue && select != null)
+                return await GetCrossTenantAppSummarySnapshotAsync(sinceUtc.Value);
 
-                var tableClient = _tableServiceClient.GetTableClient(Constants.TableNames.AppInstallSummaries);
-                var filters = new List<string>();
-                if (!string.IsNullOrEmpty(tenantId))
-                    filters.Add($"PartitionKey eq '{tenantId}'");
-                if (sinceUtc.HasValue)
-                    filters.Add(AppSummaryWindowFilter(sinceUtc.Value));
-                var filter = filters.Count > 0 ? string.Join(" and ", filters) : null;
+            var tableClient = _tableServiceClient.GetTableClient(Constants.TableNames.AppInstallSummaries);
+            var filters = new List<string>();
+            if (!string.IsNullOrEmpty(tenantId))
+                filters.Add($"PartitionKey eq '{tenantId}'");
+            if (sinceUtc.HasValue)
+                filters.Add(AppSummaryWindowFilter(sinceUtc.Value));
+            var filter = filters.Count > 0 ? string.Join(" and ", filters) : null;
 
-                return await ScanAppInstallSummariesAsync(tableClient, filter, select, CancellationToken.None);
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(ex, "Failed to query app install summaries (tenant={TenantId})", tenantId ?? "(all)");
-                return new List<AppInstallSummary>();
-            }
+            return await ScanAppInstallSummariesAsync(tableClient, filter, select, CancellationToken.None);
         }
 
         private static string AppSummaryWindowFilter(DateTime sinceUtc)
@@ -782,27 +778,36 @@ namespace AutopilotMonitor.Functions.Services
         {
             var bucketStart = new DateTime(sinceUtc.Ticks - sinceUtc.Ticks % TimeSpan.TicksPerMinute, DateTimeKind.Utc);
             var snapshot = await _appSummarySnapshotCache.GetOrAddAsync(
-                bucketStart.ToString("yyyyMMddHHmm"), AppSummarySnapshotTtl, ct => ScanCrossTenantAppSummariesAsync(bucketStart, ct));
+                bucketStart.ToString("yyyyMMddHHmm"), AppSummarySnapshotTtl,
+                ct => ScanCrossTenantAppSummariesAsync(AppSummaryWindowFilter(bucketStart), CrossTenantAppScanProjection.Value, ct));
             return new List<AppInstallSummary>(snapshot);
         }
 
-        private async Task<List<AppInstallSummary>> ScanCrossTenantAppSummariesAsync(DateTime sinceUtc, CancellationToken cancellationToken)
+        /// <summary>
+        /// The installs of one app across every tenant, the name written exactly as stored: the store compares
+        /// case-sensitively. Read beside the snapshot on purpose. The snapshot deserializes every app row of every
+        /// tenant, which for 30 days nearly fills its budget; here the store leaves the other apps out.
+        /// Rows carry the <see cref="AppsDashboardProjection"/> fields.
+        /// </summary>
+        public Task<List<AppInstallSummary>> GetAppInstallsByNameAcrossTenantsAsync(DateTime sinceUtc, string appName, CancellationToken cancellationToken = default)
+            => ScanCrossTenantAppSummariesAsync(
+                $"{AppSummaryWindowFilter(sinceUtc)} and AppName eq '{ODataSanitizer.EscapeValue(appName)}'", AppsDashboardProjection, cancellationToken);
+
+        private async Task<List<AppInstallSummary>> ScanCrossTenantAppSummariesAsync(string rowFilter, string[] select, CancellationToken cancellationToken)
         {
             var tableClient = _tableServiceClient.GetTableClient(Constants.TableNames.AppInstallSummaries);
-            var windowFilter = AppSummaryWindowFilter(sinceUtc);
-            var select = CrossTenantAppScanProjection.Value;
 
             if ((await GetTenantIdsCachedAsync()).Count == 0)
             {
                 // Empty config table (fresh install): the legacy cross-partition scan is the safety net.
-                return await ScanAppInstallSummariesAsync(tableClient, windowFilter, select, cancellationToken);
+                return await ScanAppInstallSummariesAsync(tableClient, rowFilter, select, cancellationToken);
             }
 
             // Only tenants with an enrollment on record hold app summaries (ENROLLED TENANT SNAPSHOT
             // in TableStorageService.cs); every other configured tenant would be one empty partition query.
             var tenantIds = await GetEnrolledTenantIdsCachedAsync();
             return await BoundedFanOut.RunAsync(tenantIds, BoundedFanOut.CrossTenantConcurrency,
-                (tenantId, ct) => ScanAppInstallSummariesAsync(tableClient, $"PartitionKey eq '{tenantId}' and {windowFilter}", select, ct),
+                (tenantId, ct) => ScanAppInstallSummariesAsync(tableClient, $"PartitionKey eq '{tenantId}' and {rowFilter}", select, ct),
                 cancellationToken);
         }
 
@@ -875,45 +880,38 @@ namespace AutopilotMonitor.Functions.Services
         /// Lean windowed (SessionId, AppName) scan over AppInstallSummaries. Same filter semantics
         /// as the summary getters (server-side <c>StartedAt ge</c> + optional tenant partition), but
         /// column-projected to <see cref="AppInstallRefProjection"/>. <paramref name="sinceUtc"/> is
-        /// server-derived, so interpolating it is injection-safe.
+        /// server-derived, so interpolating it is injection-safe. A failed read throws, as in
+        /// <see cref="QueryAppInstallSummariesAsync"/>: the usage compute would cache zero apps otherwise.
         /// </summary>
         public async Task<List<SessionAppRef>> GetAppInstallRefsAsync(DateTime sinceUtc, string? tenantId = null)
         {
             if (!string.IsNullOrEmpty(tenantId))
                 SecurityValidator.EnsureValidGuid(tenantId, nameof(tenantId));
 
-            try
+            // Cross-tenant: project the shared snapshot (its union projection carries both columns)
+            // instead of running a second whole-table scan for the same window.
+            if (string.IsNullOrEmpty(tenantId))
             {
-                // Cross-tenant: project the shared snapshot (its union projection carries both columns)
-                // instead of running a second whole-table scan for the same window.
-                if (string.IsNullOrEmpty(tenantId))
-                {
-                    var snapshot = await GetCrossTenantAppSummarySnapshotAsync(sinceUtc);
-                    return snapshot.ConvertAll(s => new SessionAppRef { SessionId = s.SessionId, AppName = s.AppName });
-                }
-
-                var tableClient = _tableServiceClient.GetTableClient(Constants.TableNames.AppInstallSummaries);
-                var filter = $"PartitionKey eq '{tenantId}' and {AppSummaryWindowFilter(sinceUtc)}";
-
-                var query = tableClient.QueryAsync<TableEntity>(filter: filter, select: AppInstallRefProjection);
-
-                var refs = new List<SessionAppRef>();
-                await foreach (var entity in query)
-                {
-                    refs.Add(new SessionAppRef
-                    {
-                        SessionId = entity.GetString("SessionId") ?? string.Empty,
-                        AppName = entity.GetString("AppName") ?? string.Empty
-                    });
-                }
-
-                return refs;
+                var snapshot = await GetCrossTenantAppSummarySnapshotAsync(sinceUtc);
+                return snapshot.ConvertAll(s => new SessionAppRef { SessionId = s.SessionId, AppName = s.AppName });
             }
-            catch (Exception ex)
+
+            var tableClient = _tableServiceClient.GetTableClient(Constants.TableNames.AppInstallSummaries);
+            var filter = $"PartitionKey eq '{tenantId}' and {AppSummaryWindowFilter(sinceUtc)}";
+
+            var query = tableClient.QueryAsync<TableEntity>(filter: filter, select: AppInstallRefProjection);
+
+            var refs = new List<SessionAppRef>();
+            await foreach (var entity in query)
             {
-                _logger.LogError(ex, "Failed to get app install refs");
-                return new List<SessionAppRef>();
+                refs.Add(new SessionAppRef
+                {
+                    SessionId = entity.GetString("SessionId") ?? string.Empty,
+                    AppName = entity.GetString("AppName") ?? string.Empty
+                });
             }
+
+            return refs;
         }
 
         /// <summary>

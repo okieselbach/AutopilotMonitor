@@ -108,6 +108,8 @@ describe('role catalog snapshot — privilege-leak guard', () => {
   // This is the source of truth. A new operation MUST be added here, or the GA test
   // fails — that failure is the deliberate prompt to decide its role placement.
   const GA_FULL = [
+    // Every role: apps/sessions is MemberRead, its global twin GlobalReadOrAdmin.
+    'find_sessions.app',
     'find_sessions.cve',
     'find_sessions.event',
     'find_sessions.filters',
@@ -152,6 +154,8 @@ describe('role catalog snapshot — privilege-leak guard', () => {
     'get_session.record',
     'get_session.summary',
     'get_session.timing',
+    // Every role: the stored report only (MemberRead); the re-scan of the same route is never sent.
+    'get_session.vulnerabilities',
     'get_tenants.config',
     'get_tenants.config_backups',
     'get_tenants.config_schema',

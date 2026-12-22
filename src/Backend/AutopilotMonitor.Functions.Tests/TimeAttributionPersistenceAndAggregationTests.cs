@@ -210,6 +210,7 @@ public class TimeAttributionPersistenceAndAggregationTests
             {
                 new() { SegmentKey = TimeAttributionSegments.EspApps, MedianSeconds = 600, P75Seconds = 700, P90Seconds = 900 },
             },
+            TotalStats = new TimeAttributionTotalStat { MedianSeconds = 4000, P75Seconds = 5000, P90Seconds = 9000 },
             TopBlockingApps = new List<TimeAttributionBlockingAppStat>
             {
                 new()
@@ -233,6 +234,11 @@ public class TimeAttributionPersistenceAndAggregationTests
         Assert.Equal(1, mapped.MissingBreakdownCount);
         Assert.Equal(9, mapped.RealmJoinSessionCount);
         Assert.Equal(2, mapped.RealmJoinNotStartedCount);
+
+        Assert.Equal((4000, 5000, 9000), (mapped.TotalStats!.MedianSeconds, mapped.TotalStats.P75Seconds, mapped.TotalStats.P90Seconds));
+        // A row from before the field: unknown, never 0.
+        entity.Remove("TotalStatsJson");
+        Assert.Null(TableStorageService.MapToTimeAttributionAggregate(entity).TotalStats);
 
         var segment = Assert.Single(mapped.SegmentStats);
         Assert.Equal(TimeAttributionSegments.EspApps, segment.SegmentKey);
@@ -361,6 +367,31 @@ public class TimeAttributionPersistenceAndAggregationTests
 
         var globalUde = aggregates.Single(a => a.TenantId == "global" && a.EnrollmentClass == "user_driven");
         Assert.Equal(3, globalUde.CleanSessionCount); // A(2) + B(1)
+    }
+
+    [Fact]
+    public void Aggregates_Total_IsTheMedianDuration_NotTheSumOfTheSegmentMedians()
+    {
+        // Each session spends its time in another segment: every segment's median is 0 or small, the enrollments are not.
+        SessionTimeBreakdown InOneSegment(string segmentKey, int seconds) => new()
+        {
+            TenantId = TenantA, SessionId = Guid.NewGuid().ToString(), WallClockSeconds = seconds,
+            Segments = new List<TimeAttributionSpan> { new() { SegmentKey = segmentKey, StartUtc = T0, EndUtc = T0.AddSeconds(seconds), Seconds = seconds } },
+        };
+        var flagged = InOneSegment(TimeAttributionSegments.UserEsp, 99999);
+        flagged.QualityFlags = TimeAttributionFlags.PartialObservation;
+        var pairs = new List<(SessionSummary, SessionTimeBreakdown)>
+        {
+            (Session(TenantA, T0), InOneSegment(TimeAttributionSegments.DevicePrep, 1000)),
+            (Session(TenantA, T0), InOneSegment(TimeAttributionSegments.EspApps, 2000)),
+            (Session(TenantA, T0), InOneSegment(TimeAttributionSegments.UserEsp, 3000)),
+            (Session(TenantA, T0), flagged),
+        };
+
+        var aggregate = MaintenanceService.BuildTimeAttributionAggregates(pairs, Array.Empty<SessionSummary>(), T0).Single(a => a.TenantId == TenantA);
+
+        Assert.Equal(0, aggregate.SegmentStats.Sum(s => s.MedianSeconds));
+        Assert.Equal((2000, 3000, 3000), (aggregate.TotalStats!.MedianSeconds, aggregate.TotalStats.P75Seconds, aggregate.TotalStats.P90Seconds));
     }
 
     [Fact]

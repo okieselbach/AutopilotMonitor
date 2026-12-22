@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Threading;
 using System.Threading.Tasks;
 using AutopilotMonitor.Shared.Models;
 
@@ -59,6 +60,11 @@ namespace AutopilotMonitor.Shared.DataAccess
         /// is defaults and must not be read. Omit <paramref name="tenantId"/> for the cross-tenant scan.
         /// </summary>
         Task<List<AppInstallSummary>> GetAppsDashboardSummariesAsync(DateTime sinceUtc, string? tenantId = null);
+        /// <summary>
+        /// The installs of one app across every tenant, its name written exactly as stored (case included). Same
+        /// fields as <see cref="GetAppsDashboardSummariesAsync"/>, without reading the other apps.
+        /// </summary>
+        Task<List<AppInstallSummary>> GetAppInstallsByNameAcrossTenantsAsync(DateTime sinceUtc, string appName, CancellationToken cancellationToken = default);
 
         // --- Platform Stats ---
         Task<PlatformStats?> GetPlatformStatsAsync();

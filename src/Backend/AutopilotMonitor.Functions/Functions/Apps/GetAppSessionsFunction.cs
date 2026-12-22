@@ -41,17 +41,11 @@ namespace AutopilotMonitor.Functions.Functions.Apps
                 var tenantId = TenantHelper.GetTenantId(req);
 
                 var query = req.Query;
-                var appName = query["appName"];
-                if (string.IsNullOrWhiteSpace(appName))
+                if (!AppsAnalyticsHelper.TryParseAppQuery(query, readTenantId: false, out var app, out var error))
                 {
-                    return await req.BadRequestAsync("appName is required");
+                    return await req.BadRequestAsync(error);
                 }
-
-                var days = QueryParams.Int(query["days"], @default: 30, min: 1, max: 365);
-                if (!AppsAnalyticsHelper.TryParseSourceQueryParam(query["source"], out var source))
-                {
-                    return await req.BadRequestAsync($"source must be one of: {string.Join(", ", AppInstallSources.All)}");
-                }
+                var (appName, _, days, source) = app;
 
                 var statusFilter = (query["status"] ?? "all").Trim().ToLowerInvariant();
                 var modelFilter = query["model"];

@@ -38,28 +38,18 @@ namespace AutopilotMonitor.Functions.Functions.Apps
 
         [Function("GetGlobalAppSessions")]
         public async Task<HttpResponseData> Run(
-            [HttpTrigger(AuthorizationLevel.Anonymous, "get", Route = "global/apps/sessions")] HttpRequestData req)
+            [HttpTrigger(AuthorizationLevel.Anonymous, "get", Route = "global/apps/sessions")] HttpRequestData req,
+            CancellationToken cancellationToken)
         {
             try
             {
                 var userEmail = TenantHelper.GetUserIdentifier(req);
                 var query = req.Query;
-                var appName = query["appName"];
-                if (string.IsNullOrWhiteSpace(appName))
+                if (!AppsAnalyticsHelper.TryParseAppQuery(query, readTenantId: true, out var app, out var error))
                 {
-                    return await req.BadRequestAsync("appName is required");
+                    return await req.BadRequestAsync(error);
                 }
-
-                var scopedTenantId = query["tenantId"];
-                if (!AppsAnalyticsHelper.IsValidOptionalTenantIdQueryParam(scopedTenantId))
-                {
-                    return await req.BadRequestAsync("tenantId must be a valid GUID");
-                }
-                var days = QueryParams.Int(query["days"], @default: 30, min: 1, max: 365);
-                if (!AppsAnalyticsHelper.TryParseSourceQueryParam(query["source"], out var source))
-                {
-                    return await req.BadRequestAsync($"source must be one of: {string.Join(", ", AppInstallSources.All)}");
-                }
+                var (appName, scopedTenantId, days, source) = app;
 
                 var statusFilter = (query["status"] ?? "all").Trim().ToLowerInvariant();
                 var modelFilter = query["model"];
@@ -73,7 +63,12 @@ namespace AutopilotMonitor.Functions.Functions.Apps
                     "Global apps/{App}/sessions requested (user: {User}, tenantId: {TenantId})",
                     appName, userEmail, scopedTenantId ?? "<all>");
 
-                var summaries = await AppsAnalyticsHelper.LoadSummariesAsync(_metricsRepo, scopedTenantId, days);
+                // exactName: across all tenants the store looks for the name as written, in seconds; without it
+                // every app row of every tenant is read to match the name ignoring case.
+                var exactName = string.Equals(query["exactName"], "true", StringComparison.OrdinalIgnoreCase);
+                var summaries = exactName && string.IsNullOrEmpty(scopedTenantId)
+                    ? await _metricsRepo.GetAppInstallsByNameAcrossTenantsAsync(DateTime.UtcNow.AddDays(-days), appName, cancellationToken)
+                    : await AppsAnalyticsHelper.LoadSummariesAsync(_metricsRepo, scopedTenantId, days);
                 // Before paging, so total/offset count only visible rows and no hidden session is read.
                 var hidden = await _optOut.HiddenTenantsAsync(req, scopedTenantId);
                 summaries = DetectionOptOutService.Without(summaries, hidden, s => s.TenantId);

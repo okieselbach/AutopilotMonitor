@@ -560,6 +560,14 @@ namespace AutopilotMonitor.Functions.Services
                         })
                         .ToList();
 
+                    var durations = clean.Select(b => (double)b.WallClockSeconds).OrderBy(v => v).ToList();
+                    aggregate.TotalStats = new TimeAttributionTotalStat
+                    {
+                        MedianSeconds = (int)Math.Round(MetricsMath.Percentile(durations, 50)),
+                        P75Seconds = (int)Math.Round(MetricsMath.Percentile(durations, 75)),
+                        P90Seconds = (int)Math.Round(MetricsMath.Percentile(durations, 90)),
+                    };
+
                     foreach (var segmentKey in segmentKeys)
                     {
                         var values = totalsPerSession

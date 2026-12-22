@@ -17,6 +17,7 @@ import { TENANT_ACTIVITY_VIEWS } from '../tenant-activity-shape.js';
 import { MAX_SEARCH_QUERY_CHARS } from './search.js';
 import { ContinuationSchema, CONTINUATION_DESCRIPTION, SessionIdSchema, TenantGuidSchema, pageSizeDescription, tenantIdDescription, windowWireArgs } from './shared.js';
 import { DEFAULT_FIRST_PAGE_SIZE } from '../client.js';
+import { SESSION_STATUSES } from '../generated/wire-vocabularies.generated.js';
 import { TIMELINE_ORDER_DOCS_URL } from '../config.js';
 
 /**
@@ -108,6 +109,13 @@ export function catalogSpecs(ctx: CatalogContext): ToolSpec[] {
             'Windows\' own count for that phase (Office included), headline.espConfig.blockingAppCount the apps the ' +
             'ESP lists as blocking. ignoredCount in the raw app_tracking_summary payload counts app IDs the tracker ' +
             'stopped following (user-targeted apps during device setup, the apps of a finished phase), not apps.',
+        },
+        vulnerabilities: {
+          line: 'the stored vulnerability report of the device: vulnerable software, installed versions, CVEs.',
+          notes:
+            'cves rows follow cveColumns: the most urgent CVEs of a finding, while totalCves counts all. notEvaluated ' +
+            'and unmatched software was not checked against CVEs: unknown, never clean. find_sessions(by="cve") finds the ' +
+            'other devices with one of them.',
         },
         record: { line: 'the full stored record with all device metadata; includeAnalysis=true adds the rule analysis.' },
         timing: {
@@ -218,9 +226,13 @@ export function catalogSpecs(ctx: CatalogContext): ToolSpec[] {
           .describe(pageSizeDescription(DEFAULT_FIRST_PAGE_SIZE, 1000, 'Raise it for full sweeps.')),
         continuation,
         ...windowWireArgs({
-          days: 'window on the session start: days before to or now (by=location: default 30).',
-          to: 'window end (default now); by=location always ends now.',
+          days: 'window on the session start: days before to or now (by=location, app: default 30).',
+          to: 'window end (default now); by=location and app always end now.',
         }),
+        // by=app takes the outcome of the install, two of these values.
+        status: z.enum(SESSION_STATUSES).optional().describe(
+          'Enrollment status. Pending = White Glove pre-provisioning done, awaiting user enrollment; Stalled = no ' +
+          'progress for a while (non-terminal, can heal back to InProgress). by=app: Failed or Succeeded installs.'),
       },
       operations: {
         filters: {
@@ -234,6 +246,14 @@ export function catalogSpecs(ctx: CatalogContext): ToolSpec[] {
         cve: {
           line: 'sessions whose software inventory reported the CVE cveId (needs vulnerability scanning).',
           notes: FILLED_PAGE_NOTE,
+        },
+        app: {
+          line: 'installs of one app (appName), failed first.',
+          notes:
+            'One row per enrollment that installed the app in window; installStatus, installStartedAt and installSeconds ' +
+            `are the install's, not the session's. The name matches whole${ga ? '; without tenantId its case counts too' : ', ignoring case'}: ` +
+            'similar names are other apps. ' +
+            'An app that Intune and RealmJoin both install shows its Intune installs.',
         },
         location: { line: 'sessions of one location from get_metrics(metric="geography"): country, region, city or locationKey.' },
       },
@@ -537,15 +557,16 @@ function metricsSpec(ctx: CatalogContext, tenantId: z.ZodType, continuation: z.Z
           '"realmjoin" for RealmJoin packages. peerOffloadPercent = bandwidth served by peers or Connected Cache instead of the CDN.',
       },
       time: {
-        line: 'where enrollment time went in the last 30 days: median/p75/p90 per segment and enrollment class, top time-consuming apps.',
+        line: 'where enrollment time went in the last 30 days: median/p75/p90, total and per segment, by class; top time-consuming apps.',
         notes:
-          'Rows are tables: segments maps segmentKey to the values of segmentColumns, a topBlockingApps row follows ' +
+          'Rows are tables: total is the enrollment duration and segments maps segmentKey, both with the values of ' +
+          'segmentColumns; a topBlockingApps row follows ' +
           'appColumns, and appIds gives each app label its id. Rolling 30 days; date = the UTC day the sessions ' +
           'started; enrollment classes are never mixed. Figures ' +
           'cover clean sessions only: flaggedExcludedCount sessions had untrustworthy segment durations (clock skew, ' +
           'partial observation, incomplete WhiteGlove anchors, a previous enrollment\'s residue). A segment\'s ' +
-          'figures count 0 for a session without it; segment medians do not add up to the median enrollment ' +
-          'duration, which these rows do not carry. topBlockingApps: apps with 5+ clean sessions in the row, longest ' +
+          'figures count 0 for a session without it, so the segments\' medians do not add up to the median of total: ' +
+          'never sum them. A row without total has none stored. topBlockingApps: apps with 5+ clean sessions in the row, longest ' +
           'median first, at most 20; the what-if savings are upper bounds ("up to").',
       },
       devices: {

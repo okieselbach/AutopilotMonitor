@@ -18,6 +18,7 @@ import {
 import { TIME_ATTRIBUTION_SEGMENTS, timeAttributionSegmentLabel } from "@/components/timeAttributionSegments";
 import { PeersIcon } from "./peerBenchmarkVisuals";
 import { realmJoinNotStartedText } from "../lib/realmJoinNotStarted";
+import { formatMinutes, medianTotalText } from "../lib/timeAttributionTotal";
 
 /**
  * F1 fleet time attribution (insights spec §F1 "Surfaces"): renders the sweep-maintained
@@ -72,13 +73,6 @@ function RealmJoinNotStartedLine({ cls }: { cls: TimeAttributionDailyAggregate }
       {text}
     </p>
   );
-}
-
-function formatMinutes(totalSeconds: number): string {
-  const s = Math.max(0, Math.round(totalSeconds));
-  if (s < 60) return `${s}s`;
-  if (s < 3600) return `${Math.round(s / 60)}m`;
-  return `${Math.floor(s / 3600)}h ${Math.round((s % 3600) / 60)}m`;
 }
 
 export default function TimeAttributionSection({
@@ -144,7 +138,9 @@ export default function TimeAttributionSection({
               }))
               .filter(p => p.stat && p.stat.medianSeconds > 0) as
                 ({ key: string; label: string; color: string; stat: TimeAttributionSegmentStat })[];
+            // The bar's width only: the medians do not add up to the median total.
             const stackTotal = parts.reduce((sum, p) => sum + p.stat.medianSeconds, 0);
+            const total = medianTotalText(cls);
 
             return (
               <div key={cls.enrollmentClass}>
@@ -152,7 +148,8 @@ export default function TimeAttributionSection({
                   <span className="text-sm font-medium text-gray-700">
                     {enrollmentClassLabel(cls.enrollmentClass)}
                     <span className="ml-2 text-xs font-normal text-gray-400">
-                      n={cls.cleanSessionCount} · median total ≈ {formatMinutes(stackTotal)}
+                      n={cls.cleanSessionCount}
+                      {total && <span title={total.title}> · {total.text}</span>}
                     </span>
                   </span>
                   {excludedNote && <span className="text-xs text-gray-400">{excludedNote}</span>}

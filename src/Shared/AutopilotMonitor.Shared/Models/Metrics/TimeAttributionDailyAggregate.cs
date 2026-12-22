@@ -20,6 +20,18 @@ namespace AutopilotMonitor.Shared.Models
     }
 
     /// <summary>
+    /// Distribution of the enrollment duration itself (the breakdown's wall clock) across the clean sessions of an
+    /// aggregate row, in whole seconds. The median of a sum is not the sum of the medians: adding up the segments'
+    /// medians understates it, so a total is shown from here or not at all.
+    /// </summary>
+    public class TimeAttributionTotalStat
+    {
+        public int MedianSeconds { get; set; }
+        public int P75Seconds { get; set; }
+        public int P90Seconds { get; set; }
+    }
+
+    /// <summary>
     /// Per-app rollup of ESP-blocking install intervals across the clean sessions of an
     /// aggregate row. The what-if numbers are the per-session critical-path savings from
     /// removing this app (recomputed union end without it) — an upper BOUND by construction:
@@ -84,6 +96,9 @@ namespace AutopilotMonitor.Shared.Models
         public int RealmJoinNotStartedCount { get; set; }
 
         public List<TimeAttributionSegmentStat> SegmentStats { get; set; } = new List<TimeAttributionSegmentStat>();
+
+        /// <summary>The duration of the same clean sessions. Null without a clean session, and on a row written before the field existed.</summary>
+        public TimeAttributionTotalStat? TotalStats { get; set; }
 
         /// <summary>Top blocking apps by median interval, gated at ≥5 sessions per app, capped at 20.</summary>
         public List<TimeAttributionBlockingAppStat> TopBlockingApps { get; set; } = new List<TimeAttributionBlockingAppStat>();

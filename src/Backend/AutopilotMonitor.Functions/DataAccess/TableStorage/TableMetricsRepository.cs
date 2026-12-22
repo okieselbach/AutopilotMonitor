@@ -50,6 +50,9 @@ namespace AutopilotMonitor.Functions.DataAccess.TableStorage
         public Task<List<AppInstallSummary>> GetAppsDashboardSummariesAsync(DateTime sinceUtc, string? tenantId = null)
             => _storage.GetAppsDashboardSummariesAsync(sinceUtc, tenantId);
 
+        public Task<List<AppInstallSummary>> GetAppInstallsByNameAcrossTenantsAsync(DateTime sinceUtc, string appName, CancellationToken cancellationToken = default)
+            => _storage.GetAppInstallsByNameAcrossTenantsAsync(sinceUtc, appName, cancellationToken);
+
         public Task<PlatformStats?> GetPlatformStatsAsync()
             => _storage.GetPlatformStatsAsync();
 

@@ -119,6 +119,47 @@ public class CrossTenantFanOutTests
     }
 
     [Fact]
+    public async Task AppInstallsByName_AsksEachEnrolledTenantForTheName_BesideTheSnapshot()
+    {
+        var apps = MockTableClientReturning(AppRow(TenantA, "s1", "Bob's Tool"), AppRow(TenantB, "s2", "Bob's Tool"));
+        var storage = BuildStorage(
+            MockTableClientReturning(ConfigRow(TenantA), ConfigRow(TenantB), ConfigRow(TenantC)), MockTableClientReturning(), MockTableClientReturning(),
+            apps, counters: Counters(TenantA, TenantB));
+        var since = new DateTime(2026, 12, 1, 10, 30, 5, DateTimeKind.Utc);
+
+        var rows = await storage.GetAppInstallsByNameAcrossTenantsAsync(since, "Bob's Tool");
+
+        Assert.Equal(new[] { "s1", "s2" }, rows.Select(r => r.SessionId).Order(StringComparer.Ordinal));
+        // The quote is escaped: a name is free text and would otherwise end the literal.
+        Assert.Equal(
+            new[] { TenantA, TenantB }.Select(t => $"PartitionKey eq '{t}' and StartedAt ge datetime'2026-12-01T10:30:05Z' and AppName eq 'Bob''s Tool'"),
+            apps.Filters.Order(StringComparer.Ordinal));
+        Assert.All(apps.Selects, s => Assert.Equal(TableStorageService.AppsDashboardProjection, s));
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData(TenantA)]
+    public async Task AppReads_StorageFailure_Throws_AndTheNextCallReadsAgain(string? tenantId)
+    {
+        // An empty list would read as "no app was installed": a timed-out platform read answered exactly that with a 200.
+        var failing = true;
+        var apps = new Mock<TableClient>();
+        apps.Setup(c => c.QueryAsync<TableEntity>(
+                It.IsAny<string>(), It.IsAny<int?>(), It.IsAny<IEnumerable<string>>(), It.IsAny<CancellationToken>()))
+            .Returns(() => failing ? throw new TaskCanceledException() : AsAsyncPageable(new[] { AppRow(TenantA, "s1", "Teams") }));
+        var storage = BuildStorage(MockTableClientReturning(ConfigRow(TenantA)), MockTableClientReturning(), MockTableClientReturning(), apps, counters: Counters(TenantA));
+        var since = DateTime.UtcNow.AddDays(-30);
+
+        await Assert.ThrowsAsync<TaskCanceledException>(() => storage.GetAppMetricsSummariesAsync(since, tenantId));
+        await Assert.ThrowsAsync<TaskCanceledException>(() => storage.GetAppInstallRefsAsync(since, tenantId));
+
+        failing = false;
+        Assert.Single(await storage.GetAppMetricsSummariesAsync(since, tenantId));
+        Assert.Single(await storage.GetAppInstallRefsAsync(since, tenantId));
+    }
+
+    [Fact]
     public async Task AppSummaries_TenantScoped_StaysASinglePartitionQuery_Uncached()
     {
         var apps = MockTableClientReturning(AppRow(TenantA, "s1", "Teams"));

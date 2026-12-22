@@ -30,7 +30,7 @@ function aggregate(enrollmentClass: string, date = '2026-12-01'): TimeAttributio
 
 /** A row in the table form of the answer, for a wire row without segments or apps. */
 function tabled(row: TimeAttributionDailyAggregate): Record<string, unknown> {
-  const { segmentStats: _segments, topBlockingApps: _apps, ...rest } = row;
+  const { segmentStats: _segments, topBlockingApps: _apps, totalStats: _total, ...rest } = row;
   return { ...rest, segments: {}, topBlockingApps: [] };
 }
 
@@ -41,8 +41,9 @@ type AppRow = [string, number, number, number, number, number];
 /** The wire rows again, from the table form: what a reader of the answer can know about each row. */
 function untabled(shaped: Record<string, unknown>, list: 'classes' | 'daily'): TimeAttributionDailyAggregate[] {
   const appIds = shaped.appIds as Record<string, string>;
-  return (shaped[list] as Array<Record<string, unknown>>).map(({ segments, topBlockingApps, ...rest }) => ({
-    ...(rest as Omit<TimeAttributionDailyAggregate, 'segmentStats' | 'topBlockingApps'>),
+  return (shaped[list] as Array<Record<string, unknown>>).map(({ segments, topBlockingApps, total, ...rest }) => ({
+    ...(rest as Omit<TimeAttributionDailyAggregate, 'segmentStats' | 'topBlockingApps' | 'totalStats'>),
+    ...(total ? { totalStats: { medianSeconds: (total as number[])[0], p75Seconds: (total as number[])[1], p90Seconds: (total as number[])[2] } } : {}),
     segmentStats: Object.entries(segments as Record<string, number[]>).map(([segmentKey, [medianSeconds, p75Seconds, p90Seconds]]) =>
       ({ segmentKey, medianSeconds, p75Seconds, p90Seconds })),
     topBlockingApps: (topBlockingApps as AppRow[]).map(([label, sessionCount, medianSeconds, p75Seconds, medianSavingSeconds, p75SavingSeconds]) => ({
@@ -132,6 +133,7 @@ describe('shapeTimeAttribution', () => {
       ({ appId, appName, sessionCount, medianSeconds: 600 + sessionCount, p75Seconds: 900, medianSavingSeconds: sessionCount, p75SavingSeconds: 0 });
     const withData = (row: TimeAttributionDailyAggregate, apps: TimeAttributionDailyAggregate['topBlockingApps']): TimeAttributionDailyAggregate => ({
       ...row,
+      totalStats: { medianSeconds: 4800, p75Seconds: 6000, p90Seconds: 11000 },
       segmentStats: [
         { segmentKey: 'device_prep', medianSeconds: 180, p75Seconds: 380, p90Seconds: 880 },
         { segmentKey: 'esp_apps', medianSeconds: 1770, p75Seconds: 3950, p90Seconds: 8290 },
@@ -162,6 +164,10 @@ describe('shapeTimeAttribution', () => {
     });
     expect((shaped.daily as Array<{ topBlockingApps: AppRow[] }>)[1].topBlockingApps[1]).toEqual(['Company Portal', 5, 605, 900, 5, 0]);
     expect((shaped.classes as Array<{ segments: unknown }>)[0].segments).toEqual({ device_prep: [180, 380, 880], esp_apps: [1770, 3950, 8290] });
+    // The duration is its own figure, never the segments' sum (1,950).
+    expect((shaped.classes as Array<{ total: unknown }>)[0].total).toEqual([4800, 6000, 11000]);
+    // A row stored before the figure existed names none.
+    expect(shapeTimeAttribution(TIME, { includeDaily: false, platformWide: false }).classes).not.toHaveProperty('0.total');
   });
 
   it('names an app by its name alone when no other id shares it in the answer', () => {

@@ -39,23 +39,11 @@ namespace AutopilotMonitor.Functions.Functions.Apps
             try
             {
                 var userEmail = TenantHelper.GetUserIdentifier(req);
-                var query = req.Query;
-                var appName = query["appName"];
-                if (string.IsNullOrWhiteSpace(appName))
+                if (!AppsAnalyticsHelper.TryParseAppQuery(req.Query, readTenantId: true, out var app, out var error))
                 {
-                    return await req.BadRequestAsync("appName is required");
+                    return await req.BadRequestAsync(error);
                 }
-
-                var scopedTenantId = query["tenantId"];
-                if (!AppsAnalyticsHelper.IsValidOptionalTenantIdQueryParam(scopedTenantId))
-                {
-                    return await req.BadRequestAsync("tenantId must be a valid GUID");
-                }
-                var days = QueryParams.Int(query["days"], @default: 30, min: 1, max: 365);
-                if (!AppsAnalyticsHelper.TryParseSourceQueryParam(query["source"], out var source))
-                {
-                    return await req.BadRequestAsync($"source must be one of: {string.Join(", ", AppInstallSources.All)}");
-                }
+                var (appName, scopedTenantId, days, source) = app;
 
                 _logger.LogInformation(
                     "Global apps/{App}/analytics requested (user: {User}, tenantId: {TenantId}, days: {Days})",

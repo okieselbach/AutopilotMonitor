@@ -6899,6 +6899,8 @@ export interface TimeAttributionDailyAggregate {
   /** Of RealmJoinSessionCount, the sessions that waited for RealmJoin until the agent's wait ran out before RealmJoin began (NotStarted with WaitSeconds above 0). A wait that ran out before everything else was done held nothing up and is not counted. */
   realmJoinNotStartedCount: number;
   segmentStats: TimeAttributionSegmentStat[];
+  /** The duration of the same clean sessions. Null without a clean session, and on a row written before the field existed. */
+  totalStats?: TimeAttributionTotalStat;
   /** Top blocking apps by median interval, gated at ≥5 sessions per app, capped at 20. */
   topBlockingApps: TimeAttributionBlockingAppStat[];
   computedAt: string;
@@ -6934,6 +6936,13 @@ export interface TimeAttributionSpan {
   endUtc: string;
   /** Whole seconds (floored). The sub-second dust lands in the unattributed remainder — never invented into a segment. */
   seconds: number;
+}
+
+/** Distribution of the enrollment duration itself (the breakdown's wall clock) across the clean sessions of an aggregate row, in whole seconds. The median of a sum is not the sum of the medians: adding up the segments' medians understates it, so a total is shown from here or not at all. */
+export interface TimeAttributionTotalStat {
+  medianSeconds: number;
+  p75Seconds: number;
+  p90Seconds: number;
 }
 
 /** One device in a TlsInspectionIssuerItem. All values are self-reported by the device through the unauthenticated distress channel — UNVERIFIED. */

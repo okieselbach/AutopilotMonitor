@@ -42,6 +42,31 @@ namespace AutopilotMonitor.Functions.Functions.Apps
             return AppInstallSources.IsKnown(source);
         }
 
+        /// <summary>The arguments the analytics and sessions routes of one app share.</summary>
+        public readonly record struct AppQuery(string AppName, string? TenantId, int Days, string Source);
+
+        /// <summary>
+        /// Parses the arguments of a per-app route; <c>false</c> with the message of the 400 otherwise.
+        /// <paramref name="readTenantId"/> is for the global routes only: a tenant route takes its tenant from the
+        /// caller and leaves <see cref="AppQuery.TenantId"/> null.
+        /// </summary>
+        public static bool TryParseAppQuery(NameValueCollection query, bool readTenantId, out AppQuery parsed, out string error)
+        {
+            parsed = default;
+            error = string.Empty;
+            var appName = query["appName"];
+            var tenantId = readTenantId ? query["tenantId"] : null;
+            if (string.IsNullOrWhiteSpace(appName))
+                error = "appName is required";
+            else if (!IsValidOptionalTenantIdQueryParam(tenantId))
+                error = "tenantId must be a valid GUID";
+            else if (!TryParseSourceQueryParam(query["source"], out var source))
+                error = $"source must be one of: {string.Join(", ", AppInstallSources.All)}";
+            else
+                parsed = new AppQuery(appName, tenantId, QueryParams.Int(query["days"], @default: 30, min: 1, max: 365), source);
+            return error.Length == 0;
+        }
+
         // ── Opt-in pagination ───────────────────────────────────────────────
 
         /// <summary>Upper bound for a single <c>apps/list</c> page when the caller opts into pagination.</summary>

@@ -153,6 +153,7 @@ public class DetectionOptOutTests
         "global/session-annotations",
         "global/metrics/geographic/sessions",
         "global/apps/sessions",
+        "global/apps/sessions?exactName=true",
         "search/quick",
     };
 
@@ -308,17 +309,20 @@ public class DetectionOptOutTests
                 return TenantIds(await function.Run(Req(caller, query, http), CancellationToken.None), "sessions");
             }
             case "global/apps/sessions":
+            case "global/apps/sessions?exactName=true":
             {
                 // What reaches the caller here is the session each install row joins to.
                 var metrics = new Mock<IMetricsRepository>();
                 metrics.Setup(r => r.GetAppsDashboardSummariesAsync(It.IsAny<DateTime>(), It.IsAny<string?>()))
                     .ReturnsAsync(new List<AppInstallSummary> { Install(Visible, "s1"), Install(OptedOut, "s2") });
+                metrics.Setup(r => r.GetAppInstallsByNameAcrossTenantsAsync(It.IsAny<DateTime>(), "Contoso App", It.IsAny<CancellationToken>()))
+                    .ReturnsAsync(new List<AppInstallSummary> { Install(Visible, "s1"), Install(OptedOut, "s2") });
                 var read = new List<string>();
                 sessions.Setup(r => r.GetSessionAsync(It.IsAny<string>(), It.IsAny<string>()))
                     .ReturnsAsync((string tenant, string _) => { lock (read) read.Add(tenant); return Session(tenant); });
                 var function = new GetGlobalAppSessionsFunction(NullLogger<GetGlobalAppSessionsFunction>.Instance, metrics.Object, sessions.Object, optOut);
-                var query = string.Join("&", new[] { "appName=Contoso%20App", tenantQuery }.Where(p => p.Length > 0));
-                var response = await function.Run(Req(caller, query, http));
+                var query = string.Join("&", new[] { "appName=Contoso%20App", route.Contains('?') ? route.Split('?')[1] : string.Empty, tenantQuery }.Where(p => p.Length > 0));
+                var response = await function.Run(Req(caller, query, http), CancellationToken.None);
                 Assert.Equal(HttpStatusCode.OK, response.StatusCode);
                 return read;
             }
