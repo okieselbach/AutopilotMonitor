@@ -94,14 +94,7 @@ export function leanFieldSelection(
   return { fields: explicitFields ?? (leanDefaultApplied ? leanFields : undefined), leanDefaultApplied };
 }
 
-/**
- * What get_session(view="summary") reads per event, and nothing more: the triage fields plus the
- * handful of payload keys its two guards inspect (isBenignHealthDetectionReport,
- * isHistoricImeReplay) and the error-code keys with their backend-enriched `*Info`
- * siblings (errorCode/errorText on the key events), requested as `data.<key>` slices so the
- * backend never ships the full payload for a summary that drops it anyway.
- */
-/** Why a tenant's data is for its own support case only; both opt-out notices carry it. */
+/** Why a tenant's data is for its own support case only; both support-only notices carry it. */
 export const OPT_OUT_REASON = 'withdrew the instruction for detection-improvement analysis (DPA purpose 4)';
 
 /**
@@ -118,29 +111,18 @@ export function supportOnlyNotice(resp: { tenantDetectionImprovementOptOut?: boo
     : {};
 }
 
-/**
- * The opt-out lines of one tool call, from what the backend stated on its reads: the read named an
- * opted-out tenant, or a platform-wide list left opted-out tenants out. Undefined when neither applies.
- */
-export function optOutNotice(signal: { hiddenTenants: number; supportOnly: boolean } | undefined, statesReason: boolean): string | undefined {
-  if (!signal) return undefined;
-  const lines: string[] = [];
-  if (signal.supportOnly && !statesReason) {
-    lines.push(
-      `Support only: the tenant this read names ${OPT_OUT_REASON}. ` +
-      "Use its data only for that tenant's own support case, never to develop rules, IME log patterns or the decision engine.",
-    );
-  }
-  if (signal.hiddenTenants > 0) {
-    const n = signal.hiddenTenants;
-    lines.push(
-      `Opt-out: ${n} tenant${n === 1 ? ' is' : 's are'} left out of this answer; get_tenants(view="list", ` +
-      `detectionImprovementOptOut=true) names ${n === 1 ? 'it' : 'them'}. Read one only for its own support case, by naming it.`,
-    );
-  }
-  return lines.length > 0 ? lines.join(' ') : undefined;
-}
+/** The line under a result whose read named an opted-out tenant. */
+export const SUPPORT_ONLY_READ =
+  `Support only: the tenant this read names ${OPT_OUT_REASON}. ` +
+  "Use its data only for that tenant's own support case, never to develop rules, IME log patterns or the decision engine.";
 
+/**
+ * What get_session(view="summary") reads per event, and nothing more: the triage fields plus the
+ * handful of payload keys its two guards inspect (isBenignHealthDetectionReport,
+ * isHistoricImeReplay) and the error-code keys with their backend-enriched `*Info`
+ * siblings (errorCode/errorText on the key events), requested as `data.<key>` slices so the
+ * backend never ships the full payload for a summary that drops it anyway.
+ */
 export const SUMMARY_EVENT_FIELDS =
   'eventType,severity,source,phase,timestamp,message,sequence,' +
   'data.scriptType,data.script_type,data.scriptPart,data.script_part,data.result,' +

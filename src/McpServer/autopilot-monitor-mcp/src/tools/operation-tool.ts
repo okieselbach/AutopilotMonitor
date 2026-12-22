@@ -26,10 +26,10 @@
  */
 import { z } from 'zod';
 import type { McpServer, ToolAnnotations } from '@modelcontextprotocol/server';
-import { getCurrentOptOut, type ArgClass, type ArgPolicy } from '../client.js';
+import { isCurrentCallSupportOnly, type ArgClass, type ArgPolicy } from '../client.js';
 import { withToolTelemetry } from '../telemetry.js';
 import { toolError } from './error-handler.js';
-import { InvalidArgumentsError, OPT_OUT_REASON, optOutNotice, type ToolResult } from './shared.js';
+import { InvalidArgumentsError, OPT_OUT_REASON, SUPPORT_ONLY_READ, type ToolResult } from './shared.js';
 
 /** What an operation returns: a toolResultText page or a soft error. */
 export type OperationResult = ToolResult | ReturnType<typeof toolError>;
@@ -240,15 +240,14 @@ function invalidArguments(label: string, message: string): OperationResult {
 }
 
 /**
- * What the detection-improvement opt-out did to this page's reads, on every page: each page is a read
- * of its own. A result that already carries the support-only notice (get_session) gets no second one.
+ * Marks every page of a read that names an opted-out tenant; a result that already carries the notice
+ * (get_session) gets no second one. That a platform-wide list leaves such tenants out is said once, in the
+ * server instructions: a line about it under every answer would be noise.
  */
-function withOptOut(result: OperationResult): OperationResult {
-  if (result.isError) return result;
-  const statesReason = result.content.some((c) => c.type === 'text' && c.text.includes(OPT_OUT_REASON));
-  const notice = optOutNotice(getCurrentOptOut(), statesReason);
-  if (!notice) return result;
-  return { ...result, content: [...result.content, { type: 'text' as const, text: notice }] } as OperationResult;
+function withSupportOnly(result: OperationResult): OperationResult {
+  if (result.isError || !isCurrentCallSupportOnly()) return result;
+  if (result.content.some((c) => c.type === 'text' && c.text.includes(OPT_OUT_REASON))) return result;
+  return { ...result, content: [...result.content, { type: 'text' as const, text: SUPPORT_ONLY_READ }] } as OperationResult;
 }
 
 function withNotes(result: OperationResult, notes: string | undefined, continued: boolean): OperationResult {
@@ -362,7 +361,7 @@ export function registerOperationTool(server: McpServer, spec: ToolSpec, registr
         try {
           const result = await op.run(parsed.data as Record<string, unknown>);
           const notes = [op.notesFor?.(parsed.data as Record<string, unknown>), spec.operations[opKey].notes].filter(Boolean).join(' ');
-          return withNotes(withOptOut(result), notes || undefined, typeof args.continuation === 'string');
+          return withNotes(withSupportOnly(result), notes || undefined, typeof args.continuation === 'string');
         } catch (error: unknown) {
           // An argument refusal leaves the telemetry wrapper as a throw, so it writes no
           // tool_call line; every other failure becomes a soft error inside it.

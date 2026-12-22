@@ -483,8 +483,6 @@ export function catalogSpecs(ctx: CatalogContext): ToolSpec[] {
 
 function metricsSpec(ctx: CatalogContext, tenantId: z.ZodType, continuation: z.ZodType): ToolSpec {
   const { ga, delegated } = ctx;
-  // Said where a platform role compares a count with a list; no other role has tenants left out.
-  const optOutCounted = ga ? ' Counts include tenants with detectionImprovementOptOut; platform-wide session lists leave them out.' : '';
   return {
     name: 'get_metrics',
     title: 'Metrics',
@@ -517,7 +515,7 @@ function metricsSpec(ctx: CatalogContext, tenantId: z.ZodType, continuation: z.Z
           'portal and the MCP, not the people who enrolled devices, whatever the window: total = accounts on record, ' +
           'dailyLogins since 00:00 UTC, active7Days and active30Days the last 7 and 30 days. platformStats is ' +
           'cumulative since release. Hardware lists rank by sessions; deviceCount = the distinct devices behind them. ' +
-          'fromCache=true: the figures were taken at computedAt.' + optOutCounted,
+          'fromCache=true: the figures were taken at computedAt.',
       },
       outcomes: {
         line: 'status counts and failure rate per tenant.',
@@ -526,7 +524,7 @@ function metricsSpec(ctx: CatalogContext, tenantId: z.ZodType, continuation: z.Z
           'a rank; a status count missing from a row is 0. totals sums the rows; its failureRate is taken from those sums. ' +
           'failureRate = failed / (succeeded + failed) in percent: Incomplete and the open states (InProgress, ' +
           'Pending, Stalled, AwaitingUser) are not in it. The window is rolling: sessions started in the last ' +
-          'windowDays x 24 h. Tenant names: get_tenants(view="list").' + optOutCounted,
+          'windowDays x 24 h. Tenant names: get_tenants(view="list").',
       },
       apps: {
         line: 'failing and slowest app installs, Delivery Optimization peer/cache share.',
@@ -621,7 +619,7 @@ function metricsSpec(ctx: CatalogContext, tenantId: z.ZodType, continuation: z.Z
           line: delegated
             ? 'enrollment stats plus the newest sessions across ALL your managed tenants (the one call without tenantId).'
             : 'enrollment stats plus the newest sessions across every tenant.',
-          notes: 'stats and window come with the first page only.' + optOutCounted,
+          notes: 'stats and window come with the first page only.',
         },
       } : {}),
       ...(ga ? {
@@ -629,7 +627,7 @@ function metricsSpec(ctx: CatalogContext, tenantId: z.ZodType, continuation: z.Z
           line: 'agent CPU, memory, network, spool and crash rates over the newest maxSessions sessions.',
           notes:
             'cpu, memory, network, spool and the top lists are over sessionsAnalyzed: the scanned sessions with ' +
-            'performance snapshots, without tenants that have detectionImprovementOptOut; network.avgLatencyMs over ' +
+            'performance snapshots; network.avgLatencyMs over ' +
             'network.latencySessions of them. crashRate counts the agent starts of every scanned session, ' +
             'deliveryLatency samples the newest 20. totalBytesDown is the agent\'s own traffic to the backend, not app ' +
             'downloads. truncated=true (sessionsScanned = sessionLimit): only the newest sessions of window were read, ' +
@@ -640,7 +638,7 @@ function metricsSpec(ctx: CatalogContext, tenantId: z.ZodType, continuation: z.Z
           notes:
             'overall = every agent version together; it is left out when byVersion has a single row, which it would ' +
             'repeat. sessionsScanned = sessionLimit: only the newest sessions of window were read, so the figures begin ' +
-            'after window.start. topOffenders are sessions; platform scope leaves out tenants with detectionImprovementOptOut.',
+            'after window.start. topOffenders are sessions.',
         },
         verdicts: {
           line: 'which verdict path decided sessions and whether one looks wrong (re-enrollment rate, overrides, trend).',
@@ -648,7 +646,7 @@ function metricsSpec(ctx: CatalogContext, tenantId: z.ZodType, continuation: z.Z
             'reEnrolled7d = the same device registered another terminal session within 7 days (reEnrollRatePct null below ' +
             '20 eligible). Overrides count against the PRIOR path. A Succeeded path with a Failed-level re-enrollment rate ' +
             'reconciles too boldly; a rising sweep:* or maxlife:* share is an agent-liveness signal. lift and ' +
-            'reEnrollRatePct null = withheld. Rows come from the 4-hourly maintenance sweep (computedAt).' + optOutCounted,
+            'reEnrollRatePct null = withheld. Rows come from the 4-hourly maintenance sweep (computedAt).',
         },
         ime_patterns: {
           line: 'IME log-pattern drift per IME version and the open drift alerts.',

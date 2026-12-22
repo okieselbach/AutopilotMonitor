@@ -1,20 +1,20 @@
 /**
- * The detection-improvement opt-out, said where it applies: the backend states on a platform-role read how many
- * opted-out tenants it left out, or that the read names an opted-out tenant; the tool call carries that into its
- * result, on every page, once per call, and never into an error. A get_session answer that already carries the
- * support-only notice gets no second one.
+ * The detection-improvement opt-out in the answers. That a platform-wide list leaves opted-out tenants out is said
+ * once, in the server instructions; no answer and no Notes text repeats it. A read that names such a tenant is marked
+ * support-only, on every page, once per call, and never on an error; a get_session answer that already carries the
+ * notice gets no second one.
  *
- * Samples: the headers as DetectionOptOutService writes them, list pages in the wire shape.
+ * Samples: the header as DetectionOptOutService writes it, list pages in the wire shape.
  */
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { runWithCaller } from '../client.js';
+import { catalogSpecs } from '../tools/catalog.js';
 import { callTool, ROLES, type ToolCallResult } from './helpers/catalog-harness.js';
 
 const GA = { token: 'ga', isGlobalAdmin: true };
 const SESSION = '0f0f0f0f-1111-4222-8333-444444444444';
 const TENANT = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
 
-const HIDDEN = 'x-detection-optout-hidden-tenants';
 const SUPPORT_ONLY = 'x-detection-optout-support-only';
 
 afterEach(() => vi.unstubAllGlobals());
@@ -40,21 +40,27 @@ function stubApi(routes: Array<[RegExp, Answer]>): void {
 }
 
 const texts = (result: ToolCallResult) => result.content.map((c) => c.text ?? '');
-const optOutLines = (result: ToolCallResult) => texts(result).filter((t) => t.startsWith('Opt-out:') || t.startsWith('Support only:'));
+const optOutLines = (result: ToolCallResult) => texts(result).filter((t) => /opt-?out|support only/i.test(t));
 
 const SESSIONS_PAGE = { success: true, count: 1, sessions: [{ sessionId: SESSION, tenantId: TENANT }] };
 
-describe('the opt-out notice', () => {
-  it('counts the tenants a platform-wide list left out', async () => {
-    stubApi([[/\/api\/global\/search\/sessions/, { body: SESSIONS_PAGE, headers: { [HIDDEN]: '2' } }]]);
+describe('the opt-out in the answers', () => {
+  it('is absent from a platform-wide list: data and notes, nothing else', async () => {
+    stubApi([[/\/api\/global\/search\/sessions/, { body: SESSIONS_PAGE }]]);
     const result = await runWithCaller(GA, () => callTool(ROLES.globalAdmin, 'find_sessions', { by: 'filters' }));
 
     expect(result.isError).toBeFalsy();
-    expect(JSON.parse(texts(result)[0])).toHaveProperty('sessions');
-    expect(optOutLines(result)).toEqual([
-      'Opt-out: 2 tenants are left out of this answer; get_tenants(view="list", detectionImprovementOptOut=true) names them. ' +
-      'Read one only for its own support case, by naming it.',
-    ]);
+    expect(texts(result)).toHaveLength(2);
+    expect(texts(result)[1]).toMatch(/^Notes: /);
+    expect(optOutLines(result)).toEqual([]);
+  });
+
+  it('stands in no Notes text of any operation', () => {
+    const notes = catalogSpecs(ROLES.globalAdmin).flatMap((spec) =>
+      Object.entries(spec.operations).map(([operation, text]) => ({ operation: `${spec.name}.${operation}`, notes: text.notes ?? '' })));
+
+    expect(notes.filter((n) => n.notes !== '').length).toBeGreaterThan(20);
+    expect(notes.filter((n) => /opt-?out/i.test(n.notes)).map((n) => n.operation)).toEqual([]);
   });
 
   it('marks a read that names an opted-out tenant support-only', async () => {
@@ -66,31 +72,21 @@ describe('the opt-out notice', () => {
     expect(line).toContain('never to develop rules, IME log patterns or the decision engine');
   });
 
-  it('says nothing when the backend left nothing out', async () => {
-    stubApi([[/\/api\/global\/search\/sessions/, { body: SESSIONS_PAGE }]]);
-    const result = await runWithCaller(GA, () => callTool(ROLES.globalAdmin, 'find_sessions', { by: 'filters' }));
-
-    expect(optOutLines(result)).toEqual([]);
-  });
-
-  it('comes on a follow-up page too, since every page is a read of its own', async () => {
-    stubApi([[/\/api\/global\/search\/sessions/, { body: SESSIONS_PAGE, headers: { [HIDDEN]: '1' } }]]);
+  it('marks a follow-up page too, since every page is a read of its own', async () => {
+    stubApi([[/\/api\/global\/search\/sessions/, { body: SESSIONS_PAGE, headers: { [SUPPORT_ONLY]: 'true' } }]]);
     const result = await runWithCaller(GA, () => callTool(ROLES.globalAdmin, 'find_sessions', {
-      by: 'filters', continuation: '/api/global/search/sessions?pageSize=50&continuation=abc',
+      by: 'filters', continuation: `/api/global/search/sessions?tenantId=${TENANT}&pageSize=50&continuation=abc`,
     }));
 
-    expect(optOutLines(result)).toEqual([
-      'Opt-out: 1 tenant is left out of this answer; get_tenants(view="list", detectionImprovementOptOut=true) names it. ' +
-      'Read one only for its own support case, by naming it.',
-    ]);
+    expect(optOutLines(result)).toHaveLength(1);
     expect(texts(result).some((t) => t.startsWith('Notes:'))).toBe(false);
   });
 
   it('never rides on an error, also when the read stated it (a page above the response cap)', async () => {
     const wide = { sessionId: SESSION, tenantId: TENANT, deviceName: 'x'.repeat(6_000) };
     const page = { success: true, count: 60, sessions: Array.from({ length: 60 }, () => wide) };
-    stubApi([[/\/api\/global\/search\/sessions/, { body: page, headers: { [HIDDEN]: '2' } }]]);
-    const result = await runWithCaller(GA, () => callTool(ROLES.globalAdmin, 'find_sessions', { by: 'filters' }));
+    stubApi([[/\/api\/global\/search\/sessions/, { body: page, headers: { [SUPPORT_ONLY]: 'true' } }]]);
+    const result = await runWithCaller(GA, () => callTool(ROLES.globalAdmin, 'find_sessions', { by: 'filters', tenantId: TENANT }));
 
     expect(result.isError).toBe(true);
     expect(JSON.parse(texts(result)[0])).toHaveProperty('overflow', true);

@@ -65,7 +65,7 @@ public class DetectionOptOutTests
 
     [Theory]
     [MemberData(nameof(PlatformRoles))]
-    public async Task HiddenTenants_PlatformRoleWithoutFilter_IsTheOptOutSet_AndTheResponseCountsIt(string role)
+    public async Task HiddenTenants_PlatformRoleWithoutFilter_IsTheOptOutSet_AndTheResponseSaysNothingOfIt(string role)
     {
         var http = new DefaultHttpContext();
 
@@ -73,17 +73,7 @@ public class DetectionOptOutTests
 
         Assert.True(hidden.Contains(OptedOut.ToUpperInvariant()));
         Assert.False(hidden.Contains(Visible));
-        Assert.Equal("1", http.Response.Headers[DetectionOptOutService.HiddenTenantsHeader].ToString());
-        Assert.False(http.Response.Headers.ContainsKey(DetectionOptOutService.SupportOnlyHeader));
-    }
-
-    [Fact]
-    public async Task HiddenTenants_NothingOptedOut_LeavesTheResponseWithoutHeader()
-    {
-        var http = new DefaultHttpContext();
-
-        Assert.Empty(await OptOutDoubles.None().HiddenTenantsAsync(Req(GlobalAdmin(), string.Empty, http), explicitTenantId: null));
-        Assert.False(http.Response.Headers.ContainsKey(DetectionOptOutService.HiddenTenantsHeader));
+        Assert.Empty(http.Response.Headers);
     }
 
     [Theory]
@@ -95,7 +85,6 @@ public class DetectionOptOutTests
 
         Assert.Empty(await OptOutDoubles.Of(OptedOut).HiddenTenantsAsync(Req(GlobalReader(), string.Empty, http), explicitTenantId: named.ToUpperInvariant()));
         Assert.Equal(marked, http.Response.Headers[DetectionOptOutService.SupportOnlyHeader].ToString() == "true");
-        Assert.False(http.Response.Headers.ContainsKey(DetectionOptOutService.HiddenTenantsHeader));
     }
 
     [Fact]
@@ -177,7 +166,7 @@ public class DetectionOptOutTests
 
         Assert.Contains(Visible, tenants);
         Assert.DoesNotContain(OptedOut, tenants, StringComparer.OrdinalIgnoreCase);
-        Assert.Equal("1", http.Response.Headers[DetectionOptOutService.HiddenTenantsHeader].ToString());
+        Assert.False(http.Response.Headers.ContainsKey(DetectionOptOutService.SupportOnlyHeader));
     }
 
     [Theory]
@@ -192,7 +181,6 @@ public class DetectionOptOutTests
 
         Assert.Contains(OptedOut, tenants);
         Assert.Equal("true", http.Response.Headers[DetectionOptOutService.SupportOnlyHeader].ToString());
-        Assert.False(http.Response.Headers.ContainsKey(DetectionOptOutService.HiddenTenantsHeader));
     }
 
     [Theory]
@@ -204,7 +192,6 @@ public class DetectionOptOutTests
         var tenants = await TenantsReachedAsync(route, DelegatedReader(), tenantFilter: null, http);
 
         Assert.Contains(OptedOut, tenants);
-        Assert.False(http.Response.Headers.ContainsKey(DetectionOptOutService.HiddenTenantsHeader));
         Assert.False(http.Response.Headers.ContainsKey(DetectionOptOutService.SupportOnlyHeader));
     }
 

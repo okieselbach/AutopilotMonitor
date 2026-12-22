@@ -1,4 +1,3 @@
-using System.Globalization;
 using AutopilotMonitor.Functions.Helpers;
 using AutopilotMonitor.Shared.Pagination;
 using Microsoft.Azure.Functions.Worker;
@@ -26,31 +25,22 @@ public sealed class DetectionOptOutService
     /// <summary>Test seam: the opt-out snapshot as a delegate.</summary>
     internal DetectionOptOutService(Func<Task<IReadOnlySet<string>>> snapshot) => _snapshot = snapshot;
 
-    /// <summary>Response header of a platform-role read without a tenant filter: how many opted-out tenants it left out.</summary>
-    public const string HiddenTenantsHeader = "X-Detection-OptOut-Hidden-Tenants";
-
     /// <summary>Response header of a platform-role read that names an opted-out tenant: its data is for that tenant's support case only.</summary>
     public const string SupportOnlyHeader = "X-Detection-OptOut-Support-Only";
 
     /// <summary>
     /// The tenants this read leaves out: the opt-out snapshot for a platform-role caller without an explicit
-    /// tenant filter, otherwise empty. The response tells a platform-role caller how many tenants were left out,
-    /// or that the named tenant withdrew the instruction; delegated and tenant callers get neither. Throws when
-    /// the snapshot cannot be read, so the read fails closed.
+    /// tenant filter, otherwise empty. The response tells a platform-role caller that the named tenant withdrew the
+    /// instruction; delegated and tenant callers are told nothing. Throws when the snapshot cannot be read, so the
+    /// read fails closed.
     /// </summary>
     public async Task<IReadOnlySet<string>> HiddenTenantsAsync(HttpRequestData req, string? explicitTenantId)
     {
         if (!req.GetRequestContext().HasGlobalScope) return None;
         var optedOut = await _snapshot().ConfigureAwait(false);
+        if (string.IsNullOrWhiteSpace(explicitTenantId)) return optedOut;
         // Call this before the handler writes its body: a header set after that never reaches the caller.
-        var headers = req.FunctionContext.GetHttpContext()?.Response.Headers;
-        if (string.IsNullOrWhiteSpace(explicitTenantId))
-        {
-            if (optedOut.Count > 0 && headers != null)
-                headers[HiddenTenantsHeader] = optedOut.Count.ToString(CultureInfo.InvariantCulture);
-            return optedOut;
-        }
-        if (optedOut.Contains(explicitTenantId) && headers != null)
+        if (optedOut.Contains(explicitTenantId) && req.FunctionContext.GetHttpContext()?.Response.Headers is { } headers)
             headers[SupportOnlyHeader] = "true";
         return None;
     }
