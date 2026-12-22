@@ -134,8 +134,8 @@ export function optOutNotice(signal: { hiddenTenants: number; supportOnly: boole
   if (signal.hiddenTenants > 0) {
     const n = signal.hiddenTenants;
     lines.push(
-      `Opt-out: ${n} tenant${n === 1 ? '' : 's'} flagged detectionImprovementOptOut (get_tenants) ${n === 1 ? 'is' : 'are'} ` +
-      'left out of this answer; read one only for its own support case, by naming it.',
+      `Opt-out: ${n} tenant${n === 1 ? ' is' : 's are'} left out of this answer; get_tenants(view="list", ` +
+      `detectionImprovementOptOut=true) names ${n === 1 ? 'it' : 'them'}. Read one only for its own support case, by naming it.`,
     );
   }
   return lines.length > 0 ? lines.join(' ') : undefined;
@@ -750,13 +750,10 @@ export function windowDaysNote(args: WindowArgs, maxDays: number, now = Date.now
 }
 
 /**
- * The instants of a window of `days` x 24 h that ends at `end` (the backend counts back from its own clock at
- * the call; the MCP's clock is the same to within the request time). Only for operations whose backend counts
- * back from now in hours, not in calendar days.
- */
-/**
- * `{ window }` for the `days` days that end at `end`, ready to spread into a result; nothing when either is unknown
- * (the API leaves out null fields).
+ * `{ window }` for the `days` x 24 h that end at `end`, ready to spread into a result; nothing when either is
+ * unknown (the API leaves out null fields). `end` is the answer's computedAt where it has one, otherwise the time
+ * of the request: the backend counts back from its own clock, which is the same to within the request time. Only
+ * for operations whose backend counts back in hours; calendarWindow is the one for whole days.
  */
 export function rollingWindow(
   days: number | undefined,
@@ -764,6 +761,13 @@ export function rollingWindow(
 ): { window?: { start: string; end: string } } {
   if (typeof days !== 'number' || !Number.isFinite(days) || !Number.isFinite(end)) return {};
   return { window: { start: new Date(end - days * DAY_MS).toISOString(), end: new Date(end).toISOString() } };
+}
+
+/** `{ window }` for `days` whole UTC days up to today, first and last day included; nothing without days. */
+export function calendarWindow(days: number | undefined, now: number): { window?: { start: string; through: string } } {
+  if (typeof days !== 'number' || !Number.isFinite(days)) return {};
+  const day = (t: number) => new Date(t).toISOString().slice(0, 10);
+  return { window: { start: day(now - (days - 1) * DAY_MS), through: day(now) } };
 }
 
 /**

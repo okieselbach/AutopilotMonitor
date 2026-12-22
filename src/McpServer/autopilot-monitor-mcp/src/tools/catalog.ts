@@ -484,6 +484,8 @@ export function catalogSpecs(ctx: CatalogContext): ToolSpec[] {
 
 function metricsSpec(ctx: CatalogContext, tenantId: z.ZodType, continuation: z.ZodType): ToolSpec {
   const { ga, delegated } = ctx;
+  // Said where a platform role compares a count with a list; no other role has tenants left out.
+  const optOutCounted = ga ? ' Counts include tenants with detectionImprovementOptOut; platform-wide session lists leave them out.' : '';
   return {
     name: 'get_metrics',
     title: 'Metrics',
@@ -516,7 +518,7 @@ function metricsSpec(ctx: CatalogContext, tenantId: z.ZodType, continuation: z.Z
           'portal and the MCP, not the people who enrolled devices, whatever the window: total = accounts on record, ' +
           'dailyLogins since 00:00 UTC, active7Days and active30Days the last 7 and 30 days. platformStats is ' +
           'cumulative since release. Hardware lists rank by sessions; deviceCount = the distinct devices behind them. ' +
-          'fromCache=true: the figures were taken at computedAt.',
+          'fromCache=true: the figures were taken at computedAt.' + optOutCounted,
       },
       outcomes: {
         line: 'status counts and failure rate per tenant.',
@@ -525,11 +527,12 @@ function metricsSpec(ctx: CatalogContext, tenantId: z.ZodType, continuation: z.Z
           'a rank; a status count missing from a row is 0. totals sums the rows; its failureRate is taken from those sums. ' +
           'failureRate = failed / (succeeded + failed) in percent: Incomplete and the open states (InProgress, ' +
           'Pending, Stalled, AwaitingUser) are not in it. The window is rolling: sessions started in the last ' +
-          'windowDays x 24 h. Tenant names: get_tenants(view="list").',
+          'windowDays x 24 h. Tenant names: get_tenants(view="list").' + optOutCounted,
       },
       apps: {
         line: 'failing and slowest app installs, Delivery Optimization peer/cache share.',
         notes:
+          'Counts the installs that started in window. ' +
           'Durations measure the FINAL install attempt (evaluation passes and time queued behind other apps are not ' +
           'counted; rows before 2026-08 span first observation to last terminal state). source is "ime" for Intune apps, ' +
           '"realmjoin" for RealmJoin packages. peerOffloadPercent = bandwidth served by peers or Connected Cache instead of the CDN.',
@@ -551,11 +554,14 @@ function metricsSpec(ctx: CatalogContext, tenantId: z.ZodType, continuation: z.Z
         notes:
           'A journey is the attempts until the first success; a gap over 30 days starts a new one. Open journeys (not ' +
           'enrolled yet, WhiteGlove awaiting its user) never count toward first-time-right. Daily counts are additive: a ' +
-          'window rate is the ratio of sums. history=null: no recorded history (unknown device, placeholder serial).',
+          'window rate is the ratio of sums. A journey counts on the UTC day its successful enrollment started; ' +
+          'window.start and window.through are such days, both included. ' +
+          'history=null: no recorded history (unknown device, placeholder serial).',
       },
       geography: {
         line: 'enrollments per location: success, duration, API latency, outliers; find_sessions(by="location") drills in.',
         notes:
+          'Counts the sessions started in window, which only the first page states. ' +
           'globalAverages is the typical location, not the average enrollment: its duration figures ' +
           '(stdDevDurationMinutes = the spread between locations) are taken over the per-location averages of ' +
           'locations with 3+ sessions, avgMinutesPerApp and avgThroughputBytesPerSec over every location with a value, ' +
@@ -588,7 +594,8 @@ function metricsSpec(ctx: CatalogContext, tenantId: z.ZodType, continuation: z.Z
         notes:
           'priority: "act" = in CISA KEV, "attend" = EPSS >= 0.1 or CVSS >= 9.0, "track" = the rest; rank remediation by ' +
           'priority, then EPSS, not by CVSS alone. The index keeps per product and device every KEV CVE and the five ' +
-          'most urgent others. Affected counts are sessions: a device enrolled twice counts twice. topCves = the topN ' +
+          'most urgent others. Affected counts are sessions: a device enrolled twice counts twice. window is when a ' +
+          'CVE was found on a session (about its enrollment), not when the CVE was published. topCves = the topN ' +
           'CVEs with the most affected sessions, then up to 25 KEV CVEs from below that cut; topSoftware = the first ' +
           'min(topN, 20) products, then up to 10 with a KEV CVE from below. kevAddition=true marks these additions in both ' +
           'lists: they are not the next ranks. ' +
@@ -615,7 +622,7 @@ function metricsSpec(ctx: CatalogContext, tenantId: z.ZodType, continuation: z.Z
           line: delegated
             ? 'enrollment stats plus the newest sessions across ALL your managed tenants (the one call without tenantId).'
             : 'enrollment stats plus the newest sessions across every tenant.',
-          notes: 'Stats come with the first page only.',
+          notes: 'stats and window come with the first page only.' + optOutCounted,
         },
       } : {}),
       ...(ga ? {
@@ -626,13 +633,15 @@ function metricsSpec(ctx: CatalogContext, tenantId: z.ZodType, continuation: z.Z
             'performance snapshots, without tenants that have detectionImprovementOptOut; network.avgLatencyMs over ' +
             'network.latencySessions of them. crashRate counts the agent starts of every scanned session, ' +
             'deliveryLatency samples the newest 20. totalBytesDown is the agent\'s own traffic to the backend, not app ' +
-            'downloads. Compare sessionsScanned with sessionLimit.',
+            'downloads. truncated=true (sessionsScanned = sessionLimit): only the newest sessions of window were read, ' +
+            'so the figures begin after window.start.',
         },
         agent_efficiency: {
           line: 'agent resource percentiles per agent version (server-side) and top offender sessions.',
           notes:
             'overall = every agent version together; it is left out when byVersion has a single row, which it would ' +
-            'repeat. topOffenders are sessions; platform scope leaves out tenants with detectionImprovementOptOut.',
+            'repeat. sessionsScanned = sessionLimit: only the newest sessions of window were read, so the figures begin ' +
+            'after window.start. topOffenders are sessions; platform scope leaves out tenants with detectionImprovementOptOut.',
         },
         verdicts: {
           line: 'which verdict path decided sessions and whether one looks wrong (re-enrollment rate, overrides, trend).',

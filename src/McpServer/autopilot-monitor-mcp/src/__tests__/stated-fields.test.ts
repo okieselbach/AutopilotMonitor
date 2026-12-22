@@ -159,6 +159,12 @@ describe('get_metrics(metric="agent_efficiency")', () => {
     expect(shapeAgentEfficiency(response([version('2.0.1520')]))).not.toHaveProperty('overall');
     expect(shapeAgentEfficiency(response([version('2.0.1520'), version('2.0.1500')]))).toHaveProperty('overall');
   });
+
+  it('states its window for one version as for two', () => {
+    const window = { start: '2026-12-14T17:00:00.000Z', end: '2026-12-21T17:00:00.000Z' };
+    expect(shapeAgentEfficiency(response([version('2.0.1520')]))).toMatchObject({ window });
+    expect(shapeAgentEfficiency(response([version('2.0.1520'), version('2.0.1500')]))).toMatchObject({ window });
+  });
 });
 
 describe('get_metrics(metric="geography")', () => {

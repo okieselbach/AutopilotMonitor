@@ -4,7 +4,7 @@ import { defineOp, type OperationRegistry } from './operation-tool.js';
 import type { CatalogContext } from './catalog.js';
 import { getResourceContent, withEventTypeNote, RESOURCE_NAMES } from '../resource-catalog.js';
 import { ALL_FIELDS, LEAN_LOCATION_ROW_KEYS, LOCATION_NOTE, LOCATION_ROW_KEYS, SESSION_FIELDS_DESCRIPTION, SESSION_ROW_CHARS, leanRowsOmission, locationProjection, parseSessionFields, projectRow, rowCharsOf, withProjection } from './session-fields.js';
-import { InvalidArgumentsError, READ_ONLY, READ_ONLY_OPEN, MUTATING, MAX_RESULT_SIZE_CHARS, LEAN_RAW_EVENT_FIELDS, LEAN_RAW_EVENT_OMISSION, leanFieldSelection, withEventLogTimeNote, sharedRanks, scanCappedPage, toolResultText, SessionIdSchema, TenantGuidSchema, ObjectIdSchema, tenantIdDescription, pageSizeDescription, CONTINUATION_DESCRIPTION, ContinuationSchema, trailingWindow, boundedWindowInput, windowBounds, windowDates, windowTimespan, offsetPageRequest, offsetNextLink, type OffsetPage, type PageSizeCapMark } from './shared.js';
+import { InvalidArgumentsError, READ_ONLY, READ_ONLY_OPEN, MUTATING, MAX_RESULT_SIZE_CHARS, LEAN_RAW_EVENT_FIELDS, LEAN_RAW_EVENT_OMISSION, leanFieldSelection, withEventLogTimeNote, sharedRanks, calendarWindow, rollingWindow, scanCappedPage, toolResultText, SessionIdSchema, TenantGuidSchema, ObjectIdSchema, tenantIdDescription, pageSizeDescription, CONTINUATION_DESCRIPTION, ContinuationSchema, trailingWindow, boundedWindowInput, windowBounds, windowDates, windowTimespan, offsetPageRequest, offsetNextLink, type OffsetPage, type PageSizeCapMark } from './shared.js';
 import { API_BASE_URL } from '../config.js';
 import { collectDeploymentState } from '../deployment-state.js';
 
@@ -85,6 +85,8 @@ export function buildFleetOverview(
   const { scannedPages, moreToScan, recallNote, retriedWithPageSize, retryNote, cappedPageSize, capNote } = sessions;
   return {
     days,
+    // The stats' own window (their snapshot can be a few seconds old); a follow-up page has no stats.
+    ...(stats ? rollingWindow(days, Date.parse(stats.stats?.computedAt)) : {}),
     ...(managedTenants ? { managedTenants } : {}),
     ...(stats ? { stats: stats.stats } : {}),
     count: sessions.count,
@@ -471,13 +473,15 @@ export function buildGeoLocationParams(input: {
  * it only remains for the deploy window where the MCP is newer than the backend.
  */
 export function platformWindowEcho(
-  raw: { windowDays?: number; sessionLimit?: number; sessionsScanned?: number },
+  raw: { windowDays?: number; sessionLimit?: number; sessionsScanned?: number; computedAt?: string },
   requested: { days: number; limit: number },
   sessionsAnalyzed: number,
-): { windowDays: number; sessionLimit: number; truncated: boolean; sessionsScanned?: number } {
+): { windowDays: number; window?: { start: string; end: string }; sessionLimit: number; truncated: boolean; sessionsScanned?: number } {
   const sessionLimit = raw.sessionLimit ?? requested.limit;
+  const windowDays = raw.windowDays ?? requested.days;
   return {
-    windowDays: raw.windowDays ?? requested.days,
+    windowDays,
+    ...rollingWindow(windowDays, Date.parse(raw.computedAt ?? '')),
     sessionLimit,
     truncated: raw.sessionsScanned != null
       ? raw.sessionsScanned >= sessionLimit
@@ -596,7 +600,9 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
       const basePath = `${pickGlobalOrTenantPath('/api/global/metrics', '/api/metrics', tenantId)}/geographic`;
       const path = followNextLink(basePath, { tenantId, days, groupBy, pageSize }, continuation, { pageSize });
       const data = await apiFetch<GeographicMetricsResponse>(path, { signal: AbortSignal.timeout(GEO_TIMEOUT_MS) });
-      return toolResultText(shapeGeography(data), MAX_RESULT_SIZE_CHARS.fleetAggregate);
+      // Every page keeps the first page's window (its nextLink pins the end), so only that page states it.
+      const window = continuation ? {} : rollingWindow(days, Date.parse(data.computedAt));
+      return toolResultText({ ...window, ...shapeGeography(data) }, MAX_RESULT_SIZE_CHARS.fleetAggregate);
     },
   }));
 
@@ -642,6 +648,7 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
         ? { ...firstPage, path: withProjection(firstPage.path, locationProjection(requested)) }
         : firstPage;
       const shown = nextLinkParam(page.path, 'fields');
+      const requestedAt = Date.now();
       const data = await apiFetch<GeographicLocationSessionsLeanResponse | GeographicLocationSessionsResponse>(
         page.path, { signal: AbortSignal.timeout(GEO_TIMEOUT_MS) });
       const all: ReadonlyArray<object> = Array.isArray(data?.sessions) ? data.sessions : [];
@@ -649,6 +656,8 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
       const keys = shown === undefined || shown === ALL_FIELDS ? undefined : shown.split(',');
       const result = {
         success: data?.success ?? true,
+        // A follow-up page takes its days from the nextLink, not from this call: the first page states the window.
+        ...(continuation ? {} : rollingWindow(locationWindow.days(args), requestedAt)),
         totalCount: data?.totalCount ?? all.length,
         count: slice.length,
         offset: page.offset,
@@ -729,10 +738,7 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
       })).sort((a, b) => b.sessions - a.sessions);
 
       const summary = {
-        windowDays: windowEcho.windowDays,
-        sessionLimit: windowEcho.sessionLimit,
-        truncated: windowEcho.truncated,
-        ...(windowEcho.sessionsScanned != null ? { sessionsScanned: windowEcho.sessionsScanned } : {}),
+        ...windowEcho,
         sessionsAnalyzed: sessions.length,
         cpu: { avgPercent: round(avg(cpus)), maxPercent: round(Math.max(...maxCpus)), p95Percent: round(p95(maxCpus)) },
         memory: {
@@ -1750,9 +1756,10 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
       const tenantId = enforceDelegatedTenant(rawTenantId);
       const days = vulnerabilityWindow.days(args);
       const prefix = pickGlobalOrTenantPath('/api/global/metrics/vulnerability', '/api/metrics/vulnerability', tenantId);
+      const requestedAt = Date.now();
       const data = await apiFetch<CveExposureSummary>(
         `${prefix}${buildQuery({ tenantId, days, topN, includeSelfUpdating: includeSelfUpdating || undefined })}`);
-      return toolResultText(data, MAX_RESULT_SIZE_CHARS.small);
+      return toolResultText({ ...rollingWindow(days, requestedAt), ...data }, MAX_RESULT_SIZE_CHARS.small);
     },
   }));
 
@@ -1773,8 +1780,9 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
       // GA → /api/global/metrics/app (tenantId is a filter); Tenant-Admin → /api/metrics/app
       // (JWT-scoped; tenantId ignored).
       const path = pickGlobalOrTenantPath('/api/global/metrics/app', '/api/metrics/app', tenantId);
+      const requestedAt = Date.now();
       const data = await apiFetch<AppMetricsResponse>(`${path}${buildQuery({ tenantId, days })}`);
-      return toolResultText(data, MAX_RESULT_SIZE_CHARS.small);
+      return toolResultText({ ...rollingWindow(days, requestedAt), ...data }, MAX_RESULT_SIZE_CHARS.small);
     },
   }));
 
@@ -1850,8 +1858,9 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
       }
       const days = devicesWindow.days(args);
       const path = pickGlobalOrTenantPath('/api/global/metrics/device-journeys', '/api/metrics/device-journeys', tenantId);
+      const requestedAt = Date.now();
       const data = await apiFetch<DeviceJourneyMetricsResponse>(`${path}${buildQuery({ tenantId, days })}`);
-      return toolResultText(data, MAX_RESULT_SIZE_CHARS.adminStream);
+      return toolResultText({ ...calendarWindow(data.windowDays, requestedAt), ...data }, MAX_RESULT_SIZE_CHARS.adminStream);
     },
   }));
 

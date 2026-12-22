@@ -52,8 +52,8 @@ describe('the opt-out notice', () => {
     expect(result.isError).toBeFalsy();
     expect(JSON.parse(texts(result)[0])).toHaveProperty('sessions');
     expect(optOutLines(result)).toEqual([
-      'Opt-out: 2 tenants flagged detectionImprovementOptOut (get_tenants) are left out of this answer; ' +
-      'read one only for its own support case, by naming it.',
+      'Opt-out: 2 tenants are left out of this answer; get_tenants(view="list", detectionImprovementOptOut=true) names them. ' +
+      'Read one only for its own support case, by naming it.',
     ]);
   });
 
@@ -80,8 +80,8 @@ describe('the opt-out notice', () => {
     }));
 
     expect(optOutLines(result)).toEqual([
-      'Opt-out: 1 tenant flagged detectionImprovementOptOut (get_tenants) is left out of this answer; ' +
-      'read one only for its own support case, by naming it.',
+      'Opt-out: 1 tenant is left out of this answer; get_tenants(view="list", detectionImprovementOptOut=true) names it. ' +
+      'Read one only for its own support case, by naming it.',
     ]);
     expect(texts(result).some((t) => t.startsWith('Notes:'))).toBe(false);
   });

@@ -49,11 +49,12 @@ export function shapeUsageMetrics(data: PlatformUsageMetrics): Record<string, un
   };
 }
 
-/** get_metrics(metric="agent_efficiency"): `overall` only when it combines more than one version. */
+/** get_metrics(metric="agent_efficiency"): with its window, `overall` only when it combines more than one version. */
 export function shapeAgentEfficiency(data: AgentEfficiencyMetricsResponse): Record<string, unknown> {
-  if ((data.byVersion as AgentEfficiencyMetricsResponse['byVersion'] | undefined)?.length !== 1) return { ...data };
+  const window = rollingWindow(data.windowDays, Date.parse(data.computedAt));
+  if ((data.byVersion as AgentEfficiencyMetricsResponse['byVersion'] | undefined)?.length !== 1) return { ...window, ...data };
   const { overall: _overall, ...rest } = data;
-  return rest;
+  return { ...window, ...rest };
 }
 
 /** The global averages a location row is compared with. */

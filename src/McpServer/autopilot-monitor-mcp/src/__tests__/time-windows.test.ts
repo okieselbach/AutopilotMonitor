@@ -6,12 +6,21 @@
  * MCP side: a start and an end (find_sessions, raw events, audit, ops, annotations), calendar days
  * (rule stats), days back from now only (the trailing metrics, which refuse a past to) and a
  * telemetry timespan. The handler tests run the real registered handler against a stubbed fetch
- * and read what went out on the wire.
+ * and read what went out on the wire. Every metric with a window states it in its answer: the cases
+ * are held against the catalog, so a new one without a stated window fails.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { runWithCaller } from '../client.js';
-import type { CatalogContext } from '../tools/catalog.js';
-import { InvalidArgumentsError, trailingWindow, windowBounds, windowDates, windowDays, windowTimespan } from '../tools/shared.js';
+import { collectOperations, type CatalogContext } from '../tools/catalog.js';
+import {
+  calendarWindow, InvalidArgumentsError, trailingWindow, windowBounds, windowDates, windowDays, windowTimespan,
+} from '../tools/shared.js';
+import type {
+  AgentEfficiencyMetricsResponse, AppMetricsResponse, CveExposureSummary, DeviceJourneyMetricsResponse,
+  GeographicMetricsResponse, GetGlobalMcpUsageOverviewResponse, GetTenantActivityResponse, GrowthMetricsResponse,
+  MetricsSummaryResponse, PlatformAgentMetricsResponse, PlatformUsageMetrics, RuleStatsResponse, SessionStats,
+  VerdictCalibrationResponse,
+} from '../generated/wire-types.generated.js';
 import { captureTools, resultText, ROLES, type ToolCallResult } from './helpers/catalog-harness.js';
 
 const NOW = Date.parse('2026-12-19T12:00:00.000Z');
@@ -112,6 +121,17 @@ describe('windowTimespan: a telemetry query', () => {
 
   it('ends an interval now when the call names no to', () => {
     expect(windowTimespan({ from: '2026-12-19T00:00:00Z' }, NOW)).toBe('2026-12-19T00:00:00.000Z/2026-12-19T12:00:00.000Z');
+  });
+});
+
+describe('calendarWindow: whole UTC days, first and last included', () => {
+  it('ends today and starts days - 1 days before', () => {
+    expect(calendarWindow(7, NOW)).toEqual({ window: { start: '2026-12-13', through: '2026-12-19' } });
+    expect(calendarWindow(1, NOW)).toEqual({ window: { start: '2026-12-19', through: '2026-12-19' } });
+  });
+
+  it('says nothing without days', () => {
+    expect(calendarWindow(undefined, NOW)).toEqual({});
   });
 });
 
@@ -309,6 +329,93 @@ describe('get_metrics(metric="geography"): default by scope, pages and the wait'
     timeout.mockClear();
     await sentQuery(ROLES.globalAdmin, GA, 'get_metrics', { metric: 'outcomes' });
     expect(timeout.mock.calls.map(([ms]) => ms)).toEqual([30_000]);
+  });
+});
+
+describe('every metric with a window states it', () => {
+  // The answer was computed two minutes before the call (a cached one); the request itself runs at NOW.
+  const COMPUTED_AT = '2026-12-19T11:58:00.000Z';
+  const COMPUTED_START = '2026-12-12T11:58:00.000Z';
+  const REQUEST_START = '2026-12-12T12:00:00.000Z';
+
+  // One case per metric that takes days: the answer, cut to what the window is read from, and the start it
+  // states for days=7. A backend that names its own window answers with a day of its own.
+  const CASES: Record<string, { body: unknown; start: string }> = {
+    outcomes: { body: { success: true, windowDays: 7, summary: [] } satisfies MetricsSummaryResponse, start: REQUEST_START },
+    apps: { body: { success: true, totalApps: 0 } satisfies Partial<AppMetricsResponse>, start: REQUEST_START },
+    vulnerabilities: { body: { windowDays: 7, topCves: [] } satisfies Partial<CveExposureSummary>, start: REQUEST_START },
+    enrollments: { body: { windowDays: 7, computedAt: COMPUTED_AT } satisfies Partial<PlatformUsageMetrics>, start: COMPUTED_START },
+    geography: { body: { success: true, locations: [], computedAt: COMPUTED_AT } satisfies Partial<GeographicMetricsResponse>, start: COMPUTED_START },
+    fleet: { body: { success: true, count: 0, sessions: [], stats: { computedAt: COMPUTED_AT } satisfies Partial<SessionStats> }, start: COMPUTED_START },
+    agent_performance: { body: { sessions: [], windowDays: 7, computedAt: COMPUTED_AT } satisfies Partial<PlatformAgentMetricsResponse>, start: COMPUTED_START },
+    agent_efficiency: { body: { byVersion: [], windowDays: 7, computedAt: COMPUTED_AT } satisfies Partial<AgentEfficiencyMetricsResponse>, start: COMPUTED_START },
+    devices: { body: { success: true, windowDays: 7, daily: [] } satisfies Partial<DeviceJourneyMetricsResponse>, start: '2026-12-13' },
+    verdicts: { body: { windowDays: 7, windowStart: '2026-12-13', windowEnd: '2026-12-19', paths: [] } satisfies Partial<VerdictCalibrationResponse>, start: '2026-12-13' },
+    growth: { body: { windowDays: 7, windowStart: '2026-12-13', windowEnd: '2026-12-19' } satisfies Partial<GrowthMetricsResponse>, start: '2026-12-13' },
+    tenant_activity: {
+      body: {
+        windowDays: 7, windowStart: '2026-12-12', usageDaysThrough: '2026-12-18', tenants: [], daily: [],
+        totals: { activeTenants: 0 } as GetTenantActivityResponse['totals'],
+      } satisfies Partial<GetTenantActivityResponse>,
+      start: '2026-12-12',
+    },
+    rules: { body: { rules: [], regressions: [], summary: { period: { start: '2026-12-12', end: '2026-12-19' } } as RuleStatsResponse['summary'] } satisfies RuleStatsResponse, start: '2026-12-12' },
+    mcp_usage: {
+      body: {
+        dateFrom: '20261213', dateTo: '20261219', telemetry: { requestsAvailable: true, mcpLogAvailable: true },
+        totals: { requests: 0 } as GetGlobalMcpUsageOverviewResponse['totals'],
+        tools: [], tenants: [], quotaHits: [], minuteLimits: { accounts: [] },
+      } satisfies Partial<GetGlobalMcpUsageOverviewResponse>,
+      start: '20261213',
+    },
+  };
+
+  interface Stated { window?: { start?: string; from?: string }; windowStart?: string; summary?: { period?: { start?: string } } }
+  const startOf = (answer: Stated) =>
+    answer.window?.start ?? answer.window?.from ?? answer.windowStart ?? answer.summary?.period?.start;
+
+  it('has a case for each metric of the catalog that takes days', () => {
+    const windowed = [...collectOperations(ROLES.globalAdmin).operations('get_metrics')]
+      .filter(([, op]) => 'days' in op.input).map(([metric]) => metric);
+
+    expect(Object.keys(CASES).sort()).toEqual(windowed.sort());
+  });
+
+  it.each(Object.entries(CASES))('get_metrics(metric="%s")', async (metric, { body, start }) => {
+    stubFetch(body);
+    const result = await call(ROLES.globalAdmin, GA, 'get_metrics', { metric, days: 7 });
+
+    expect(result.isError, resultText(result)).toBeFalsy();
+    expect(startOf(JSON.parse(resultText(result)) as Stated)).toBe(start);
+  });
+
+  it('puts the window before the rows, where a cut-off preview still shows it', async () => {
+    for (const metric of ['geography', 'apps', 'vulnerabilities', 'devices', 'agent_efficiency']) {
+      stubFetch(CASES[metric].body);
+      const result = await call(ROLES.globalAdmin, GA, 'get_metrics', { metric, days: 7 });
+      expect(Object.keys(JSON.parse(resultText(result)) as object)[0], metric).toBe('window');
+    }
+  });
+
+  it('find_sessions(by="location") too, on its first page', async () => {
+    stubFetch({ success: true, sessions: [], totalCount: 0 });
+    const result = await call(ROLES.globalAdmin, GA, 'find_sessions', { by: 'location', country: 'DE', days: 7 });
+
+    expect(startOf(JSON.parse(resultText(result)) as Stated)).toBe(REQUEST_START);
+  });
+
+  it('leaves it out of a follow-up page, whose days come from the nextLink', async () => {
+    const pages: Array<[string, Record<string, unknown>, unknown]> = [
+      ['get_metrics', { metric: 'geography', continuation: '/api/global/metrics/geographic?pageSize=120&continuation=abc&days=7&groupBy=city' }, CASES.geography.body],
+      ['find_sessions', { by: 'location', continuation: '/api/global/metrics/geographic/sessions?days=7&country=DE&groupBy=country&offset=50&pageSize=50' },
+        { success: true, sessions: [], totalCount: 0 }],
+    ];
+    for (const [tool, args, body] of pages) {
+      stubFetch(body);
+      const result = await call(ROLES.globalAdmin, GA, tool, args);
+      expect(result.isError, resultText(result)).toBeFalsy();
+      expect(JSON.parse(resultText(result)), tool).not.toHaveProperty('window');
+    }
   });
 });
 
