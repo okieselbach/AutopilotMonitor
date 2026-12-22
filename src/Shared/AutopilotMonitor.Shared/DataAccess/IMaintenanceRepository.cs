@@ -187,7 +187,7 @@ namespace AutopilotMonitor.Shared.DataAccess
         /// The storage side of the weekly reconciliation, in one full drain of EventTypeIndex (roughly 65 rows per
         /// session): which sessions the index names, and the rows that name a session twice under one event type,
         /// merged into one. Sessions written after <paramref name="writtenBefore"/> are not merged, and merging ends
-        /// after <paramref name="mergeBudget"/>. Duplicates written after <paramref name="newSince"/> count as new.
+        /// after <paramref name="mergeBudget"/>. Duplicates of sessions that started after <paramref name="newSince"/> count as new.
         /// </summary>
         Task<EventTypeIndexReconcile> ReconcileEventTypeIndexAsync(DateTime writtenBefore, DateTime? newSince, TimeSpan mergeBudget, System.Threading.CancellationToken ct = default);
 
@@ -248,7 +248,7 @@ namespace AutopilotMonitor.Shared.DataAccess
         /// <summary>Rows beyond the first of a session and event type.</summary>
         public int DuplicateRows { get; set; }
 
-        /// <summary>Those of <see cref="DuplicateRows"/> written since the previous run: the writers keep a session to one row, so any is a finding.</summary>
+        /// <summary>Those of <see cref="DuplicateRows"/> of sessions that started since the previous run: the writers keep a session to one row, so any is a finding.</summary>
         public int NewDuplicateRows { get; set; }
 
         /// <summary>Those of <see cref="DuplicateRows"/> merged into the row that stays.</summary>

@@ -356,7 +356,7 @@ namespace AutopilotMonitor.Functions.Services.Maintenance
         /// Sessions row, because the drains are minutes old. Residue is reported, never cleaned
         /// here: the operator gives it a handle, and the normal path with all its checks does the rest.
         /// Duplicate rows of one session and event type are merged during the same drain, except for
-        /// sessions still being written; the ones the previous run left for that reason count as new.
+        /// sessions still being written. New are those of sessions the previous run could not merge yet, or did not know.
         /// </summary>
         private async Task<OrphanReconcileResult> ReconcileAsync(
             HashSet<(string TenantId, string SessionId)> sessionKeys,
@@ -437,7 +437,7 @@ namespace AutopilotMonitor.Functions.Services.Maintenance
         public List<(string TenantId, string SessionId)> Sample { get; set; } = new List<(string TenantId, string SessionId)>();
         /// <summary>EventTypeIndex rows that name a session again under the same event type.</summary>
         public int DuplicateIndexRows { get; set; }
-        /// <summary>Those written since the previous reconciliation: a writer left them, so they are a finding.</summary>
+        /// <summary>Those of sessions that started since the previous reconciliation: a writer left them, so they are a finding.</summary>
         public int NewDuplicateIndexRows { get; set; }
         public int MergedIndexRows { get; set; }
         public bool MergeBudgetExhausted { get; set; }

@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using Azure;
 using Azure.Data.Tables;
+using AutopilotMonitor.Functions.Helpers;
 using AutopilotMonitor.Shared;
 using AutopilotMonitor.Shared.DataAccess;
 using AutopilotMonitor.Shared.Models;
@@ -161,13 +162,15 @@ namespace AutopilotMonitor.Functions.Services
         /// twice under one event type, whose rows it merges into the one with the earliest start (a start only moves
         /// back, so that is the key the writer uses). A session written after <paramref name="writtenBefore"/> is left
         /// alone, and merging stops after <paramref name="mergeBudget"/>; both are found again by the next run.
-        /// <paramref name="newSince"/> counts the duplicates written after that time, i.e. since the previous run.
+        /// Duplicates of a session that started after <paramref name="newSince"/> count as new. An older session that
+        /// goes on (a pre-provisioned device unpacked weeks later) can still meet a row from before rows moved along.
         /// </summary>
         public async Task<EventTypeIndexReconcile> ReconcileEventTypeIndexAsync(
             DateTime writtenBefore, DateTime? newSince, TimeSpan mergeBudget, CancellationToken ct = default)
         {
             var index = _tableServiceClient.GetTableClient(Constants.TableNames.EventTypeIndex);
             var result = new EventTypeIndexReconcile();
+            var newSinceKey = newSince is { } since ? RowKeyCodec.InvertedTicks(since) : null;
             var merging = new Stopwatch();
             // A table scan returns whole partitions in order, so the rows of one session and type meet in here.
             var partition = new Dictionary<string, List<TableEntity>>(StringComparer.OrdinalIgnoreCase);
@@ -184,7 +187,8 @@ namespace AutopilotMonitor.Functions.Services
                 {
                     result.DuplicateRows += rows.Count - 1;
                     var lastWrite = rows.Max(r => r.Timestamp!.Value.UtcDateTime);
-                    if (newSince != null && lastWrite >= newSince.Value) result.NewDuplicateRows += rows.Count - 1;
+                    if (newSinceKey != null && rows.All(r => string.CompareOrdinal(r.RowKey, 0, newSinceKey, 0, newSinceKey.Length) <= 0))
+                        result.NewDuplicateRows += rows.Count - 1;
                     if (lastWrite <= writtenBefore) due.Add(rows);
                 }
                 if (merging.Elapsed >= mergeBudget)

@@ -218,8 +218,8 @@ namespace AutopilotMonitor.Functions.Services
         /// <summary>
         /// Weekly reconciliation of EventTypeIndex. Warning on residue, with a capped sample: rows of a
         /// session that has neither a Sessions row nor a handle, which the sweep cannot reach on its own.
-        /// Warning also on duplicate index rows written since the previous one: they are merged, but the
-        /// writers should not leave any. Info otherwise, also while older duplicates are being merged.
+        /// Warning also on duplicate index rows of sessions started since the previous one: they are merged,
+        /// but the writers should not leave any. Info otherwise, also while older duplicates are being merged.
         /// </summary>
         public Task RecordOrphanReconcileCompletedAsync(Maintenance.OrphanReconcileResult result)
             => WriteAsync(OpsEventCategory.Maintenance, OpsEventTypes.OrphanReconcileCompleted,

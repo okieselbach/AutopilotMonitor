@@ -170,10 +170,11 @@ public class EventTypeIndexStorageTests
         await DuplicateAsync(storage, 1);
         var written = (await RowsAsync(tables)).Max(r => r.Timestamp!.Value.UtcDateTime);
 
-        var recent = await storage.ReconcileEventTypeIndexAsync(writtenBefore: written - Minute, newSince: written - Minute, Budget);
+        // New is a session that started since; one from before can still meet a row the former writer left.
+        var recent = await storage.ReconcileEventTypeIndexAsync(writtenBefore: written - Minute, newSince: Start, Budget);
         Assert.Equal((1, 1, 0, false), (recent.DuplicateRows, recent.NewDuplicateRows, recent.MergedRows, recent.BudgetExhausted));
 
-        var noTime = await storage.ReconcileEventTypeIndexAsync(writtenBefore: written + Minute, newSince: written + Minute, TimeSpan.Zero);
+        var noTime = await storage.ReconcileEventTypeIndexAsync(writtenBefore: written + Minute, newSince: Start.AddSeconds(1), TimeSpan.Zero);
         Assert.Equal((1, 0, 0, true), (noTime.DuplicateRows, noTime.NewDuplicateRows, noTime.MergedRows, noTime.BudgetExhausted));
         Assert.Equal(2, (await RowsAsync(tables)).Count);
     }
