@@ -1066,7 +1066,7 @@ namespace AutopilotMonitor.Functions.Services
         /// Retention cleanup for append-only tables that previously had no purge mechanism and
         /// therefore grew unbounded: GlobalNotifications + TenantNotifications (hybrid: dismissed 30d /
         /// unread 180d), HardwareRejectionNotificationTracker (30d), UsageMetrics (180d), BackupJobs
-        /// (365d), CacheSignals (1d), plus the outer bounds of the rows that follow tenant retention (see
+        /// (365d), CacheSignals (1d), ConfigurationBackups (newest 10, 90d), plus the outer bounds of the rows that follow tenant retention (see
         /// <see cref="DataLifetimes"/>): AuditLogs, time-attribution, device-journey and
         /// verdict-calibration aggregates. Each table is handled in its own try/catch so one failure
         /// never blocks the others; a failed table is reported. Retention windows are fixed product decisions (no AdminConfig knob),
@@ -1220,6 +1220,23 @@ namespace AutopilotMonitor.Functions.Services
             {
                 _logger.LogWarning(ex, "Failed to cleanup the offboarding rule archive");
                 report.Fail("TenantOffboardingCustomsArchive cleanup", ex);
+            }
+
+            // Configuration snapshots: every write prunes its own partition by count; this pass applies
+            // the age limit and catches the partitions a failed prune left behind.
+            try
+            {
+                var deleted = await _configBackupRepo.PruneAllAsync(
+                    AutopilotMonitor.Shared.Constants.ConfigBackupKeepCount, now.AddDays(-DataLifetimes.ConfigBackupDays));
+                report.Count("deleted", deleted);
+                if (deleted > 0)
+                    _logger.LogInformation("Config backup cleanup: deleted {Count} snapshots beyond the newest {Keep} or older than {Days} days",
+                        deleted, AutopilotMonitor.Shared.Constants.ConfigBackupKeepCount, DataLifetimes.ConfigBackupDays);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Failed to cleanup old config backups");
+                report.Fail("ConfigurationBackups cleanup", ex);
             }
 
             // Bootstrap codes: main and lookup rows are deleted 7 days after the code expired

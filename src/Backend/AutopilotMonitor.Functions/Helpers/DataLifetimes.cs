@@ -57,6 +57,13 @@ namespace AutopilotMonitor.Functions.Helpers
         public const int MinRetainedBackups = 7;
 
         /// <summary>
+        /// Configuration snapshots taken before a write (<c>ConfigurationBackups</c>): at most
+        /// <c>Constants.ConfigBackupKeepCount</c> per partition and none older than this. A snapshot holds
+        /// the replaced secrets (webhook addresses, SAS URL), so the limit takes the newest one too.
+        /// </summary>
+        public const int ConfigBackupDays = 90;
+
+        /// <summary>
         /// Custom rules an offboarded tenant left in the offboarding archive: kept for a return, then deleted.
         /// They never feed the community pool. The trust pages and the Terms state this period.
         /// </summary>

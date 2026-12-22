@@ -360,7 +360,7 @@ export function catalogSpecs(ctx: CatalogContext): ToolSpec[] {
         },
         config: { line: 'one tenant\'s full configuration; secrets read "***REDACTED***".' },
         config_schema: { line: 'every configuration field\'s name, JSON type, nullability and writability; read it once before manage_tenant_config.' },
-        config_backups: { line: 'a tenant\'s pre-write configuration snapshots, newest first (masked diffs; backupId for a revert).' },
+        config_backups: { line: 'a tenant\'s pre-write configuration snapshots, newest first (the last 10, at most 90 days; masked diffs; backupId for a revert).' },
       },
     },
     {

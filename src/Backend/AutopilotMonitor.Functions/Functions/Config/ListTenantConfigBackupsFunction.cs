@@ -20,6 +20,7 @@ namespace AutopilotMonitor.Functions.Functions.Config
     /// </summary>
     public class ListTenantConfigBackupsFunction
     {
+        // Above Constants.ConfigBackupKeepCount: the answer has no "more" marker, so it must hold them all.
         private const int MaxListSize = 25;
 
         private readonly ILogger<ListTenantConfigBackupsFunction> _logger;

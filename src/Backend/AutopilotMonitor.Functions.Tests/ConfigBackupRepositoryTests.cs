@@ -154,6 +154,20 @@ public class ConfigBackupRepositoryTests
         Assert.Empty(harness.Deletes);
     }
 
+    /// <summary>
+    /// The only place that applies the age limit. No behaviour test notices when it is gone, because every
+    /// write path prunes by count on its own.
+    /// </summary>
+    [Fact]
+    public void The_maintenance_run_applies_both_limits_to_every_partition()
+    {
+        var src = System.IO.File.ReadAllText(TestRepository.Path(
+            "src", "Backend", "AutopilotMonitor.Functions", "Services", "MaintenanceService.Aggregation.cs"));
+
+        Assert.Matches(
+            @"_configBackupRepo\.PruneAllAsync\(\s*[\w.]*\bConstants\.ConfigBackupKeepCount,\s*now\.AddDays\(-DataLifetimes\.ConfigBackupDays\)\)", src);
+    }
+
     [Fact]
     public async Task ListByPartition_CapsAtMax()
     {

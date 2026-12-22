@@ -1604,12 +1604,11 @@ namespace AutopilotMonitor.Shared
 
         /// <summary>
         /// Snapshots kept per partition in <see cref="TableNames.ConfigurationBackups"/>.
-        /// Two, not one: a revert first snapshots the current state itself, and a single
-        /// interleaved portal save would otherwise evict the state still needed — two slots
-        /// cover "undo the last two real changes". Noise-only and no-op saves never snapshot,
-        /// so both slots always hold genuine change states.
+        /// Every settings section of the portal saves on its own and a revert snapshots the current
+        /// state too, so an evening of changes needs several slots. Noise-only and no-op saves never
+        /// snapshot. The age limit is <c>DataLifetimes.ConfigBackupDays</c>.
         /// </summary>
-        public const int ConfigBackupKeepCount = 2;
+        public const int ConfigBackupKeepCount = 10;
 
         // -----------------------------------------------------------------------
         // Audit logging
@@ -1892,8 +1891,9 @@ namespace AutopilotMonitor.Shared
             //   - PartitionKey = normalized tenantId (tenant config)
             //                    or AdminConfiguration's "GlobalConfig" (admin config)
             //   - RowKey       = "{DateTime.MaxValue.Ticks - nowTicks:D19}_{8-char guid}" (newest first)
-            // Pruned to the newest ConfigBackupKeepCount per partition on every write;
-            // the tenant partition is wiped by the offboarding cascade.
+            // Every write path prunes to the newest ConfigBackupKeepCount per partition; the
+            // maintenance run repeats that for all partitions and applies the age limit.
+            // The tenant partition is wiped by the offboarding cascade.
             public const string ConfigurationBackups = "ConfigurationBackups";
 
             // Critical-table backup/restore job tracking (plan §PR1). Single-partition

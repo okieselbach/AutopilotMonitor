@@ -78,18 +78,48 @@ namespace AutopilotMonitor.Functions.DataAccess.TableStorage
             {
                 seen++;
                 if (seen <= keep) continue;
-
-                try
-                {
-                    await _tableClient.DeleteEntityAsync(entity.PartitionKey, entity.RowKey, ETag.All, ct);
-                    deleted++;
-                }
-                catch (RequestFailedException ex) when (ex.Status == 404)
-                {
-                    // Concurrent prune already removed it — idempotent.
-                }
+                if (await DeleteAsync(entity, ct)) deleted++;
             }
             return deleted;
+        }
+
+        public async Task<int> PruneAllAsync(int keep, DateTime cutoffUtc, CancellationToken ct = default)
+        {
+            if (keep < 1) throw new ArgumentOutOfRangeException(nameof(keep));
+
+            // Reverse-ticks RowKey: a snapshot older than the cutoff has the larger key. The scan
+            // returns each partition in one run, newest first.
+            var cutoffKey = RowKeyCodec.InvertedTicks(cutoffUtc);
+            string? partition = null;
+            var seen = 0;
+            var deleted = 0;
+            await foreach (var entity in _tableClient.QueryAsync<TableEntity>(
+                (string?)null, select: new[] { "PartitionKey", "RowKey" }, cancellationToken: ct))
+            {
+                if (entity.PartitionKey != partition)
+                {
+                    partition = entity.PartitionKey;
+                    seen = 0;
+                }
+                seen++;
+                if (seen <= keep && string.CompareOrdinal(entity.RowKey, cutoffKey) <= 0) continue;
+                if (await DeleteAsync(entity, ct)) deleted++;
+            }
+            return deleted;
+        }
+
+        /// <summary>False when a concurrent prune already removed the row.</summary>
+        private async Task<bool> DeleteAsync(TableEntity entity, CancellationToken ct)
+        {
+            try
+            {
+                await _tableClient.DeleteEntityAsync(entity.PartitionKey, entity.RowKey, ETag.All, ct);
+                return true;
+            }
+            catch (RequestFailedException ex) when (ex.Status == 404)
+            {
+                return false;
+            }
         }
 
         /// <summary>

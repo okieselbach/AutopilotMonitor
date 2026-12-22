@@ -689,6 +689,40 @@ public class TenantConfigPatchServiceTests
         Assert.Equal(PatchFailure.WriteConflict, outcome.Failure);
     }
 
+    // ── Pruning old snapshots ───────────────────────────────────────────────
+
+    [Fact]
+    public async Task Patch_And_Revert_PruneTheTenantsSnapshots_OnceTheWriteLanded()
+    {
+        var harness = new Harness(Stored());
+        // Every prune finds the changed row already stored.
+        var storedAtPrune = new List<int>();
+        harness.Backup.Setup(b => b.PruneAsync(TenantId, Constants.ConfigBackupKeepCount, It.IsAny<CancellationToken>()))
+            .Callback(() => storedAtPrune.Add(harness.Current!.DataRetentionDays))
+            .ReturnsAsync(0);
+
+        await harness.Sut.ApplyFieldPatchAsync(TenantId, Fields(("dataRetentionDays", 90)), Ga, "api-patch", null);
+        await harness.Sut.RevertAsync(TenantId, null, false, Ga, "mcp-revert", null);
+
+        Assert.Equal(new[] { 90, 30 }, storedAtPrune);
+    }
+
+    [Fact]
+    public async Task Patch_PruneFailure_DoesNotTurnALandedWriteIntoAnError()
+    {
+        var harness = new Harness(Stored());
+        harness.Backup.Setup(b => b.PruneAsync(It.IsAny<string>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new InvalidOperationException("backup table down"));
+
+        var outcome = await harness.Sut.ApplyFieldPatchAsync(
+            TenantId, Fields(("dataRetentionDays", 90)), Ga, "api-patch", null);
+
+        Assert.True(outcome.Success);
+        Assert.Equal(90, harness.Current!.DataRetentionDays);
+        harness.Maintenance.Verify(m => m.LogAuditEntryAsync(
+            TenantId, "PATCH", "TenantConfiguration", TenantId, Ga, It.IsAny<Dictionary<string, string>?>()), Times.Once);
+    }
+
     // ── Verify + rollback ───────────────────────────────────────────────────
 
     [Fact]

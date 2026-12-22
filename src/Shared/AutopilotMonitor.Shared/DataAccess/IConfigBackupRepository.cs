@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
@@ -23,5 +24,11 @@ namespace AutopilotMonitor.Shared.DataAccess
 
         /// <summary>Deletes every snapshot beyond the newest <paramref name="keep"/>; returns rows removed.</summary>
         Task<int> PruneAsync(string partitionKey, int keep, CancellationToken ct = default);
+
+        /// <summary>
+        /// The same for every partition, plus every snapshot taken before <paramref name="cutoffUtc"/>, the
+        /// newest one included; returns rows removed.
+        /// </summary>
+        Task<int> PruneAllAsync(int keep, DateTime cutoffUtc, CancellationToken ct = default);
     }
 }

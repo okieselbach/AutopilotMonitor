@@ -452,6 +452,16 @@ namespace AutopilotMonitor.Functions.Services
                     backupId, drift);
             }
 
+            // Fail-soft: the write has landed, and the maintenance run prunes what stays behind here.
+            try
+            {
+                await _backupRepo.PruneAsync(tenantId, Constants.ConfigBackupKeepCount);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Pruning old config backups failed for tenant {TenantId}", tenantId);
+            }
+
             var maskedDiff = ConfigDiffHelper.GetChanges(initial, reread.Value.Config);
             var auditDetails = new Dictionary<string, string>(maskedDiff) { ["BackupId"] = backupId };
             await _maintenanceRepo.LogAuditEntryAsync(
