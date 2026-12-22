@@ -682,7 +682,8 @@
     "0x87d300d6": {"description":"App log upload: other zip error","confidence":"medium","source":"ime:1.105.103.0","category":"intune-win32","symbol":"AppLogUploadOtherZipError"},
     "0x87d300d7": {"description":"App log upload: asymmtric key encrypt error","confidence":"medium","source":"ime:1.105.103.0","category":"intune-win32","symbol":"AppLogUploadAsymmtricKeyEncryptError"},
     "0xc0000005": {"description":"The instruction at 0x%08lx referenced memory at 0x%08lx. The memory could not be %s","confidence":"high","source":"msdoc:https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-erref/596a1078-e883-4972-9bbc-49e60bebca55","category":"ntstatus","symbol":"STATUS_ACCESS_VIOLATION"},
-    "0xc1036501": {"description":"The device cannot do an automatic MDM enrollment because there are multiple MDM configurations in Microsoft Entra ID","confidence":"high","source":"msdoc:https://learn.microsoft.com/en-us/autopilot/known-issues","category":"mdm-enrollment"}
+    "0xc1036501": {"description":"The device cannot do an automatic MDM enrollment because there are multiple MDM configurations in Microsoft Entra ID","confidence":"high","source":"msdoc:https://learn.microsoft.com/en-us/autopilot/known-issues","category":"mdm-enrollment"},
+    "0xcaa10001": {"description":"Need user interaction to continue: no cached token could be used, so the user has to sign in","confidence":"high","source":"msdoc:https://learn.microsoft.com/en-us/entra/msal/dotnet/advanced/exceptions/wam-errors","category":"entra-join"}
   },
   "enforcementStates": {
     "-1": {"name":"ClearEnforcementState","description":"Clear enforcement state"},

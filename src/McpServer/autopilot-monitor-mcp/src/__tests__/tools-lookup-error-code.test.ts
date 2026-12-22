@@ -6,7 +6,8 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import type { z } from 'zod';
 import { runWithCaller } from '../client.js';
-import { keyEventErrorCode } from '../tools/sessions.js';
+import { lookupErrorCode } from '../error-code-catalog.js';
+import { keyEventErrorCode } from '../session-key-events.js';
 import { scanLexical } from '../search-provider.js';
 import type { SearchProvider, SearchDocument } from '../search-provider.js';
 import type { CatalogContext } from '../tools/catalog.js';
@@ -155,6 +156,14 @@ describe('search_knowledge(source="rules") error-code fallback', () => {
     const results = body.results as Array<Record<string, unknown>>;
     expect(results).toHaveLength(1);
     expect(results[0].id).toBe('error-code:0x87d30067');
+  });
+});
+
+describe('the token error the IME logs as a decimal', () => {
+  it('is explained under both spellings', () => {
+    for (const code of ['0xCAA10001', '3399548929']) {
+      expect(lookupErrorCode(code), code).toMatchObject({ found: true, key: '0xcaa10001', category: 'entra-join' });
+    }
   });
 });
 

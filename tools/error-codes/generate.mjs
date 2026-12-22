@@ -87,6 +87,7 @@ const URL = {
   autopilotFaq: "https://learn.microsoft.com/en-us/autopilot/troubleshooting-faq",
   helloErrors: "https://learn.microsoft.com/en-us/windows/security/identity-protection/hello-for-business/hello-errors-during-pin-creation",
   mdmRegistration: "https://learn.microsoft.com/en-us/windows/win32/mdmreg/mdm-registration-constants",
+  wamErrors: "https://learn.microsoft.com/en-us/entra/msal/dotnet/advanced/exceptions/wam-errors",
   ntstatus: "https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-erref/596a1078-e883-4972-9bbc-49e60bebca55",
   winhttp: "https://learn.microsoft.com/en-us/windows/win32/winhttp/error-messages",
   win32: (range) => `https://learn.microsoft.com/en-us/windows/win32/debug/system-error-codes--${range}-`,
@@ -302,6 +303,9 @@ const PROSE_ENTRIES = [
   // FAQ names the two causes admins meet, the enrolled-device count among them.
   { key: "0x80180018", category: "mdm-enrollment", page: URL.autopilotFaq, symbol: "MENROLL_E_USERLICENSE",
     description: "MDM enrollment refused for the user: the user's license is missing, incorrect or in a bad state, or the user has enrolled too many devices" },
+  // Field: the IME logs it as the decimal when it cannot get a token for the signed-in user.
+  { key: "0xcaa10001", category: "entra-join", page: URL.wamErrors,
+    description: "Need user interaction to continue: no cached token could be used, so the user has to sign in" },
 ];
 
 /** v1 entries that no primary source covers — kept, marked low. */
@@ -431,9 +435,9 @@ async function main() {
   // prose pages
   for (const e of PROSE_ENTRIES) {
     if (e.page) {
-      // Some pages write the code without "0x" (the Autopilot FAQ: "80180018").
+      // Some pages write the code without "0x" (the Autopilot FAQ: "80180018") or as its unsigned decimal (the WAM errors).
       const html = (await fetchPage(e.page)).toLowerCase();
-      if (!html.includes(e.key.toLowerCase().slice(2))) throw new Error(`prose: ${e.key} not found on ${e.page}`);
+      if (!html.includes(e.key.toLowerCase().slice(2)) && !html.includes(String(parseInt(e.key, 16)))) throw new Error(`prose: ${e.key} not found on ${e.page}`);
     }
     queue("prose", e.key, { symbol: e.symbol, description: e.description, confidence: e.confidence ?? "high", source: e.source ?? msdoc(e.page), category: e.category });
   }
