@@ -244,8 +244,7 @@ export function catalogSpecs(ctx: CatalogContext): ToolSpec[] {
       operations: {
         filters: {
           line: 'by status, device, versions, dates, network, Autopilot profile or deviceProperties; format="raw" returns the literal stored rows.',
-          notes: `${FILLED_PAGE_NOTE} The newest session comes first${ga ? ', across tenants too; only with deviceProperties one tenant follows the other' : ''}. ` +
-            'For counting, fields="sessionId,status" is enough.',
+          notes: `${FILLED_PAGE_NOTE} For counting, fields="sessionId,status" is enough.`,
         },
         event: {
           line: 'sessions that contain an event type (e.g. app_install_failed).',
@@ -637,7 +636,7 @@ function metricsSpec(ctx: CatalogContext, tenantId: z.ZodType, continuation: z.Z
           : 'installed software on the enrolled devices, deduplicated.',
       },
       peers: {
-        line: 'this organization against others: enrollment duration, success and first-time-right rates per group.',
+        line: `${delegated ? 'this' : 'your'} organization against others: enrollment duration, success and first-time-right rates per group.`,
         notes:
           'betterThanPct = share of organizations it beats (lower is better for durations, higher for rates). Groups ' +
           'never mix join types; Cloud PCs apart; virtual machines in no group. Each figure combines at least 10 other ' +

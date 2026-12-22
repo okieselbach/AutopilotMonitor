@@ -3,7 +3,7 @@
  * single request may cost no more than a small multiple of its event volume. Pins the compiled concept
  * matcher against the per-keyword rule it implements (seeded differential test), its keyword-count-free
  * per-event cost, the cooperative scoring loop, the keyword and error-code caps, and the schema bounds
- * on query, keywords, section and continuation.
+ * on query, keywords and continuation, and the docs section is one of the corpus.
  *
  * Pure unit tests: fetch is stubbed and the registered tool handlers are invoked directly.
  */
@@ -364,9 +364,9 @@ describe('schema bounds', () => {
     expect(accepts('query_events', { mode: 'search', query: 'q', keywords: ['k'.repeat(MAX_SEARCH_KEYWORD_CHARS + 1)] })).toBe(false);
   });
 
-  it('bounds the search_knowledge(source="docs") section', () => {
+  it('takes only a section the docs corpus has', () => {
     expect(accepts('search_knowledge', { source: 'docs', query: 'q', section: 'trust' })).toBe(true);
-    expect(accepts('search_knowledge', { source: 'docs', query: 'q', section: 's'.repeat(101) })).toBe(false);
+    expect(accepts('search_knowledge', { source: 'docs', query: 'q', section: 'billing' })).toBe(false);
   });
 
   it('accepts a real nextLink on every paginated tool and refuses a forged one', () => {

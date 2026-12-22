@@ -21,7 +21,8 @@ import { callTool, captureTools, resultText, ROLES, type ToolCallResult } from '
 
 type Caller = Parameters<typeof runWithCaller>[0];
 
-const MANAGED = 'aaaa-1111-managed';
+const MANAGED = 'aaaa1111-0000-4000-8000-00000000000a';
+const UNMANAGED = 'cccc3333-0000-4000-8000-00000000000c';
 const MSP: Caller = { token: 'msp', isGlobalAdmin: false, delegatedTenantIds: [MANAGED] };
 
 /** One call of a tool from the role's catalog, made as the given caller. */
@@ -76,7 +77,7 @@ describe('delegated tenant enforcement — find_sessions(by="filters", format="r
   it('rejects an out-of-scope tenantId before any backend call', async () => {
     const { urls } = stubFetchCapture();
 
-    const r = await rawSessions({ tenantId: 'zzzz-not-mine' });
+    const r = await rawSessions({ tenantId: UNMANAGED });
 
     expect(urls).toHaveLength(0);
     expect(r.isError).toBe(true);
@@ -97,7 +98,7 @@ describe('delegated tenant enforcement — find_sessions(by="filters", format="r
 
   it('rejects a page-2 continuation that points at an unmanaged tenant', async () => {
     const { urls } = stubFetchCapture();
-    const nextLink = `/api/global/raw/sessions?continuation=opaque&tenantId=zzzz-not-mine`;
+    const nextLink = `/api/global/raw/sessions?continuation=opaque&tenantId=${UNMANAGED}`;
 
     const r = await rawSessions({ continuation: nextLink });
 

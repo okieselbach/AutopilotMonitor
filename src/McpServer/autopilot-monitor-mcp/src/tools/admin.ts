@@ -626,7 +626,7 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
     annotations: READ_ONLY,
     notesFor: geoWindow.note,
     input: {
-      tenantId: z.string().optional().describe(tenantIdDescription(ga, delegated)),
+      tenantId: TenantGuidSchema.optional().describe(tenantIdDescription(ga, delegated)),
       ...geoWindow.input,
       groupBy: z.enum(['country', 'region', 'city']).optional()
         .describe(ga ? 'geography: grouping level (default country without tenantId, city with one).' : 'geography: grouping level (default city).'),
@@ -664,7 +664,7 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
       appName: z.string().trim().min(1).max(256).optional()
         .describe('by=app, required on the first page: the whole app name (a wrong one is answered with similar names).'),
       status: z.enum(SESSION_STATUSES).extract(['Failed', 'Succeeded']).optional(),
-      tenantId: z.string().optional().describe(tenantIdDescription(ga, delegated)),
+      tenantId: TenantGuidSchema.optional().describe(tenantIdDescription(ga, delegated)),
       ...appInstallWindow.input,
       pageSize: z.coerce.number().int().min(1).max(APP_SESSIONS_MAX_PAGE).optional()
         .describe(pageSizeDescription(50, APP_SESSIONS_MAX_PAGE)),
@@ -732,7 +732,7 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
       city: z.string().optional().describe('City filter (e.g. "Falkenstein"). Optional; used with country to narrow.'),
       cloudPc: FlagSchema.optional()
         .describe('true = only Cloud PCs (a cloudPcLocations row), false = only physical devices; omit for both.'),
-      tenantId: z.string().optional().describe(tenantIdDescription(ga, delegated)),
+      tenantId: TenantGuidSchema.optional().describe(tenantIdDescription(ga, delegated)),
       fields: z.string().optional().describe(SESSION_FIELDS_DESCRIPTION),
       ...locationWindow.input,
       pageSize: z.coerce.number().int().min(1).max(1000).optional()
@@ -894,7 +894,7 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
       ...agentEfficiencyWindow.input,
       maxSessions: z.coerce.number().int().min(1).max(2000).optional().default(500)
         .describe('Newest N sessions in the window to analyze (1-2000, default 500).'),
-      tenantId: z.string().optional()
+      tenantId: TenantGuidSchema.optional()
         .describe(tenantIdDescription(ga, delegated)),
     },
     argPolicy: { maxSessions: 'plain' },
@@ -915,7 +915,7 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
     annotations: READ_ONLY,
     notesFor: enrollmentsWindow.note,
     input: {
-      tenantId: z.string().optional().describe(tenantIdDescription(ga, delegated, undefined, 'Ignored — usage is scoped to your tenant.')),
+      tenantId: TenantGuidSchema.optional().describe(tenantIdDescription(ga, delegated, undefined, 'Ignored — usage is scoped to your tenant.')),
       ...enrollmentsWindow.input,
     },
     run: async (args) => {
@@ -987,7 +987,7 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
         .describe('Resolve a tenant by name: case-insensitive substring match against domainName (there is no separate ' +
                   'displayName) and, forgivingly, against tenantId. Auto-paginates internally and returns every match in one ' +
                   'call. Ignored if tenantId is also set.'),
-      tenantId: z.string().optional()
+      tenantId: TenantGuidSchema.optional()
         .describe('Fetch exactly one tenant by its (case-insensitive) tenantId; an empty list if none exists. Takes ' +
                   'precedence over query.'),
       // Platform roles only: the flag changes only what platform scope lists.
@@ -1091,7 +1091,7 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
   reg.add('query_logs', 'audit', defineOp({
     annotations: READ_ONLY,
     input: {
-      tenantId: z.string().optional().describe(tenantIdDescription(ga, delegated)),
+      tenantId: TenantGuidSchema.optional().describe(tenantIdDescription(ga, delegated)),
       ...boundedWindowInput(),
       action: z.string().optional().describe('Exact action: CREATE, UPDATE, PATCH, DELETE, or one of a session (e.g. "deletion_started", "session_copied").'),
       performedBy: z.string().optional().describe('Exact actor: a UPN (e.g. "alice@contoso.com"), or "System.Maintenance" for a device the platform blocked.'),
@@ -1143,7 +1143,7 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
         .describe('Exact severity. Use minSeverity instead for "this level and worse".'),
       minSeverity: z.enum(OPS_EVENT_SEVERITIES).optional()
         .describe('Threshold: this severity and everything above it (Info < Warning < Error < Critical) — the ladder the ops alert rules use.'),
-      tenantId: z.string().optional().describe(tenantIdDescription(ga, delegated)),
+      tenantId: TenantGuidSchema.optional().describe(tenantIdDescription(ga, delegated)),
       ...boundedWindowInput(90),
       pageSize: z.coerce.number().int().min(1).max(1000).optional()
         .describe(pageSizeDescription(DEFAULT_FIRST_PAGE_SIZE)),
@@ -1173,7 +1173,7 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
     annotations: READ_ONLY,
     notesFor: verdictsWindow.note,
     input: {
-      tenantId: z.string().optional().describe(tenantIdDescription(ga, delegated)),
+      tenantId: TenantGuidSchema.optional().describe(tenantIdDescription(ga, delegated)),
       ...verdictsWindow.input,
       minSharePct: z.coerce.number().min(0).max(100).optional()
         .describe('verdicts: drop paths whose share of the window is below this percentage (e.g. 1). Paths with overrides stay.'),
@@ -1260,7 +1260,7 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
   if (ga) reg.add('get_platform', 'session_reports', defineOp({
     annotations: READ_ONLY,
     input: {
-      tenantId: z.string().optional().describe(tenantIdDescription(ga, delegated)),
+      tenantId: TenantGuidSchema.optional().describe(tenantIdDescription(ga, delegated)),
       pageSize: z.coerce.number().int().min(1).max(1000).optional()
         .describe(pageSizeDescription(DEFAULT_FIRST_PAGE_SIZE)),
       continuation: ContinuationSchema.optional()
@@ -1602,7 +1602,7 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
   reg.add('query_events', 'raw', defineOp({
     annotations: READ_ONLY,
     input: {
-      tenantId: z.string().optional().describe(tenantIdDescription(ga, delegated, 'Scope to one tenant; omit for cross-tenant or to auto-resolve from sessionId.')),
+      tenantId: TenantGuidSchema.optional().describe(tenantIdDescription(ga, delegated, 'Scope to one tenant; omit for cross-tenant or to auto-resolve from sessionId.')),
       sessionId: SessionIdSchema.optional().describe('Filter to a specific session'),
       eventType: z.string().optional().describe('Event type filter (e.g. "app_install_failed", "script_failed")'),
       severity: z.enum(EVENT_SEVERITIES).optional(),
@@ -1840,7 +1840,7 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
   reg.add('get_metrics', 'rules', defineOp({
     annotations: READ_ONLY,
     input: {
-      tenantId: z.string().optional().describe(tenantIdDescription(ga, delegated)),
+      tenantId: TenantGuidSchema.optional().describe(tenantIdDescription(ga, delegated)),
       ruleType: z.enum(['analyze', 'gather']).optional().describe('rules: one rule type.'),
       ...boundedWindowInput(),
       includeTrends: FlagSchema.optional().describe(
@@ -1866,7 +1866,7 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
     annotations: READ_ONLY,
     notesFor: vulnerabilityWindow.note,
     input: {
-      tenantId: z.string().optional().describe(tenantIdDescription(ga, delegated)),
+      tenantId: TenantGuidSchema.optional().describe(tenantIdDescription(ga, delegated)),
       ...vulnerabilityWindow.input,
       topN: z.coerce.number().int().min(1).max(100).optional().default(20)
         .describe('vulnerabilities: how many top CVEs, ranked by affected sessions; also sizes topSoftware (at most 20).'),
@@ -1894,7 +1894,7 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
     annotations: READ_ONLY,
     notesFor: appsWindow.note,
     input: {
-      tenantId: z.string().optional().describe(tenantIdDescription(ga, delegated, undefined, 'Ignored — metrics are scoped to your tenant.')),
+      tenantId: TenantGuidSchema.optional().describe(tenantIdDescription(ga, delegated, undefined, 'Ignored — metrics are scoped to your tenant.')),
       ...appsWindow.input,
     },
     run: async (args) => {
@@ -1916,7 +1916,7 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
   reg.add('get_metrics', 'time', defineOp({
     annotations: READ_ONLY,
     input: {
-      tenantId: z.string().optional().describe(tenantIdDescription(ga, delegated, undefined, 'Ignored — data is scoped to your tenant.')),
+      tenantId: TenantGuidSchema.optional().describe(tenantIdDescription(ga, delegated, undefined, 'Ignored — data is scoped to your tenant.')),
       enrollmentClass: z.string().optional().describe('time: one enrollment class as the rows name it, e.g. "whiteglove".'),
       includeDaily: FlagSchema.optional()
         .describe(ga ? 'time: daily trend rows (default only with tenantId; without one, add enrollmentClass).' : 'time: daily trend rows (default true).'),
@@ -1941,7 +1941,7 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
     annotations: READ_ONLY,
     input: {
       sessionId: SessionIdSchema.describe('Session UUID'),
-      tenantId: z.string().optional().describe(tenantIdDescription(ga, delegated, 'Optional; resolved from the session when omitted.', 'Optional; resolved from the session when omitted.')),
+      tenantId: TenantGuidSchema.optional().describe(tenantIdDescription(ga, delegated, 'Optional; resolved from the session when omitted.', 'Optional; resolved from the session when omitted.')),
     },
     run: async (args) => {
       const tenantId = enforceDelegatedTenant(args.tenantId);
@@ -1962,10 +1962,10 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
     notesFor: devicesWindow.note,
     input: {
       serialNumber: z.string().min(1).max(128).optional()
-        .describe('devices: one device serial number (case-insensitive); omit for the fleet rollup.'),
+        .describe(`devices: one device serial number (case-insensitive${ga ? '; needs tenantId' : ''}); omit for the fleet rollup.`),
       ...devicesWindow.input,
-      tenantId: z.string().optional().describe(tenantIdDescription(ga, delegated,
-        'Device mode: the device\'s tenant. Fleet mode: scope to one tenant; omit for cross-tenant.',
+      tenantId: TenantGuidSchema.optional().describe(tenantIdDescription(ga, delegated,
+        'Required with serialNumber: the device\'s tenant. Fleet rollup: scope to one tenant; omit for cross-tenant.',
         'Ignored — data is scoped to your tenant.')),
     },
     argPolicy: { serialNumber: 'shape' },
@@ -1973,8 +1973,14 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
       const { serialNumber, tenantId: rawTenantId } = args;
       const tenantId = enforceDelegatedTenant(rawTenantId);
       if (serialNumber) {
-        // Member route with TenantScoping.QueryParam — the same route serves every role;
-        // a GA/delegated caller passes tenantId for cross-tenant reads.
+        // Member route with TenantScoping.QueryParam — the same route serves every role; a GA/delegated
+        // caller passes tenantId for cross-tenant reads. Without one it reads the caller's own tenant,
+        // where a customer's device would come back as unknown.
+        if (ga && !tenantId) {
+          throw new InvalidArgumentsError(
+            'tenantId is required with serialNumber, the history is kept per tenant: ' +
+            'find_sessions(serialNumber=..., fields="sessionId,tenantId") names it.');
+        }
         const data = await apiFetch<GetDeviceHistoryResponse>(`/api/metrics/device-history${buildQuery({ serialNumber, tenantId })}`);
         // The wire leaves an absent history out; the notes explain history=null, so it is said.
         return toolResultText({ ...data, history: data.history ?? null }, MAX_RESULT_SIZE_CHARS.small);
@@ -1992,8 +1998,9 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
   // backend decides who sees the comparison (404 PeerBenchmarkNotAvailable otherwise).
   reg.add('get_metrics', 'peers', defineOp({
     annotations: READ_ONLY,
+    notesFor: (args) => (ga && !args.tenantId ? `Without tenantId this is your own tenant (${getHomeTenantId()}), not the platform.` : undefined),
     input: {
-      tenantId: z.string().optional().describe(tenantIdDescription(ga, delegated, 'Scope to one tenant; omit for your own tenant.')),
+      tenantId: TenantGuidSchema.optional().describe(tenantIdDescription(ga, delegated, 'Scope to one tenant; omit for your own tenant.')),
     },
     run: async (args) => {
       try {
@@ -2024,7 +2031,7 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
   // arg type still infers cleanly — a 3-way ternary inside the schema literal collapses it to `any`.
   const inventoryScopeShape: z.ZodRawShape = ga
     ? {
-        tenantId: z.string().optional()
+        tenantId: TenantGuidSchema.optional()
           .describe('Tenant whose inventory to read (required for scope="inventory"; ignored for scope="unmatched").'),
         scope: z.enum(['inventory', 'unmatched']).optional()
           .describe('software: "inventory" (default) = one tenant\'s full software catalog (needs tenantId). "unmatched" = cross-tenant software with no CPE mapping yet.'),
@@ -2033,7 +2040,7 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
       ? {
           // Delegated (MSP) callers get the per-tenant inventory only (no cross-tenant "unmatched" scope),
           // but DO need a tenantId selector to name one of their managed tenants (required; enforced below).
-          tenantId: z.string().optional()
+          tenantId: TenantGuidSchema.optional()
             .describe(tenantIdDescription(false, true)),
         }
       : {};

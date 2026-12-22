@@ -99,7 +99,7 @@ describe('a figure the API leaves out is said as null where the notes explain it
 
   it('get_metrics(metric="devices") for a serial number without history', async () => {
     stubApi([[/device-history/, { success: true }]]);
-    const result = await runWithCaller(GA, () => callTool(ROLES.globalAdmin, 'get_metrics', { metric: 'devices', serialNumber: 'SN-0001' }));
+    const result = await runWithCaller(GA, () => callTool(ROLES.globalAdmin, 'get_metrics', { metric: 'devices', serialNumber: 'SN-0001', tenantId: 'aaaaaaaa-0000-4000-8000-00000000000a' }));
 
     expect(JSON.parse(resultText(result))).toEqual({ history: null });
   });

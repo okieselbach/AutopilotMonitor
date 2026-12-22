@@ -237,14 +237,15 @@ export function tenantIdDescription(
 }
 
 /**
- * Zod validator for tenant IDs interpolated into backend URL paths
- * (`/api/config/{tenantId}/...`). Same path-traversal rationale as
- * SessionIdSchema: WHATWG-URL normalization collapses `..` segments, so an
- * unvalidated value could silently route to a different endpoint.
+ * Zod validator for every tenantId argument. In a backend URL path (`/api/config/{tenantId}/...`) the
+ * same path-traversal rationale as SessionIdSchema applies. As a query filter the backend compares it
+ * with a partition key: a domain or an upper-case id matches no row there, and the empty answer reads as
+ * "nothing found". Hence the refusal and the lower case, the form every stored tenant id has.
  */
 export const TenantGuidSchema = z
   .string()
-  .regex(GUID_PATTERN, 'tenantId must be a GUID (e.g. "e259c121-1234-4abc-9def-0123456789ab")');
+  .regex(GUID_PATTERN, 'tenantId must be a GUID (e.g. "e259c121-1234-4abc-9def-0123456789ab"), not a name or a domain')
+  .toLowerCase();
 
 /**
  * Zod validator for an account's Entra object id interpolated into a backend URL path
@@ -645,6 +646,8 @@ const DAY_MS = 86_400_000;
 /** How far before now a `to` may lie on an operation that counts back from now (clock skew, rounding). */
 const TO_NOW_TOLERANCE_MS = 3_600_000;
 
+const FROM_IN_FUTURE = 'from lies in the future.';
+
 /** Milliseconds of an ISO 8601 date or date-time (NaN when unparseable); a date-time without a zone is UTC, as the backend reads it. */
 export function parseInstant(value: string): number {
   const zoneless = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?$/.test(value);
@@ -672,29 +675,50 @@ function instant(name: string, value: string): number {
   return ms;
 }
 
-/**
- * For a backend that takes a start and an end: the bounds to send (undefined leaves the backend's
- * default). days resolves here, not in the backend: the resolved bound goes into the nextLink, while
- * a backend-side "days" would re-resolve now on every page and break the continuation fingerprint.
- */
-export function windowBounds(args: WindowArgs, now = Date.now()): { from?: string; to?: string } {
+/** The bounds of a window as given, or resolved from days. */
+function resolveBounds(args: WindowArgs, now: number): { from?: string; to?: string } {
   if (args.from !== undefined || args.days === undefined) return { from: args.from, to: args.to };
   const end = args.to !== undefined ? instant('to', args.to) : now;
   return { from: new Date(end - args.days * DAY_MS).toISOString(), to: args.to };
 }
 
 /**
+ * Refuses a window that holds no time: its answer is always empty and would read as "nothing happened".
+ * That includes one date given as both ends, because a date names its first instant.
+ */
+function refuseEmptyWindow(args: WindowArgs, now: number): void {
+  if (args.from === undefined) return;
+  const start = instant('from', args.from);
+  if (args.to === undefined) {
+    if (start > now + TO_NOW_TOLERANCE_MS) throw new InvalidArgumentsError(FROM_IN_FUTURE);
+  } else if (start >= instant('to', args.to)) {
+    throw new InvalidArgumentsError('from must lie before to; a date without a time is its 00:00 UTC, so one whole day ends at the next date.');
+  }
+}
+
+/**
+ * For a backend that takes a start and an end: the bounds to send (undefined leaves the backend's
+ * default). days resolves here, not in the backend: the resolved bound goes into the nextLink, while
+ * a backend-side "days" would re-resolve now on every page and break the continuation fingerprint.
+ */
+export function windowBounds(args: WindowArgs, now = Date.now()): { from?: string; to?: string } {
+  refuseEmptyWindow(args, now);
+  return resolveBounds(args, now);
+}
+
+/**
  * windowBounds as UTC calendar days (yyyy-MM-dd), for a backend that keys its rows by day and counts the last
  * day in full. A date-time ends the window at that instant, so midnight ends it with the day before; a plain
- * date names its day.
+ * date names its day, so the same date as both ends is that one day.
  */
 export function windowDates(args: WindowArgs, now = Date.now()): { from?: string; to?: string } {
-  const bounds = windowBounds(args, now);
+  const bounds = resolveBounds(args, now);
   const day = (ms: number) => new Date(ms).toISOString().slice(0, 10);
-  return {
-    from: bounds.from === undefined ? undefined : day(instant('from', bounds.from)),
-    to: bounds.to === undefined ? undefined : day(instant('to', bounds.to) - (/^\d{4}-\d{2}-\d{2}$/.test(bounds.to) ? 0 : 1)),
-  };
+  const from = bounds.from === undefined ? undefined : day(instant('from', bounds.from));
+  const to = bounds.to === undefined ? undefined : day(instant('to', bounds.to) - (/^\d{4}-\d{2}-\d{2}$/.test(bounds.to) ? 0 : 1));
+  if (from !== undefined && to !== undefined && from > to) throw new InvalidArgumentsError('from must not lie after to.');
+  if (from !== undefined && to === undefined && from > day(now)) throw new InvalidArgumentsError(FROM_IN_FUTURE);
+  return { from, to };
 }
 
 /**
@@ -707,7 +731,7 @@ export function windowDays(args: WindowArgs, maxDays: number, now = Date.now()):
   }
   if (args.from === undefined) return args.days;
   const start = instant('from', args.from);
-  if (start > now + TO_NOW_TOLERANCE_MS) throw new InvalidArgumentsError('from lies in the future.');
+  if (start > now + TO_NOW_TOLERANCE_MS) throw new InvalidArgumentsError(FROM_IN_FUTURE);
   const days = Math.max(1, Math.ceil((now - start) / DAY_MS));
   if (days > maxDays) throw new InvalidArgumentsError(`from lies ${days} days back; this operation covers at most ${maxDays}.`);
   return days;
@@ -719,6 +743,7 @@ export function windowDays(args: WindowArgs, maxDays: number, now = Date.now()):
  * API takes start/end, start/duration and duration/end alike.
  */
 export function windowTimespan(args: WindowArgs & { timespan?: string }, now = Date.now()): string {
+  refuseEmptyWindow(args, now);
   const end = args.to === undefined ? undefined : new Date(instant('to', args.to)).toISOString();
   if (args.from !== undefined) return `${new Date(instant('from', args.from)).toISOString()}/${end ?? new Date(now).toISOString()}`;
   const length = args.days !== undefined ? `P${args.days}D` : (args.timespan ?? 'PT1H');

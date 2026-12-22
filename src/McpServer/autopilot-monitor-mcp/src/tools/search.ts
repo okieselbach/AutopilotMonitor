@@ -4,7 +4,7 @@ import { logSearchZeroHit } from '../telemetry.js';
 import { defineOp, type OperationRegistry } from './operation-tool.js';
 import type { CatalogContext } from './catalog.js';
 import type { SearchProvider, SearchResult } from '../search-provider.js';
-import { READ_ONLY, MAX_RESULT_SIZE_CHARS, toolResultText, SessionIdSchema, isBenignHealthDetectionReport, tenantIdDescription, boundedWindowInput, windowBounds } from './shared.js';
+import { READ_ONLY, MAX_RESULT_SIZE_CHARS, toolResultText, SessionIdSchema, TenantGuidSchema, isBenignHealthDetectionReport, tenantIdDescription, boundedWindowInput, windowBounds } from './shared.js';
 import { keyEventErrorCode } from '../session-key-events.js';
 import { scriptNameField, scriptNamesOf, scriptRefOf } from '../script-names.js';
 import type {
@@ -194,8 +194,6 @@ export const MAX_SCORED_KEYWORDS = 32;
 const KEYWORDS_DROPPED_NOTE =
   `Only the first ${MAX_SCORED_KEYWORDS} distinct keywords were scored (your keywords first, then words from the ` +
   'query); shorten the query to choose which ones count.';
-/** Longest search_knowledge(source="docs") `section` (a top-level folder of the docs bundle). */
-const MAX_DOCS_SECTION_CHARS = 100;
 
 /**
  * EventSeverity enum (C# `EnrollmentEvent.EventSeverity`) → name. The raw endpoint stores
@@ -1833,7 +1831,7 @@ export function addSearchOperations(reg: OperationRegistry, ctx: CatalogContext)
     input: {
       query: z.string().max(MAX_SEARCH_QUERY_CHARS).describe('Natural-language description of what to find (e.g. "machine restarted unexpectedly", "app download stuck", "certificate error")'),
       sessionId: SessionIdSchema.optional().describe('Search within one session (complete scan). Omitted: cross-session search by event type.'),
-      tenantId: z.string().optional().describe(tenantIdDescription(ga, delegated)),
+      tenantId: TenantGuidSchema.optional().describe(tenantIdDescription(ga, delegated)),
       depth: z.enum(['fast', 'deep']).optional().default('fast')
         .describe('"fast" (default): the best hits. "deep": more pages per type and a lower threshold, for exhaustive recall.'),
       topK: z.coerce.number().min(1).max(50).optional()
@@ -2080,9 +2078,8 @@ export function addSearchOperations(reg: OperationRegistry, ctx: CatalogContext)
     input: {
         query: z.string().max(MAX_SEARCH_QUERY_CHARS).describe('Natural language question (e.g. "how do I deploy the agent with Intune", "where is my data stored", "which roles exist")'),
         topK: z.coerce.number().min(1).max(20).optional().default(5).describe('Number of results to return (1-20, default 5)'),
-        section: z.string().max(MAX_DOCS_SECTION_CHARS).optional()
-          .describe('Restrict to one documentation area, matching the bundle\'s top-level folder ' +
-            `(one of: ${docs.sections.join(', ')}). Omit to search everything.`),
+        section: z.enum(docs.sections).optional()
+          .describe('Restrict to one documentation area (a top-level folder of the docs). Omit to search everything.'),
         minScore: z.coerce.number().min(0).max(1).optional().default(0.25)
           .describe('Minimum similarity (0-1, default 0.25). Short keyword queries score low on all-MiniLM ' +
             'embeddings, so the default keeps the relevant-but-marginal band.'),

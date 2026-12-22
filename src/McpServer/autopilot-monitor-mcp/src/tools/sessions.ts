@@ -3,7 +3,7 @@ import { ApiError, apiFetch, buildQuery, jsonBody, DEFAULT_FIRST_PAGE_SIZE, effe
 import { defineOp, type OperationRegistry } from './operation-tool.js';
 import type { CatalogContext } from './catalog.js';
 import { ALL_FIELDS, CVE_ROW_KEY, LEAN_CVE_FIELDS, LEAN_CVE_NOTE, LEAN_SESSION_FIELDS, SESSION_FIELDS_DESCRIPTION, SESSION_ROW_CHARS, leanFieldsFor, leanRowsOmission, parseSessionFields, projectionFor, rowCharsOf, trimFullRows, withoutEmptyColumns, withoutProjection } from './session-fields.js';
-import { InvalidArgumentsError, READ_ONLY, MAX_RESULT_SIZE_CHARS, FlagSchema, LEAN_EVENT_FIELDS, LEAN_EVENT_OMISSION, leanFieldSelection, SUMMARY_EVENT_FIELDS, scanCappedPage, toolResultText, SessionIdSchema, isBenignHealthDetectionReport, foreignSuccessRunIds, isCorrectedForeignFailure, tenantIdDescription, pageSizeDescription, CONTINUATION_DESCRIPTION, ContinuationSchema, supportOnlyNotice, boundedWindowInput, trailingWindow, windowBounds, rollingWindow, withEventLogTimeNote, sharedRanks } from './shared.js';
+import { InvalidArgumentsError, READ_ONLY, MAX_RESULT_SIZE_CHARS, FlagSchema, LEAN_EVENT_FIELDS, LEAN_EVENT_OMISSION, leanFieldSelection, SUMMARY_EVENT_FIELDS, scanCappedPage, toolResultText, SessionIdSchema, TenantGuidSchema, isBenignHealthDetectionReport, foreignSuccessRunIds, isCorrectedForeignFailure, tenantIdDescription, pageSizeDescription, CONTINUATION_DESCRIPTION, ContinuationSchema, supportOnlyNotice, boundedWindowInput, trailingWindow, windowBounds, rollingWindow, withEventLogTimeNote, sharedRanks } from './shared.js';
 import { withEventTypeNote, assertKnownDevicePropertyKeys } from '../resource-catalog.js';
 import { interpolateAnalysisResults, resolvedPresentationOf } from '../interpolate-rule-template.js';
 import { buildSessionCoverage } from '../session-coverage.js';
@@ -88,8 +88,12 @@ export function addSessionOperations(reg: OperationRegistry, ctx: CatalogContext
   // find_sessions(by="filters")
   reg.add('find_sessions', 'filters', defineOp({
     annotations: READ_ONLY,
+    // deviceProperties reads the device snapshots, which are keyed by session id and carry no start time.
+    notesFor: (args) => (args.deviceProperties
+      ? 'With deviceProperties the rows come in no time order: read every page and sort by startedAt.'
+      : `The newest session comes first${ga ? ', across tenants too' : ''}.`),
     input: {
-      tenantId: z.string().optional().describe(tenantIdDescription(ga, delegated)),
+      tenantId: TenantGuidSchema.optional().describe(tenantIdDescription(ga, delegated)),
       status: z.enum(SESSION_STATUSES).optional()
         .describe('Enrollment status filter. Pending = White Glove pre-provisioning done, awaiting user enrollment; ' +
                   'Stalled = no progress for a while (non-terminal, can heal back to InProgress).'),
@@ -204,7 +208,7 @@ export function addSessionOperations(reg: OperationRegistry, ctx: CatalogContext
     annotations: READ_ONLY,
     input: {
       eventType: z.string().optional().describe('Event type from get_resource(name="event_types") (e.g. "app_install_failed", "enrollment_failed"), or a gather rule\'s own outputEventType'),
-      tenantId: z.string().optional().describe(tenantIdDescription(ga, delegated)),
+      tenantId: TenantGuidSchema.optional().describe(tenantIdDescription(ga, delegated)),
       ...boundedWindowInput(),
       fields: z.string().optional().describe(SESSION_FIELDS_DESCRIPTION),
       pageSize: z.coerce.number().int().min(1).max(1000).optional()
@@ -247,7 +251,7 @@ export function addSessionOperations(reg: OperationRegistry, ctx: CatalogContext
     annotations: READ_ONLY,
     input: {
       sessionId: SessionIdSchema.describe('Session UUID'),
-      tenantId: z.string().optional().describe(sessionTenantIdDescription),
+      tenantId: TenantGuidSchema.optional().describe(sessionTenantIdDescription),
       includeAnalysis: FlagSchema.optional().default(false).describe('Include rule analysis results (failure explanations and remediation steps)'),
     },
     argPolicy: { includeAnalysis: 'plain' },
@@ -284,7 +288,7 @@ export function addSessionOperations(reg: OperationRegistry, ctx: CatalogContext
     annotations: READ_ONLY,
     input: {
       sessionId: SessionIdSchema.describe('Session UUID'),
-      tenantId: z.string().optional().describe(sessionTenantIdDescription),
+      tenantId: TenantGuidSchema.optional().describe(sessionTenantIdDescription),
     },
     run: async (args) => {
       const { sessionId, tenantId: rawTenantId } = args;
@@ -368,7 +372,7 @@ export function addSessionOperations(reg: OperationRegistry, ctx: CatalogContext
     annotations: READ_ONLY,
     input: {
       sessionId: SessionIdSchema.optional().describe('Session UUID; a follow-up page takes it from the nextLink'),
-      tenantId: z.string().optional().describe(sessionTenantIdDescription),
+      tenantId: TenantGuidSchema.optional().describe(sessionTenantIdDescription),
       eventType: z.string().optional().describe('Only events of this type: a value from get_resource(name="event_types"), or a gather rule\'s own outputEventType'),
       severity: z.enum(EVENT_SEVERITIES).optional(),
       source: z.string().optional().describe('Collector that recorded the event, or a part of its name (e.g. "ImeLogTracker")'),
@@ -430,7 +434,7 @@ export function addSessionOperations(reg: OperationRegistry, ctx: CatalogContext
     annotations: READ_ONLY,
     input: {
       sessionId: SessionIdSchema.describe('Session UUID'),
-      tenantId: z.string().optional().describe(sessionTenantIdDescription),
+      tenantId: TenantGuidSchema.optional().describe(sessionTenantIdDescription),
     },
     run: async (args) => {
       const tenantId = enforceDelegatedTenant(args.tenantId);
@@ -444,7 +448,7 @@ export function addSessionOperations(reg: OperationRegistry, ctx: CatalogContext
     annotations: READ_ONLY,
     input: {
       sessionId: SessionIdSchema.describe('Session UUID'),
-      tenantId: z.string().optional().describe(sessionTenantIdDescription),
+      tenantId: TenantGuidSchema.optional().describe(sessionTenantIdDescription),
     },
     run: async (args) => {
       const { sessionId, tenantId: rawTenantId } = args;
@@ -646,7 +650,7 @@ export function addSessionOperations(reg: OperationRegistry, ctx: CatalogContext
     annotations: READ_ONLY,
     notesFor: outcomesWindow.note,
     input: {
-      tenantId: z.string().optional().describe(tenantIdDescription(ga, delegated)),
+      tenantId: TenantGuidSchema.optional().describe(tenantIdDescription(ga, delegated)),
       ...outcomesWindow.input,
     },
     run: async (args) => {
@@ -667,7 +671,7 @@ export function addSessionOperations(reg: OperationRegistry, ctx: CatalogContext
         .regex(/^CVE-\d{4}-\d{4,}$/i, 'Must be a CVE identifier like "CVE-2024-21447" (CVE-YYYY-NNNN+).')
         .optional()
         .describe('Required on the first page: the CVE (e.g. "CVE-2024-21447").'),
-      tenantId: z.string().optional().describe(tenantIdDescription(ga, delegated)),
+      tenantId: TenantGuidSchema.optional().describe(tenantIdDescription(ga, delegated)),
       ...boundedWindowInput(),
       minCvssScore: z.coerce.number().min(0).max(10).optional().describe('Minimum CVSS score filter (e.g. 7.0 for high+critical)'),
       overallRisk: z.enum(['low', 'medium', 'high', 'critical']).optional(),
@@ -712,7 +716,7 @@ export function addSessionOperations(reg: OperationRegistry, ctx: CatalogContext
   if (ga) reg.add('get_platform', 'blocked_devices', defineOp({
     annotations: READ_ONLY,
     input: {
-      tenantId: z.string().optional().describe(tenantIdDescription(ga, delegated)),
+      tenantId: TenantGuidSchema.optional().describe(tenantIdDescription(ga, delegated)),
     },
     run: async (args) => {
       const { tenantId } = args;

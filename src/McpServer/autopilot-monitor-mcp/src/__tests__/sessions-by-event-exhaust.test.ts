@@ -44,7 +44,7 @@ describe('find_sessions(by="event") — auto-exhausts empty-but-continuable page
 
   it('keeps the nextLink cursor when continuing', async () => {
     const next = '/api/search/sessions-by-event?eventType=app_install_failed&pageSize=50&continuation=c1';
-    await sessionsByEvent()({ eventType: 'app_install_failed', tenantId: 't1', continuation: next });
+    await sessionsByEvent()({ eventType: 'app_install_failed', tenantId: 'aaaaaaaa-0000-4000-8000-00000000000a', continuation: next });
 
     const [path] = scanMock.mock.calls[0] as [string, string];
     expect(path).toContain('continuation=c1');

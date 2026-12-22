@@ -47,6 +47,33 @@ describe('windowBounds: a backend that takes a start and an end', () => {
   });
 });
 
+describe('a window that holds no time', () => {
+  const reversed = { from: '2026-12-10', to: '2026-12-01' };
+
+  it('is refused by every helper, because its empty answer would read as "nothing happened"', () => {
+    for (const resolve of [windowBounds, windowDates, windowTimespan]) {
+      expect(() => resolve(reversed, NOW), resolve.name).toThrow(InvalidArgumentsError);
+      expect(() => resolve({ from: '2026-12-21' }, NOW), resolve.name).toThrow('from lies in the future.');
+    }
+  });
+
+  it('one date as both ends is an instant for a backend that takes instants, and says how to ask for the day', () => {
+    const oneDay = { from: '2026-12-10', to: '2026-12-10' };
+    for (const resolve of [windowBounds, windowTimespan]) {
+      expect(() => resolve(oneDay, NOW), resolve.name).toThrow('one whole day ends at the next date');
+    }
+  });
+
+  it('one date as both ends is that day for a backend keyed by day', () => {
+    expect(windowDates({ from: '2026-12-10', to: '2026-12-10' }, NOW)).toEqual({ from: '2026-12-10', to: '2026-12-10' });
+  });
+
+  it('compares instants, not text', () => {
+    expect(windowBounds({ from: '2026-12-10T23:00:00-05:00', to: '2026-12-11T05:00:00Z' }, NOW).from).toBe('2026-12-10T23:00:00-05:00');
+    expect(() => windowBounds({ from: '2026-12-10T23:00:00-05:00', to: '2026-12-11T03:00:00Z' }, NOW)).toThrow(InvalidArgumentsError);
+  });
+});
+
 describe('windowDates: a backend keyed by UTC day', () => {
   it('sends calendar days only', () => {
     expect(windowDates({ days: 7 }, NOW)).toEqual({ from: '2026-12-12', to: undefined });
