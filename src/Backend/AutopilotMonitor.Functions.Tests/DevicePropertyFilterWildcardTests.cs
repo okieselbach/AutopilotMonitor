@@ -45,6 +45,16 @@ public class DevicePropertyFilterWildcardTests
         Assert.Equal(expected, TableStorageService.MatchesDevicePropertyFilter(actual, filter));
     }
 
+    [Theory]
+    [InlineData("STM ", "STM", true)]   // the TPM vendor id is four characters, padded
+    [InlineData("STM ", "STM ", true)]
+    [InlineData("STM ", "STM*", true)]
+    [InlineData("STM ", "NTC", false)]
+    public void Surrounding_blanks_do_not_count(string actual, string filter, bool expected)
+    {
+        Assert.Equal(expected, TableStorageService.MatchesDevicePropertyFilter(actual, filter));
+    }
+
     [Fact]
     public void Lone_star_is_treated_literally_not_as_match_all()
     {

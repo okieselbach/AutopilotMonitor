@@ -1,0 +1,84 @@
+{
+  "aad_join_status": {
+    "isFooUser": "boolean",
+    "joinType": "string",
+    "tenantId": "string",
+    "thumbprint": "string",
+    "userDomain": "string",
+    "userEmail": "string"
+  },
+  "autopilot_profile": {
+    "PolicyJsonCache": "string",
+    "ProfileAvailable": "string",
+    "diagnosticsRegistry": "object",
+    "domainJoinMethodLabel": "string",
+    "enrollmentType": "string",
+    "isHybridJoin": "boolean"
+  },
+  "bitlocker_status": {
+    "systemDriveProtected": "boolean",
+    "volumes": "array"
+  },
+  "hardware_spec": {
+    "batteryChargePercent": "number",
+    "batteryPresent": "boolean",
+    "batteryStatus": "string",
+    "biosReleaseDate": "string",
+    "biosVersion": "string",
+    "cpuArchitecture": "string",
+    "cpuCores": "number",
+    "cpuLogicalProcessors": "number",
+    "cpuMaxClockSpeedGHz": "number",
+    "cpuName": "string",
+    "diskCount": "number",
+    "disks": "array",
+    "gpuCount": "number",
+    "gpus": "array",
+    "hasSSD": "boolean",
+    "isVirtualMachine": "boolean",
+    "ramDimmCount": "number",
+    "ramFormFactor": "string",
+    "ramSpeed": "number",
+    "ramTotalGB": "number",
+    "ramType": "string",
+    "smbiosVersion": "string",
+    "systemDriveFreeGB": "number",
+    "systemDriveTotalGB": "number",
+    "systemManufacturer": "string",
+    "systemModel": "string"
+  },
+  "network_interface_info": {
+    "adapterDescription": "string",
+    "adapterName": "string",
+    "connectionType": "string",
+    "gateways": "string",
+    "interfaceId": "string",
+    "interfaceType": "string",
+    "linkSpeedMbps": "number",
+    "macAddress": "string"
+  },
+  "secureboot_status": {
+    "confidenceLevel": "string",
+    "uefiCA2023Error": "number",
+    "uefiCA2023Status": "string",
+    "uefiCa2023FirmwareConfirmed": "boolean",
+    "uefiDbHasMicrosoftOptionRomCa2023": "boolean",
+    "uefiDbHasMicrosoftUefiCa2011": "boolean",
+    "uefiDbHasMicrosoftUefiCa2023": "boolean",
+    "uefiDbHasWindowsProductionPca2011": "boolean",
+    "uefiDbHasWindowsUefiCa2023": "boolean",
+    "uefiFirmwareReadStatus": "string",
+    "uefiKekHasMicrosoftKek2kCa2023": "boolean",
+    "uefiKekHasMicrosoftKekCa2011": "boolean",
+    "uefiSecureBootEnabled": "boolean",
+    "windowsUefiCA2023Capable": "number"
+  },
+  "tpm_status": {
+    "isActivated": "boolean",
+    "isEnabled": "boolean",
+    "isOwned": "boolean",
+    "manufacturerName": "string",
+    "manufacturerVersion": "string",
+    "specVersion": "string"
+  }
+}

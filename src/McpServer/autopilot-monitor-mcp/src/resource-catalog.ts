@@ -290,7 +290,10 @@ export function buildEventTypeSearchDocs(): EventTypeSearchDoc[] {
 
 /**
  * The deviceProperties keys, grouped by the event type they come from. The groups are exactly the event types the
- * backend's device snapshot keeps (a test compares the two lists): a key of any other type can never match.
+ * backend's device snapshot keeps (a test compares the two lists): a key of any other type can never match. A name is
+ * listed only when devices really store it, checked against __tests__/fixtures/device-snapshot-properties.json. Of the
+ * Autopilot profile only what is listed here is stored on its own; the rest sits inside PolicyJsonCache and
+ * diagnosticsRegistry, where the filter does not look.
  */
 export const DEVICE_PROPERTIES_CATALOG = {
   _usage: {
@@ -301,7 +304,7 @@ export const DEVICE_PROPERTIES_CATALOG = {
   },
   tpm_status: {
     'tpm_status.specVersion': { type: 'string', description: 'TPM specification version (e.g. "2.0", "1.2")' },
-    'tpm_status.manufacturerName': { type: 'string', description: 'TPM manufacturer (e.g. "INTC", "IFX")' },
+    'tpm_status.manufacturerName': { type: 'string', description: 'TPM manufacturer (e.g. "NTC", "STM", "IFX", "INTC"; "MSFT" = virtual TPM)' },
     'tpm_status.manufacturerVersion': { type: 'string', description: 'TPM firmware version' },
     'tpm_status.isActivated': { type: 'boolean', description: 'TPM activation status' },
     'tpm_status.isEnabled': { type: 'boolean', description: 'TPM enabled status' },
@@ -321,20 +324,16 @@ export const DEVICE_PROPERTIES_CATALOG = {
     'bitlocker_status.volumes': { type: 'array', description: 'All BitLocker volumes — search by volume letter or protection status' },
   },
   autopilot_profile: {
-    'autopilot_profile.autopilotModeLabel': { type: 'string', description: 'Deployment mode (e.g. "User Driven (0)", "Self-Deploying (1)")' },
     'autopilot_profile.domainJoinMethodLabel': { type: 'string', description: 'Join method (e.g. "Entra Join", "Hybrid Azure AD Join")' },
-    'autopilot_profile.CloudAssignedEspEnabled': { type: 'boolean', description: 'ESP enabled in Autopilot profile' },
-    'autopilot_profile.CloudAssignedDeviceName': { type: 'string', description: 'Cloud-assigned device name template' },
-    'autopilot_profile.CloudAssignedLanguage': { type: 'string', description: 'Cloud-assigned language/locale' },
   },
   hardware_spec: {
     'hardware_spec.cpuName': { type: 'string', description: 'CPU model name (e.g. "Intel Core i7-1265U")' },
     'hardware_spec.cpuCores': { type: 'number', description: 'Number of physical CPU cores' },
     'hardware_spec.cpuLogicalProcessors': { type: 'number', description: 'Number of logical processors' },
     'hardware_spec.cpuArchitecture': { type: 'string', description: 'CPU/device architecture: "x86", "x64", "ARM", "ARM64". Use "ARM*" to match all ARM devices (ARM + ARM64), "x*" for all Intel/AMD.' },
-    'hardware_spec.ramTotalGB': { type: 'number', description: 'Total RAM in GB. Use >=N for minimum (e.g. ">=8")' },
-    'hardware_spec.ramSpeed': { type: 'string', description: 'RAM speed (e.g. "3200 MHz")' },
-    'hardware_spec.ramType': { type: 'string', description: 'RAM type (e.g. "DDR4", "LPDDR5")' },
+    'hardware_spec.ramTotalGB': { type: 'number', description: 'RAM Windows can use, in GB, always a bit below the installed size: 8 GB reads 7.7 to 8, 16 GB 14.7 to 15.8, 32 GB 27.6 to 31.7. Set a minimum below the size: ">=7" for 8 GB and more, ">=14" for 16, ">=27" for 32, ">=55" for 64' },
+    'hardware_spec.ramSpeed': { type: 'number', description: 'RAM speed in MHz, without the unit (e.g. "3200", ">=5600"); absent on some devices' },
+    'hardware_spec.ramType': { type: 'string', description: 'RAM type: "DDR4", "DDR5", "LPDDR5"; older agents send LPDDR5 as "Type 35", so ask for both values' },
     'hardware_spec.diskCount': { type: 'number', description: 'Number of physical disks' },
     'hardware_spec.hasSSD': { type: 'boolean', description: 'Has SSD or NVMe storage (computed)' },
     'hardware_spec.disks': { type: 'array', description: 'Disk details — search for "NVMe", "SSD", disk model names' },
@@ -342,19 +341,17 @@ export const DEVICE_PROPERTIES_CATALOG = {
     'hardware_spec.systemDriveTotalGB': { type: 'number', description: 'Total C: drive size in GB' },
     'hardware_spec.biosVersion': { type: 'string', description: 'BIOS/UEFI version string' },
     'hardware_spec.batteryPresent': { type: 'boolean', description: 'Device has a battery' },
-    'hardware_spec.batteryHealthPercent': { type: 'number', description: 'Battery health percentage' },
     'hardware_spec.gpus': { type: 'array', description: 'GPU details — search for GPU model names' },
   },
   network_interface_info: {
     'network_interface_info.connectionType': { type: 'string', description: 'Connection type: "WiFi" or "Ethernet"' },
     'network_interface_info.linkSpeedMbps': { type: 'number', description: 'Link speed in Mbps' },
     'network_interface_info.adapterName': { type: 'string', description: 'Network adapter name' },
-    'network_interface_info.macAddress': { type: 'string', description: 'MAC address of active adapter' },
+    'network_interface_info.macAddress': { type: 'string', description: 'MAC address of active adapter, without separators (e.g. "00155D0A1B2C")' },
   },
   aad_join_status: {
-    'aad_join_status.joinType': { type: 'string', description: 'Azure AD join type' },
-    'aad_join_status.tenantId': { type: 'string', description: 'Entra ID tenant' },
-    'aad_join_status.deviceId': { type: 'string', description: 'Entra device object ID' },
+    'aad_join_status.joinType': { type: 'string', description: 'Entra join state: "Azure AD Joined" or "Not Joined"' },
+    'aad_join_status.tenantId': { type: 'string', description: 'Entra ID tenant; absent while not joined' },
   },
 } as const;
 

@@ -67,7 +67,7 @@ namespace AutopilotMonitor.Shared.Models
         public string? Q { get; set; }
 
         // Dynamic device property filters (key = "eventType.propertyName", value = filter expression)
-        // Examples: "tpm_status.specVersion" = "2.0", "hardware_spec.ramTotalGB" = ">=8"
+        // Examples: "tpm_status.specVersion" = "2.0", "hardware_spec.ramTotalGB" = ">=7"
         public Dictionary<string, string>? DeviceProperties { get; set; }
 
         public bool HasDeviceSnapshotFilters =>

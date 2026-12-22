@@ -991,12 +991,11 @@ namespace AutopilotMonitor.Functions.Services
         ///   "ARM*" → case-insensitive prefix match (trailing wildcard)
         ///   "True"/"False" → boolean match
         ///   anything else → case-insensitive string equality
+        /// Surrounding blanks count on neither side: a TPM reports its four-character vendor id padded ("STM ").
         /// For array values: checks if filterValue appears as substring in any element.
         /// </summary>
         internal static bool MatchesDevicePropertyFilter(object actual, string filterValue)
         {
-            var actualStr = ConvertToString(actual);
-
             // Handle array values: check if filter matches any element
             if (actual is System.Text.Json.JsonElement je && je.ValueKind == System.Text.Json.JsonValueKind.Array)
             {
@@ -1008,6 +1007,9 @@ namespace AutopilotMonitor.Functions.Services
                 }
                 return false;
             }
+
+            var actualStr = ConvertToString(actual).Trim();
+            filterValue = filterValue.Trim();
 
             // Trailing-wildcard prefix match, e.g. "ARM*" matches "ARM" and "ARM64".
             // Only a single trailing '*' is treated as a wildcard; embedded '*' are literal.
