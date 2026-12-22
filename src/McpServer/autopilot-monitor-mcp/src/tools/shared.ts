@@ -128,6 +128,8 @@ export const SUMMARY_EVENT_FIELDS =
   'data.scriptType,data.script_type,data.scriptPart,data.script_part,data.result,' +
   // Platform-run corrections from IME's saved result (foreignSuccessRunIds below).
   'data.runId,data.outcome,' +
+  // What a start and its outcome share, and a detection with nothing to fix (session-key-events.ts).
+  'data.appId,data.complianceResult,' +
   'data.rejectedSourceTimestamp,data.rejected_source_timestamp,' +
   'data.errorCode,data.exitCode,data.hresult,data.hresultFromWin32,data.hresultSymbol,' +
   'data.errorCodeInfo,data.exitCodeInfo,data.hresultInfo,data.hresultFromWin32Info,' +
@@ -803,14 +805,14 @@ export function boundedWindowInput(maxDays = 365) {
 
 /**
  * The wire form of days/from/to, one per tool. A client sees only these texts; the bounds each
- * operation declares (maximum, default) apply when it runs. scope prefixes all three when only one
- * operation of the tool has a window.
+ * operation declares (maximum, default) apply when it runs. scope names the operations with a window
+ * when not every one of the tool has it; from and to refer to days.
  */
 export function windowWireArgs(text: { days: string; to: string; scope?: string }) {
-  const lead = (s: string) => (text.scope ? `${text.scope}: ${s}` : s.charAt(0).toUpperCase() + s.slice(1));
+  const upper = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
   return {
-    days: z.coerce.number().int().min(1).max(365).optional().describe(lead(text.days)),
-    from: z.string().optional().describe(lead('window start instead of days (ISO 8601, UTC).')),
-    to: z.string().optional().describe(lead(text.to)),
+    days: z.coerce.number().int().min(1).max(365).optional().describe(text.scope ? `${text.scope}: ${text.days}` : upper(text.days)),
+    from: z.string().optional().describe('Window start instead of days (ISO 8601, UTC).'),
+    to: z.string().optional().describe(upper(text.to)),
   };
 }

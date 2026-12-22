@@ -72,6 +72,19 @@ describe('test_rule(mode="session")', () => {
     expect(payload.interpolatedExplanation).toBe('App Contoso App failed with 0x80070005.');
     expect(payload.interpolatedRemediation[0].title).toBe('Check Contoso App');
     expect(payload.interpolatedRemediation[0].steps[0]).toBe('Inspect error 0x80070005');
+    expect(payload).not.toHaveProperty('placeholdersNotFilled');
+  });
+
+  it('names the placeholders a fired rule leaves in its text', async () => {
+    apiFetchMock.mockResolvedValue({
+      success: true, sessionId: SESSION,
+      result: { verdict: 'fired', matchedConditions: { app_failure: { eventType: 'app_install_failed', appName: 'Contoso App' } } },
+    });
+
+    const payload = JSON.parse(resultText(await testRule()({ mode: 'session', sessionId: SESSION, rule: ANALYZE_DRAFT })));
+
+    expect(payload.interpolatedExplanation).toBe('App Contoso App failed with {{errorCode}}.');
+    expect(payload.placeholdersNotFilled).toEqual(['{{errorCode}}']);
   });
 
   it('leaves tokens untouched when the dry-run produced no evidence', async () => {
@@ -84,6 +97,7 @@ describe('test_rule(mode="session")', () => {
     const res = await testRule()({ mode: 'session', sessionId: SESSION, rule: ANALYZE_DRAFT });
     const payload = JSON.parse(resultText(res));
     expect(payload.interpolatedExplanation).toBe('App {{appName}} failed with {{errorCode}}.');
+    expect(payload).not.toHaveProperty('placeholdersNotFilled');
   });
 
   it('surfaces backend errors via toolError (no throw)', async () => {

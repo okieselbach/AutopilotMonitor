@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { existsSync, readFileSync } from 'node:fs';
 import { EVENT_TYPES_CATALOG, INTERNAL_EVENT_TYPES, ALL_EVENT_TYPES } from '../resource-catalog.js';
-import { EXCLUDED_EVENT_TYPES, INFO_OUTCOME_EVENT_TYPES, KEY_EVENT_TYPES, PHASE_EVENT_TYPES } from '../tools/sessions.js';
+import { EXCLUDED_EVENT_TYPES, INFO_OUTCOME_EVENT_TYPES, KEY_EVENT_TYPES, PHASE_EVENT_TYPES } from '../session-key-events.js';
 import { COVERAGE_EVENT_TYPES } from '../session-coverage.js';
 import { EVENT_TYPE_DESCRIPTIONS } from '../event-type-descriptions.js';
 

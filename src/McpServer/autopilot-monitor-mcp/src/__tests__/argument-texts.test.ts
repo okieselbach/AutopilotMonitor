@@ -88,7 +88,7 @@ describe('argument texts', () => {
     const search = collectOperations(ROLES.globalAdmin).operations('query_events').get('search')!.input;
     const others = argumentsOf('globalAdmin').filter((a) => a.tool === 'query_events' && !(a.arg in search)).map((a) => a.arg);
     expect(recallNote).toContain('sessionId');
-    expect(others).toContain('eventType');
+    expect(others).toContain('severity');
     // "to" and "from" are also plain words.
     expect(others.filter((arg) => arg.length > 4 && recallNote!.includes(arg))).toEqual([]);
   });

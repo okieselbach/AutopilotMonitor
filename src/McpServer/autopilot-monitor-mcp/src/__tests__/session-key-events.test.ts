@@ -2,9 +2,12 @@
  * get_session(view="summary"): which key events the 50-event timeline keeps, and what it says about the rest.
  *  - an Info app summary that the next one supersedes, and an app's second "Installing" after its download,
  *    are folded out before the cap (stats.keyEventsFolded counts them);
+ *  - a warning, error or script result that says the same as an earlier one joins its row, with a count and the last
+ *    time (one session held 27 times the same warning, and IME reports each remediation run twice);
  *  - when the cap cuts, outcomes (app installed or skipped, script completed, app summary) outrank starts, so
  *    the end of a long session stays visible: ranked equal, the earliest events won and the timeline stopped
- *    long before the session ended;
+ *    long before the session ended; the start of an app or script that failed or never ended outranks both, and
+ *    remediations with nothing to fix and starts of scripts that ended go first;
  *  - stats.keyEventsDropped counts per eventType what the cap left out, with its time span;
  *  - an event without a phase carries no phase key instead of "Unknown".
  *
@@ -12,13 +15,13 @@
  */
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { runWithCaller } from '../client.js';
-import { droppedKeyEvents, foldableKeyEvents, INFO_OUTCOME_EVENT_TYPES, KEY_EVENT_TYPES } from '../tools/sessions.js';
+import { droppedKeyEvents, foldableKeyEvents, INFO_OUTCOME_EVENT_TYPES, KEY_EVENTS_CAP, KEY_EVENT_TYPES, selectKeyEvents } from '../session-key-events.js';
 import { callTool, resultText, ROLES } from './helpers/catalog-harness.js';
 
 const SESSION = 'e259c121-1234-4abc-9def-0123456789ab';
 const GA = { token: 'ga', isGlobalAdmin: true };
 
-interface Ev { eventType: string; severity: string; timestamp: string; message: string; phase?: number }
+interface Ev { eventType: string; severity: string; timestamp: string; message: string; phase?: number; data?: Record<string, unknown> }
 
 /** An event `minute` minutes and `second` seconds into the session. */
 function ev(minute: number, eventType: string, message: string, severity = 'Info', second = 0, phase?: number): Ev {
@@ -51,7 +54,7 @@ function stubBackend(events: Ev[]) {
 }
 
 interface Summary {
-  keyEvents: Array<{ eventType: string; message: string; timestamp: string; phase?: string }>;
+  keyEvents: Array<{ eventType: string; message: string; timestamp: string; phase?: string; scriptPart?: string; repeated?: { count: number; lastAt: string } }>;
   stats: { keyEventsTotal: number; keyEventsShown: number; keyEventsTruncated: boolean; keyEventsFolded: number; keyEventsDropped?: { byType: Record<string, number>; from: string; to: string } };
 }
 
@@ -115,12 +118,109 @@ describe('INFO_OUTCOME_EVENT_TYPES', () => {
 describe('droppedKeyEvents', () => {
   it('counts per event type, most first, with the time span', () => {
     expect(droppedKeyEvents([
-      ev(9, 'script_started', 'a'), ev(2, 'app_install_started', 'b'), ev(5, 'script_started', 'c'),
+      { event: ev(9, 'script_started', 'a') }, { event: ev(2, 'app_install_started', 'b') }, { event: ev(5, 'script_started', 'c') },
     ])).toEqual({ byType: { script_started: 2, app_install_started: 1 }, from: '2026-12-17T17:02:00.000Z', to: '2026-12-17T17:09:00.000Z' });
+  });
+
+  it('ends the span at the last repeat of a dropped row', () => {
+    const repeated = { count: 3, lastAt: ev(20, 'script_completed', 'a').timestamp };
+    expect(droppedKeyEvents([{ event: ev(2, 'script_completed', 'a'), repeated }, { event: ev(5, 'script_started', 'b') }]))
+      .toEqual({ byType: { script_completed: 1, script_started: 1 }, from: '2026-12-17T17:02:00.000Z', to: '2026-12-17T17:20:00.000Z' });
   });
 
   it('is absent when nothing was dropped', () => {
     expect(droppedKeyEvents([])).toBeUndefined();
+  });
+});
+
+describe('selectKeyEvents', () => {
+  const none = new Set<string>();
+  const rowsOf = (events: Ev[]) => selectKeyEvents(events, none).rows
+    .map(({ event, repeated }) => `${event.message}${repeated ? ` x${repeated.count} until ${repeated.lastAt.slice(11, 16)}` : ''}`);
+  const script = (minute: number, eventType: string, id: string, message: string, part?: string, compliant?: string): Ev => ({
+    ...ev(minute, eventType, message),
+    data: { policyId: id, scriptType: part ? 'remediation' : 'platform', ...(part ? { scriptPart: part } : {}), ...(compliant ? { complianceResult: compliant } : {}) },
+  });
+  /** `n` different errors: they fill the timeline before anything of Info level. */
+  const errors = (n: number): Ev[] => Array.from({ length: n }, (_, i) => ev(50, 'gather_failed', `Error ${i} of step`, 'Error', i));
+
+  it('makes one row of a repeated warning or error, a duration in it aside', () => {
+    expect(rowsOf([
+      ev(1, 'modern_deployment_warning', 'EventID 801: no marker', 'Warning'),
+      ev(2, 'stall_probe_result', 'Stall probe 1/5: 1 anomaly after 2,1min idle', 'Warning'),
+      ev(3, 'modern_deployment_warning', 'EventID 801: no marker', 'Warning'),
+      ev(4, 'stall_probe_result', 'Stall probe 1/5: 1 anomaly after 2min idle', 'Warning'),
+      ev(5, 'stall_probe_result', 'Stall probe 2/5: 1 anomaly after 2min idle', 'Warning'),
+      ev(6, 'modern_deployment_warning', 'EventID 801: no marker', 'Warning'),
+    ])).toEqual([
+      'EventID 801: no marker x3 until 17:06',
+      'Stall probe 1/5: 1 anomaly after 2,1min idle x2 until 17:04',
+      'Stall probe 2/5: 1 anomaly after 2min idle',
+    ]);
+  });
+
+  it('keeps apart what a row shows differently: another code, severity, script or step', () => {
+    const failed = (minute: number, errorCode: string, severity = 'Error'): Ev => ({ ...ev(minute, 'app_install_failed', 'Contoso VPN: Error', severity), data: { errorCode } });
+    const { rows, folded } = selectKeyEvents([
+      failed(1, '0x87D1041C'), failed(2, '0x80070005'), failed(3, '0x80070005', 'Warning'),
+      script(4, 'script_completed', 'a', 'compliance=True', 'detection', 'True'),
+      script(5, 'script_completed', 'b', 'compliance=True', 'detection', 'True'),
+      script(6, 'script_completed', 'a', 'compliance=True', 'post-detection', 'True'),
+    ], none);
+
+    expect(rows).toHaveLength(6);
+    expect(folded).toBe(0);
+  });
+
+  it('never merges phases or other info events: when they came again is the story', () => {
+    const events = [
+      ev(1, 'phase_transition', 'Phase: AppsDevice'), ev(2, 'agent_started', 'Agent started'), ev(3, 'enrollment_failed', 'failed', 'Error'),
+      ev(4, 'phase_transition', 'Phase: AppsDevice'), ev(5, 'agent_started', 'Agent started'), ev(6, 'enrollment_failed', 'failed', 'Error'),
+    ];
+    expect(rowsOf(events)).toEqual(events.map((e) => e.message));
+  });
+
+  it('counts repeats of a script result, and sets apart a start that never ended', () => {
+    expect(rowsOf([
+      script(1, 'script_started', 'a', 'a: started'), script(2, 'script_completed', 'a', 'a: Success'),
+      script(3, 'script_started', 'a', 'a: started'), script(4, 'script_completed', 'a', 'a: Success'),
+      script(5, 'script_started', 'a', 'a: started'),
+    ])).toEqual(['a: started x2 until 17:03', 'a: Success x2 until 17:04', 'a: started']);
+  });
+
+  it('keeps the start of an app or script that failed or never ended when the cap cuts everything else of Info level', () => {
+    const appEvent = (minute: number, eventType: string, id: string, message: string): Ev => ({ ...ev(minute, eventType, message), data: { appId: id } });
+    const rows = rowsOf([
+      appEvent(1, 'app_install_started', 'done', 'Contoso Notes: Installing'), appEvent(2, 'app_install_completed', 'done', 'Contoso Notes: Installed'),
+      appEvent(3, 'app_install_started', 'hung', 'Contoso VPN: Installing'),
+      script(4, 'script_started', 'ok', 'ok: started'), script(5, 'script_completed', 'ok', 'ok: Success'),
+      script(6, 'script_started', 'stuck', 'stuck: started'),
+      appEvent(7, 'app_install_started', 'broken', 'Contoso Kiosk: Installing'),
+      ...errors(KEY_EVENTS_CAP - 4),
+      { ...appEvent(51, 'app_install_failed', 'broken', 'Contoso Kiosk: Error'), severity: 'Error' },
+    ]);
+
+    expect(rows).toHaveLength(KEY_EVENTS_CAP);
+    expect(rows.slice(0, 3)).toEqual(['Contoso VPN: Installing', 'stuck: started', 'Contoso Kiosk: Installing']);
+  });
+
+  it('reads the app from the message where an old event has no app id', () => {
+    const rows = rowsOf([
+      ev(1, 'app_install_started', 'Contoso Notes: Installing'), ev(2, 'app_install_completed', 'Contoso Notes: Installed'),
+      ev(3, 'app_install_started', 'Contoso VPN: Installing'), ...errors(KEY_EVENTS_CAP - 1),
+    ]);
+    expect(rows[0]).toBe('Contoso VPN: Installing');
+  });
+
+  it('cuts starts of scripts that ended first, then remediations with nothing to fix, before what one fixed', () => {
+    const events = [
+      script(1, 'script_started', 'a', 'a: started', 'detection'),
+      script(2, 'script_completed', 'a', 'a: nothing to fix', 'detection', 'True'),
+      script(3, 'script_completed', 'b', 'b: to fix', 'detection', 'False'),
+      script(4, 'script_completed', 'b', 'b: fixed', 'post-detection', 'True'),
+    ];
+    expect(rowsOf([...events, ...errors(KEY_EVENTS_CAP - 3)]).slice(0, 3)).toEqual(['a: nothing to fix', 'b: to fix', 'b: fixed']);
+    expect(rowsOf([...events, ...errors(KEY_EVENTS_CAP - 2)]).slice(0, 2)).toEqual(['b: to fix', 'b: fixed']);
   });
 });
 
@@ -148,13 +248,13 @@ describe('get_session(view="summary") key-event timeline', () => {
 
     // The user-phase apps half an hour in stay visible...
     expect(shown).toEqual(expect.arrayContaining(['Contoso Notes: Installed', 'Contoso VPN: Installed', 'App summary: 3/3 completed, 0 failed.']));
-    // ...and the cap took starts only (3 phase events and 35 outcomes leave 12 of 33 starts), counted per type with their span.
+    // ...and the cap took script starts only (3 phase events, 35 outcomes and 3 app starts leave 9 of 30), counted with their span.
     expect(body.stats.keyEventsTruncated).toBe(true);
     expect(body.stats.keyEventsShown).toBe(50);
     expect(body.stats.keyEventsDropped).toEqual({
-      byType: { script_started: 18, app_install_started: 3 },
-      from: '2026-12-17T17:00:24.000Z',
-      to: '2026-12-17T17:31:00.000Z',
+      byType: { script_started: 21 },
+      from: '2026-12-17T17:00:18.000Z',
+      to: '2026-12-17T17:00:58.000Z',
     });
     // 75 key events, 4 of them folded.
     expect(body.stats.keyEventsTotal).toBe(71);
@@ -174,5 +274,23 @@ describe('get_session(view="summary") key-event timeline', () => {
     expect(body.keyEvents.find((e) => e.eventType === 'esp_phase_changed')?.phase).toBe('Device Setup');
     expect(body.keyEvents.find((e) => e.eventType === 'app_install_completed')).not.toHaveProperty('phase');
     expect(body.stats).not.toHaveProperty('keyEventsDropped');
+  });
+
+  it('shows repeats with their count and last time, and which step of a remediation a row is', async () => {
+    const step = (minute: number, part: string): Ev => ({
+      ...ev(minute, 'script_completed', 'Remediation script a: (exit: 0)'), data: { policyId: 'a', scriptType: 'remediation', scriptPart: part },
+    });
+    const body = await summary([step(1, 'detection'), step(2, 'post-detection'), step(5, 'detection')]);
+
+    expect(body.keyEvents.map((e) => [e.scriptPart, e.repeated])).toEqual([
+      ['detection', { count: 2, lastAt: '2026-12-17T17:05:00.000Z' }], ['post-detection', undefined],
+    ]);
+    expect(body.stats).toMatchObject({ keyEventsTotal: 2, keyEventsFolded: 1, keyEventsTruncated: false });
+  });
+
+  it('reads from the backend what the timeline decides on', async () => {
+    await summary([]);
+    const fields = vi.mocked(fetch).mock.calls.map(([url]) => new URL(String(url), 'https://x').searchParams.get('fields')).find(Boolean)!.split(',');
+    for (const key of ['policyId', 'scriptType', 'scriptPart', 'complianceResult', 'appId']) expect(fields).toContain(`data.${key}`);
   });
 });

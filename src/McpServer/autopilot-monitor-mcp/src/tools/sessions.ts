@@ -4,11 +4,11 @@ import { defineOp, type OperationRegistry } from './operation-tool.js';
 import type { CatalogContext } from './catalog.js';
 import { ALL_FIELDS, CVE_ROW_KEY, LEAN_CVE_FIELDS, LEAN_CVE_NOTE, LEAN_SESSION_FIELDS, SESSION_FIELDS_DESCRIPTION, SESSION_ROW_CHARS, leanFieldsFor, leanRowsOmission, parseSessionFields, projectionFor, rowCharsOf, trimFullRows, withoutEmptyColumns, withoutProjection } from './session-fields.js';
 import { InvalidArgumentsError, READ_ONLY, MAX_RESULT_SIZE_CHARS, FlagSchema, LEAN_EVENT_FIELDS, LEAN_EVENT_OMISSION, leanFieldSelection, SUMMARY_EVENT_FIELDS, scanCappedPage, toolResultText, SessionIdSchema, isBenignHealthDetectionReport, foreignSuccessRunIds, isCorrectedForeignFailure, tenantIdDescription, pageSizeDescription, CONTINUATION_DESCRIPTION, ContinuationSchema, supportOnlyNotice, boundedWindowInput, trailingWindow, windowBounds, rollingWindow, withEventLogTimeNote, sharedRanks } from './shared.js';
-import { lookupErrorCode } from '../error-code-catalog.js';
 import { withEventTypeNote, assertKnownDevicePropertyKeys } from '../resource-catalog.js';
 import { interpolateAnalysisResults, resolvedPresentationOf } from '../interpolate-rule-template.js';
 import { buildSessionCoverage } from '../session-coverage.js';
 import { buildAppInstalls } from '../session-app-installs.js';
+import { keyEventErrorCode, scriptPartOf, selectKeyEvents } from '../session-key-events.js';
 import { scriptNameField, scriptNameNote, scriptNamesOf } from '../script-names.js';
 import { shapeVulnerabilityReport } from '../vulnerability-shape.js';
 import { API_BASE_URL } from '../config.js';
@@ -17,7 +17,6 @@ import type {
   BlockedDeviceListResponse,
   DiagnosticsDownloadTicketResponse,
   DownloadTicketRequest,
-  EnrollmentEvent,
   GetRuleResultsResponse,
   GetSessionAnnotationsResponse,
   GetVulnerabilityReportResponse,
@@ -37,91 +36,7 @@ import type {
 // Generated vocabularies (values, not just types) — see wire-vocabularies.generated.ts.
 import { EVENT_SEVERITIES, SESSION_STATUSES } from '../generated/wire-vocabularies.generated.js';
 
-// ── Session summary constants ───────────────────────────────────────────
-
-// Exported so a drift test (event-types-drift.test.ts) can assert every member
-// is a real Constants.EventTypes value — a phantom here silently degrades
-// get_session(view="summary") (noise leaks in, real events never key-rank).
-export const EXCLUDED_EVENT_TYPES = new Set([
-  'performance_snapshot', 'agent_metrics_snapshot',
-  'performance_collector_stopped', 'agent_metrics_collector_stopped',
-  'gather_result', 'gather_rules_collection_completed',
-  'software_inventory_analysis', 'security_audit',
-  'device_location', 'ntp_time_check', 'ime_agent_version',
-]);
-export const KEY_EVENT_TYPES = new Set([
-  'phase_transition', 'esp_phase_changed', 'enrollment_type_detected',
-  'app_install_started', 'app_install_completed', 'app_install_failed', 'app_install_skipped',
-  'app_tracking_summary',
-  'enrollment_complete', 'enrollment_failed', 'completion_check',
-  'desktop_arrived', 'hello_policy_detected', 'waiting_for_hello', 'hello_completion_timeout',
-  'agent_started', 'agent_shutdown', 'agent_shutting_down', 'agent_trace',
-  'script_started', 'script_completed', 'script_failed', 'historic_ime_replay_detected',
-  'vulnerability_report', 'system_sleep_episode',
-  // Info-level counterpart of entra_user_affinity_pending (Warning — admitted by severity):
-  // one line per agent run that disproves the hybrid affinity diagnosis, so it must key-rank.
-  'ime_user_token_acquired',
-]);
-// Phase-defining events promoted to the top of the triage timeline. Module-level
-// (not handler-local) so the same drift test can validate it.
-export const PHASE_EVENT_TYPES = new Set([
-  'phase_transition', 'esp_phase_changed', 'enrollment_type_detected',
-  'enrollment_complete', 'enrollment_failed', 'desktop_arrived',
-]);
-// Info-level key events that carry an outcome. When the timeline is cut they outrank the info-level
-// starts: ranked equal, the earliest events won and the end of a long session vanished from the timeline.
-export const INFO_OUTCOME_EVENT_TYPES = new Set([
-  'app_install_completed', 'app_install_skipped', 'script_completed', 'app_tracking_summary',
-]);
-// Where a cumulative app summary stops being superseded by the next one (foldableKeyEvents).
-const PHASE_BOUNDARY_EVENT_TYPES = new Set(['phase_transition', 'esp_phase_changed']);
-const APP_OUTCOME_EVENT_TYPES = new Set(['app_install_completed', 'app_install_failed', 'app_install_skipped']);
-
-/**
- * Key events that only repeat what the timeline already says, folded out before the cap:
- * - an Info `app_tracking_summary` is a cumulative snapshot (the agent counts every app it has seen), so
- *   the next one supersedes it; the last one before each phase boundary and the last one overall stay;
- * - an `app_install_started` with the same message as the previous one and no app outcome in between is
- *   the same install going on after its download (IME reports Installing before and after Downloading).
- * A Warning or Error event is never folded. Exported for the unit tests.
- */
-export function foldableKeyEvents<E extends Partial<EnrollmentEvent>>(events: readonly E[]): Set<E> {
-  const folded = new Set<E>();
-  const chronological = [...events].sort((a, b) => String(a.timestamp ?? '').localeCompare(String(b.timestamp ?? '')));
-  let openSummary: E | undefined;
-  let lastStartMessage: string | undefined;
-  for (const e of chronological) {
-    const type = String(e.eventType ?? '');
-    const info = String(e.severity ?? '') === 'Info';
-    if (PHASE_BOUNDARY_EVENT_TYPES.has(type)) openSummary = undefined;
-    if (APP_OUTCOME_EVENT_TYPES.has(type)) lastStartMessage = undefined;
-    if (type === 'app_tracking_summary' && info) {
-      if (openSummary) folded.add(openSummary);
-      openSummary = e;
-    }
-    if (type === 'app_install_started') {
-      const message = String(e.message ?? '');
-      if (info && message !== '' && message === lastStartMessage) folded.add(e);
-      lastStartMessage = message;
-    }
-  }
-  return folded;
-}
-
-/** What the cap left out of the timeline: how many per event type, and their time span. */
-export function droppedKeyEvents(dropped: ReadonlyArray<Partial<EnrollmentEvent>>): Record<string, unknown> | undefined {
-  if (dropped.length === 0) return undefined;
-  const byType: Record<string, number> = {};
-  for (const e of dropped) {
-    const type = String(e.eventType ?? '');
-    byType[type] = (byType[type] ?? 0) + 1;
-  }
-  const times = dropped.map((e) => String(e.timestamp ?? '')).filter((t) => t !== '').sort();
-  return {
-    byType: Object.fromEntries(Object.entries(byType).sort(([a, x], [b, y]) => y - x || a.localeCompare(b))),
-    ...(times.length > 0 ? { from: times[0], to: times[times.length - 1] } : {}),
-  };
-}
+// ── Session summary ─────────────────────────────────────────────────────
 
 // Mirrors the agent's 24 h source-timestamp staleness clamp (session eaf3d8c4).
 const HISTORIC_REPLAY_THRESHOLD_MS = 24 * 60 * 60 * 1000;
@@ -143,7 +58,6 @@ export function isHistoricImeReplay(e: Record<string, unknown>): boolean {
   const ts = Date.parse(String(e.timestamp ?? ''));
   return Number.isFinite(rej) && Number.isFinite(ts) && ts - rej > HISTORIC_REPLAY_THRESHOLD_MS;
 }
-const SEVERITY_RANK: Record<string, number> = { Trace: -1, Debug: 0, Info: 1, Warning: 2, Error: 3, Critical: 4 };
 // Phase labels MUST mirror the backend EnrollmentPhase enum and the web's
 // phaseConstants.ts (the product's source of truth). The only per-enrollment
 // difference is phase 3: "Apps (Device)" on V1 vs "App Installation" on V2.
@@ -638,56 +552,20 @@ export function addSessionOperations(reg: OperationRegistry, ctx: CatalogContext
         if (sev === 'Warning') warningCount++;
       }
 
-      // Triage timeline: keep noise-free events, sort by relevance (errors >
-      // phase transitions > warnings > others, then chronological), cap at 50
-      // entries. Heavy `details` payloads are dropped by default — they were the
-      // root cause of the previous 80 KB+ responses; callers needing full payloads
-      // pull them via query_events(mode="timeline") with the same sessionId.
-      const KEY_EVENTS_CAP = 50;
-      const keyCandidates = allEvents.filter((e) => {
-        const et = String(e.eventType ?? '');
-        if (EXCLUDED_EVENT_TYPES.has(et)) return false;
-        if (KEY_EVENT_TYPES.has(et)) return true;
-        return (SEVERITY_RANK[String(e.severity ?? '')] ?? -1) >= 2;
-      });
-      const folded = foldableKeyEvents(keyCandidates);
-      const allKey = keyCandidates.filter((e) => !folded.has(e));
+      // Heavy payloads stay out of the timeline: callers needing them read query_events(mode="timeline").
+      const timeline = selectKeyEvents(allEvents, foreignRuns);
 
-      const relevanceScore = (e: Partial<EnrollmentEvent>): number => {
-        // Benign compliant detection mis-stamped Error → rank as info-level, not top.
-        if (isBenignHealthDetectionReport(String(e.eventType ?? ''), e.data)) return 10;
-        // A failure that was another script's exit code is not a failure of this one.
-        if (isCorrectedForeignFailure(String(e.eventType ?? ''), e.data, foreignRuns)) return 10;
-        const sev = SEVERITY_RANK[String(e.severity ?? '')] ?? -1;
-        if (sev >= 3) return 100;                        // Error/Critical
-        if (PHASE_EVENT_TYPES.has(String(e.eventType ?? ''))) return 60;
-        if (sev === 2) return 30;                        // Warning
-        if (INFO_OUTCOME_EVENT_TYPES.has(String(e.eventType ?? ''))) return 15; // info-level outcome
-        return 10;                                       // info-level key event
-      };
-
-      const sortedKey = [...allKey].sort((a, b) => {
-        const r = relevanceScore(b) - relevanceScore(a);
-        if (r !== 0) return r;
-        return String(a.timestamp ?? '').localeCompare(String(b.timestamp ?? ''));
-      });
-
-      const truncated = sortedKey.length > KEY_EVENTS_CAP;
-      const cappedKey = truncated ? sortedKey.slice(0, KEY_EVENTS_CAP) : sortedKey;
-      const dropped = droppedKeyEvents(sortedKey.slice(KEY_EVENTS_CAP));
-
-      // Re-sort the displayed slice chronologically — easier to read as a timeline.
-      cappedKey.sort((a, b) => String(a.timestamp ?? '').localeCompare(String(b.timestamp ?? '')));
-
-      const scriptNames = await scriptNamesOf(cappedKey, s.tenantId ?? tenantId);
-      const mappedEvents = cappedKey.map((e) => ({
+      const scriptNames = await scriptNamesOf(timeline.rows.map((r) => r.event), s.tenantId ?? tenantId);
+      const mappedEvents = timeline.rows.map(({ event: e, repeated }) => ({
         timestamp: e.timestamp,
         eventType: e.eventType,
         severity: e.severity,
         ...scriptNameField(e, scriptNames),
+        ...(scriptPartOf(e) ? { scriptPart: scriptPartOf(e) } : {}),
         // Most agent events carry no phase; "Unknown" on them was noise, so the key stays out (the notes say so).
         ...(phaseName(e.phase, s.enrollmentType) === 'Unknown' ? {} : { phase: phaseName(e.phase, s.enrollmentType) }),
         message: e.message,
+        ...(repeated ? { repeated } : {}),
         source: e.source,
         // The exit code on a corrected run was another script's: no catalog text for it.
         ...(isCorrectedForeignFailure(String(e.eventType ?? ''), e.data, foreignRuns)
@@ -747,11 +625,11 @@ export function addSessionOperations(reg: OperationRegistry, ctx: CatalogContext
         annotations,
         stats: {
           totalEvents: allEvents.length,
-          keyEventsTotal: sortedKey.length,
+          keyEventsTotal: timeline.total,
           keyEventsShown: mappedEvents.length,
-          keyEventsTruncated: truncated,
-          ...(dropped ? { keyEventsDropped: dropped } : {}),
-          keyEventsFolded: folded.size,
+          keyEventsTruncated: timeline.dropped !== undefined,
+          ...(timeline.dropped ? { keyEventsDropped: timeline.dropped } : {}),
+          keyEventsFolded: timeline.folded,
           errorCount,
           warningCount,
           appInstalls: buildAppInstalls(allEvents),
@@ -1002,69 +880,4 @@ export function shapeImePatternHealth(
       : { patterns: versionPatternRows(patterns, cells, versions[0]?.sessions) }),
     ...(left.length > 0 ? { axesNote: `${left.join(' and ')} omitted: the call without the filter lists them all.` } : {}),
   };
-}
-
-/** Payload keys that carry an error code, in the order a reader wants them explained. */
-const ERROR_CODE_KEYS: ReadonlyArray<[code: string, info: string]> = [
-  ['errorCode', 'errorCodeInfo'],
-  ['hresult', 'hresultInfo'],
-  ['exitCode', 'exitCodeInfo'],
-  ['hresultFromWin32', 'hresultFromWin32Info'],
-];
-
-/**
- * `source` the agent stamps on gather-rule output. Those payload keys are author-chosen and the
- * codes come from third-party logs/commands (HP Image Assistant, Dell Command Update, custom
- * scripts) with their own numbering, so neither the backend enricher nor the local catalog
- * fallback may explain them unless the rule opted in via `enrichErrorCodes` (the agent then
- * stamps `enrichErrorCodes: true` into the data). The raw code always travels.
- */
-const GATHER_RULE_SOURCE = 'GatherRuleExecutor';
-const ENRICH_OPT_IN_KEY = 'enrichErrorCodes';
-
-function isOptedOutGatherEvent(data: Record<string, unknown>, source: string | null | undefined): boolean {
-  if (typeof source !== 'string' || source.toLowerCase() !== GATHER_RULE_SOURCE.toLowerCase()) return false;
-  const marker = data[ENRICH_OPT_IN_KEY];
-  return !(marker === true || (typeof marker === 'string' && marker.toLowerCase() === 'true'));
-}
-
-/**
- * `errorCode` + `errorText` for a key event, only when the payload carries a code. The text
- * comes from the backend-enriched `*Info` sibling (symbol + catalog meaning); an older
- * response without the sibling falls back to the server's own catalog. A code the catalog
- * does not know is still surfaced as errorCode, without errorText. Gather-rule events
- * (`source === GatherRuleExecutor`) get catalog text only when their rule opted in.
- */
-export function keyEventErrorCode(
-  data: Record<string, unknown> | undefined,
-  source?: string | null,
-): { errorCode?: string; errorText?: string } {
-  if (!data) return {};
-  const suppressCatalogText = isOptedOutGatherEvent(data, source);
-  for (const [codeKey, infoKey] of ERROR_CODE_KEYS) {
-    const raw = data[codeKey];
-    if (raw === undefined || raw === null || raw === '' || raw === 0 || raw === '0') continue;
-    const errorCode = String(raw);
-    if (suppressCatalogText) return { errorCode };
-    const info = data[infoKey] as { description?: unknown; symbol?: unknown } | undefined;
-    let symbol: string | undefined;
-    let description: string | undefined;
-    if (info && typeof info === 'object' && typeof info.description === 'string') {
-      description = info.description;
-      symbol = typeof info.symbol === 'string' ? info.symbol : undefined;
-    } else {
-      try {
-        const hit = lookupErrorCode(errorCode);
-        if (hit.found && 'description' in hit) { description = hit.description; symbol = hit.symbol; }
-      } catch {
-        // Catalog unavailable: the raw code still travels.
-      }
-    }
-    if (!symbol && codeKey === 'hresult' && typeof data.hresultSymbol === 'string' && data.hresultSymbol !== 'WU_E_UNKNOWN') {
-      symbol = data.hresultSymbol;
-    }
-    const errorText = [symbol, description].filter(Boolean).join(' — ');
-    return errorText ? { errorCode, errorText } : { errorCode };
-  }
-  return {};
 }

@@ -4,13 +4,16 @@ import { logSearchZeroHit } from '../telemetry.js';
 import { defineOp, type OperationRegistry } from './operation-tool.js';
 import type { CatalogContext } from './catalog.js';
 import type { SearchProvider, SearchResult } from '../search-provider.js';
-import { READ_ONLY, MAX_RESULT_SIZE_CHARS, toolResultText, SessionIdSchema, isBenignHealthDetectionReport, tenantIdDescription } from './shared.js';
+import { READ_ONLY, MAX_RESULT_SIZE_CHARS, toolResultText, SessionIdSchema, isBenignHealthDetectionReport, tenantIdDescription, boundedWindowInput, windowBounds } from './shared.js';
+import { keyEventErrorCode } from '../session-key-events.js';
+import { scriptNameField, scriptNamesOf } from '../script-names.js';
 import type {
+  EnrollmentEvent,
   GetSessionEventsResponse,
   QueryRawEventsResponse,
   SearchSessionsResponse,
 } from '../generated/wire-types.generated.js';
-import { ALL_EVENT_TYPES } from '../resource-catalog.js';
+import { ALL_EVENT_TYPES, withEventTypeNote } from '../resource-catalog.js';
 import { EVENT_TYPE_DESCRIPTIONS } from '../event-type-descriptions.js';
 import { scanLexical } from '../search-provider.js';
 import { errorCodeSearchDocuments, lookupErrorCode } from '../error-code-catalog.js';
@@ -21,7 +24,7 @@ type EventEntry = {
   eventType?: string; severity?: string; source?: string;
   message?: string; timestamp?: string; phase?: string | number;
   data?: Record<string, unknown>; _sessionId?: string;
-  sessionId?: string;
+  sessionId?: string; tenantId?: string;
 };
 
 /**
@@ -228,6 +231,17 @@ function sessionIdFromPartitionKey(pk: unknown): string | undefined {
   return i >= 0 ? pk.slice(i + 1) : undefined;
 }
 
+/** The tenant of the same key. */
+function tenantIdFromPartitionKey(pk: unknown): string | undefined {
+  return typeof pk === 'string' && pk.includes('_') ? pk.slice(0, pk.indexOf('_')) : undefined;
+}
+
+/** The event time a raw row's key begins with (yyyyMMddHHmmssfff_…, UTC) as an ISO instant. */
+function timeFromRowKey(rowKey: unknown): string | undefined {
+  const m = typeof rowKey === 'string' ? /^(\d{4})(\d\d)(\d\d)(\d\d)(\d\d)(\d\d)(\d{3})_/.exec(rowKey) : null;
+  return m ? `${m[1]}-${m[2]}-${m[3]}T${m[4]}:${m[5]}:${m[6]}.${m[7]}Z` : undefined;
+}
+
 /**
  * Map a verbatim raw /api/raw/events row into the camelCase `EventEntry` the scorer and result
  * projection expect. THIS is the cross-session-regression fix: the walk was switched to the raw
@@ -249,10 +263,13 @@ export function normalizeRawEvent(raw: RawEventRow): EventEntry {
     source: (raw.Source ?? raw.source) as string | undefined,
     severity: rawSeverityToName(raw.Severity ?? raw.severity),
     phase: (raw.Phase ?? raw.phase) as string | number | undefined,
-    timestamp: (raw.Timestamp ?? raw.timestamp) as string | undefined,
+    // When the event happened. The row's own Timestamp is the storage write time, minutes to hours later for a
+    // device that was offline; it only stands in for a row that carries neither the column nor a dated key.
+    timestamp: (raw.OccurredUtc ?? raw.timestamp ?? timeFromRowKey(raw.RowKey) ?? raw.Timestamp) as string | undefined,
     data: parseRawData(raw.DataJson ?? raw.data),
     sessionId,
     _sessionId: sessionId,
+    tenantId: (raw.TenantId as string | undefined) ?? tenantIdFromPartitionKey(raw.PartitionKey),
   };
 }
 
@@ -289,6 +306,7 @@ export async function fetchEventsViaIndex(
   fetchPage: PageFetcher = defaultPageFetcher,
   now: () => number = Date.now,
   concurrency: number = TYPE_WALK_CONCURRENCY,
+  window: { from?: string; to?: string } = {},
 ): Promise<{ events: EventEntry[]; truncated: boolean; anySucceeded: boolean }> {
   const perType: EventEntry[][] = candidates.map(() => []);
   let truncated = false;
@@ -301,7 +319,10 @@ export async function fetchEventsViaIndex(
     const events = perType[index];
     // First page from params; subsequent pages follow the backend's nextLink
     // verbatim (followNextLink enforces path-equality against basePath).
-    let path = followNextLink(basePath, { eventType, tenantId, pageSize: RAW_EVENTS_PAGE_SIZE }, undefined);
+    let path = followNextLink(
+      basePath,
+      { eventType, tenantId, startedAfter: window.from, startedBefore: window.to, pageSize: RAW_EVENTS_PAGE_SIZE },
+      undefined);
     let pages = 0;
 
     for (;;) {
@@ -367,7 +388,7 @@ export function recallSummary(searchMethod: string, truncated: boolean, entityRe
       truncated: true,
       recallNote:
         'The scan stopped at its page/time budget before draining every matching session, so results are ' +
-        'incomplete. Narrow the query (a sessionId or tighter keywords), or use ' +
+        'incomplete. Narrow it (sessionId, eventType, a shorter window or tighter keywords), or use ' +
         'find_sessions(by="event") / query_events(mode="timeline") for exhaustive per-type recall.' +
         (entityRecallHint ? ` ${entityRecallHint}` : ''),
     };
@@ -492,7 +513,8 @@ const FAILURE_TYPE_BUMP = 0.05;
  * question is about are fetched first:
  *   1. the confirmed entity types (confirmedEntityTypes);
  *   2. the other types a rare (RARE_THRESHOLD), non-problem word selects that is not everyday product language;
- *   3. every other type by relevance: its semantic score, plus the bump of the best query word that selects it
+ *   3. for a query that names an error code, the types that carry one (ERROR_CODE_EVENT_TYPES);
+ *   4. every other type by relevance: its semantic score, plus the bump of the best query word that selects it
  *      (SPECIFIC_WORD_BUMP or OTHER_WORD_BUMP), plus FAILURE_TYPE_BUMP for a failure type on a problem query.
  * Ties keep the orderBySelectivity order. Ranking by the rarity of a word among the type names alone walked the
  * types of an everyday word first ("device restarted unexpectedly" walked device_blocked, device_location and
@@ -523,9 +545,11 @@ export function orderByRelevance(types: string[], keywords: string[], specificit
       && !isProblemIntentKeyword(kw) && !evidence.isGeneric(kw))
     .flatMap((kw) => [...(typesOf.get(kw) ?? [])]));
   const given = new Set(types);
+  const namesCode = keywords.some((kw) => errorCodeOf(kw) !== undefined);
   return [...new Set([
     ...confirmedEntityTypes(keywords, specificity, evidence, typesOf).filter((type) => given.has(type)),
     ...byRelevance.filter((type) => rareWordTypes.has(type)),
+    ...(namesCode ? byRelevance.filter((type) => ERROR_CODE_EVENT_TYPES.has(type)) : []),
     ...byRelevance,
   ])];
 }
@@ -580,7 +604,10 @@ export async function selectEventTypeCandidates(
   keywords: string[],
   eventTypeIndex?: SearchProvider,
 ): Promise<EventTypeCandidates> {
-  const keywordCandidates = extractEventTypeCandidates(keywords);
+  const keywordCandidates = [...new Set([
+    ...extractEventTypeCandidates(keywords),
+    ...(keywords.some((kw) => errorCodeOf(kw) !== undefined) ? ERROR_CODE_EVENT_TYPES : []),
+  ])];
   const none = { candidates: keywordCandidates, semanticTypeScores: new Map<string, number>(), nameTypeScores: new Map<string, number>(), semanticRan: false };
   if (!eventTypeIndex || !eventTypeIndex.semanticCapable || eventTypeIndex.size === 0) return none;
 
@@ -598,6 +625,20 @@ export async function selectEventTypeCandidates(
   return { candidates: [...new Set([...keywordCandidates, ...semanticTypeScores.keys()])], semanticTypeScores, nameTypeScores, semanticRan: true };
 }
 
+/** What a search is limited to besides its words: one event type, and a window on the event time. */
+interface EventScope { eventType?: string; from?: string; to?: string }
+
+/** The scope as a test, for the reads the backend does not filter (one session's events). */
+function inScope({ eventType, from, to }: EventScope): (e: { eventType?: string; timestamp?: string }) => boolean {
+  const [start, end] = [from === undefined ? -Infinity : Date.parse(from), to === undefined ? Infinity : Date.parse(to)];
+  const windowed = from !== undefined || to !== undefined;
+  return (e) => {
+    if (eventType !== undefined && e.eventType !== eventType) return false;
+    const at = windowed ? Date.parse(e.timestamp ?? '') : 0;
+    return !windowed || (at >= start && at <= end);
+  };
+}
+
 /** Fetch events for a single session, or across sessions via the paginated index walk. */
 async function fetchSessionEvents(
   sessionId: string | undefined,
@@ -608,6 +649,7 @@ async function fetchSessionEvents(
   eventTypeIndex?: SearchProvider,
   keywordSpecificity: Map<string, number> = new Map(),
   isGeneric: (keyword: string) => boolean = () => false,
+  only: EventScope = {},
 ): Promise<{
   events: EventEntry[]; sessionIds: string[]; searchMethod: string; truncated: boolean;
   semanticTypeScores: Map<string, number>; nameTypeScores: Map<string, number>; semanticRan: boolean;
@@ -620,12 +662,16 @@ async function fetchSessionEvents(
   if (sessionId) {
     const q = buildQuery({ tenantId } as Record<string, string | undefined>);
     const data = await apiFetch<GetSessionEventsResponse>(`/api/sessions/${sessionId}/events${q}`);
-    return { events: data?.events ?? [], sessionIds: [sessionId], searchMethod: 'direct-session', truncated: false, semanticTypeScores: noSemanticScores, nameTypeScores: noSemanticScores, semanticRan: false };
+    return { events: (data?.events ?? []).filter(inScope(only)), sessionIds: [sessionId], searchMethod: 'direct-session', truncated: false, semanticTypeScores: noSemanticScores, nameTypeScores: noSemanticScores, semanticRan: false };
   }
 
   // Multi-session: paginated index walk per candidate event type.
   if (queryKeywords && queryKeywords.length > 0) {
-    const { candidates: ranked, semanticTypeScores, nameTypeScores, semanticRan } = await selectEventTypeCandidates(query, queryKeywords, eventTypeIndex);
+    const { candidates: ranked, semanticTypeScores, nameTypeScores, semanticRan } = only.eventType === undefined
+      ? await selectEventTypeCandidates(query, queryKeywords, eventTypeIndex)
+      // The caller named the type: nothing to choose, and each of its events belongs to the answer (the full
+      // semantic score keeps one without a query word, ranked behind those with one).
+      : { candidates: [only.eventType], semanticTypeScores: new Map([[only.eventType, 1]]), nameTypeScores: noSemanticScores, semanticRan: false };
     if (ranked.length > 0) {
       // Walk the types the question names first, so the specific type the user named (bitlocker_status,
       // agent_shutdown) is fetched before a high-volume generic type (enrollment_failed) drains the budget.
@@ -636,7 +682,8 @@ async function fetchSessionEvents(
       const candidates = ordered.slice(0, MAX_EVENT_TYPE_CANDIDATES);
       const candidatesDropped = ordered.length > candidates.length;
       const basePath = pickGlobalOrTenantPath('/api/global/raw/events', '/api/raw/events', tenantId);
-      const { events, truncated, anySucceeded } = await fetchEventsViaIndex(candidates, basePath, tenantId, budget);
+      const { events, truncated, anySucceeded } =
+        await fetchEventsViaIndex(candidates, basePath, tenantId, budget, undefined, undefined, undefined, only);
       if (anySucceeded) {
         // No event appears in more than one single-type walk, so the only
         // overlap across walks is sessions — union them.
@@ -666,7 +713,7 @@ async function fetchSessionEvents(
     ids.map(async (sid) => {
       try {
         const d = await apiFetch<GetSessionEventsResponse>(`/api/sessions/${sid}/events${q}`);
-        return (d?.events ?? []).map((e) => ({ ...e, _sessionId: sid }));
+        return (d?.events ?? []).filter(inScope(only)).map((e) => ({ ...e, _sessionId: sid }));
       } catch { return [] as EventEntry[]; }
     }),
   );
@@ -770,6 +817,47 @@ export function extractErrorCodeNeedles(query: string): string[] {
   return [...needles];
 }
 
+/**
+ * The event types whose payload or message carries an error code, as the agent writes them. A code selects no type by
+ * its letters and embeds as noise, so a search that names one walks these.
+ */
+const ERROR_CODE_EVENT_TYPES: ReadonlySet<string> = new Set([
+  'app_install_failed', 'script_failed', 'enrollment_failed', 'esp_failure', 'esp_provisioning_status',
+  'esp_appx_failure_analysis', 'windows_update_failed', 'office_install_failed', 'hello_provisioning_failed',
+  'ime_token_failure', 'modern_deployment_error',
+]);
+
+export interface ErrorCodeTerm {
+  /** 0x and eight digits. */
+  code: string;
+  /** Finds the code in a lowercased event text, in every spelling events carry. */
+  pattern: RegExp;
+}
+
+/**
+ * The error code a search keyword is, or undefined: hex with 0x, eight hex digits that begin as failure codes do (the
+ * short ids of sessions, scripts and apps are eight hex digits too), or an HRESULT as its signed or unsigned decimal. Events write the same code in any of these ("0x80248007" is -2145091577 in an IME
+ * report), and codes of one family share their first digits, so a code matches as a whole in each spelling and never
+ * by the word-prefix rule.
+ */
+export function errorCodeOf(keyword: string): ErrorCodeTerm | undefined {
+  const m = /^(?:0x([0-9a-f]{3,8})|(?=80|81|87d|c00|caa)([0-9a-f]{8})|(-\d{8,10}|\d{10}))$/.exec(keyword);
+  if (!m) return undefined;
+  const value = m[3] === undefined ? parseInt(m[1] ?? m[2], 16) : Number(m[3]);
+  if (value < -0x8000_0000 || value > 0xffff_ffff || (m[3] !== undefined && value > 0 && value < 0x8000_0000)) return undefined;
+  const unsigned = value >>> 0;
+  const digits = unsigned.toString(16);
+  // Below 0x80000000 a code's decimal is a plain number (an exit code, a duration), so only its 0x form is certain.
+  const spellings = unsigned < 0x8000_0000
+    ? [`(?<![0-9a-z])0x0*${digits}(?![0-9a-z])`]
+    : [
+        `(?<![0-9a-z-])(?:0x)?${digits}(?![0-9a-z]|-[0-9a-f]{4}-)`,
+        `(?<!\\d)${unsigned | 0}(?!\\d)`,
+        `(?<![\\d-])${unsigned}(?!\\d)`,
+      ];
+  return { code: `0x${digits.padStart(8, '0')}`, pattern: new RegExp(spellings.join('|')) };
+}
+
 /** Rules and IME patterns an unknown code's answer names. */
 const MAX_NAMED_RULES = 5;
 
@@ -839,9 +927,9 @@ const PROBLEM_INTENT_STEMS = [
   'problem', 'issue', 'stall', 'retry', 'retries', 'missing',
 ];
 
-/** True when a single keyword carries failure/anomaly intent (prefix-aware, both directions). */
+/** True when a single keyword carries failure/anomaly intent (prefix-aware, both directions) or is an error code. */
 export function isProblemIntentKeyword(kw: string): boolean {
-  return PROBLEM_INTENT_STEMS.some((stem) => kw.startsWith(stem) || (kw.length >= 4 && stem.startsWith(kw)));
+  return errorCodeOf(kw) !== undefined || PROBLEM_INTENT_STEMS.some((stem) => kw.startsWith(stem) || (kw.length >= 4 && stem.startsWith(kw)));
 }
 
 /** True when the query keywords imply the caller is looking for a problem. */
@@ -1054,19 +1142,19 @@ type PrefixTerm = { concept: number; head: string };
  * mid-word substring: they are short (stall/hang/reset/…), "stall" sits inside "in[stall]" and "hang"
  * inside "c[hang]e", so a substring check would make a "timeout" query match every app_install_* event.
  *
- * The same holds for a keyword shorter than MIN_PREFIX_LEN made of letters and digits only (shortConceptRule): as
+ * The same holds for a keyword shorter than MIN_PREFIX_LEN made of letters and digits only (conceptRule): as
  * a substring "ime" matched "t[ime]out", "ip" matched "scr[ip]t" and "do" matched "win[do]ws" and "[do]wnload".
  */
 export type ConceptMatcher = {
   readonly concepts: readonly string[];
   /** Terms by the headKey of their first three characters. */
   readonly termsByKey: ReadonlyMap<number, readonly PrefixTerm[]>;
-  /** Per concept, how its keyword itself matches a field (shortConceptRule). */
+  /** Per concept, how its keyword itself matches a field (conceptRule). */
   readonly rules: readonly ConceptRule[];
 };
 
-/** How a concept's keyword matches a field: anywhere, at the start of a field word, or as a whole field word. */
-type ConceptRule = 'substring' | 'wordStart' | 'wholeWord';
+/** How a concept's keyword matches a field: anywhere, at the start of a field word, as a whole field word, or an error code in any of its spellings. */
+type ConceptRule = 'substring' | 'wordStart' | 'wholeWord' | ErrorCodeTerm;
 
 /** Field words for the short-keyword rules: runs of letters and digits, so JSON quotes and brackets separate too. */
 const LETTER_DIGIT_RUNS_SPLIT = /[^\p{L}\p{N}]+/u;
@@ -1074,9 +1162,12 @@ const LETTER_DIGIT_RUNS_SPLIT = /[^\p{L}\p{N}]+/u;
 /**
  * A keyword of three letters or digits matches at the start of a field word ("app" keeps matching "apps" and
  * "application"), one of one or two only as a whole word ("do" matches "DO mode", not "download"). Any other keyword
- * matches as a substring; so does a short one with another character, which no field word could start with.
+ * matches as a substring; so does a short one with another character, which no field word could start with. An error
+ * code matches by its spellings (errorCodeOf).
  */
-function shortConceptRule(keyword: string): ConceptRule {
+function conceptRule(keyword: string): ConceptRule {
+  const code = errorCodeOf(keyword);
+  if (code) return code;
   if (keyword.length >= MIN_PREFIX_LEN || !/^[\p{L}\p{N}]+$/u.test(keyword)) return 'substring';
   return keyword.length === MIN_PREFIX_LEN - 1 ? 'wordStart' : 'wholeWord';
 }
@@ -1088,8 +1179,10 @@ function headKey(s: string): number {
 
 export function compileConcepts(queryKeywords: string[]): ConceptMatcher {
   const concepts = dedupeSynonymConcepts(queryKeywords);
+  const rules = concepts.map(conceptRule);
   const termsByKey = new Map<number, PrefixTerm[]>();
   concepts.forEach((keyword, concept) => {
+    if (typeof rules[concept] === 'object') return;
     for (const term of SYNONYM_LOOKUP.get(keyword) ?? [keyword]) {
       if (term.length < MIN_PREFIX_LEN) continue;
       const head = term.slice(0, MAX_PREFIX_LEN);
@@ -1099,7 +1192,7 @@ export function compileConcepts(queryKeywords: string[]): ConceptMatcher {
       else if (!terms.some((t) => t.concept === concept && t.head === head)) terms.push({ concept, head });
     }
   });
-  return { concepts, termsByKey, rules: concepts.map(shortConceptRule) };
+  return { concepts, termsByKey, rules };
 }
 
 /**
@@ -1115,11 +1208,16 @@ export function matchConcepts(e: EventEntry, { concepts, termsByKey, rules }: Co
     if (!text) continue;
     let runs: string[] | undefined;
     for (let c = 0; c < concepts.length; c++) {
-      if (fieldOf[c] >= 0 || !text.includes(concepts[c])) continue;
-      if (rules[c] !== 'substring') {
+      if (fieldOf[c] >= 0) continue;
+      const rule = rules[c];
+      if (typeof rule === 'object') {
+        if (!rule.pattern.test(text)) continue;
+      } else if (!text.includes(concepts[c])) {
+        continue;
+      } else if (rule !== 'substring') {
         runs ??= text.split(LETTER_DIGIT_RUNS_SPLIT);
         const keyword = concepts[c];
-        if (!runs.some(rules[c] === 'wordStart' ? (w) => w.startsWith(keyword) : (w) => w === keyword)) continue;
+        if (!runs.some(rule === 'wordStart' ? (w) => w.startsWith(keyword) : (w) => w === keyword)) continue;
       }
       fieldOf[c] = f;
       open--;
@@ -1141,9 +1239,20 @@ export function matchConcepts(e: EventEntry, { concepts, termsByKey, rules }: Co
   return fieldOf;
 }
 
+/** Rank an event gains per error code of the query it carries: more than any event without the code can reach. */
+const ERROR_CODE_RANK = 2;
+/** What is left of the rank of an event that carries none of the error codes the query names. */
+const ERROR_CODE_MISSING_FACTOR = 0.5;
+
 type ScoredEvent = {
   index: number;
+  /** The rank as a relevance from 0 to 1: what the caller sees and minScore cuts. */
   score: number;
+  /**
+   * What results are ordered by: the score before it is capped at 1. The failure boost alone lifts three matched words
+   * of four over the cap, so ordered by the capped score every failure of a type tied, whatever else it matched.
+   */
+  rank: number;
   matchedKeywords: string[];
   bestFields: string[];
 };
@@ -1214,9 +1323,14 @@ export function scoreEvent(
   const matched: string[] = [];
   const bestFields = new Set<string>();
   let entityTypeMatch = false;
+  let codes = 0;
+  let codesFound = 0;
 
   for (let c = 0; c < concepts.length; c++) {
+    const isCode = typeof matcher.rules[c] === 'object';
+    if (isCode) codes++;
     if (fieldOf[c] < 0) continue;
+    if (isCode) codesFound++;
     const kw = concepts[c];
     const field = SCORED_FIELDS[fieldOf[c]];
     totalScore += field.weight;
@@ -1250,11 +1364,13 @@ export function scoreEvent(
   // loosely-related type can't outrank a real failure on a problem query.
   const semanticScore = semanticFloor * intent;
 
-  const score = Math.min(Math.max(lexicalScore, semanticScore), 1.0);
+  const rank = Math.max(lexicalScore, semanticScore) * (codes > 0 && codesFound === 0 ? ERROR_CODE_MISSING_FACTOR : 1)
+    + codesFound * ERROR_CODE_RANK;
 
   return {
     index: 0, // set by caller
-    score,
+    score: Math.min(rank, 1),
+    rank,
     matchedKeywords: matched,
     // No literal keyword hit → the event surfaced purely on semantic type-relevance.
     bestFields: matched.length > 0 ? Array.from(bestFields) : ['eventType(semantic)'],
@@ -1290,6 +1406,15 @@ export async function scoreEvents(
     if (result && result.score >= minScore) scored.push({ ...result, index: i, event: events[i] });
   }
   return scored;
+}
+
+/**
+ * Orders scored events for the result list: strongest first, and among equals the newest where `newestFirst` (a search
+ * across sessions, whose question is about now). One session's events keep the order they were recorded in.
+ */
+export function rankEvents<T extends { rank: number; event: EventEntry }>(scored: T[], newestFirst: boolean): T[] {
+  const at = new Map(newestFirst ? scored.map((s) => [s, Date.parse(s.event.timestamp ?? '') || 0] as const) : []);
+  return scored.sort((a, b) => b.rank - a.rank || (at.get(b) ?? 0) - (at.get(a) ?? 0));
 }
 
 /**
@@ -1344,6 +1469,38 @@ export function diversifyBySession<T extends { event: EventEntry }>(
   return picked;
 }
 
+/**
+ * Per error code of the query, how many of the scored events carry it; undefined for a query without one. A code no
+ * event carries is the answer to such a question, and results that match only the other words must not hide it.
+ */
+export function errorCodeHits(
+  keywords: string[], scored: ReadonlyArray<{ matchedKeywords: string[] }>,
+): { hitsInScan: Record<string, number>; note?: string } | undefined {
+  const codes = keywords.flatMap((keyword) => {
+    const term = errorCodeOf(keyword);
+    return term ? [{ code: term.code, hits: scored.filter((s) => s.matchedKeywords.includes(keyword)).length }] : [];
+  });
+  if (codes.length === 0) return undefined;
+  const absent = codes.filter((c) => c.hits === 0).map((c) => c.code);
+  return {
+    hitsInScan: Object.fromEntries(codes.map((c) => [c.code, c.hits])),
+    ...(absent.length > 0 ? { note: `No scanned event carries ${absent.join(', ')}; the results match the other words of the query.` } : {}),
+  };
+}
+
+const asEnrollmentEvent = (e: EventEntry): Partial<EnrollmentEvent> => ({ eventType: e.eventType, data: e.data });
+
+/** The names of the scripts among the events, looked up in each event's own tenant (`tenantId` when the search has one). */
+async function scriptNamesByTenant(events: EventEntry[], tenantId: string | undefined): Promise<Map<string, string>> {
+  const byTenant = new Map<string | undefined, EventEntry[]>();
+  for (const e of events) {
+    const tenant = tenantId ?? e.tenantId;
+    byTenant.set(tenant, [...(byTenant.get(tenant) ?? []), e]);
+  }
+  const names = await Promise.all([...byTenant].map(([tenant, own]) => scriptNamesOf(own.map(asEnrollmentEvent), tenant)));
+  return new Map(names.flatMap((m) => [...m]));
+}
+
 export interface MatchedType {
   eventType: string;
   bestScore: number;
@@ -1356,29 +1513,29 @@ export interface MatchedType {
 /**
  * Every event type with a scored hit, strongest first. The events of one type score alike, so the
  * strongest type can fill every result slot (live: all 50 of topK 50) while a weaker but right type
- * stays out of view; this overview names each type the search scored. Ties on the best score keep the
- * order of `scored` — the handler passes it score-sorted with a stable sort, so tied types keep the
- * order the scan met them. Counts cover the scanned events only. At most `limit` entries — as many as the
+ * stays out of view; this overview names each type the search scored, ordered like the results: by the best
+ * rank, ties in the order of `scored` (the handler passes it ranked). Counts cover the scanned events only. At most `limit` entries — as many as the
  * index walk takes types — the rest are only counted (`matchedTypesOmitted`; the legacy fallback can score more).
  */
-export function summarizeMatchedTypes<T extends { score: number; event: EventEntry }>(
+export function summarizeMatchedTypes<T extends { score: number; rank: number; event: EventEntry }>(
   scored: T[],
   limit = MAX_EVENT_TYPE_CANDIDATES,
 ): { matchedTypes: MatchedType[]; omitted: number } {
-  const byType = new Map<string, { best: number; first: number; hits: number; sessions: Set<string> }>();
+  const byType = new Map<string, { best: number; bestRank: number; first: number; hits: number; sessions: Set<string> }>();
   scored.forEach((s, i) => {
     const type = s.event.eventType ?? 'unknown';
     let entry = byType.get(type);
     if (!entry) {
-      entry = { best: s.score, first: i, hits: 0, sessions: new Set() };
+      entry = { best: s.score, bestRank: s.rank, first: i, hits: 0, sessions: new Set() };
       byType.set(type, entry);
     }
     entry.best = Math.max(entry.best, s.score);
+    entry.bestRank = Math.max(entry.bestRank, s.rank);
     entry.hits++;
     const sid = s.event._sessionId ?? s.event.sessionId;
     if (sid) entry.sessions.add(sid);
   });
-  const ranked = [...byType.entries()].sort(([, a], [, b]) => b.best - a.best || a.first - b.first);
+  const ranked = [...byType.entries()].sort(([, a], [, b]) => b.bestRank - a.bestRank || a.first - b.first);
   return {
     matchedTypes: ranked.slice(0, limit).map(([eventType, e]) => ({
       eventType,
@@ -1537,12 +1694,15 @@ export function addSearchOperations(reg: OperationRegistry, ctx: CatalogContext)
         .describe('Minimum relevance score (0-1). Defaults: 0.1 (fast) / 0.05 (deep). Lower surfaces weaker matches.'),
       keywords: z.array(z.string().max(MAX_SEARCH_KEYWORD_CHARS)).max(MAX_SEARCH_KEYWORDS).optional()
         .describe('Additional exact keywords, merged (case-insensitively) with those auto-extracted from the query.'),
+      eventType: z.string().optional().describe('Search only events of this type.'),
+      ...boundedWindowInput(),
       guaranteedTopRanked: z.coerce.number().min(0).max(50).optional().default(3)
         .describe('How many top hits (by pure score) stay at the head in rank order, exempt from cross-session diversification (default 3). Set =topK to disable diversification, 0 for maximum session spread. Ignored with sessionId.'),
     },
-    argPolicy: { query: 'text', depth: 'plain', topK: 'plain', minScore: 'plain', keywords: 'text', guaranteedTopRanked: 'plain' },
+    argPolicy: { query: 'text', depth: 'plain', topK: 'plain', minScore: 'plain', keywords: 'text', eventType: 'plain', guaranteedTopRanked: 'plain' },
     run: async (args) => {
-      const { query, sessionId, tenantId: rawTenantId, depth, keywords, guaranteedTopRanked } = args;
+      const { query, sessionId, tenantId: rawTenantId, depth, keywords, eventType, guaranteedTopRanked } = args;
+      const window = windowBounds(args);
       // Delegated (MSP): require a managed tenantId (no cross-tenant aggregate); no-op for others.
       const tenantId = enforceDelegatedTenant(rawTenantId);
       const preset = DEPTH_PRESETS[depth];
@@ -1567,25 +1727,31 @@ export function addSearchOperations(reg: OperationRegistry, ctx: CatalogContext)
       const isGeneric = genericWordTest([knowledgeBase, docs?.vector]);
 
       const { events, sessionIds, searchMethod, truncated, semanticTypeScores, nameTypeScores, semanticRan } =
-        await fetchSessionEvents(sessionId, tenantId, queryKeywords, preset.budget, query, eventTypeIndex, keywordSpecificity, isGeneric);
+        await fetchSessionEvents(sessionId, tenantId, queryKeywords, preset.budget, query, eventTypeIndex, keywordSpecificity, isGeneric, { eventType, ...window });
 
       const boostFailures = queryHasProblemIntent(queryKeywords);
       const scored = await scoreEvents(events, queryKeywords, boostFailures, semanticTypeScores, keywordSpecificity, minScore, isGeneric);
 
-      scored.sort((a, b) => b.score - a.score);
-      const results = diversifyBySession(scored, topK, 2, guaranteedTopRanked).map((s) => ({
+      rankEvents(scored, !sessionId);
+      const errorCodes = errorCodeHits(queryKeywords, scored);
+      const top = diversifyBySession(scored, topK, 2, guaranteedTopRanked);
+      const scriptNames = await scriptNamesByTenant(top.map((s) => s.event), tenantId);
+      const results = top.map((s) => ({
         score: Math.round(s.score * 1000) / 1000,
         matchedKeywords: s.matchedKeywords,
         bestFields: s.bestFields,
         // Present only when true — surfaced purely on semantic type-relevance, no keyword hit.
         semanticOnly: s.matchedKeywords.length === 0 ? true : undefined,
         sessionId: s.event._sessionId ?? sessionId,
+        ...(sessionId || tenantId ? {} : { tenantId: s.event.tenantId }),
         eventType: s.event.eventType,
         severity: s.event.severity,
         source: s.event.source,
         phase: s.event.phase,
         timestamp: s.event.timestamp,
         message: s.event.message,
+        ...scriptNameField(asEnrollmentEvent(s.event), scriptNames),
+        ...keyEventErrorCode(s.event.data, s.event.source),
       }));
 
       // Distinct session UUIDs behind the ranked hits — the set to drill into next.
@@ -1599,8 +1765,12 @@ export function addSearchOperations(reg: OperationRegistry, ctx: CatalogContext)
         logSearchZeroHit('query_events.search', query, { eventsFetched: events.length, sessionsSearched: sessionIds.length });
       }
 
+      // Judged by what was read, not by what matched: a misspelled type reads nothing.
+      const { eventTypeNote } = withEventTypeNote({ count: events.length }, eventType, !sessionId && !window.from && !window.to);
+
       return toolResultText({
         query,
+        ...(window.from || window.to ? { window } : {}),
         // Honest reporting: semantic type-selection contributed only when the
         // per-type cosine map is non-empty. Single-session, legacy-fallback,
         // fuse-backend and embedder-failure paths all rank purely by keyword.
@@ -1618,9 +1788,11 @@ export function addSearchOperations(reg: OperationRegistry, ctx: CatalogContext)
         ...(typeOverview ? { matchedTypes: typeOverview.matchedTypes } : {}),
         ...(typeOverview && typeOverview.omitted > 0 ? { matchedTypesOmitted: typeOverview.omitted } : {}),
         matchedSessionIds,
+        ...(errorCodes ? { errorCodes } : {}),
         ...recallSummary(searchMethod, truncated, truncated
           ? entityRecallHint(queryKeywords, keywordSpecificity, { semanticTypeScores, nameTypeScores, semanticRan, isGeneric })
           : undefined),
+        ...(eventTypeNote ? { eventTypeNote } : {}),
         results,
       }, MAX_RESULT_SIZE_CHARS.small);
     },

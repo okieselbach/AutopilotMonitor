@@ -708,7 +708,8 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
         count: data.items.length,
         offset: page.offset,
         sessions: data.items.map(({ status, startedAt, durationSeconds, ...row }) =>
-          withoutEmptyColumns({ ...row, installStatus: status, installStartedAt: startedAt, installSeconds: durationSeconds })),
+          // The table stores 0 where no duration was measured: left out, it cannot read as an instant install.
+          withoutEmptyColumns({ ...row, installStatus: status, installStartedAt: startedAt, installSeconds: durationSeconds || undefined })),
         ...(similarApps
           ? { appNameNote: similarApps.length > 0
               ? `No install matches. Apps of ${listed} with a similar name:`
@@ -1707,7 +1708,7 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
     annotations: READ_ONLY_OPEN,
     input: {
       query: z.string().describe(
-        'KQL, e.g. "traces | where message contains \'error\' | take 50" (single-quoted strings). The window (from, ' +
+        'KQL, e.g. "traces | where message contains \'error\' | take 50" (single-quoted strings, reserved names as [\'kind\']). The window (from, ' +
         'days or timespan) bounds the scan; ago() only filters inside it.'),
       ...boundedWindowInput(),
       timespan: z.string().optional()

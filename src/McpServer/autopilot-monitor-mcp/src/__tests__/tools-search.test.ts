@@ -1010,6 +1010,7 @@ describe('diversifyBySession', () => {
 describe('summarizeMatchedTypes', () => {
   const ev = (type: string | undefined, score: number, sid?: string, viaSessionId = false) => ({
     score,
+    rank: score,
     event: { eventType: type, ...(sid ? (viaSessionId ? { sessionId: sid } : { _sessionId: sid }) : {}) },
   });
 

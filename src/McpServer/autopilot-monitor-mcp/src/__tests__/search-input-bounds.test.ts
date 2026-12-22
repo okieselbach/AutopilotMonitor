@@ -269,7 +269,7 @@ describe('scoreEvents', () => {
       return r && r.score >= 0.05 ? [{ ...r, index }] : [];
     });
     expect(scored.length).toBeGreaterThan(0);
-    expect(scored.map(({ index, score, matchedKeywords, bestFields }) => ({ index, score, matchedKeywords, bestFields })))
+    expect(scored.map(({ index, score, rank, matchedKeywords, bestFields }) => ({ index, score, rank, matchedKeywords, bestFields })))
       .toEqual(expected);
   });
 

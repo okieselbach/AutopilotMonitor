@@ -57,6 +57,14 @@ describe('find_sessions(by="app")', () => {
     ]);
   });
 
+  it('leaves the install seconds out where none were measured', async () => {
+    stubBackend(() => ({ success: true, total: 1, offset: 0, limit: 50, items: [{ ...install, durationSeconds: 0 }] }));
+
+    const { body } = await find({ appName: 'Contoso VPN', tenantId: TENANT });
+
+    expect((body.sessions as object[])[0]).not.toHaveProperty('installSeconds');
+  });
+
   it('answers an unknown name with the similar ones and their installs', async () => {
     stubBackend((url) => url.pathname.endsWith('/list')
       ? { success: true, apps: [app('Contoso VPN Client', 40, 3), app('Fabrikam Notes', 90), app('Contoso Portal', 70)] }

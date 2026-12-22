@@ -91,11 +91,13 @@ export function catalogSpecs(ctx: CatalogContext): ToolSpec[] {
             'blind spot — read it before treating a missing event as proof that something did not happen. ' +
             'coverage.clockSteps (only after a device clock step of 5 minutes or more) says which times around each step ' +
             `are off: ${TIMELINE_ORDER_DOCS_URL}#the-device-clock-was-wrong. The timeline ` +
-            'keeps the 50 most relevant key events: errors, phase transitions, warnings, then outcomes (app installed or ' +
-            'skipped, script completed, app summary) before starts; noise filtered. stats.keyEventsDropped counts per ' +
+            'keeps the 50 most relevant key events: errors, phase transitions, warnings, starts of apps and scripts that ' +
+            'failed or never ended, outcomes (app installed or skipped, script completed, app summary), other starts, and ' +
+            'last remediations that found nothing to fix and starts of scripts that ended; noise filtered. stats.keyEventsDropped counts per ' +
             'eventType what the cap left out, with its time span: query_events(mode="timeline", sessionId, eventType) ' +
-            'returns those. stats.keyEventsFolded counts app summaries the next one superseded and an app\'s second ' +
-            'Installing after its download. phase is left out where the event has none. A key event with an error code ' +
+            'returns those. A row with repeated stands for count events that say the same (only a duration in the ' +
+            'message may differ), from timestamp to lastAt. stats.keyEventsFolded counts the events behind such rows, ' +
+            'app summaries the next one superseded and an app\'s second Installing after its download. phase is left out where the event has none. A key event with an error code ' +
             'shows errorCode and errorText. Event payloads (data) are not included: query_events(mode="timeline") ' +
             'returns them, view=record the full metadata. stats.appInstalls with source=app_tracking_summary is the ' +
             'IME\'s own state of every app it tracked in every ESP phase, each app once, as of reportedAt; the ' +
@@ -173,7 +175,7 @@ export function catalogSpecs(ctx: CatalogContext): ToolSpec[] {
         pageSize: z.coerce.number().int().min(1).max(1000).optional()
           .describe('Rows per page (default 50 on the first page). raw with DataJson in the projection: at most 100.'),
         ...windowWireArgs({
-          scope: 'raw',
+          scope: 'search, raw',
           days: 'window on the event time, days before to or now.',
           to: 'window end (default now).',
         }),
@@ -185,7 +187,9 @@ export function catalogSpecs(ctx: CatalogContext): ToolSpec[] {
             'Candidate event types are chosen semantically and lexically, then each event is scored by prefix- and ' +
             'synonym-aware keyword matching blended with its type\'s relevance, so intent-only queries hit without ' +
             'literal overlap. semanticOnly flags hits without a keyword match. Problem wording (error, fail, stuck, ' +
-            'timeout) lifts failure and Warning events. Only the top topK return: compare resultCount with ' +
+            'timeout) lifts failure and Warning events; across sessions the newest of equal hits comes first. An event ' +
+            'with an error code the query names leads, in any spelling (0x80070002 = -2147024894); errorCodes counts the ' +
+            'scanned events per code. Only the top topK return: compare resultCount with ' +
             'eventsMatched; matchedSessionIds are the sessions to drill into. Without sessionId, recall is driven by ' +
             'event TYPES: a concept with no related type does not surface even inside another event\'s data — pass a ' +
             'sessionId for a complete scan. One type\'s events score alike and can fill every result: matchedTypes lists ' +
@@ -237,15 +241,16 @@ export function catalogSpecs(ctx: CatalogContext): ToolSpec[] {
       operations: {
         filters: {
           line: 'by status, device, versions, dates, network, Autopilot profile or deviceProperties; format="raw" returns the literal stored rows.',
-          notes: `${FILLED_PAGE_NOTE} For counting, fields="sessionId,status" is enough.`,
+          notes: `${FILLED_PAGE_NOTE} The newest session comes first${ga ? ', across tenants too; only with deviceProperties one tenant follows the other' : ''}. ` +
+            'For counting, fields="sessionId,status" is enough.',
         },
         event: {
           line: 'sessions that contain an event type (e.g. app_install_failed).',
-          notes: `${FILLED_PAGE_NOTE}${ga ? ' Across tenants the newest session comes first only with a window (days, from); without one tenant follows tenant.' : ''}`,
+          notes: `${FILLED_PAGE_NOTE} The newest session comes first${ga ? ', across tenants too' : ''}.`,
         },
         cve: {
           line: 'sessions whose software inventory reported the CVE cveId (needs vulnerability scanning).',
-          notes: FILLED_PAGE_NOTE,
+          notes: `${FILLED_PAGE_NOTE}${ga ? ' Without tenantId one tenant follows the other.' : ''}`,
         },
         app: {
           line: 'installs of one app (appName), failed first.',
@@ -533,6 +538,8 @@ function metricsSpec(ctx: CatalogContext, tenantId: z.ZodType, continuation: z.Z
           'window (window.start to window.end): tenants.total = the tenants with such sessions, sessions.today = since ' +
           '00:00 UTC; a 7- or 30-day figure that would reach past a shorter window is left out (omitted names it). ' +
           'successRate = succeeded / (succeeded + failed) in percent: Incomplete and the open states are not in it. ' +
+          'performance covers every session with a duration (sampleCount), whatever its outcome; an open one counts ' +
+          `until now, at most 7 days${ga || delegated ? ': longer than the durations of get_metrics(metric="fleet"), which cover the succeeded ones' : ''}. ` +
           'Tenant scope adds sessions.totalAllTime (since signup, unaffected by days). users counts sign-ins to the ' +
           'portal and the MCP, not the people who enrolled devices, whatever the window: total = accounts on record, ' +
           'dailyLogins since 00:00 UTC, active7Days and active30Days the last 7 and 30 days. platformStats is ' +
@@ -642,7 +649,9 @@ function metricsSpec(ctx: CatalogContext, tenantId: z.ZodType, continuation: z.Z
           line: delegated
             ? 'enrollment stats plus the newest sessions across ALL your managed tenants (the one call without tenantId).'
             : 'enrollment stats plus the newest sessions across every tenant.',
-          notes: 'stats and window come with the first page only.',
+          notes:
+            'stats and window come with the first page only. The average and median duration cover the succeeded sessions; ' +
+            'get_metrics(metric="enrollments") counts every session with a duration and reads longer.',
         },
       } : {}),
       ...(ga ? {

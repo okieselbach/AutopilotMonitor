@@ -121,11 +121,16 @@ export function addRuleOperations(reg: OperationRegistry, ctx: CatalogContext): 
         .filter((f) => f?.label && !presentationPreview?.facts.some((rf) => rf.label === f.label))
         .map((f) => f.label);
 
+      // A {{token}} the evidence does not fill stays in the text, in the portal too. A rule that did not fire shows none.
+      const placeholdersNotFilled = data.result.verdict !== 'fired' ? [] : [...new Set(
+        JSON.stringify([interpolatedExplanation, interpolatedRemediation]).match(/\{\{[^{}]+\}\}/g) ?? [])];
+
       return toolResultText(
         {
           ...data,
           interpolatedExplanation,
           interpolatedRemediation,
+          ...(placeholdersNotFilled.length > 0 ? { placeholdersNotFilled } : {}),
           ...(presentationPreview !== undefined ? { presentationPreview } : {}),
           ...(factsNotRecorded.length > 0 ? { presentationFactsNotRecorded: factsNotRecorded } : {}),
         },
