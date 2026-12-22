@@ -6,7 +6,10 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using AutopilotMonitor.Functions.Helpers;
+using AutopilotMonitor.Functions.Pagination;
+using AutopilotMonitor.Functions.Security;
 using AutopilotMonitor.Shared.Pagination;
+using Azure.Data.Tables;
 
 namespace AutopilotMonitor.Functions.DataAccess.TableStorage
 {
@@ -30,9 +33,10 @@ namespace AutopilotMonitor.Functions.DataAccess.TableStorage
     /// fan-out.
     /// </para>
     /// <para>
-    /// Each partition reads at most <c>pageSize + 1</c> rows after the watermark. More rows exist
-    /// exactly when more than <c>pageSize</c> were read in total: if no partition reached its limit,
-    /// every partition is exhausted.
+    /// A page needs the first <c>pageSize + 1</c> rows after the watermark, the last one only to know that
+    /// more exist. Any single partition may hold all of them, but with hundreds of partitions few hold more
+    /// than a handful, so every partition is asked for a small first read and only those whose unread rows
+    /// can still belong on the page are read on (<see cref="FirstReadLimit"/>).
     /// </para>
     /// <para>
     /// That limit is a row count, not an Azure page size: Azure Tables refuses <c>$top</c> above
@@ -90,14 +94,91 @@ namespace AutopilotMonitor.Functions.DataAccess.TableStorage
             }
 
             var limit = pageSize + 1;
-            var rows = await BoundedFanOut.RunAsync(partitions, BoundedFanOut.CrossTenantConcurrency, async (partition, ct) =>
+            var all = partitions as IReadOnlyCollection<string> ?? partitions.ToList();
+            var firstRead = FirstReadLimit(limit, all.Count);
+            var rows = await ReadAsync(all, partition => BoundAfter(watermark, partition), firstRead).ConfigureAwait(false);
+            if (firstRead < limit)
             {
-                var read = await readPartition(partition, BoundAfter(watermark, partition), limit, ct).ConfigureAwait(false);
-                return read.Select(r => (Partition: partition, r.RowKey, r.Item)).ToList();
-            }, cancellationToken).ConfigureAwait(false);
+                var readOn = PartitionsToReadOn(rows.Select(r => (r.Partition, r.RowKey)), firstRead, limit);
+                rows.AddRange(await ReadAsync(
+                    readOn.Keys, partition => new RowKeyBound(readOn[partition], Inclusive: false), limit - firstRead).ConfigureAwait(false));
+            }
 
             return Merge(rows, pageSize);
+
+            Task<List<(string Partition, string RowKey, T Item)>> ReadAsync(
+                IEnumerable<string> from, Func<string, RowKeyBound?> boundOf, int rowLimit)
+                => BoundedFanOut.RunAsync(from, BoundedFanOut.CrossTenantConcurrency, async (partition, ct) =>
+                {
+                    var read = await readPartition(partition, boundOf(partition), rowLimit, ct).ConfigureAwait(false);
+                    return read.Select(r => (Partition: partition, r.RowKey, r.Item)).ToList();
+                }, cancellationToken);
         }
+
+        /// <summary>Smallest first read: below it a second round trip costs more than the rows it saves.</summary>
+        private const int MinFirstRead = 10;
+
+        /// <summary>
+        /// Rows the first read asks each partition for: four times its even share of the page, so that only a
+        /// partition with far more than its share is read twice.
+        /// </summary>
+        internal static int FirstReadLimit(int limit, int partitionCount)
+            => (int)Math.Min(limit, Math.Max(MinFirstRead, Math.Ceiling(4d * limit / Math.Max(1, partitionCount))));
+
+        /// <summary>
+        /// The partitions whose unread rows can still be among the first <paramref name="limit"/>, each with the
+        /// RowKey it was read up to. A partition that returned fewer than <paramref name="firstRead"/> rows has no
+        /// unread ones. The others are done when their last read row comes at or after the <paramref name="limit"/>th
+        /// of all rows read: more rows can only move that place forward, never back.
+        /// </summary>
+        internal static IReadOnlyDictionary<string, string> PartitionsToReadOn(
+            IEnumerable<(string Partition, string RowKey)> read, int firstRead, int limit)
+        {
+            var ordered = read
+                .OrderBy(r => r.RowKey, StringComparer.Ordinal)
+                .ThenBy(r => r.Partition, StringComparer.Ordinal)
+                .ToList();
+            var lastPlace = new Dictionary<string, (int Place, int Count, string RowKey)>(StringComparer.Ordinal);
+            for (var i = 0; i < ordered.Count; i++)
+            {
+                var (partition, rowKey) = ordered[i];
+                lastPlace[partition] = (i, lastPlace.TryGetValue(partition, out var seen) ? seen.Count + 1 : 1, rowKey);
+            }
+            return lastPlace
+                .Where(p => p.Value.Count >= firstRead && p.Value.Place < limit - 1)
+                .ToDictionary(p => p.Key, p => p.Value.RowKey, StringComparer.Ordinal);
+        }
+
+        /// <summary>
+        /// The rows of <paramref name="partitions"/> as the store pages of a <see cref="FilledPageScan"/>, newest
+        /// first across them. The token is the watermark, so the scan can continue after any row
+        /// (<see cref="WatermarkOf"/>). <paramref name="filter"/> is the OData filter besides the partition and the
+        /// position; <paramref name="select"/> names the columns to read (null: all).
+        /// </summary>
+        internal static StorePageReader TableReader(
+            TableClient table, IReadOnlyCollection<string> partitions, string? filter, string[]? select = null)
+            => async (token, maxRows) =>
+            {
+                var page = await FetchPageAsync<TableEntity>(partitions, maxRows, token, async (partition, bound, limit, ct) =>
+                {
+                    var clauses = new List<string> { $"PartitionKey eq '{ODataSanitizer.EscapeValue(partition)}'" };
+                    if (!string.IsNullOrEmpty(filter)) clauses.Add(filter);
+                    if (bound != null) clauses.Add(bound.ToODataClause());
+
+                    var rows = new List<(string RowKey, TableEntity Item)>();
+                    await foreach (var entity in table.QueryAsync<TableEntity>(
+                        string.Join(" and ", clauses), AzureTablesPaginator.ServerPageSize(limit), select, ct).ConfigureAwait(false))
+                    {
+                        rows.Add((entity.RowKey, entity));
+                        if (rows.Count >= limit) break;
+                    }
+                    return rows;
+                }).ConfigureAwait(false);
+                return (page.Items, page.NextRawToken);
+            };
+
+        /// <summary>The token that continues a <see cref="TableReader"/> after <paramref name="row"/>.</summary>
+        internal static string WatermarkOf(TableEntity row) => EncodeWatermark(new Watermark(row.RowKey, row.PartitionKey));
 
         /// <summary>
         /// Pure merge step: orders the rows read from all partitions by (RowKey, Partition), returns

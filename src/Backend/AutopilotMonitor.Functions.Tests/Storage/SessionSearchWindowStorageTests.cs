@@ -33,8 +33,7 @@ public class SessionSearchWindowStorageTests
 
     private static async Task<TableStorageService> StorageAsync(AzuriteTables tables)
     {
-        foreach (var tenant in new[] { TenantA, TenantB, OptedOut })
-            await tables[Constants.TableNames.TenantConfiguration].AddEntityAsync(new TableEntity(tenant, "config"));
+        await ConfigureTenantsAsync(tables, TenantA, TenantB, OptedOut);
         return StorageService(tables, Tables);
     }
 
@@ -77,7 +76,12 @@ public class SessionSearchWindowStorageTests
             Assert.All(pages, p => Assert.False(p.Partial));
         }
 
-        // In one tenant the index partition itself is newest first; its cursor stays a scan cursor.
+        // Without a window the order is the same.
+        var unbounded = await WalkAsync(cursor => storage.SearchSessionsByEventPageAsync(
+            tenantId: null, EventType, null, null, pageSize: 4, cursor, hiddenTenantIds: [OptedOut]), mergesTenants: true);
+        Assert.Equal(new[] { 11, 10, 9, 8, 7, 5, 4, 3, 2, 1, 0 }.Select(i => Id(i)), unbounded.SelectMany(p => p.Items).Select(s => s.SessionId));
+
+        // In one tenant the index partition itself is newest first; its cursor names a store page, not a watermark.
         var tenant = await WalkAsync(cursor => storage.SearchSessionsByEventPageAsync(
             TenantB, EventType, after, before, pageSize: 2, cursor, hiddenTenantIds: []));
         Assert.Equal(new[] { 9, 7, 5, 3 }.Select(i => Id(i)), tenant.SelectMany(p => p.Items).Select(s => s.SessionId));
@@ -87,6 +91,48 @@ public class SessionSearchWindowStorageTests
         Assert.Equal(new[] { Id(11), Id(11, '5'), Id(10), Id(10, '5') }, since.Items.Select(s => s.SessionId).ToArray());
         var until = await storage.SearchSessionsByEventPageAsync(TenantA, EventType, null, Start.AddHours(2), 50, null, []);
         Assert.Equal(new[] { Id(2), Id(0) }, until.Items.Select(s => s.SessionId));
+    }
+
+    [Theory, AzuriteStore]
+    public async Task The_raw_events_walk_names_the_newest_sessions_of_all_tenants_first(string store)
+    {
+        _ = store;
+        await using var tables = await AzuriteTables.CreateAsync(Tables);
+        var storage = await StorageAsync(tables);
+        async Task Indexed(string tenantId, int i, EventSeverity severity, string source)
+        {
+            await RegisterAsync(storage, tenantId, Id(i), Start.AddHours(i));
+            await storage.UpsertEventTypeIndexBatchAsync(tenantId, Id(i), new[]
+            {
+                new EnrollmentEvent { TenantId = tenantId, SessionId = Id(i), EventType = EventType, Timestamp = Start.AddHours(i), Severity = severity, Source = source },
+            });
+        }
+        // The tenant that sorts last holds the newest session; every third is an error, every other from the tracker.
+        for (var i = 0; i < 12; i++)
+            await Indexed(i % 2 == 1 ? TenantB : TenantA, i, i % 3 == 0 ? EventSeverity.Error : EventSeverity.Info, i % 2 == 0 ? "ImeLogTracker" : "Other");
+
+        async Task<List<EventTypeIndexEntry>> Walk(string? source, string? severity, DateTime? writtenAfter)
+        {
+            var entries = new List<EventTypeIndexEntry>();
+            string? token = null;
+            do
+            {
+                var page = await storage.GetEventTypeIndexPageAsync(null, EventType, source, severity, writtenAfter, pageSize: 5, token);
+                entries.AddRange(page.Items);
+                token = page.NextRawToken;
+            }
+            while (token != null);
+            return entries;
+        }
+
+        var all = await Walk(null, null, null);
+        Assert.Equal(Enumerable.Range(0, 12).Reverse().Select(i => Id(i)), all.Select(e => e.SessionId));
+        Assert.Equal(new[] { TenantB, TenantA }, all.Take(2).Select(e => e.TenantId));
+        // The filters still work on the columns the merge reads.
+        Assert.Equal(new[] { 9, 6, 3, 0 }.Select(i => Id(i)), (await Walk(null, "Error", null)).Select(e => e.SessionId));
+        Assert.Equal(new[] { 10, 8, 6, 4, 2, 0 }.Select(i => Id(i)), (await Walk("imelogtracker", null, null)).Select(e => e.SessionId));
+        Assert.Equal(12, (await Walk(null, null, DateTime.UtcNow.AddHours(-1))).Count);
+        Assert.Empty(await Walk(null, null, DateTime.UtcNow.AddHours(1)));
     }
 
     [Theory, AzuriteStore]

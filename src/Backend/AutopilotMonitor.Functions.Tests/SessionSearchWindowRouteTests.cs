@@ -16,8 +16,8 @@ namespace AutopilotMonitor.Functions.Tests;
 
 /// <summary>
 /// <c>startedAfter</c> / <c>startedBefore</c> on the session searches by event and by CVE: the window reaches the
-/// search, the nextLink alone continues inside the same window with the cursor the search handed out (a merge
-/// watermark platform-wide by event, a scan cursor otherwise), and a token never continues in another window.
+/// search, the nextLink alone continues inside the same window with the cursor the search handed out (behind a merge
+/// watermark platform-wide by event, behind a store token otherwise), and a token never continues in another window.
 /// </summary>
 public class SessionSearchWindowRouteTests
 {
@@ -26,7 +26,8 @@ public class SessionSearchWindowRouteTests
     private const string Window = "startedAfter=2026-12-20T00:00:00Z&startedBefore=2026-12-22T00:00:00Z";
 
     private static readonly string Scan = new ScanCursor("store-token", null, null, 0).Encode();
-    private static readonly string Merge = PerPartitionFanOutMerge.EncodeWatermark(new PerPartitionFanOutMerge.Watermark("2516044031999999999_x", $"{Tenant}_t"));
+    private static readonly string Merge = new ScanCursor(
+        PerPartitionFanOutMerge.EncodeWatermark(new PerPartitionFanOutMerge.Watermark("2516044031999999999_x", $"{Tenant}_t")), null, null, 0).Encode();
 
     private static readonly RequestContext GlobalAdmin = new()
     {

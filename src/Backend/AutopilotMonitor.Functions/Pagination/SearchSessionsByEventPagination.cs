@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using System.Collections.Specialized;
 using System.Globalization;
 using System.Text;
-using AutopilotMonitor.Functions.DataAccess.TableStorage;
 using AutopilotMonitor.Shared.Pagination;
 
 namespace AutopilotMonitor.Functions.Pagination
@@ -41,15 +40,9 @@ namespace AutopilotMonitor.Functions.Pagination
         public static PageQuery ParsePagination(NameValueCollection? query) => PageQuery.Parse(query, DefaultPageSize);
 
         /// <summary>
-        /// True for a search without a tenant inside a start window. It merges the tenants' partitions newest first,
-        /// so its continuation is a merge watermark, not a <see cref="ScanCursor"/>.
-        /// </summary>
-        public static bool MergesTenants(string? tenantId, DateTime? startedAfter, DateTime? startedBefore)
-            => string.IsNullOrEmpty(tenantId) && (startedAfter.HasValue || startedBefore.HasValue);
-
-        /// <summary>
-        /// Verifies a wire continuation and hands back its store cursor: the <see cref="ScanCursor"/>, or the merge
-        /// watermark of a search that <paramref name="mergesTenants"/>. Any other token is refused as <c>legacy_cursor</c>.
+        /// Verifies a wire continuation and hands back its <see cref="ScanCursor"/>; a search that
+        /// <paramref name="mergesTenants"/> (one without a tenant) takes only a cursor of the merge. Any other token is
+        /// refused as <c>legacy_cursor</c>.
         /// </summary>
         public static bool TryAcceptContinuation(
             string raw,
@@ -64,14 +57,7 @@ namespace AutopilotMonitor.Functions.Pagination
             out string? rejectReason)
         {
             var fingerprint = Fingerprint(scope, callerTenantId, filterTenantId, eventType, startedAfter, startedBefore);
-            if (!mergesTenants)
-                return ScanCursor.TryAcceptContinuation(raw, callerTenantId, fingerprint, out azureToken, out rejectReason);
-
-            if (!ContinuationToken.TryDecode(raw, callerTenantId, fingerprint, out azureToken, out rejectReason)) return false;
-            if (PerPartitionFanOutMerge.DecodeWatermark(azureToken) != null) return true;
-            azureToken = string.Empty;
-            rejectReason = "legacy_cursor";
-            return false;
+            return ScanCursor.TryAcceptContinuation(raw, callerTenantId, fingerprint, out azureToken, out rejectReason, mergesTenants);
         }
 
         public static string BuildNextLink(

@@ -1,4 +1,5 @@
 using System.Collections.Specialized;
+using AutopilotMonitor.Functions.DataAccess.TableStorage;
 using AutopilotMonitor.Functions.Pagination;
 using AutopilotMonitor.Shared.Pagination;
 
@@ -85,7 +86,7 @@ public class QueryRawEventsPaginationTests
             severity: "Error",
             startedAfter: null,
             startedBefore: null,
-            out var azure, out var reason);
+            mergesTenants: false, out var azure, out var reason);
 
         Assert.True(ok);
         Assert.Null(reason);
@@ -108,7 +109,7 @@ public class QueryRawEventsPaginationTests
             filterTenantId: null, sessionId: null,
             eventType: "app_install_failed", source: null, severity: null,
             startedAfter: null, startedBefore: null,
-            out _, out var reason);
+            mergesTenants: false, out _, out var reason);
 
         Assert.False(ok);
         Assert.Equal("cross_tenant", reason);
@@ -130,7 +131,7 @@ public class QueryRawEventsPaginationTests
             filterTenantId: null, sessionId: null,
             eventType: "error_detected", source: null, severity: null,
             startedAfter: null, startedBefore: null,
-            out _, out var reason);
+            mergesTenants: false, out _, out var reason);
 
         Assert.False(ok);
         Assert.Equal("filter_mismatch", reason);
@@ -152,7 +153,7 @@ public class QueryRawEventsPaginationTests
             filterTenantId: null, sessionId: null,
             eventType: "app_install_failed", source: null, severity: "Critical",
             startedAfter: null, startedBefore: null,
-            out _, out var reason);
+            mergesTenants: false, out _, out var reason);
 
         Assert.False(ok);
         Assert.Equal("filter_mismatch", reason);
@@ -174,7 +175,7 @@ public class QueryRawEventsPaginationTests
             filterTenantId: null, sessionId: null,
             eventType: "app_install_failed", source: "Office", severity: null,
             startedAfter: null, startedBefore: null,
-            out _, out var reason);
+            mergesTenants: false, out _, out var reason);
 
         Assert.False(ok);
         Assert.Equal("filter_mismatch", reason);
@@ -196,7 +197,7 @@ public class QueryRawEventsPaginationTests
             filterTenantId: null, sessionId: null,
             eventType: "app_install_failed", source: null, severity: null,
             startedAfter: "2026-05-01T00:00:00Z", startedBefore: null,
-            out _, out var reason);
+            mergesTenants: false, out _, out var reason);
 
         Assert.False(ok);
         Assert.Equal("filter_mismatch", reason);
@@ -218,7 +219,7 @@ public class QueryRawEventsPaginationTests
             filterTenantId: null, sessionId: null,
             eventType: "app_install_failed", source: null, severity: null,
             startedAfter: null, startedBefore: null,
-            out _, out var reason);
+            mergesTenants: false, out _, out var reason);
 
         Assert.False(ok);
         Assert.Equal("filter_mismatch", reason);
@@ -241,7 +242,7 @@ public class QueryRawEventsPaginationTests
             sessionId: null,
             eventType: "app_install_failed", source: null, severity: null,
             startedAfter: null, startedBefore: null,
-            out _, out var reason);
+            mergesTenants: false, out _, out var reason);
 
         Assert.False(ok);
         Assert.Equal("filter_mismatch", reason);
@@ -265,7 +266,7 @@ public class QueryRawEventsPaginationTests
             filterTenantId: null, sessionId: SessionA,
             eventType: null, source: null, severity: null,
             startedAfter: null, startedBefore: null,
-            out var azure, out var reason);
+            mergesTenants: false, out var azure, out var reason);
 
         Assert.True(ok);
         Assert.Null(reason);
@@ -291,7 +292,7 @@ public class QueryRawEventsPaginationTests
             filterTenantId: null, sessionId: SessionB,
             eventType: null, source: null, severity: null,
             startedAfter: null, startedBefore: null,
-            out _, out var reason);
+            mergesTenants: false, out _, out var reason);
 
         Assert.False(ok);
         Assert.Equal("filter_mismatch", reason);
@@ -315,7 +316,7 @@ public class QueryRawEventsPaginationTests
             filterTenantId: null, sessionId: null,
             eventType: "app_install_failed", source: null, severity: null,
             startedAfter: null, startedBefore: null,
-            out _, out var reason);
+            mergesTenants: false, out _, out var reason);
 
         Assert.False(ok);
         Assert.Equal("filter_mismatch", reason);
@@ -337,13 +338,31 @@ public class QueryRawEventsPaginationTests
             filterTenantId: null, sessionId: SessionA,
             eventType: null, source: null, severity: "Critical",
             startedAfter: null, startedBefore: null,
-            out _, out var reason);
+            mergesTenants: false, out _, out var reason);
 
         Assert.False(ok);
         Assert.Equal("filter_mismatch", reason);
     }
 
     // ────────── BuildNextLink ───────────────────────────────────────────────
+
+    [Fact]
+    public void A_walk_across_tenants_takes_only_a_merge_watermark()
+    {
+        // Taken for a watermark, a store token would read as the end of the list.
+        var watermark = PerPartitionFanOutMerge.EncodeWatermark(new PerPartitionFanOutMerge.Watermark("2516044031999999999_x", "p"));
+        (bool Ok, string Token, string? Reason) Accept(string inner)
+        {
+            var fp = QueryRawEventsPagination.Fingerprint("raw-events:global", TenantA, null, null, "app_install_failed", null, null, null, null);
+            var ok = QueryRawEventsPagination.TryAcceptContinuation(
+                ContinuationToken.Encode(inner, TenantA, fp), "raw-events:global", TenantA, null, null, "app_install_failed", null, null, null, null,
+                mergesTenants: true, out var token, out var reason);
+            return (ok, token, reason);
+        }
+
+        Assert.Equal((true, watermark, null), Accept(watermark));
+        Assert.Equal((false, string.Empty, "legacy_cursor"), Accept("1!76!store-token"));
+    }
 
     [Fact]
     public void BuildNextLink_echoes_filter_params_and_drops_legacy_keys()

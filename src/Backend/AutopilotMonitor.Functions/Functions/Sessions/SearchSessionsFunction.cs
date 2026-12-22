@@ -96,6 +96,7 @@ public class SearchSessionsFunction
             {
                 if (!SearchSessionsPagination.TryAcceptContinuation(
                         pagination.Continuation, scope, callerTenantId, filterTenantId, filter,
+                        SearchSessionsPagination.MergesTenants(tenantId, filter),
                         out azureToken, out var rejectReason))
                 {
                     _logger.LogWarning("SearchSessions: continuation rejected ({Reason})", rejectReason);

@@ -71,8 +71,16 @@ namespace AutopilotMonitor.Functions.Pagination
         public static PageQuery ParsePagination(NameValueCollection? query) => PageQuery.Parse(query, DefaultPageSize);
 
         /// <summary>
-        /// Verifies a wire continuation and hands back its <see cref="ScanCursor"/> (both search paths fill
-        /// their pages by a scan); a token of the pagination before is refused as <c>legacy_cursor</c>.
+        /// True for a search that merges the tenants newest first: without a tenant, over the session index. The
+        /// device-snapshot rows carry no start time to merge by, and free text matches so few rows that merging
+        /// would ask every tenant again for each thousand rows of a walk through all of them.
+        /// </summary>
+        public static bool MergesTenants(string? tenantId, SessionSearchFilter filter)
+            => string.IsNullOrEmpty(tenantId) && !filter.HasDeviceSnapshotFilters && string.IsNullOrEmpty(filter.Q);
+
+        /// <summary>
+        /// Verifies a wire continuation and hands back its <see cref="ScanCursor"/> (every search path fills
+        /// its pages by a scan); a token of the pagination before is refused as <c>legacy_cursor</c>.
         /// </summary>
         public static bool TryAcceptContinuation(
             string raw,
@@ -80,10 +88,11 @@ namespace AutopilotMonitor.Functions.Pagination
             string callerTenantId,
             string? filterTenantId,
             SessionSearchFilter filter,
+            bool mergesTenants,
             out string azureToken,
             out string? rejectReason)
             => ScanCursor.TryAcceptContinuation(
-                raw, callerTenantId, Fingerprint(scope, callerTenantId, filterTenantId, filter), out azureToken, out rejectReason);
+                raw, callerTenantId, Fingerprint(scope, callerTenantId, filterTenantId, filter), out azureToken, out rejectReason, mergesTenants);
 
         public static string BuildNextLink(
             string basePath,

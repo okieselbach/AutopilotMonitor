@@ -29,6 +29,13 @@ internal static class SessionFillFixture
         return new TableStorageService(service.Object, NullLogger<TableStorageService>.Instance);
     }
 
+    /// <summary>Configures the tenants a platform-wide read merges; without it such a read has no tenant to ask.</summary>
+    public static async Task ConfigureTenantsAsync(AzuriteTables tables, params string[] tenantIds)
+    {
+        foreach (var tenantId in tenantIds)
+            await tables[Constants.TableNames.TenantConfiguration].AddEntityAsync(new TableEntity(tenantId, "config"));
+    }
+
     /// <summary>A Sessions table that counts its point reads and passes each on to <paramref name="real"/>; nothing else is set up.</summary>
     public static TableClient CountingPointReads(TableClient real, Action onRead)
     {
@@ -70,7 +77,7 @@ internal static class SessionFillFixture
         Assert.True(stored, $"session {sessionId} was not stored");
     }
 
-    /// <summary>Follows the cursors to the end; every cursor is a scan cursor, or a watermark where tenants are merged.</summary>
+    /// <summary>Follows the cursors to the end; every cursor is a scan cursor, its store token a watermark where tenants are merged.</summary>
     public static async Task<List<RawPage<T>>> WalkAsync<T>(Func<string?, Task<RawPage<T>>> page, bool mergesTenants = false)
     {
         var pages = new List<RawPage<T>>();
@@ -82,8 +89,8 @@ internal static class SessionFillFixture
             cursor = next.NextRawToken;
             if (cursor != null)
             {
-                Assert.Equal(!mergesTenants, ScanCursor.TryDecode(cursor, out _));
-                Assert.Equal(mergesTenants, PerPartitionFanOutMerge.DecodeWatermark(cursor) != null);
+                Assert.True(ScanCursor.TryDecode(cursor, out var scan));
+                Assert.Equal(mergesTenants, PerPartitionFanOutMerge.DecodeWatermark(scan!.StoreToken) != null);
             }
             Assert.True(pages.Count < 100, "the walk does not end");
         }

@@ -356,9 +356,9 @@ namespace AutopilotMonitor.Shared.DataAccess
 
         /// <summary>
         /// One page of the <c>EventTypeIndex</c> walk as (tenantId, sessionId) pairs — the
-        /// candidate sessions for a cross-session event query. Tenant-scoped
-        /// (<paramref name="tenantId"/> set) targets the partition; cross-tenant filters on
-        /// the EventType column. <paramref name="writtenAfterUtc"/> adds a server-side
+        /// candidate sessions for a cross-session event query, newest session first: in one tenant
+        /// (<paramref name="tenantId"/> set) from its partition, without one merged over the
+        /// enrolled tenants. <paramref name="writtenAfterUtc"/> adds a server-side
         /// <c>Timestamp ge</c> clause on the index row's write time — a cheap superset
         /// pre-filter (the caller keeps the exact event-time filter).
         /// </summary>
@@ -374,7 +374,9 @@ namespace AutopilotMonitor.Shared.DataAccess
 
         /// <summary>
         /// Session search behind the <c>/api/search/sessions</c> + <c>/api/global/search/sessions</c>
-        /// endpoints, paged by <paramref name="pageSize"/> + <paramref name="continuation"/>.
+        /// endpoints, paged by <paramref name="pageSize"/> + <paramref name="continuation"/>. Newest session
+        /// first, across the tenants too when <paramref name="tenantId"/> is null; a search by device properties
+        /// or free text over all tenants comes tenant by tenant.
         /// </summary>
         /// <param name="hiddenTenantIds">Tenants whose rows the search skips while it fills the page
         /// (detection-improvement opt-out on a platform-scope read); empty skips none.</param>
@@ -384,11 +386,11 @@ namespace AutopilotMonitor.Shared.DataAccess
         /// <summary>
         /// Sessions that hold an event type, from the <c>EventTypeIndex</c>: each page holds
         /// <paramref name="pageSize"/> sessions unless the per-call budget ends it first
-        /// (<see cref="RawPage{T}.Partial"/>), and the continuation drains the rest.
+        /// (<see cref="RawPage{T}.Partial"/>), and the continuation drains the rest. Newest session first,
+        /// across the tenants too when <paramref name="tenantId"/> is null.
         /// </summary>
         /// <param name="startedAfter">Earliest start of a session, included; null = no bound.</param>
-        /// <param name="startedBefore">Latest start of a session, included; null = no bound. With a bound
-        /// and no <paramref name="tenantId"/> the sessions come newest first across the tenants.</param>
+        /// <param name="startedBefore">Latest start of a session, included; null = no bound.</param>
         /// <param name="hiddenTenantIds">Tenants whose rows the walk skips while it fills the page
         /// (detection-improvement opt-out on a platform-scope read); empty skips none.</param>
         Task<RawPage<SessionSummary>> SearchSessionsByEventPageAsync(

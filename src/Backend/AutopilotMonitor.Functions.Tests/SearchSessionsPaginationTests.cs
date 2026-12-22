@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using System.Collections.Specialized;
+using AutopilotMonitor.Functions.DataAccess.TableStorage;
 using AutopilotMonitor.Functions.Pagination;
 using AutopilotMonitor.Shared.Models;
 using AutopilotMonitor.Shared.Pagination;
@@ -78,7 +79,7 @@ public class SearchSessionsPaginationTests
 
         var ok = SearchSessionsPagination.TryAcceptContinuation(
             encoded, "search:tenant", TenantA, filterTenantId: null, filter,
-            out var inner, out var reason);
+            mergesTenants: false, out var inner, out var reason);
 
         Assert.True(ok);
         Assert.Null(reason);
@@ -104,7 +105,7 @@ public class SearchSessionsPaginationTests
 
         var ok = SearchSessionsPagination.TryAcceptContinuation(
             encoded, "search:tenant", TenantA, filterTenantId: null, filter,
-            out var inner, out var reason);
+            mergesTenants: false, out var inner, out var reason);
 
         Assert.False(ok);
         Assert.Equal("legacy_cursor", reason);
@@ -120,7 +121,7 @@ public class SearchSessionsPaginationTests
 
         var ok = SearchSessionsPagination.TryAcceptContinuation(
             encoded, "search:tenant", TenantA, filterTenantId: null, filter,
-            out var inner, out var reason);
+            mergesTenants: false, out var inner, out var reason);
 
         Assert.True(ok);
         Assert.Null(reason);
@@ -136,7 +137,7 @@ public class SearchSessionsPaginationTests
 
         var ok = SearchSessionsPagination.TryAcceptContinuation(
             encoded, "search:tenant", TenantB, filterTenantId: null, filter,
-            out _, out var reason);
+            mergesTenants: false, out _, out var reason);
 
         Assert.False(ok);
         Assert.Equal("cross_tenant", reason);
@@ -208,7 +209,7 @@ public class SearchSessionsPaginationTests
         var filterSucceeded = new SessionSearchFilter { Status = "Succeeded" };
         var ok = SearchSessionsPagination.TryAcceptContinuation(
             encoded, "search:tenant", TenantA, null, filterSucceeded,
-            out _, out var reason);
+            mergesTenants: false, out _, out var reason);
 
         Assert.False(ok);
         Assert.Equal("filter_mismatch", reason);
@@ -226,7 +227,7 @@ public class SearchSessionsPaginationTests
         var filterV21 = new SessionSearchFilter { AgentVersionPrefix = "2.1." };
         var ok = SearchSessionsPagination.TryAcceptContinuation(
             encoded, "search:tenant", TenantA, null, filterV21,
-            out _, out var reason);
+            mergesTenants: false, out _, out var reason);
 
         Assert.False(ok);
         Assert.Equal("filter_mismatch", reason);
@@ -245,7 +246,7 @@ public class SearchSessionsPaginationTests
         var filterPrefix = new SessionSearchFilter { AgentVersionPrefix = "2.0.626" };
         var ok = SearchSessionsPagination.TryAcceptContinuation(
             encodedExact, "search:tenant", TenantA, null, filterPrefix,
-            out _, out var reason);
+            mergesTenants: false, out _, out var reason);
 
         Assert.False(ok);
         Assert.Equal("filter_mismatch", reason);
@@ -264,7 +265,7 @@ public class SearchSessionsPaginationTests
 
         var ok = SearchSessionsPagination.TryAcceptContinuation(
             encoded, "search:tenant", TenantA, null, hardware,
-            out _, out var reason);
+            mergesTenants: false, out _, out var reason);
 
         Assert.False(ok);
         Assert.Equal("filter_mismatch", reason);
@@ -286,7 +287,7 @@ public class SearchSessionsPaginationTests
         };
         var ok = SearchSessionsPagination.TryAcceptContinuation(
             encoded, "search:tenant", TenantA, null, filterTpm12,
-            out _, out var reason);
+            mergesTenants: false, out _, out var reason);
 
         Assert.False(ok);
         Assert.Equal("filter_mismatch", reason);
@@ -301,7 +302,7 @@ public class SearchSessionsPaginationTests
 
         var ok = SearchSessionsPagination.TryAcceptContinuation(
             encoded, "search:global", TenantA, null, filter,
-            out _, out var reason);
+            mergesTenants: false, out _, out var reason);
 
         Assert.False(ok);
         Assert.Equal("filter_mismatch", reason);
@@ -333,6 +334,36 @@ public class SearchSessionsPaginationTests
         Assert.Contains("prop.tpm_status.specVersion=2.0", link);
         Assert.DoesNotContain("limit=", link);
         Assert.DoesNotContain("STALE", link);
+    }
+
+    [Fact]
+    public void Only_an_index_search_without_a_tenant_and_without_free_text_merges_the_tenants()
+    {
+        Assert.True(SearchSessionsPagination.MergesTenants(null, new SessionSearchFilter { Status = "Failed" }));
+        Assert.False(SearchSessionsPagination.MergesTenants(TenantA, new SessionSearchFilter { Status = "Failed" }));
+        Assert.False(SearchSessionsPagination.MergesTenants(null, new SessionSearchFilter { Q = "kiosk" }));
+        Assert.False(SearchSessionsPagination.MergesTenants(
+            null, new SessionSearchFilter { DeviceProperties = new Dictionary<string, string> { ["tpm_status.specVersion"] = "2.0" } }));
+    }
+
+    [Fact]
+    public void A_merged_search_takes_only_a_cursor_behind_a_merge_watermark()
+    {
+        var watermark = PerPartitionFanOutMerge.EncodeWatermark(new PerPartitionFanOutMerge.Watermark("2516044031999999999_x", TenantA));
+        var filter = new SessionSearchFilter { Status = "Failed" };
+        string? RejectReason(ScanCursor cursor, bool merges)
+        {
+            var fp = SearchSessionsPagination.Fingerprint("search:global", TenantA, null, filter);
+            SearchSessionsPagination.TryAcceptContinuation(
+                ContinuationToken.Encode(cursor.Encode(), TenantA, fp), "search:global", TenantA, null, filter, merges, out _, out var reason);
+            return reason;
+        }
+
+        Assert.Null(RejectReason(new ScanCursor(watermark, null, null, 0), merges: true));
+        // Minted when this search still read tenant after tenant.
+        Assert.Equal("legacy_cursor", RejectReason(new ScanCursor("1!76!store-token", null, null, 0), merges: true));
+        Assert.Equal("legacy_cursor", RejectReason(new ScanCursor(null, "pk", "rk", 3), merges: true));
+        Assert.Null(RejectReason(new ScanCursor("1!76!store-token", null, null, 0), merges: false));
     }
 
     [Fact]

@@ -103,6 +103,64 @@ public class PerPartitionFanOutMergeTests
         Assert.All(store.Calls, c => Assert.Equal(16, c.Limit));
     }
 
+    // ────────── Rows read ──────────────────────────────────────────────────
+
+    /// <summary>Tenants of very different size: tenant i has rows every (i % 40 + 1) minutes, at most 300.</summary>
+    private static Store Fleet(int tenants) => new(Enumerable.Range(0, tenants).ToDictionary(
+        i => $"tenant-{i:D4}",
+        i => Enumerable.Range(0, i % 10 == 0 ? 0 : 300).Select(n => Rk(n * (i % 40 + 1) + i % 7, $"_{i:D4}")).ToList()));
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(100)]
+    [InlineData(200)]
+    public async Task A_page_over_many_partitions_reads_a_fraction_of_a_page_from_each(int pageSize)
+    {
+        var store = Fleet(400);
+
+        var page = await FetchPageAsync(store.Partitions, pageSize, null, store.Reader);
+
+        Assert.Equal(store.Expected().Take(pageSize), page.Items);
+        // Each partition may return up to its limit; a full page from every one would be 400 * (pageSize + 1).
+        Assert.InRange(store.Calls.Sum(c => c.Limit), 400, 400 * 25);
+        Assert.InRange(store.Calls.Count, 400, 500);
+    }
+
+    [Theory]
+    [InlineData(1, 100)]
+    [InlineData(3, 7)]
+    [InlineData(50, 40)]
+    [InlineData(120, 30)]
+    [InlineData(120, 100)]
+    public async Task A_walk_that_reads_some_partitions_twice_returns_every_row_once_in_global_order(int tenants, int pageSize)
+    {
+        // One partition holds a burst: more of the newest rows than its first read takes.
+        var rows = Enumerable.Range(0, tenants).ToDictionary(
+            i => $"tenant-{i:D4}", i => Enumerable.Range(0, 5).Select(n => Rk(n * 60 + i, $"_{i:D4}")).ToList());
+        rows["tenant-0000"] = Enumerable.Range(0, 250).Select(n => Rk(n, "_burst")).ToList();
+        var store = new Store(rows);
+
+        var pages = await WalkAsync(store, pageSize);
+
+        Assert.Equal(store.Expected(), pages.SelectMany(p => p));
+        Assert.All(pages.SkipLast(1), p => Assert.Equal(pageSize, p.Count));
+    }
+
+    [Fact]
+    public void A_partition_is_read_on_only_while_its_unread_rows_can_still_reach_the_page()
+    {
+        // Two rows were asked of each; the page and its look-ahead take the first four.
+        var read = new[] { ("full-early", "01"), ("full-early", "02"), ("short", "03"), ("full-late", "04"), ("full-late", "05") };
+
+        Assert.Equal(new Dictionary<string, string> { ["full-early"] = "02" }, PartitionsToReadOn(read, firstRead: 2, limit: 4));
+        // The last place still belongs to the page: a partition read up to the place before it may hold that row,
+        // and without it the page would look like the end of the list.
+        Assert.Equal(new[] { "full-early", "full-late" }, PartitionsToReadOn(read, firstRead: 2, limit: 6).Keys.Order());
+        Assert.Equal(new[] { "full-early" }, PartitionsToReadOn(read, firstRead: 2, limit: 5).Keys);
+        // With fewer rows read than the page takes, every partition that may hold more is read on.
+        Assert.Equal(new[] { "full-early", "full-late" }, PartitionsToReadOn(read, firstRead: 2, limit: 9).Keys.Order());
+    }
+
     // ────────── Watermark and bounds ───────────────────────────────────────
 
     [Fact]

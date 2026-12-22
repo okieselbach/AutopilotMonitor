@@ -136,15 +136,15 @@ public class DeviceEndpointSearchFilterTests
         var cursor = ContinuationToken.Encode(inner, Tenant, fingerprint);
 
         Assert.True(SearchSessionsPagination.TryAcceptContinuation(
-            cursor, "search:tenant", Tenant, filterTenantId: null, For(Preferred), out var accepted, out _));
+            cursor, "search:tenant", Tenant, filterTenantId: null, For(Preferred), mergesTenants: false, out var accepted, out _));
         Assert.Equal(inner, accepted);
 
         Assert.False(SearchSessionsPagination.TryAcceptContinuation(
-            cursor, "search:tenant", Tenant, filterTenantId: null, For(Fallback), out _, out var otherHost));
+            cursor, "search:tenant", Tenant, filterTenantId: null, For(Fallback), mergesTenants: false, out _, out var otherHost));
         Assert.Equal("filter_mismatch", otherHost);
 
         Assert.False(SearchSessionsPagination.TryAcceptContinuation(
-            cursor, "search:tenant", Tenant, filterTenantId: null, new SessionSearchFilter(), out _, out var noHost));
+            cursor, "search:tenant", Tenant, filterTenantId: null, new SessionSearchFilter(), mergesTenants: false, out _, out var noHost));
         Assert.Equal("filter_mismatch", noHost);
     }
 

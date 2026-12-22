@@ -44,9 +44,12 @@ public class FilledPageScanTests
 
         public IEnumerable<string> Hits => _rows.Where(r => r.GetBoolean("Hit") == true).Select(Id);
 
+        /// <summary>Most rows a caller may ask for: the server's own limit, one more where a merge reads the look-ahead along.</summary>
+        public int MaxRows { get; init; } = AzureTablesPaginator.MaxServerPageSize;
+
         public Task<(IReadOnlyList<TableEntity> Rows, string? NextToken)> Read(string? token, int maxRows)
         {
-            Assert.InRange(maxRows, 1, AzureTablesPaginator.MaxServerPageSize);
+            Assert.InRange(maxRows, 1, MaxRows);
             var call = Reads.Count;
             var start = token == null ? 0 : FirstAtOrAfter(token);
             if (EmptyReads.Contains(call))
@@ -392,6 +395,65 @@ public class FilledPageScanTests
     [InlineData(5, 0, 0, 998, 5000, 1000)]
     public void A_read_asks_for_the_rows_the_missing_hits_need(int want, int hits, int examined, int rowsBefore, int rowsLeft, int expected)
         => Assert.Equal(expected, FilledPageScan.StorePageSize(want, hits, examined, rowsBefore, rowsLeft));
+
+    // ── a reader that resumes after any row ──────────────────────────────────
+
+    [Theory]
+    [MemberData(nameof(Walks))]
+    public async Task A_reader_that_resumes_after_any_row_walks_the_same_hits_without_a_read_for_the_look_ahead(int pageSize, int seed)
+    {
+        var random = new Random(seed);
+        var store = new Store { MaxRows = AzureTablesPaginator.MaxServerPageSize + 1 };
+        for (var i = 0; i < 120; i++) store.Add(Pk, Rk(i), hit: random.Next(3) > 0);
+        // The token is "behind this row": the store double starts at the first key at or after it.
+        static string After(TableEntity row) => row.PartitionKey + "|" + row.RowKey + "~";
+
+        var pages = new List<FilledPageScanResult<string>>();
+        string? cursor = null;
+        do
+        {
+            var page = await FilledPageScan.RunAsync(store.Read, Hits, cursor, Options(pageSize), resumeAfter: After);
+            pages.Add(page);
+            cursor = page.Cursor;
+            if (cursor != null)
+            {
+                Assert.True(ScanCursor.TryDecode(cursor, out var scan));
+                Assert.Equal((null, null, 0), (scan!.FromPartitionKey, scan.FromRowKey, scan.RowsBefore));
+            }
+            Assert.True(pages.Count < 1000, "the walk does not end");
+        }
+        while (cursor != null);
+
+        Assert.Equal(store.Hits, pages.SelectMany(p => p.Items));
+        Assert.All(pages.SkipLast(1), p => Assert.Equal(pageSize, p.Items.Count));
+        Assert.NotEmpty(pages[^1].Items);
+    }
+
+    [Fact]
+    public async Task A_page_of_hits_takes_one_read_where_the_reader_resumes_after_any_row()
+    {
+        var store = new Store();
+        for (var i = 0; i < 20; i++) store.Add(Pk, Rk(i), hit: true);
+
+        var page = await FilledPageScan.RunAsync(store.Read, Hits, null, Options(5), resumeAfter: r => r.PartitionKey + "|" + r.RowKey + "~");
+
+        Assert.Equal(5, page.Items.Count);
+        Assert.NotNull(page.Cursor);
+        Assert.Equal(new[] { ((string?)null, 6, 6) }, store.Reads);
+    }
+
+    [Fact]
+    public async Task The_largest_page_takes_one_read_too_its_look_ahead_included()
+    {
+        var store = new Store { MaxRows = AzureTablesPaginator.MaxServerPageSize + 1 };
+        for (var i = 0; i < 1010; i++) store.Add(Pk, Rk(i), hit: true);
+
+        var page = await FilledPageScan.RunAsync(store.Read, Hits, null, Options(1000), resumeAfter: r => r.PartitionKey + "|" + r.RowKey + "~");
+
+        Assert.Equal(1000, page.Items.Count);
+        Assert.NotNull(page.Cursor);
+        Assert.Equal(new[] { ((string?)null, 1001, 1001) }, store.Reads);
+    }
 
     // ── refusals ─────────────────────────────────────────────────────────────
 

@@ -30,7 +30,7 @@ public class SessionIndexJoinFillStorageTests
     {
         Constants.TableNames.SessionTenantLookup, Constants.TableNames.Sessions, Constants.TableNames.Events,
         Constants.TableNames.SessionsIndex, Constants.TableNames.EventTypeIndex, Constants.TableNames.CveIndex,
-        Constants.TableNames.DeviceSnapshot,
+        Constants.TableNames.DeviceSnapshot, Constants.TableNames.TenantConfiguration,
     };
 
     private static Task WithEventAsync(TableStorageService storage, string tenantId, string sessionId, DateTime at)
@@ -77,6 +77,7 @@ public class SessionIndexJoinFillStorageTests
         _ = store;
         await using var tables = await AzuriteTables.CreateAsync(Tables);
         var storage = StorageService(tables, Tables);
+        await ConfigureTenantsAsync(tables, OptedOut, Tenant);
         for (var i = 0; i < 5; i++)
         {
             await RegisterAsync(storage, OptedOut, Id(i, '5'), Start.AddHours(i));
@@ -93,19 +94,19 @@ public class SessionIndexJoinFillStorageTests
         var visible = new[] { 11, 10, 8, 7, 6, 4, 3, 2, 0 }.Select(i => Id(i)).ToList();
 
         var pages = await WalkAsync(cursor => storage.SearchSessionsByEventPageAsync(
-            tenantId: null, EventType, null, null, pageSize: 3, cursor, hiddenTenantIds: [OptedOut.ToUpperInvariant()]));
+            tenantId: null, EventType, null, null, pageSize: 3, cursor, hiddenTenantIds: [OptedOut.ToUpperInvariant()]), mergesTenants: true);
 
         Assert.Equal(new[] { 3, 3, 3 }, pages.Select(p => p.Items.Count));
         Assert.Equal(visible, pages.SelectMany(p => p.Items).Select(s => s.SessionId));
         Assert.All(pages, p => Assert.False(p.Partial));
 
-        // In the tenant the same sessions come; with nothing hidden the opted-out tenant's rows come first.
+        // In the tenant the same sessions come; with nothing hidden the opted-out tenant's sort in by their start.
         var tenant = await WalkAsync(cursor => storage.SearchSessionsByEventPageAsync(
             Tenant, EventType, null, null, pageSize: 4, cursor, hiddenTenantIds: []));
         Assert.Equal(visible, tenant.SelectMany(p => p.Items).Select(s => s.SessionId));
         var all = await storage.SearchSessionsByEventPageAsync(tenantId: null, EventType, null, null, pageSize: 50, continuation: null, hiddenTenantIds: []);
         Assert.Equal(14, all.Items.Count);
-        Assert.All(all.Items.Take(5), s => Assert.Equal(OptedOut, s.TenantId));
+        Assert.Equal(all.Items.Select(s => s.StartedAt).OrderDescending(), all.Items.Select(s => s.StartedAt));
     }
 
     [Theory, AzuriteStore]
@@ -138,6 +139,7 @@ public class SessionIndexJoinFillStorageTests
         _ = store;
         await using var tables = await AzuriteTables.CreateAsync(Tables);
         var writer = StorageService(tables, Tables);
+        await ConfigureTenantsAsync(tables, OptedOut, Tenant);
         for (var i = 0; i < 3; i++)
         {
             await RegisterAsync(writer, OptedOut, Id(i, '5'), Start.AddHours(i));
@@ -151,7 +153,6 @@ public class SessionIndexJoinFillStorageTests
         var reads = 0;
         var reader = StorageService(tables, Tables, CountingPointReads(tables[Constants.TableNames.Sessions], () => Interlocked.Increment(ref reads)));
 
-        // The opted-out rows fill the first read without a hit, so the second read brings all forty rows at once.
         var page = await reader.SearchSessionsByEventPageAsync(tenantId: null, EventType, null, null, pageSize: 3, continuation: null, hiddenTenantIds: [OptedOut]);
 
         Assert.Equal(new[] { Id(39), Id(38), Id(37) }, page.Items.Select(s => s.SessionId));

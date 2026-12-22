@@ -89,7 +89,7 @@ public class SearchSessionsByEventFunction
             {
                 if (!SearchSessionsByEventPagination.TryAcceptContinuation(
                         pagination.Continuation, scope, callerTenantId, filterTenantId, eventType, startedAfter, startedBefore,
-                        SearchSessionsByEventPagination.MergesTenants(tenantId, startedAfter, startedBefore),
+                        mergesTenants: string.IsNullOrEmpty(tenantId),
                         out azureToken, out var rejectReason))
                 {
                     _logger.LogWarning("SearchSessionsByEvent: continuation rejected ({Reason})", rejectReason);

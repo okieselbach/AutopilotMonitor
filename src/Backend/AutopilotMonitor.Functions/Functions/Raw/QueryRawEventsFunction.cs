@@ -124,7 +124,7 @@ namespace AutopilotMonitor.Functions.Functions.Raw
                     if (!QueryRawEventsPagination.TryAcceptContinuation(
                             pagination.Continuation, scope, callerTenantId, filterTenantId,
                             sessionId, eventType, source, severity, startedAfter, startedBefore,
-                            out singleAzureToken, out var rejectReason))
+                            mergesTenants: false, out singleAzureToken, out var rejectReason))
                     {
                         _logger.LogWarning("QueryRawEvents: single-session continuation rejected ({Reason})", rejectReason);
                         return await req.BadRequestAsync($"Invalid continuation token ({rejectReason}). Restart pagination from the first page.");
@@ -179,7 +179,7 @@ namespace AutopilotMonitor.Functions.Functions.Raw
                 if (!QueryRawEventsPagination.TryAcceptContinuation(
                         pagination.Continuation, scope, callerTenantId, filterTenantId,
                         sessionId: null, eventType, source, severity, startedAfter, startedBefore,
-                        out azureToken, out var rejectReason))
+                        mergesTenants: string.IsNullOrEmpty(tenantId), out azureToken, out var rejectReason))
                 {
                     _logger.LogWarning("QueryRawEvents: continuation rejected ({Reason})", rejectReason);
                     return await req.BadRequestAsync($"Invalid continuation token ({rejectReason}). Restart pagination from the first page.");

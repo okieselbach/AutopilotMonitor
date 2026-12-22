@@ -147,6 +147,7 @@ namespace AutopilotMonitor.Functions.Functions.Raw
             {
                 if (!SearchSessionsPagination.TryAcceptContinuation(
                         pagination.Continuation, scope, callerTenantId, filterTenantId, filter,
+                        SearchSessionsPagination.MergesTenants(tenantId, filter),
                         out azureToken, out var rejectReason))
                 {
                     _logger.LogWarning("QueryRawSessions: continuation rejected ({Reason})", rejectReason);

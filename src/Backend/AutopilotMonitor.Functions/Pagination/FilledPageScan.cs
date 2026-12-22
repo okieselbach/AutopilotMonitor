@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Threading.Tasks;
+using AutopilotMonitor.Functions.DataAccess.TableStorage;
 using AutopilotMonitor.Shared.Pagination;
 using Azure.Data.Tables;
 
@@ -94,6 +95,11 @@ namespace AutopilotMonitor.Functions.Pagination
     /// Keys are compared ordinally, which is the store's order for the ASCII keys of the tables scanned
     /// here (tenant GUIDs, digits, underscores).
     /// </para>
+    /// <para>
+    /// A reader that can continue after any row hands in <c>resumeAfter</c>, the token behind a row. Its look-ahead
+    /// row is read along with the page instead of by a read of its own (a merge over the tenants pays one query per
+    /// tenant for each read), and the cursor is the token behind the row before the look-ahead hit, without a key.
+    /// </para>
     /// </remarks>
     public static class FilledPageScan
     {
@@ -120,7 +126,8 @@ namespace AutopilotMonitor.Functions.Pagination
             ChunkSelector<T> select,
             string? cursor,
             FilledPageScanOptions options,
-            Func<DateTime>? utcNow = null)
+            Func<DateTime>? utcNow = null,
+            Func<TableEntity, string>? resumeAfter = null)
         {
             ArgumentNullException.ThrowIfNull(read);
             ArgumentNullException.ThrowIfNull(select);
@@ -152,8 +159,12 @@ namespace AutopilotMonitor.Functions.Pagination
                 // A read sized for the items still missing ends where the page fills, so the look-ahead
                 // starts a store page of its own and the next call resumes at a fresh store token instead
                 // of reading the rows of this page again.
-                var want = items.Count < options.PageSize ? options.PageSize - items.Count : 1;
-                var size = StorePageSize(want, hitCount, examined, rowsBeforeFrom, options.MaxExaminedRows - examined);
+                // A reader that resumes after any row has no such second read to avoid: it takes the look-ahead along.
+                var want = items.Count < options.PageSize
+                    ? options.PageSize - items.Count + (resumeAfter == null ? 0 : 1)
+                    : 1;
+                var size = StorePageSize(want, hitCount, examined, rowsBeforeFrom, options.MaxExaminedRows - examined,
+                    resumeAfter == null ? AzureTablesPaginator.MaxServerPageSize : AzureTablesPaginator.MaxServerPageSize + 1);
                 rowsBeforeFrom = 0;
 
                 var pageToken = token;
@@ -189,7 +200,9 @@ namespace AutopilotMonitor.Functions.Pagination
 
                         // Look-ahead hit: the page is full and one more item exists. The next call starts at it.
                         var row = chunk[hit.RowIndex];
-                        var next = new ScanCursor(pageToken, row.PartitionKey, row.RowKey, skip + hit.RowIndex);
+                        var next = resumeAfter == null
+                            ? new ScanCursor(pageToken, row.PartitionKey, row.RowKey, skip + hit.RowIndex)
+                            : new ScanCursor(hit.RowIndex == 0 ? pageToken : resumeAfter(chunk[hit.RowIndex - 1]), null, null, RowsBefore: 0);
                         return Result(items, next.Encode(), partial: false, stopReason: null);
                     }
                 }
@@ -221,17 +234,19 @@ namespace AutopilotMonitor.Functions.Pagination
 
         /// <summary>
         /// Rows to ask the store for: enough for the <paramref name="want"/> hits still missing at the hit
-        /// rate seen so far, plus the rows in front of a resume key, within the rows budget and the store's
-        /// page limit. The first read assumes every row is a hit; a scan without any hit yet asks for the
-        /// most rows per round trip.
+        /// rate seen so far, plus the rows in front of a resume key, within the rows budget and
+        /// <paramref name="maxRows"/>: the store's page limit, one more where the look-ahead is read along, so that
+        /// the largest page still takes one read. The first read assumes every row is a hit; a scan without any hit
+        /// yet asks for the most rows per round trip.
         /// </summary>
-        internal static int StorePageSize(int want, int hits, int examined, int rowsBeforeFrom, int rowsLeft)
+        internal static int StorePageSize(
+            int want, int hits, int examined, int rowsBeforeFrom, int rowsLeft, int maxRows = AzureTablesPaginator.MaxServerPageSize)
         {
             long rows = examined == 0 ? want
-                : hits == 0 ? AzureTablesPaginator.MaxServerPageSize
+                : hits == 0 ? maxRows
                 : (long)Math.Ceiling(want * (double)examined / hits);
             rows = Math.Min(rows, Math.Max(1, rowsLeft)) + rowsBeforeFrom;
-            return (int)Math.Clamp(rows, 1, AzureTablesPaginator.MaxServerPageSize);
+            return (int)Math.Clamp(rows, 1, maxRows);
         }
 
         private static int CompareKey(TableEntity row, string partitionKey, string rowKey)
@@ -265,14 +280,17 @@ namespace AutopilotMonitor.Functions.Pagination
         /// <summary>
         /// Verifies a signed wire continuation of a scan and hands back its cursor. A token whose inner value is
         /// not a scan cursor comes from the pagination before the pages were filled and is refused as
-        /// <c>legacy_cursor</c>: the caller starts again at the first page.
+        /// <c>legacy_cursor</c>: the caller starts again at the first page. So is, for a scan that
+        /// <paramref name="mergesTenants"/>, a cursor whose store token is not a watermark: it was minted when that
+        /// scan still read tenant after tenant, and the merge would take it for the end of the list.
         /// </summary>
         public static bool TryAcceptContinuation(
-            string raw, string callerTenantId, string fingerprint, out string cursor, out string? rejectReason)
+            string raw, string callerTenantId, string fingerprint, out string cursor, out string? rejectReason, bool mergesTenants = false)
         {
             if (!ContinuationToken.TryDecode(raw, callerTenantId, fingerprint, out cursor, out rejectReason))
                 return false;
-            if (TryDecode(cursor, out _))
+            if (TryDecode(cursor, out var scan)
+                && (!mergesTenants || (scan!.FromPartitionKey == null && PerPartitionFanOutMerge.DecodeWatermark(scan.StoreToken) != null)))
                 return true;
             cursor = string.Empty;
             rejectReason = "legacy_cursor";

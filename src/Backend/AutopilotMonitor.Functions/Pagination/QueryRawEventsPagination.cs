@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Collections.Specialized;
 using System.Globalization;
 using System.Text;
+using AutopilotMonitor.Functions.DataAccess.TableStorage;
 using AutopilotMonitor.Shared.Pagination;
 
 namespace AutopilotMonitor.Functions.Pagination
@@ -77,6 +78,11 @@ namespace AutopilotMonitor.Functions.Pagination
 
         public static PageQuery ParsePagination(NameValueCollection? query) => PageQuery.Parse(query, DefaultPageSize);
 
+        /// <summary>
+        /// Verifies a wire continuation and hands back its store token. A walk that <paramref name="mergesTenants"/>
+        /// (by event type, without a tenant) takes only a merge watermark; any other token of it was minted when the
+        /// walk still read tenant after tenant and is refused as <c>legacy_cursor</c>.
+        /// </summary>
         public static bool TryAcceptContinuation(
             string raw,
             string scope,
@@ -88,11 +94,16 @@ namespace AutopilotMonitor.Functions.Pagination
             string? severity,
             string? startedAfter,
             string? startedBefore,
+            bool mergesTenants,
             out string azureToken,
             out string? rejectReason)
         {
             var fp = Fingerprint(scope, callerTenantId, filterTenantId, sessionId, eventType, source, severity, startedAfter, startedBefore);
-            return ContinuationToken.TryDecode(raw, callerTenantId, fp, out azureToken, out rejectReason);
+            if (!ContinuationToken.TryDecode(raw, callerTenantId, fp, out azureToken, out rejectReason)) return false;
+            if (!mergesTenants || PerPartitionFanOutMerge.DecodeWatermark(azureToken) != null) return true;
+            azureToken = string.Empty;
+            rejectReason = "legacy_cursor";
+            return false;
         }
 
         public static string BuildNextLink(

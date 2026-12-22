@@ -599,55 +599,56 @@ namespace AutopilotMonitor.Functions.Services
             };
         }
 
-        private async Task<RawPage<SessionSummary>> SearchSessionsByScanPageAsync(
+        private Task<RawPage<SessionSummary>> SearchSessionsByScanPageAsync(
             string? tenantId, SessionSearchFilter filter, int pageSize, string? continuation, HashSet<string>? hidden)
+            => ScanSessionsIndexPageAsync(tenantId, filter, pageSize, continuation, hidden, (_, session) => session);
+
+        /// <summary>
+        /// The filled SessionsIndex scan behind the enriched and the raw session search, which differ only in the
+        /// <paramref name="item"/> they make of a matching row. Newest session first: in one tenant that is the
+        /// index's own order; without a tenant the tenants' partitions are merged
+        /// (<see cref="SearchSessionsPagination.MergesTenants"/>), since the table itself is ordered tenant by tenant.
+        /// </summary>
+        private async Task<RawPage<T>> ScanSessionsIndexPageAsync<T>(
+            string? tenantId, SessionSearchFilter filter, int pageSize, string? continuation, HashSet<string>? hidden,
+            Func<TableEntity, SessionSummary, T> item) where T : class
         {
             var indexTableClient = _tableServiceClient.GetTableClient(Constants.TableNames.SessionsIndex);
             var query = SessionSearchQuery.Parse(filter.Q);
+            var storeFilter = BuildSearchScanFilter(tenantId, filter);
+            var merges = SearchSessionsPagination.MergesTenants(tenantId, filter);
 
             var scan = await FilledPageScan.RunAsync(
-                FilledPageScan.TableReader(indexTableClient, BuildSearchScanFilter(tenantId, filter)),
-                FilledPageScan.PerRow<SessionSummary>(entity =>
+                merges
+                    ? PerPartitionFanOutMerge.TableReader(indexTableClient, await TenantPartitionsAsync(hidden, id => id), storeFilter)
+                    : FilledPageScan.TableReader(indexTableClient, storeFilter),
+                FilledPageScan.PerRow<T>(entity =>
                 {
                     if (hidden != null && hidden.Contains(entity.PartitionKey)) return null;
                     var session = MapIndexEntityToSessionSummary(entity);
-                    return MatchesScanClientFilters(session, filter, query) ? session : null;
+                    return MatchesScanClientFilters(session, filter, query) ? item(entity, session) : null;
                 }),
                 continuation,
-                FilledPageScanOptions.ForList(pageSize, freeText: !query.IsEmpty));
+                FilledPageScanOptions.ForList(pageSize, freeText: !query.IsEmpty),
+                resumeAfter: merges ? PerPartitionFanOutMerge.WatermarkOf : null);
             return scan.ToRawPage();
         }
 
         /// <summary>
         /// Literal-row variant of <see cref="SearchSessionsByScanPageAsync"/> backing
-        /// <c>/api/raw/sessions</c>. Reuses the exact same OData push-down
-        /// (<see cref="BuildSearchScanFilter"/>), residual client-side predicate
-        /// (<see cref="MatchesScanClientFilters"/>) and page fill as the enriched scan path, but emits the raw
+        /// <c>/api/raw/sessions</c>. The same scan (<see cref="ScanSessionsIndexPageAsync"/>) as the enriched
+        /// path, but emits the raw
         /// <c>SessionsIndex</c> rows verbatim (every stored column) instead of mapped
         /// <see cref="SessionSummary"/> DTOs. The <see cref="MapIndexEntityToSessionSummary"/> call
         /// is used only to evaluate the keep/drop predicate — the DTO itself is discarded.
         /// </summary>
-        public async Task<RawPage<IReadOnlyDictionary<string, object?>>> SearchSessionsRawPageAsync(
+        public Task<RawPage<IReadOnlyDictionary<string, object?>>> SearchSessionsRawPageAsync(
             string? tenantId, SessionSearchFilter filter, int pageSize, string? continuation,
             IReadOnlyCollection<string> hiddenTenantIds)
         {
             if (pageSize < 1) throw new ArgumentOutOfRangeException(nameof(pageSize));
-
-            var indexTableClient = _tableServiceClient.GetTableClient(Constants.TableNames.SessionsIndex);
-            var query = SessionSearchQuery.Parse(filter.Q);
-            var hidden = HiddenTenantSet(hiddenTenantIds);
-
-            var scan = await FilledPageScan.RunAsync(
-                FilledPageScan.TableReader(indexTableClient, BuildSearchScanFilter(tenantId, filter)),
-                FilledPageScan.PerRow<IReadOnlyDictionary<string, object?>>(entity =>
-                {
-                    if (hidden != null && hidden.Contains(entity.PartitionKey)) return null;
-                    var session = MapIndexEntityToSessionSummary(entity);
-                    return MatchesScanClientFilters(session, filter, query) ? RawEntityProjection.ToDictionary(entity) : null;
-                }),
-                continuation,
-                FilledPageScanOptions.ForList(pageSize, freeText: !query.IsEmpty));
-            return scan.ToRawPage();
+            return ScanSessionsIndexPageAsync<IReadOnlyDictionary<string, object?>>(
+                tenantId, filter, pageSize, continuation, HiddenTenantSet(hiddenTenantIds), (entity, _) => RawEntityProjection.ToDictionary(entity));
         }
 
         private async Task<RawPage<SessionSummary>> SearchSessionsByDeviceSnapshotPageAsync(
@@ -1092,8 +1093,10 @@ namespace AutopilotMonitor.Functions.Services
         /// session summaries by POINT READ on the Sessions table using the tenant the index row itself carries,
         /// filled to <paramref name="pageSize"/> sessions (<see cref="FilledPageScan"/>). Rows of
         /// <paramref name="hiddenTenantIds"/> are skipped before any read. <paramref name="startedAfter"/> and
-        /// <paramref name="startedBefore"/> bound the session's start; across tenants such a window is read tenant
-        /// by tenant (<see cref="SearchSessionsByEventAcrossTenantsAsync"/>).
+        /// <paramref name="startedBefore"/> bound the session's start. Newest session first: in one tenant that is
+        /// the index partition's own order; without a tenant the partitions of the enrolled tenants are merged
+        /// (<see cref="PerPartitionFanOutMerge"/>). The index is partitioned by tenant and type, so asking the store
+        /// for a type alone walks the whole table, tenant after tenant.
         /// </summary>
         public async Task<RawPage<SessionSummary>> SearchSessionsByEventPageAsync(
             string? tenantId, string eventType, DateTime? startedAfter, DateTime? startedBefore,
@@ -1104,83 +1107,36 @@ namespace AutopilotMonitor.Functions.Services
 
             var hidden = HiddenTenantSet(hiddenTenantIds);
             var tableClient = _tableServiceClient.GetTableClient(Constants.TableNames.EventTypeIndex);
-            if (SearchSessionsByEventPagination.MergesTenants(tenantId, startedAfter, startedBefore))
-                return await SearchSessionsByEventAcrossTenantsAsync(tableClient, eventType, startedAfter, startedBefore, pageSize, continuation, hidden);
-
-            var parts = new List<string> { BuildEventTypeIndexFilter(tenantId, eventType, minSeverity: null, writtenAfterUtc: null) };
+            var merges = string.IsNullOrEmpty(tenantId);
+            var parts = new List<string>();
+            if (!merges) parts.Add($"PartitionKey eq '{ODataSanitizer.EscapeValue(EventTypeIndexPartition(tenantId!, eventType))}'");
             AddStartWindowClauses(parts, startedAfter, startedBefore, EventIndexKeyLag);
+            var storeFilter = string.Join(" and ", parts);
             var scan = await FilledPageScan.RunAsync(
-                FilledPageScan.TableReader(tableClient, string.Join(" and ", parts)),
+                merges
+                    ? PerPartitionFanOutMerge.TableReader(
+                        tableClient, await TenantPartitionsAsync(hidden, id => EventTypeIndexPartition(id, eventType)), storeFilter, EventTypeIndexKeyColumns)
+                    : FilledPageScan.TableReader(tableClient, storeFilter),
                 SessionJoinSelector<SessionSummary>(
                     entity => ReadEventTypeIndexKey(entity, eventType) is { } key && (hidden == null || !hidden.Contains(key.TenantId))
                         ? key
                         : null,
                     (_, session) => StartedWithin(session, startedAfter, startedBefore) ? session : null),
                 continuation,
-                FilledPageScanOptions.ForList(pageSize, freeText: false));
+                FilledPageScanOptions.ForList(pageSize, freeText: false),
+                resumeAfter: merges ? PerPartitionFanOutMerge.WatermarkOf : null);
             return scan.ToRawPage();
         }
 
         /// <summary>
-        /// The platform-wide event search inside a start window, newest session first. The index is partitioned by
-        /// tenant and type, so a window without a tenant would make the store walk the whole table for a few rows;
-        /// instead each enrolled tenant's own partition is asked for the RowKey range and the answers are merged
-        /// (<see cref="PerPartitionFanOutMerge"/>, whose watermark is the continuation). A row that does not become
-        /// a session (deleted, or a start outside the window) leaves a gap that the next round fills.
+        /// The partition keys a platform-wide read merges: one per enrolled tenant that is not
+        /// <paramref name="hidden"/>, named by <paramref name="partitionOf"/>.
         /// </summary>
-        private async Task<RawPage<SessionSummary>> SearchSessionsByEventAcrossTenantsAsync(
-            TableClient tableClient, string eventType, DateTime? startedAfter, DateTime? startedBefore,
-            int pageSize, string? continuation, HashSet<string>? hidden)
-        {
-            var partitions = (await GetEnrolledTenantIdsCachedAsync())
+        private async Task<IReadOnlyCollection<string>> TenantPartitionsAsync(HashSet<string>? hidden, Func<string, string> partitionOf)
+            => (await GetEnrolledTenantIdsCachedAsync())
                 .Where(id => hidden == null || !hidden.Contains(id))
-                .Select(id => $"{id}_{eventType}")
+                .Select(partitionOf)
                 .ToList();
-
-            var clock = System.Diagnostics.Stopwatch.StartNew();
-            var sessions = new List<SessionSummary>();
-            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            var token = continuation;
-            var (examined, rounds) = (0, 0);
-            do
-            {
-                var page = await PerPartitionFanOutMerge.FetchPageAsync<TableEntity>(
-                    partitions, pageSize - sessions.Count, token,
-                    async (partition, bound, limit, ct) =>
-                    {
-                        var parts = new List<string> { $"PartitionKey eq '{ODataSanitizer.EscapeValue(partition)}'" };
-                        AddStartWindowClauses(parts, startedAfter, startedBefore, EventIndexKeyLag);
-                        if (bound != null) parts.Add(bound.ToODataClause());
-
-                        var rows = new List<(string RowKey, TableEntity Item)>();
-                        await foreach (var entity in tableClient.QueryAsync<TableEntity>(
-                            filter: string.Join(" and ", parts), maxPerPage: AzureTablesPaginator.ServerPageSize(limit), cancellationToken: ct))
-                        {
-                            rows.Add((entity.RowKey, entity));
-                            if (rows.Count >= limit) break;
-                        }
-                        return rows;
-                    });
-                rounds++;
-                examined += page.Items.Count;
-
-                var keys = page.Items
-                    .Select(entity => ReadEventTypeIndexKey(entity, eventType))
-                    .OfType<(string TenantId, string SessionId)>()
-                    .Where(key => seen.Add(key.SessionId))
-                    .ToList();
-                foreach (var session in await PointReadSessionsAsync(keys))
-                {
-                    if (session != null && StartedWithin(session, startedAfter, startedBefore)) sessions.Add(session);
-                }
-                token = page.NextRawToken;
-            }
-            while (token != null && sessions.Count < pageSize && clock.Elapsed < FilledPageScanOptions.ListBudget);
-
-            var partial = token != null && sessions.Count < pageSize;
-            return new RawPage<SessionSummary>(
-                sessions, token, partial, new ScanStats(examined, rounds, clock.ElapsedMilliseconds, partial ? "time" : null));
-        }
 
         /// <inheritdoc cref="ISessionRepository.GetEventTypeIndexPageAsync"/>
         public async Task<RawPage<EventTypeIndexEntry>> GetEventTypeIndexPageAsync(
@@ -1199,11 +1155,14 @@ namespace AutopilotMonitor.Functions.Services
                 minSeverity = (int)parsedSeverity;
             }
 
-            var (entities, nextRawToken) = await AzureTablesPaginator.FetchPageAsync<TableEntity>(
-                client: tableClient,
-                filter: BuildEventTypeIndexFilter(tenantId, eventType, minSeverity, writtenAfterUtc),
-                pageSize: pageSize,
-                continuation: continuation);
+            // Without a tenant the newest sessions of all tenants come first (see SearchSessionsByEventPageAsync).
+            var read = string.IsNullOrEmpty(tenantId)
+                ? PerPartitionFanOutMerge.TableReader(
+                    tableClient, await TenantPartitionsAsync(hidden: null, id => EventTypeIndexPartition(id, eventType)),
+                    BuildEventTypeIndexFilter(partitionKey: null, minSeverity, writtenAfterUtc), EventTypeIndexKeyColumns)
+                : FilledPageScan.TableReader(
+                    tableClient, BuildEventTypeIndexFilter(EventTypeIndexPartition(tenantId, eventType), minSeverity, writtenAfterUtc));
+            var (entities, nextRawToken) = await read(continuation, pageSize);
 
             var entries = new List<EventTypeIndexEntry>();
             var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -1223,27 +1182,24 @@ namespace AutopilotMonitor.Functions.Services
             return new RawPage<EventTypeIndexEntry>(entries, nextRawToken);
         }
 
+        /// <summary>The EventTypeIndex partition of one event type in one tenant.</summary>
+        private static string EventTypeIndexPartition(string tenantId, string eventType) => $"{tenantId}_{eventType}";
+
         /// <summary>
-        /// The OData filter of an EventTypeIndex read: one type, in one tenant or across tenants, optionally
-        /// from a severity up and written after a time.
+        /// The columns a merged EventTypeIndex read needs: the keys, what <see cref="ReadEventTypeIndexKey"/> takes
+        /// the session from, and the sources the raw-events walk filters by.
         /// </summary>
-        private static string BuildEventTypeIndexFilter(string? tenantId, string eventType, int? minSeverity, DateTime? writtenAfterUtc)
+        private static readonly string[] EventTypeIndexKeyColumns = { "PartitionKey", "RowKey", "TenantId", "SessionId", "Sources" };
+
+        /// <summary>
+        /// The OData filter of an EventTypeIndex read: one partition (null: the caller names the partitions itself),
+        /// optionally from a severity up and written after a time. Null when nothing is filtered.
+        /// </summary>
+        private static string? BuildEventTypeIndexFilter(string? partitionKey, int? minSeverity, DateTime? writtenAfterUtc)
         {
-            // Tenant-scoped: partition-targeted query (PK exact match).
-            // Cross-tenant: server-side filter on the EventType column. The
-            // PartitionKey shape is `{tenantId}_{eventType}` and tenantIds may
-            // contain dashes but never underscores, while eventType itself may
-            // contain underscores (e.g. `app_install_failed`) — so the previous
-            // PK-suffix split via LastIndexOf('_') silently filtered out every
-            // multi-underscore event type. Filtering on the EventType column
-            // avoids that ambiguity entirely.
-            string oDataFilter;
-            if (!string.IsNullOrEmpty(tenantId))
-                oDataFilter = $"PartitionKey eq '{ODataSanitizer.EscapeValue(tenantId)}_{ODataSanitizer.EscapeValue(eventType)}'";
-            else
-                oDataFilter = $"EventType eq '{ODataSanitizer.EscapeValue(eventType)}'";
-            if (minSeverity.HasValue)
-                oDataFilter += $" and MaxSeverity ge {minSeverity.Value}";
+            var parts = new List<string>();
+            if (partitionKey != null) parts.Add($"PartitionKey eq '{ODataSanitizer.EscapeValue(partitionKey)}'");
+            if (minSeverity.HasValue) parts.Add($"MaxSeverity ge {minSeverity.Value}");
 
             // Write-time pre-filter: the index row is (re)written by the same ingest call that
             // stores the session's events of this type, so its system Timestamp is never older
@@ -1256,9 +1212,9 @@ namespace AutopilotMonitor.Functions.Services
                 var utc = writtenAfterUtc.Value.Kind == DateTimeKind.Local
                     ? writtenAfterUtc.Value.ToUniversalTime()
                     : DateTime.SpecifyKind(writtenAfterUtc.Value, DateTimeKind.Utc);
-                oDataFilter += $" and Timestamp ge datetime'{utc:o}'";
+                parts.Add($"Timestamp ge datetime'{utc:o}'");
             }
-            return oDataFilter;
+            return parts.Count == 0 ? null : string.Join(" and ", parts);
         }
 
         /// <summary>The tenant and session an EventTypeIndex row names; null for a row without a plausible pair.</summary>

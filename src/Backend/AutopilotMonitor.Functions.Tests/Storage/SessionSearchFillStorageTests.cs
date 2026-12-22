@@ -28,7 +28,7 @@ public class SessionSearchFillStorageTests
     private static readonly string[] Tables =
     {
         Constants.TableNames.SessionTenantLookup, Constants.TableNames.Sessions, Constants.TableNames.Events,
-        Constants.TableNames.SessionsIndex, Constants.TableNames.DeviceSnapshot,
+        Constants.TableNames.SessionsIndex, Constants.TableNames.DeviceSnapshot, Constants.TableNames.TenantConfiguration,
     };
 
     private static TableStorageService Storage(AzuriteTables tables) => SessionFillFixture.StorageService(tables, Tables);
@@ -52,6 +52,7 @@ public class SessionSearchFillStorageTests
             WindowStart.AddSeconds(-2), WindowStart.AddMilliseconds(-500), WindowStart, WindowStart.AddHours(30),
             WindowEnd, WindowEnd.AddMilliseconds(500), WindowEnd.AddSeconds(2),
         };
+        await ConfigureTenantsAsync(tables, Tenant);
         for (var i = 0; i < startedAt.Length; i++)
             await RegisterAsync(storage, Tenant, Id(i), startedAt[i]);
         var window = new SessionSearchFilter { StartedAfter = WindowStart, StartedBefore = WindowEnd };
@@ -113,6 +114,7 @@ public class SessionSearchFillStorageTests
         _ = store;
         await using var tables = await AzuriteTables.CreateAsync(Tables);
         var storage = Storage(tables);
+        await ConfigureTenantsAsync(tables, OptedOut, Tenant);
         for (var i = 0; i < 10; i++)
             await RegisterAsync(storage, OptedOut, Id(i, '5'), WindowStart.AddHours(i));
         for (var i = 0; i < 6; i++)
@@ -121,19 +123,58 @@ public class SessionSearchFillStorageTests
         var hidden = new[] { OptedOut.ToUpperInvariant() };
 
         var pages = await WalkAsync(cursor =>
-            storage.SearchSessionsPageAsync(tenantId: null, new SessionSearchFilter(), pageSize: 4, cursor, hidden));
+            storage.SearchSessionsPageAsync(tenantId: null, new SessionSearchFilter(), pageSize: 4, cursor, hidden), mergesTenants: true);
 
         Assert.Equal(new[] { 4, 2 }, pages.Select(p => p.Items.Count));
         Assert.Equal(visible, pages.SelectMany(p => p.Items).Select(s => s.SessionId));
 
         var raw = await WalkAsync(cursor =>
-            storage.SearchSessionsRawPageAsync(tenantId: null, new SessionSearchFilter(), pageSize: 4, cursor, hidden));
+            storage.SearchSessionsRawPageAsync(tenantId: null, new SessionSearchFilter(), pageSize: 4, cursor, hidden), mergesTenants: true);
         Assert.Equal(visible, raw.SelectMany(p => p.Items).Select(r => r["SessionId"] as string));
 
-        // Nothing hidden: both tenants, the opted-out one first.
+        // Nothing hidden: both tenants, newest first.
         var all = await storage.SearchSessionsPageAsync(tenantId: null, new SessionSearchFilter(), pageSize: 50, continuation: null, hiddenTenantIds: []);
         Assert.Equal(16, all.Items.Count);
-        Assert.Equal(OptedOut, all.Items[0].TenantId);
+        Assert.Equal(all.Items.Select(s => s.StartedAt).OrderDescending(), all.Items.Select(s => s.StartedAt));
+    }
+
+    [Theory, AzuriteStore]
+    public async Task A_platform_search_brings_the_newest_sessions_of_all_tenants_first(string store)
+    {
+        _ = store;
+        await using var tables = await AzuriteTables.CreateAsync(Tables);
+        var storage = Storage(tables);
+        await ConfigureTenantsAsync(tables, OptedOut, Tenant);
+        // The tenant that sorts first has the many old sessions, the other the few new ones.
+        for (var i = 0; i < 20; i++)
+            await RegisterAsync(storage, OptedOut, Id(i), WindowStart.AddHours(i), isCloudPc: i % 4 == 0);
+        for (var i = 20; i < 24; i++)
+            await RegisterAsync(storage, Tenant, Id(i), WindowStart.AddHours(i), isCloudPc: i % 4 == 0);
+
+        var first = await storage.SearchSessionsPageAsync(tenantId: null, new SessionSearchFilter(), pageSize: 6, continuation: null, hiddenTenantIds: []);
+        Assert.Equal(new[] { 23, 22, 21, 20, 19, 18 }.Select(i => Id(i)), first.Items.Select(s => s.SessionId));
+        // The look-ahead row comes with the page: one read, seven rows.
+        Assert.Equal((7, 1), (first.Scan!.ExaminedRows, first.Scan.StorePages));
+
+        // A filter the store cannot apply, inside a window: every page but the last is full, each match comes once.
+        var cloudPcs = new SessionSearchFilter { IsCloudPc = true, StartedAfter = WindowStart.AddHours(1) };
+        var expected = new[] { 20, 16, 12, 8, 4 }.Select(i => Id(i)).ToList();
+        foreach (var pageSize in new[] { 1, 2, 3, 50 })
+        {
+            var pages = await WalkAsync(cursor =>
+                storage.SearchSessionsPageAsync(tenantId: null, cloudPcs, pageSize, cursor, hiddenTenantIds: []), mergesTenants: true);
+            Assert.Equal(expected, pages.SelectMany(p => p.Items).Select(s => s.SessionId));
+            Assert.All(pages.SkipLast(1), p => Assert.Equal(pageSize, p.Items.Count));
+            var raw = await WalkAsync(cursor =>
+                storage.SearchSessionsRawPageAsync(tenantId: null, cloudPcs, pageSize, cursor, hiddenTenantIds: []), mergesTenants: true);
+            Assert.Equal(expected, raw.SelectMany(p => p.Items).Select(r => r["SessionId"] as string));
+        }
+
+        // Free text keeps the store's order: tenant after tenant, its cursor a store page.
+        var text = await WalkAsync(cursor =>
+            storage.SearchSessionsPageAsync(tenantId: null, new SessionSearchFilter { Q = "desk" }, pageSize: 10, cursor, hiddenTenantIds: []));
+        Assert.Equal(24, text.Sum(p => p.Items.Count));
+        Assert.Equal(Id(19), text[0].Items[0].SessionId);
     }
 
     [Theory, AzuriteStore]
