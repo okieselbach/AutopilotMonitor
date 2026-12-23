@@ -569,7 +569,7 @@ namespace AutopilotMonitor.Agent.V2.Core.Monitoring.Telemetry.Analyzers
             return lower;
         }
 
-        private static string NormalizeName(string displayName)
+        internal static string NormalizeName(string displayName)
         {
             if (string.IsNullOrWhiteSpace(displayName))
                 return string.Empty;

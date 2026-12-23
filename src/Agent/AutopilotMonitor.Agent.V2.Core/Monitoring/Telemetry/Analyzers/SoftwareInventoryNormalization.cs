@@ -468,8 +468,16 @@ namespace AutopilotMonitor.Agent.V2.Core.Monitoring.Telemetry.Analyzers
         // Regex helpers for display name / version normalization
         // -----------------------------------------------------------------------
 
+        private const string ArchitectureWord = @"(?:x64|x86|64-bit|32-bit|amd64|arm64)";
+
+        // Goes with an architecture inside its parentheses: "(x64 edition)", "(x64 en-US)", "(64-bit x64)".
+        private const string ArchitectureCompanion = "(?:" + ArchitectureWord + @"|edition|[a-z]{2}(?:-[a-z]{2,4})?)";
+
+        // A parenthesis goes as a whole or not at all: cut after the architecture word it would leave
+        // "7-zip 22.01edition)", a name of its own per version.
         public static readonly Regex ArchitecturePattern = new Regex(
-            @"\s*[\(\-]\s*(?:x64|x86|64-bit|32-bit|amd64|arm64)\s*[\)]?",
+            @"\s*\((?=[^()]*\b" + ArchitectureWord + @"\b)\s*" + ArchitectureCompanion + @"(?:\s+" + ArchitectureCompanion + @")*\s*\)"
+            + @"|\s*-\s*" + ArchitectureWord + @"\b",
             RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
         public static readonly Regex TrailingVersionPattern = new Regex(
