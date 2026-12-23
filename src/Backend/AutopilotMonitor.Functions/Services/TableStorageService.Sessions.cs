@@ -1599,39 +1599,15 @@ namespace AutopilotMonitor.Functions.Services
         {
             var utcMidnight = DateTime.UtcNow.Date;
 
-            int active = 0;
-            int succeeded = 0;
-            int failed = 0;
-            int incomplete = 0;
+            var statuses = SessionStatusBuckets.Of(sessions);
             var succeededDurationSeconds = new List<double>();
             int totalToday = 0;
             int failedToday = 0;
 
             foreach (var s in sessions)
             {
-                switch (s.Status)
-                {
-                    case SessionStatus.InProgress:
-                        // Card label "Currently enrolling" — literal match to the agent's
-                        // in-flight status. Pending (WhiteGlove pre-prov complete, awaiting
-                        // user) often lingers for days/weeks and isn't actively enrolling;
-                        // Stalled (>60min stale) isn't either. Both belong on dedicated
-                        // breakdowns/filters, not on a card that implies live activity.
-                        active++;
-                        break;
-                    case SessionStatus.Succeeded:
-                        succeeded++;
-                        if (s.DurationSeconds is int d && d > 0)
-                            succeededDurationSeconds.Add(d);
-                        break;
-                    case SessionStatus.Failed:
-                        failed++;
-                        break;
-                    case SessionStatus.Incomplete:
-                        // Terminal, non-failure. Reported separately, kept out of the failure rate.
-                        incomplete++;
-                        break;
-                }
+                if (s.Status == SessionStatus.Succeeded && s.DurationSeconds is int d && d > 0)
+                    succeededDurationSeconds.Add(d);
 
                 if (s.StartedAt >= utcMidnight)
                 {
@@ -1640,9 +1616,10 @@ namespace AutopilotMonitor.Functions.Services
                 }
             }
 
-            int terminal = succeeded + failed;
+            // Incomplete is terminal but no failure: reported on its own, kept out of the rate.
+            int terminal = statuses.Succeeded + statuses.Failed;
             int successRatePct = terminal > 0
-                ? (int)Math.Round((double)succeeded / terminal * 100.0)
+                ? (int)Math.Round((double)statuses.Succeeded / terminal * 100.0)
                 : 0;
             succeededDurationSeconds.Sort(); // MetricsMath.Percentile expects ascending order
             int avgDurationMinutes = succeededDurationSeconds.Count > 0
@@ -1652,11 +1629,18 @@ namespace AutopilotMonitor.Functions.Services
             return new SessionStats
             {
                 Days = days,
-                ActiveCount = active,
-                TotalLastNDays = sessions.Count,
-                SucceededLastNDays = succeeded,
-                FailedLastNDays = failed,
-                IncompleteLastNDays = incomplete,
+                // Card label "Currently enrolling": only the agent's in-flight status. Pending (pre-provisioned,
+                // waits for its user) often lingers for days or weeks and Stalled is silent, so neither belongs
+                // on a card that implies live activity.
+                ActiveCount = statuses.InProgress,
+                TotalLastNDays = statuses.Total,
+                SucceededLastNDays = statuses.Succeeded,
+                FailedLastNDays = statuses.Failed,
+                IncompleteLastNDays = statuses.Incomplete,
+                PendingLastNDays = statuses.Pending,
+                StalledLastNDays = statuses.Stalled,
+                AwaitingUserLastNDays = statuses.AwaitingUser,
+                OtherLastNDays = statuses.Other,
                 SuccessRatePct = successRatePct,
                 AvgDurationMinutes = avgDurationMinutes,
                 MedianDurationMinutes = MetricsMath.SecondsToMinutes(MetricsMath.Percentile(succeededDurationSeconds, 50)),

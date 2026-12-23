@@ -25300,6 +25300,36 @@
           "doc": "Terminal, non-failure sessions (timeout reclassification): the sweep classified them as Incomplete instead of Failed. Surfaced as its own count and deliberately excluded from SuccessRate (denominator = Succeeded + Failed only), mirroring SessionStats and FleetHealthStats. See tasks/enrollment-status-reclassification.md §5."
         },
         {
+          "name": "pending",
+          "type": {
+            "kind": "primitive",
+            "name": "number"
+          },
+          "doc": "Pre-provisioned sessions that wait for their user."
+        },
+        {
+          "name": "stalled",
+          "type": {
+            "kind": "primitive",
+            "name": "number"
+          }
+        },
+        {
+          "name": "awaitingUser",
+          "type": {
+            "kind": "primitive",
+            "name": "number"
+          }
+        },
+        {
+          "name": "other",
+          "type": {
+            "kind": "primitive",
+            "name": "number"
+          },
+          "doc": "Sessions without a known status. The status counts add up to Total."
+        },
+        {
           "name": "successRate",
           "type": {
             "kind": "primitive",
@@ -25781,6 +25811,36 @@
             "name": "number"
           },
           "doc": "Terminal, non-failure sessions in the window (tasks/enrollment-status-reclassification.md): the sweep saw no completion or explicit failure. Reported as the third headline bucket and deliberately excluded from SuccessRatePct (which is over Succeeded + Failed only)."
+        },
+        {
+          "name": "pendingLastNDays",
+          "type": {
+            "kind": "primitive",
+            "name": "number"
+          },
+          "doc": "Pre-provisioned sessions in the window that wait for their user."
+        },
+        {
+          "name": "stalledLastNDays",
+          "type": {
+            "kind": "primitive",
+            "name": "number"
+          }
+        },
+        {
+          "name": "awaitingUserLastNDays",
+          "type": {
+            "kind": "primitive",
+            "name": "number"
+          }
+        },
+        {
+          "name": "otherLastNDays",
+          "type": {
+            "kind": "primitive",
+            "name": "number"
+          },
+          "doc": "Sessions without a known status. ActiveCount and the status counts add up to TotalLastNDays."
         },
         {
           "name": "successRatePct",

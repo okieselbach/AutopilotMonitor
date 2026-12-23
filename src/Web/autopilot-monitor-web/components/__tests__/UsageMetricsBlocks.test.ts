@@ -34,6 +34,10 @@ const sessions: SessionMetrics = {
   failed: 6,
   inProgress: 2,
   incomplete: 4,
+  pending: 9,
+  stalled: 5,
+  awaitingUser: 3,
+  other: 1,
   successRate: 93.8,
 };
 

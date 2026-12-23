@@ -267,6 +267,7 @@ namespace AutopilotMonitor.Functions.Services
             var today = now.Date;
             var last7Days = now.AddDays(-7);
             var last30Days = now.AddDays(-30);
+            var statuses = SessionStatusBuckets.Of(sessions);
 
             return new SessionMetrics
             {
@@ -274,10 +275,14 @@ namespace AutopilotMonitor.Functions.Services
                 Today = sessions.Count(s => s.StartedAt >= today),
                 Last7Days = sessions.Count(s => s.StartedAt >= last7Days),
                 Last30Days = sessions.Count(s => s.StartedAt >= last30Days),
-                Succeeded = sessions.Count(s => s.Status == SessionStatus.Succeeded),
-                Failed = sessions.Count(s => s.Status == SessionStatus.Failed),
-                InProgress = sessions.Count(s => s.Status == SessionStatus.InProgress),
-                Incomplete = sessions.Count(s => s.Status == SessionStatus.Incomplete),
+                Succeeded = statuses.Succeeded,
+                Failed = statuses.Failed,
+                InProgress = statuses.InProgress,
+                Incomplete = statuses.Incomplete,
+                Pending = statuses.Pending,
+                Stalled = statuses.Stalled,
+                AwaitingUser = statuses.AwaitingUser,
+                Other = statuses.Other,
                 SuccessRate = CalculateSuccessRate(sessions)
             };
         }

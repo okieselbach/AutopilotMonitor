@@ -92,6 +92,12 @@ namespace AutopilotMonitor.Shared.Models
         /// and FleetHealthStats. See tasks/enrollment-status-reclassification.md §5.
         /// </summary>
         public int Incomplete { get; set; }
+        /// <summary>Pre-provisioned sessions that wait for their user.</summary>
+        public int Pending { get; set; }
+        public int Stalled { get; set; }
+        public int AwaitingUser { get; set; }
+        /// <summary>Sessions without a known status. The status counts add up to <see cref="Total"/>.</summary>
+        public int Other { get; set; }
         public double SuccessRate { get; set; }
     }
 

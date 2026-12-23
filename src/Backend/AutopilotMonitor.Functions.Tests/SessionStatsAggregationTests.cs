@@ -68,6 +68,27 @@ public class SessionStatsAggregationTests
     }
 
     [Fact]
+    public void The_status_counts_add_up_to_the_total()
+    {
+        // Session n+1 for the n-th status, so a count that lands in another status shows.
+        var sessions = Enum.GetValues<SessionStatus>()
+            .SelectMany((status, n) => Enumerable.Range(0, n + 1).Select(_ => MakeSession(status, DateTime.UtcNow)))
+            .ToList();
+        int Expected(SessionStatus status) => sessions.Count(s => s.Status == status);
+
+        var stats = TableStorageService.AggregateSessionStats(sessions, days: 7);
+
+        Assert.Equal(
+            (Expected(SessionStatus.InProgress), Expected(SessionStatus.Pending), Expected(SessionStatus.Stalled),
+             Expected(SessionStatus.AwaitingUser), Expected(SessionStatus.Incomplete), Expected(SessionStatus.Unknown)),
+            (stats.ActiveCount, stats.PendingLastNDays, stats.StalledLastNDays,
+             stats.AwaitingUserLastNDays, stats.IncompleteLastNDays, stats.OtherLastNDays));
+        Assert.Equal(stats.TotalLastNDays,
+            stats.ActiveCount + stats.SucceededLastNDays + stats.FailedLastNDays + stats.IncompleteLastNDays
+            + stats.PendingLastNDays + stats.StalledLastNDays + stats.AwaitingUserLastNDays + stats.OtherLastNDays);
+    }
+
+    [Fact]
     public void Success_rate_is_succeeded_over_terminal_only()
     {
         var now = DateTime.UtcNow;

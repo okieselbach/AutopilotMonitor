@@ -740,6 +740,17 @@ namespace AutopilotMonitor.Shared.Models
         /// </summary>
         public int IncompleteLastNDays { get; set; }
 
+        /// <summary>Pre-provisioned sessions in the window that wait for their user.</summary>
+        public int PendingLastNDays { get; set; }
+        public int StalledLastNDays { get; set; }
+        public int AwaitingUserLastNDays { get; set; }
+
+        /// <summary>
+        /// Sessions without a known status. <see cref="ActiveCount"/> and the status counts add up to
+        /// <see cref="TotalLastNDays"/>.
+        /// </summary>
+        public int OtherLastNDays { get; set; }
+
         /// <summary>
         /// Succeeded / (Succeeded + Failed) * 100, rounded. Zero when no terminal
         /// sessions are in the window (the card renders "0%" rather than NaN).

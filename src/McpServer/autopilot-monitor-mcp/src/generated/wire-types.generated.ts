@@ -5524,6 +5524,12 @@ export interface SessionMetrics {
   inProgress: number;
   /** Terminal, non-failure sessions (timeout reclassification): the sweep classified them as Incomplete instead of Failed. Surfaced as its own count and deliberately excluded from SuccessRate (denominator = Succeeded + Failed only), mirroring SessionStats and FleetHealthStats. See tasks/enrollment-status-reclassification.md §5. */
   incomplete: number;
+  /** Pre-provisioned sessions that wait for their user. */
+  pending: number;
+  stalled: number;
+  awaitingUser: number;
+  /** Sessions without a known status. The status counts add up to Total. */
+  other: number;
   successRate: number;
 }
 
@@ -5637,6 +5643,12 @@ export interface SessionStats {
   failedLastNDays: number;
   /** Terminal, non-failure sessions in the window (tasks/enrollment-status-reclassification.md): the sweep saw no completion or explicit failure. Reported as the third headline bucket and deliberately excluded from SuccessRatePct (which is over Succeeded + Failed only). */
   incompleteLastNDays: number;
+  /** Pre-provisioned sessions in the window that wait for their user. */
+  pendingLastNDays: number;
+  stalledLastNDays: number;
+  awaitingUserLastNDays: number;
+  /** Sessions without a known status. ActiveCount and the status counts add up to TotalLastNDays. */
+  otherLastNDays: number;
   /** Succeeded / (Succeeded + Failed) * 100, rounded. Zero when no terminal sessions are in the window (the card renders "0%" rather than NaN). */
   successRatePct: number;
   /** Average duration of Succeeded sessions in the window, in minutes (rounded). Kept for API compatibility; the dashboard card leads with the median, which multi-hour outliers cannot drag around. */

@@ -552,7 +552,7 @@ public static class MetricsMath
 }
 
 /// <summary>
-/// Per-tenant session status tally. Every status maps to exactly one bucket, so the component
+/// Session status tally. Every status maps to exactly one bucket, so the component
 /// counts always reconcile to <see cref="Total"/> by construction: Pending and Stalled — which
 /// were previously counted in the total but in no bucket, silently widening the gap — now have
 /// their own buckets, and any unrecognised status (incl. Unknown) lands in <see cref="Other"/>.
@@ -561,6 +561,10 @@ public readonly record struct SessionStatusBuckets(
     int Total, int Succeeded, int Failed, int InProgress, int Pending, int Stalled,
     int AwaitingUser, int Incomplete, int Other)
 {
+    /// <summary>The tally of <paramref name="sessions"/>.</summary>
+    public static SessionStatusBuckets Of(IEnumerable<SessionSummary> sessions)
+        => sessions.Aggregate(default(SessionStatusBuckets), (tally, s) => tally.Add(s.Status.ToString()));
+
     /// <summary>Returns a new tally with <paramref name="status"/> folded in.</summary>
     public SessionStatusBuckets Add(string? status)
     {

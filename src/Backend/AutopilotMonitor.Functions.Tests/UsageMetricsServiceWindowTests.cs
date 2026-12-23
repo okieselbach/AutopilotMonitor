@@ -143,6 +143,27 @@ public class UsageMetricsServiceWindowTests
     }
 
     [Fact]
+    public async Task The_status_counts_add_up_to_the_total()
+    {
+        // n+1 sessions of the n-th status, so a count that lands in another status shows.
+        var sessions = Enum.GetValues<SessionStatus>()
+            .SelectMany((status, n) => Enumerable.Range(0, n + 1).Select(i => new SessionSummary
+                { SessionId = $"{status}{i}", TenantId = "t1", StartedAt = DateTime.UtcNow.AddDays(-1), Status = status }))
+            .ToList();
+        int Expected(SessionStatus status) => sessions.Count(s => s.Status == status);
+        var (service, _) = CreateService(sessions);
+
+        var result = (await service.ComputeTenantUsageMetricsAsync("t1", 90)).Sessions;
+
+        Assert.Equal(
+            (Expected(SessionStatus.Pending), Expected(SessionStatus.Stalled), Expected(SessionStatus.AwaitingUser), Expected(SessionStatus.Unknown)),
+            (result.Pending, result.Stalled, result.AwaitingUser, result.Other));
+        Assert.Equal(result.Total,
+            result.Succeeded + result.Failed + result.InProgress + result.Incomplete
+            + result.Pending + result.Stalled + result.AwaitingUser + result.Other);
+    }
+
+    [Fact]
     public async Task TotalAllTime_comes_from_cumulative_tenant_counter()
     {
         // The retention-independent "since signup" counter must be surfaced verbatim when it
