@@ -438,7 +438,8 @@ namespace AutopilotMonitor.Agent.V2.Core.Monitoring.Telemetry.DeviceInfo
 
         /// <summary>
         /// Capacities and health of the first battery whose two capacities are known. The driver reports an
-        /// unknown capacity as 0 or 0xFFFFFFFF. A new battery can hold more than its design value (over 100 %).
+        /// unknown capacity as 0 or 0xFFFFFFFF. A new battery can hold more than its design value; its health stays 100 %,
+        /// the capacities keep the measured values.
         /// </summary>
         internal static void AddBatteryCapacity(
             Dictionary<string, object> data, Dictionary<string, long> designed, Dictionary<string, long> fullCharged)
@@ -450,7 +451,7 @@ namespace AutopilotMonitor.Agent.V2.Core.Monitoring.Telemetry.DeviceInfo
 
                 data["batteryDesignCapacityMWh"] = battery.Value;
                 data["batteryFullChargeCapacityMWh"] = full;
-                data["batteryHealthPercent"] = (int)Math.Round(full * 100.0 / battery.Value);
+                data["batteryHealthPercent"] = Math.Min(100, (int)Math.Round(full * 100.0 / battery.Value));
                 return;
             }
 

@@ -668,7 +668,7 @@ export default function DeviceDetailsCard({ events, latestAgentVersion, session 
                 {hwSpec.batteryPresent === true && (
                   <>
                     {hwSpec.batteryHealthPercent !== undefined && (
-                      <DetailRow label="Battery Health" value={`${hwSpec.batteryHealthPercent}%`} />
+                      <DetailRow label="Battery Health" value={`${Math.min(100, Number(hwSpec.batteryHealthPercent))}%`} />
                     )}
                     {hwSpec.batteryDesignCapacityMWh && hwSpec.batteryFullChargeCapacityMWh && (
                       <DetailRow label="Battery Capacity" value={`${hwSpec.batteryFullChargeCapacityMWh} / ${hwSpec.batteryDesignCapacityMWh} mWh`} />

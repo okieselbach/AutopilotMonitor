@@ -20,7 +20,8 @@ namespace AutopilotMonitor.Agent.V2.Core.Tests.Telemetry.DeviceInfo
 
         [Theory]
         [InlineData(57000L, 51300L, 90)]
-        [InlineData(57000L, 58140L, 102)]
+        [InlineData(57000L, 57000L, 100)]
+        [InlineData(57000L, 58140L, 100)] // a new battery above its design value
         [InlineData(0L, 51300L, null)]
         [InlineData(4294967295L, 51300L, null)]
         [InlineData(57000L, 4294967295L, null)]
