@@ -222,36 +222,6 @@ public class TenantConfigUpdateTests
         _repo.VerifyNoTenantConfigWrite();
     }
 
-    [Fact]
-    public async Task GetConfigurationAsync_NoRow_CreatesTheDefaultConditionally()
-    {
-        _repo.Setup(r => r.GetTenantConfigurationAsync(TenantId)).ReturnsAsync((TenantConfiguration?)null);
-
-        var config = await Service().GetConfigurationAsync(TenantId);
-
-        Assert.Same(Assert.Single(_creates), config);
-        _repo.Verify(r => r.TryReplaceTenantConfigurationAsync(
-            It.IsAny<TenantConfiguration>(), It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<string?>()), Times.Never);
-    }
-
-    [Fact]
-    public async Task GetConfigurationAsync_DefaultLostTheRace_ReturnsTheRowTheOtherWriterCreated()
-    {
-        // The first-login seed landed between our read and our insert: never overwrite it.
-        var seeded = Row(r => r.OnboardedBy = "first@contoso.com");
-        var reads = 0;
-        _repo.Setup(r => r.GetTenantConfigurationAsync(TenantId))
-            .ReturnsAsync(() => reads++ == 0 ? null : seeded);
-        _createResults.Enqueue(false);
-
-        var config = await Service().GetConfigurationAsync(TenantId);
-
-        Assert.Same(seeded, config);
-        Assert.Single(_creates);
-        _repo.Verify(r => r.TryReplaceTenantConfigurationAsync(
-            It.IsAny<TenantConfiguration>(), It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<string?>()), Times.Never);
-    }
-
     // ── Endpoints ───────────────────────────────────────────────────────────
 
     private (PlanManagementFunction Sut, Mock<IOpsEventRepository> OpsRepo, Mock<IMaintenanceRepository> Audit) Plan(

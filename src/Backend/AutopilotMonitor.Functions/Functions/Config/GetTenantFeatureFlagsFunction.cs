@@ -65,8 +65,9 @@ namespace AutopilotMonitor.Functions.Functions.Config
 
                 // The tenant's row or an error, never a synthesized default (see GetTenantConfiguration):
                 // the flags decide banners and gates, and a failed answer is not cached by the portal.
-                var config = await _configService.GetConfigurationIfExistsAsync(requestCtx.TargetTenantId)
-                    ?? await _configService.GetConfigurationAsync(requestCtx.TargetTenantId);
+                var config = await _configService.GetConfigurationIfExistsAsync(requestCtx.TargetTenantId);
+                if (config == null)
+                    return await req.NotFoundAsync("Tenant not found");
                 var appHomingFunnelActive = await _appHomingService.IsFunnelEligibleAsync(config);
                 // Only the setup guide needs the enrollment history; a hidden guide skips the read.
                 var hasEnrollmentSessions = config.SetupGuideDismissedAt == null

@@ -14,7 +14,7 @@ namespace AutopilotMonitor.Functions.Tests;
 /// <c>GET config/{tenantId}</c> is the baseline of the settings editor and of every read-modify-write
 /// in the portal, <c>GET config/{tenantId}/feature-flags</c> decides its banners and gates. Both
 /// answer with the tenant's row or with an error — never with the synthesized default the plain
-/// cached read hands out when storage fails.
+/// cached read hands out when storage fails or the tenant has no row — and neither creates a row.
 /// </summary>
 public sealed class PortalConfigReadTests
 {
@@ -35,6 +35,11 @@ public sealed class PortalConfigReadTests
         row.ManufacturerWhitelist = manufacturers;
         return row;
     }
+
+    /// <summary>For reads that end before the homing service, the enrollment counter or the admin switch is asked.</summary>
+    private static GetTenantFeatureFlagsFunction Flags(TenantConfigurationService service)
+        => new(NullLogger<GetTenantFeatureFlagsFunction>.Instance, service, appHomingService: null!, Mock.Of<IMetricsRepository>(),
+            adminConfigService: null!);
 
     private static string? Manufacturers(Microsoft.Azure.Functions.Worker.Http.HttpResponseData response)
     {
@@ -68,16 +73,29 @@ public sealed class PortalConfigReadTests
     }
 
     [Fact]
-    public async Task Config_still_creates_the_default_row_for_a_tenant_without_one()
+    public async Task Config_answers_a_tenant_without_a_row_with_not_found_and_creates_nothing()
     {
         var (service, store) = Service(null);
         var (req, _) = EndpointHarness.Request(TenantId);
 
         var response = await new GetTenantConfigurationFunction(NullLogger<GetTenantConfigurationFunction>.Instance, service).Run(req, TenantId);
 
-        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
-        Assert.NotNull(store.Row);
-        Assert.Equal(TenantConfiguration.CreateDefault(TenantId).ManufacturerWhitelist, Manufacturers(response));
+        Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+        Assert.Null(store.Row);
+        Assert.Empty(store.Writes);
+    }
+
+    [Fact]
+    public async Task Flags_answer_a_tenant_without_a_row_with_not_found_and_create_nothing()
+    {
+        var (service, store) = Service(null);
+        var (req, _) = EndpointHarness.Request(TenantId);
+
+        var response = await Flags(service).Run(req, TenantId);
+
+        Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+        Assert.Null(store.Row);
+        Assert.Empty(store.Writes);
     }
 
     [Fact]
@@ -86,12 +104,8 @@ public sealed class PortalConfigReadTests
         var (service, store) = Service(Row("Dell*"));
         store.ThrowOnRead = new InvalidOperationException("storage unavailable");
         var (req, _) = EndpointHarness.Request(TenantId);
-        // The read fails before the homing service, the enrollment counter or the admin switch is asked.
-        var function = new GetTenantFeatureFlagsFunction(
-            NullLogger<GetTenantFeatureFlagsFunction>.Instance, service, appHomingService: null!, Mock.Of<IMetricsRepository>(),
-            adminConfigService: null!);
 
-        var response = await function.Run(req, TenantId);
+        var response = await Flags(service).Run(req, TenantId);
 
         Assert.Equal(HttpStatusCode.InternalServerError, response.StatusCode);
     }

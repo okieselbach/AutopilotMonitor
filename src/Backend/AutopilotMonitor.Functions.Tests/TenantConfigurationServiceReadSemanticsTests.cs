@@ -15,7 +15,8 @@ namespace AutopilotMonitor.Functions.Tests;
 /// <see cref="TenantConfigurationService.GetConfigurationIfExistsAsync"/> PROPAGATES storage
 /// failures (a caller like the delegated config/all subset must fail the request rather than
 /// silently drop a tenant), while <see cref="TenantConfigurationService.TryGetConfigurationAsync"/>
-/// maps them to exists=false (agent security gates fail closed). Both are non-creating.
+/// maps them to exists=false (agent security gates fail closed). That no read creates a row is
+/// pinned by <see cref="TenantConfigCreationGuardTests"/>.
 /// </summary>
 public sealed class TenantConfigurationServiceReadSemanticsTests
 {
@@ -96,15 +97,42 @@ public sealed class TenantConfigurationServiceReadSemanticsTests
     [Fact]
     public async Task Projection_NeverAppliesToASynthesizedDefault()
     {
-        // No row ⇒ the auto-created default is returned unprojected: a tenant without a configuration
-        // row can never be Pro, whatever the index says (fail-closed).
+        // No row ⇒ the default is returned unprojected: a tenant without a configuration row can
+        // never be Pro, whatever the index says (fail-closed).
         var (service, repo, _) = BuildProjecting(Owner);
         repo.Setup(r => r.GetTenantConfigurationAsync(TenantId)).ReturnsAsync((TenantConfiguration?)null);
-        repo.Setup(r => r.TryCreateTenantConfigurationAsync(It.IsAny<TenantConfiguration>())).ReturnsAsync(true);
 
         var config = await service.GetConfigurationAsync(TenantId);
 
         Assert.Null(config.ManagedByProTenantId);
+    }
+
+    [Fact]
+    public async Task GetConfigurationAsync_NoRow_AnswersDefaults_ThatNoOtherReadTakesForARow()
+    {
+        var (service, repo) = Build();
+        repo.Setup(r => r.GetTenantConfigurationAsync(TenantId)).ReturnsAsync((TenantConfiguration?)null);
+
+        var config = await service.GetConfigurationAsync(TenantId);
+
+        Assert.Equal(TenantId, config.TenantId);
+        Assert.Equal(TenantConfiguration.CreateDefault(TenantId).ManufacturerWhitelist, config.ManufacturerWhitelist);
+        // A cached default would admit an unknown tenant at the agent gate for five minutes.
+        Assert.Null(await service.GetConfigurationIfExistsAsync(TenantId));
+        Assert.False((await service.TryGetConfigurationAsync(TenantId)).exists);
+    }
+
+    [Fact]
+    public async Task GetConfigurationAsync_SeesARowCreatedAfterAMiss()
+    {
+        var (service, repo) = Build();
+        TenantConfiguration? stored = null;
+        repo.Setup(r => r.GetTenantConfigurationAsync(TenantId)).ReturnsAsync(() => stored);
+
+        Assert.True(string.IsNullOrEmpty((await service.GetConfigurationAsync(TenantId)).DomainName));
+        stored = new TenantConfiguration { TenantId = TenantId, DomainName = "contoso.com" }; // the first login, on another instance
+
+        Assert.Equal("contoso.com", (await service.GetConfigurationAsync(TenantId)).DomainName);
     }
 
     [Fact]
@@ -128,14 +156,13 @@ public sealed class TenantConfigurationServiceReadSemanticsTests
     }
 
     [Fact]
-    public async Task GetConfigurationIfExistsAsync_NoRow_ReturnsNull_NeverCreates()
+    public async Task GetConfigurationIfExistsAsync_NoRow_ReturnsNull()
     {
         var (service, repo) = Build();
         repo.Setup(r => r.GetTenantConfigurationAsync(TenantId))
             .ReturnsAsync((TenantConfiguration?)null);
 
         Assert.Null(await service.GetConfigurationIfExistsAsync(TenantId));
-        // MockBehavior.Strict: any write (create or replace) would have thrown.
     }
 
     [Fact]

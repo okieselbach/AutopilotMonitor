@@ -20,6 +20,10 @@ namespace AutopilotMonitor.Functions.Services
     /// <see cref="TenantConfiguration.ManagedByProTenantId"/> (see <see cref="ManagedTenantProIndex"/>): it is
     /// applied on cache hits and misses alike, so its staleness is bounded by the index TTL alone, and it is
     /// never applied to a synthesized default (a tenant without a row can never be projected as Pro).
+    ///
+    /// A read never writes: a row means "this tenant is onboarded" to the agent gate, the tenant list and the
+    /// offboarding cascade, so it comes into being only through <see cref="CreateOrUpdateAsync"/>
+    /// (<c>TenantConfigCreationGuardTests</c>).
     /// </summary>
     public class TenantConfigurationService
     {
@@ -99,7 +103,9 @@ namespace AutopilotMonitor.Functions.Services
         }
 
         /// <summary>
-        /// Gets configuration for a tenant (uses cache with 5-minute TTL)
+        /// The tenant's configuration (cached for 5 minutes), or unsaved defaults when it has no row or the
+        /// read failed. For callers that only need values; one that has to tell these cases apart reads
+        /// through <see cref="GetConfigurationIfExistsAsync"/>.
         /// </summary>
         public virtual async Task<TenantConfiguration> GetConfigurationAsync(string tenantId)
         {
@@ -134,29 +140,10 @@ namespace AutopilotMonitor.Functions.Services
                 var config = await _configRepo.GetTenantConfigurationAsync(tenantId);
                 if (config == null)
                 {
-                    // No row yet: create the default conditionally, so a row another writer created
-                    // since the read (a first-login seed) is never overwritten; a lost race reads it.
-                    var defaultConfig = TenantConfiguration.CreateDefault(tenantId);
-                    try
-                    {
-                        if (await _configRepo.TryCreateTenantConfigurationAsync(defaultConfig))
-                        {
-                            _logger.LogInformation("Default configuration created for tenant {TenantId}", tenantId);
-                            // Returned unprojected, like any synthesized default (see the class remarks).
-                            _cache.Set(cacheKey, defaultConfig, CacheDuration);
-                            return defaultConfig;
-                        }
-
-                        config = await _configRepo.GetTenantConfigurationAsync(tenantId);
-                    }
-                    catch (Exception createEx)
-                    {
-                        _logger.LogError(createEx, "Failed to create the default configuration for tenant {TenantId}", tenantId);
-                        return defaultConfig;
-                    }
-
-                    if (config == null)
-                        return defaultConfig; // created and deleted again in between — nothing to cache
+                    // Unprojected (see the class remarks) and never cached: the other reads take a
+                    // cached entry as proof that the row exists.
+                    _logger.LogInformation("No configuration row for tenant {TenantId}, answering with defaults", tenantId);
+                    return TenantConfiguration.CreateDefault(tenantId);
                 }
 
                 _cache.Set(cacheKey, config, CacheDuration);
@@ -340,8 +327,8 @@ namespace AutopilotMonitor.Functions.Services
         }
 
         /// <summary>
-        /// Strict point-read: returns the config, or null when no row exists (404) — does NOT
-        /// auto-create. Any other storage failure PROPAGATES to the caller, so "read failed" can
+        /// Strict point-read: returns the config, or null when no row exists (404).
+        /// Any other storage failure PROPAGATES to the caller, so "read failed" can
         /// never be conflated with "tenant not configured". Use where a dropped tenant is worse
         /// than a failed request (e.g. the delegated config/all subset).
         /// </summary>
@@ -363,8 +350,8 @@ namespace AutopilotMonitor.Functions.Services
         }
 
         /// <summary>
-        /// Cache-BYPASSING read (refreshes this instance's cache on hit); null when no row exists,
-        /// never auto-creates. A write clears only the cache of the instance that served it, so a
+        /// Cache-BYPASSING read (refreshes this instance's cache on hit); null when no row exists.
+        /// A write clears only the cache of the instance that served it, so a
         /// cached view can be up to 5 minutes stale on every OTHER instance. Callers that must not
         /// act on such a view read here: a verdict on the tenant's current state (activation), and
         /// the two wrappers below — <see cref="RefreshFromStoreAsync"/> for a request that follows
@@ -452,7 +439,7 @@ namespace AutopilotMonitor.Functions.Services
         }
 
         /// <summary>
-        /// Returns (config, exists). exists=false when no row was found — does NOT auto-create.
+        /// Returns (config, exists). exists=false when no row was found.
         /// Use for agent security gates where unknown tenants must be rejected: storage errors are
         /// mapped to exists=false (fail closed). Callers that must instead surface read failures
         /// use <see cref="GetConfigurationIfExistsAsync"/>.

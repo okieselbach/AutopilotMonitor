@@ -62,8 +62,7 @@ namespace AutopilotMonitor.Functions.Functions.Config
                 {
                     // READ-bounded, not just response-bounded: point-read ONLY the caller's managed tenants
                     // instead of scanning every tenant config and filtering in memory. A delegated MSP scoped
-                    // to k tenants triggers k point reads (cached, non-creating — GetConfigurationIfExistsAsync
-                    // never writes a default row). Only a true "no config row" (404) drops an id; a storage
+                    // to k tenants triggers k point reads (cached). Only a true "no config row" (404) drops an id; a storage
                     // READ FAILURE propagates to the outer catch → 500, so a transient error can never
                     // silently drop a managed tenant from a success response. Ids are deduped case-
                     // insensitively (the old scan+filter semantics) so a duplicated grant list cannot
@@ -76,7 +75,7 @@ namespace AutopilotMonitor.Functions.Functions.Config
                     var subset = ExistingManagedConfigs(reads);
 
                     // AllowedTenantIds is lowercased while the config PartitionKey casing is not guaranteed
-                    // (agent paths auto-create rows with the caller-supplied id verbatim) — the same caveat
+                    // (older rows can carry an id as a caller once spelled it) — the same caveat
                     // the delegated sessions fan-out handles case-insensitively. A point-read is exact-case,
                     // so any id it missed gets ONE scan+filter rescue pass (the pre-point-read behavior).
                     // An id a previous scan already proved missing in ANY casing is negative-cached and

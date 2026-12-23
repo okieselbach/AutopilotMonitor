@@ -213,17 +213,6 @@ public class AdminConfigurationChangedFieldsTests
         Assert.Equal(1, table.Writes);
     }
 
-    [Fact]
-    public async Task Default_creation_never_replaces_an_existing_row()
-    {
-        var table = new FakeAdminTable(ReleasedRow());
-
-        var created = await table.Sut.CreateAdminConfigurationIfMissingAsync(AdminConfiguration.CreateDefault());
-
-        Assert.False(created);
-        Assert.Equal(ReleaseVersion, table.Current!.GetString("LatestAgentV2Version"));
-    }
-
     [Theory]
     [InlineData("latestAgentV2Version")]
     [InlineData("LatestAgentV2Sha256")]

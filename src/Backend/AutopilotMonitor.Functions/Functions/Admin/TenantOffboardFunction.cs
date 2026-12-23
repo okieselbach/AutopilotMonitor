@@ -806,8 +806,9 @@ public class TenantOffboardFunction
     ///   <see cref="EnsureDisabledResult.AlreadyTombstone"/> is returned.</item>
     ///   <item>Missing TenantConfiguration row (edge case: very old tenant / manual delete)
     ///   → create a fresh <c>CreateDefault</c> row with <c>Disabled=true</c> (conditional insert).
-    ///   Necessary because <c>AuthFunction</c> would otherwise auto-create a <c>Disabled=false</c>
-    ///   default on the next <c>/api/auth/me</c> and slip the offboarded tenant back through.</item>
+    ///   Necessary because the first-login seed of <c>AuthFunction</c> would otherwise create a
+    ///   <c>Disabled=false</c> row on the next <c>/api/auth/me</c> and slip the offboarded tenant back
+    ///   through.</item>
     ///   <item>Every conditional write lost to concurrent changes, or storage failed →
     ///   throws, so the caller treats it as a hard fail.</item>
     /// </list>
@@ -820,7 +821,7 @@ public class TenantOffboardFunction
             if (string.IsNullOrEmpty(row.DomainName))
             {
                 // Missing-row edge case: the default is written as the tombstone so AuthFunction's
-                // auto-create-default cannot bring the tenant back enabled.
+                // first-login seed cannot bring the tenant back enabled.
                 _logger.LogWarning(
                     "TenantOffboard: tenant configuration for {TenantId} has no domain (missing or never onboarded) — writing the Disabled=true tombstone onto it",
                     targetTenantId);

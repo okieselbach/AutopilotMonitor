@@ -121,10 +121,7 @@ public class UserRateLimitMiddleware : IFunctionsWorkerMiddleware
                 // cross-tenant scope (Global Admin AND Global Reader — HasGlobalScope) must not be limited by
                 // any single tenant's override, since they aren't bound to one tenant. Delegated admins remain
                 // scoped to their target tenant, so they still observe that tenant's override.
-                // The tenant-config read is served from a 5-minute in-memory cache. Use the strict point-read
-                // (GetConfigurationIfExistsAsync) — NOT GetConfigurationAsync, which auto-creates+persists a
-                // default row. A valid JWT from an unregistered tenant hitting a read/self-service endpoint must
-                // never materialize a tenant config row. No row → inherit global.
+                // The tenant-config read is served from a 5-minute in-memory cache. No row → inherit global.
                 if (!requestContext.HasGlobalScope && !string.IsNullOrEmpty(requestContext.TargetTenantId))
                 {
                     var tenantConfig = await _tenantConfigService.GetConfigurationIfExistsAsync(requestContext.TargetTenantId);

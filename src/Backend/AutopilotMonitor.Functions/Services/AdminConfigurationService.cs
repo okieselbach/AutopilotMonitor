@@ -42,7 +42,8 @@ namespace AutopilotMonitor.Functions.Services
         }
 
         /// <summary>
-        /// Gets global admin configuration (uses cache with 5-minute TTL).
+        /// Gets global admin configuration (uses cache with 5-minute TTL), or unsaved defaults while no
+        /// row exists: the first <see cref="UpdateAsync"/> creates it, a read never does.
         /// <para>
         /// Virtual so it can be mocked via Moq in consumer tests that need controlled
         /// flag values (e.g. queue-function flag-gate tests).
@@ -79,24 +80,9 @@ namespace AutopilotMonitor.Functions.Services
                     return config;
                 }
 
-                // Configuration not found - create and save default immediately
-                _logger.LogInformation("Admin configuration not found, creating and saving default configuration");
+                _logger.LogInformation("Admin configuration not found, answering with defaults");
                 var defaultConfig = AdminConfiguration.CreateDefault();
-
-                try
-                {
-                    // Create-only: a concurrent first write (or a row this read missed) is never replaced.
-                    await _configRepo.CreateAdminConfigurationIfMissingAsync(defaultConfig);
-
-                    _cache.Set(CacheKey, defaultConfig, CacheDuration);
-
-                    _logger.LogInformation("Default admin configuration created and saved");
-                }
-                catch (Exception saveEx)
-                {
-                    _logger.LogError(saveEx, "Failed to save default admin configuration");
-                }
-
+                _cache.Set(CacheKey, defaultConfig, CacheDuration);
                 return defaultConfig;
             }
             catch (Exception ex)

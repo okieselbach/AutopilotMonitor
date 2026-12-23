@@ -35,6 +35,22 @@ public class ConfigurationServiceSingleFlightTests
     }
 
     [Fact]
+    public async Task Admin_config_without_a_row_answers_with_defaults_and_writes_nothing()
+    {
+        // Strict: only the read is set up, every write would throw.
+        var repo = new Mock<IConfigRepository>(MockBehavior.Strict);
+        repo.Setup(r => r.GetAdminConfigurationAsync()).ReturnsAsync((AdminConfiguration?)null);
+        var sut = new AdminConfigurationService(repo.Object, NullLogger<AdminConfigurationService>.Instance, new MemoryCache(new MemoryCacheOptions()));
+
+        var config = await sut.GetConfigurationAsync();
+        await sut.GetConfigurationAsync();
+
+        Assert.Equal(AdminConfiguration.CreateDefault().GlobalRateLimitRequestsPerMinute, config.GlobalRateLimitRequestsPerMinute);
+        repo.Verify(r => r.GetAdminConfigurationAsync(), Times.Once);
+        repo.VerifyNoOtherCalls();
+    }
+
+    [Fact]
     public async Task Admin_config_after_completion_the_next_miss_reads_again()
     {
         var repo = new Mock<IConfigRepository>();

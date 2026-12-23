@@ -85,8 +85,7 @@ public class TenantApprovalService
     {
         try
         {
-            // Fresh read: a cached view can be the default row an earlier request on this instance
-            // created before the first sign-in seeded OnboardedBy.
+            // Fresh read: a cached view can be up to 5 minutes older than the sign-in that seeded OnboardedBy.
             var tenantConfig = await _tenantConfigurationService.GetConfigurationFreshAsync(tenantId);
             var requesterUpn = tenantConfig?.OnboardedBy;
 

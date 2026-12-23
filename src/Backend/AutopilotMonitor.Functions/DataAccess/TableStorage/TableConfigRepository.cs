@@ -449,19 +449,6 @@ namespace AutopilotMonitor.Functions.DataAccess.TableStorage
             return changed;
         }
 
-        public async Task<bool> CreateAdminConfigurationIfMissingAsync(AdminConfiguration config)
-        {
-            try
-            {
-                await _adminConfigTableClient.AddEntityAsync(ConvertToAdminTableEntity(config));
-                return true;
-            }
-            catch (RequestFailedException ex) when (ex.Status == 409)
-            {
-                return false; // A row exists — never replace it with defaults.
-            }
-        }
-
         // --- Preview Whitelist ---
 
         public async Task<bool> IsInPreviewWhitelistAsync(string tenantId)
