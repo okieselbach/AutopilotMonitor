@@ -857,13 +857,13 @@ export function boundedWindowInput(maxDays = 365) {
 
 /**
  * The wire form of days/from/to, one per tool. A client sees only these texts; the bounds each
- * operation declares (maximum, default) apply when it runs. scope names the operations with a window
- * when not every one of the tool has it; from and to refer to days.
+ * operation declares (maximum, default) apply when it runs. A tool where not every operation has a window
+ * lists the three in its scopedArgs, or days names the exceptions; from and to refer to days.
  */
-export function windowWireArgs(text: { days: string; to: string; scope?: string }) {
+export function windowWireArgs(text: { days: string; to: string }) {
   const upper = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
   return {
-    days: z.coerce.number().int().min(1).max(365).optional().describe(text.scope ? `${text.scope}: ${text.days}` : upper(text.days)),
+    days: z.coerce.number().int().min(1).max(365).optional().describe(upper(text.days)),
     from: z.string().optional().describe('Window start instead of days (ISO 8601, UTC).'),
     to: z.string().optional().describe(upper(text.to)),
   };

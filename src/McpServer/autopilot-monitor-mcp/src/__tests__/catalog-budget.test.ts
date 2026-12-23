@@ -73,18 +73,21 @@ const ROLES: Role[] = [
   // days names the metrics without a window (9 of 56 refused arguments of five days were days on such a metric).
   // Raised 2026-12-22 by 401 (Global Admin) and 409 chars: find_sessions(by="app") and get_session(view="vulnerabilities").
   // 30 and 4 reads of the raw tables in 30 days answered these questions for the Global Admin; no other role could ask them.
-  { label: 'global-admin', isGlobalAdmin: true, isGlobalReader: false, maxCatalogChars: 45_356 },
-  { label: 'global-reader', isGlobalAdmin: false, isGlobalReader: true, maxCatalogChars: 33_014 },
-  { label: 'tenant-admin', isGlobalAdmin: false, isGlobalReader: false, tenantRole: 'Admin', maxCatalogChars: 23_745 },
-  { label: 'tenant-user', isGlobalAdmin: false, isGlobalReader: false, maxCatalogChars: 22_834 },
-  { label: 'delegated', isGlobalAdmin: false, isGlobalReader: false, delegatedTenantIds: ['11111111-1111-4111-8111-111111111111'], maxCatalogChars: 24_700 },
+  // Raised 2026-12-23 (Global Admin 562, Global Reader 409, the member roles 163, delegated 148 chars): the arguments many
+  // operations share (pageSize, tenantId, severity) start with the operations that take them; a refused one costs a call.
+  { label: 'global-admin', isGlobalAdmin: true, isGlobalReader: false, maxCatalogChars: 45_918 },
+  { label: 'global-reader', isGlobalAdmin: false, isGlobalReader: true, maxCatalogChars: 33_423 },
+  { label: 'tenant-admin', isGlobalAdmin: false, isGlobalReader: false, tenantRole: 'Admin', maxCatalogChars: 23_908 },
+  { label: 'tenant-user', isGlobalAdmin: false, isGlobalReader: false, maxCatalogChars: 22_997 },
+  { label: 'delegated', isGlobalAdmin: false, isGlobalReader: false, delegatedTenantIds: ['11111111-1111-4111-8111-111111111111'], maxCatalogChars: 24_848 },
 ];
 
 /**
  * Shared-mechanics arguments should read the same everywhere (shared.ts helpers); each distinct
  * wording is one more contract the model has to reconcile. Ratchet on the variant count in the
  * Global Admin catalog. Since the operation tools (2026-12-19) an argument has one wire description
- * per tool, so the count is at most the number of tools that take it.
+ * per tool, so the count is at most the number of tools that take it. The operations a scoped argument starts with
+ * (ToolSpec.scopedArgs) differ by tool on purpose and do not count.
  */
 const MAX_ARG_DESCRIPTION_VARIANTS: Record<string, number> = { tenantId: 6, pageSize: 6, continuation: 2, days: 5 };
 
@@ -172,7 +175,7 @@ describe('shared-mechanics arguments have few wording variants', () => {
       const variants = new Set<string>();
       for (const t of snap('global-admin').tools) {
         const d = t.inputSchema.properties?.[arg]?.description;
-        if (d) variants.add(d);
+        if (d) variants.add(d.replace(/^(?:Not for [\w, ]+\.|[\w, ]+:) (?=[A-Z])/, ''));
       }
       expect([...variants].length, [...variants].join('\n---\n')).toBeLessThanOrEqual(max);
     });

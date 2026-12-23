@@ -12,7 +12,7 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
 import { runWithCaller } from '../client.js';
 import {
   compileConcepts, errorCodeHits, errorCodeOf, isProblemIntentKeyword, matchConcepts, normalizeRawEvent, orderByRelevance,
-  rankEvents, scoreEvent, selectEventTypeCandidates,
+  rankEvents, relatedTypes, scoreEvent, selectEventTypeCandidates,
 } from '../tools/search.js';
 import { callTool, resultText, ROLES } from './helpers/catalog-harness.js';
 
@@ -92,8 +92,27 @@ describe('the rank of an event', () => {
     const at = (rankValue: number, timestamp: string) => ({ rank: rankValue, event: { timestamp } });
     const scan = () => [at(1.2, '2026-09-01T00:00:00Z'), at(1.2, '2026-12-22T00:00:00Z'), at(1.5, '2026-08-01T00:00:00Z'), at(1.2, '')];
 
-    expect(rankEvents(scan(), true).map((s) => s.event.timestamp.slice(5, 10))).toEqual(['08-01', '12-22', '09-01', '']);
-    expect(rankEvents(scan(), false).map((s) => s.event.timestamp.slice(5, 10))).toEqual(['08-01', '09-01', '12-22', '']);
+    const every = () => true;
+    expect(rankEvents(scan(), true, every).map((s) => s.event.timestamp.slice(5, 10))).toEqual(['08-01', '12-22', '09-01', '']);
+    expect(rankEvents(scan(), false, every).map((s) => s.event.timestamp.slice(5, 10))).toEqual(['08-01', '09-01', '12-22', '']);
+  });
+
+  it('puts the types close to the question first among equals, never before a stronger event', () => {
+    // The scores the type index gives "machine restarted unexpectedly".
+    const isRelated = relatedTypes(new Map([['system_reboot_detected', 0.585], ['reboot_triggered', 0.488], ['mdm_policy_reboot_required', 0.374]]));
+    const at = (eventType: string, day: number, rankValue = 0.4) => ({ rank: rankValue, event: { eventType, timestamp: `2026-12-${day}T00:00:00Z` } });
+    const scan = [
+      at('mdm_policy_reboot_required', 23), at('system_reboot_detected', 21), at('reboot_triggered', 22), at('no_score', 24),
+      at('mdm_policy_reboot_required', 20, 0.6),
+    ];
+
+    expect(rankEvents(scan, true, isRelated).map((s) => `${s.event.eventType} ${s.event.timestamp.slice(8, 10)}`)).toEqual([
+      'mdm_policy_reboot_required 20', 'reboot_triggered 22', 'system_reboot_detected 21', 'no_score 24', 'mdm_policy_reboot_required 23',
+    ]);
+  });
+
+  it('takes every type for close where the semantic ranking gave no score', () => {
+    expect(relatedTypes(new Map())('app_install_failed')).toBe(true);
   });
 });
 

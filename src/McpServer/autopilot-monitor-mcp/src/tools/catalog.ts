@@ -81,6 +81,7 @@ export function catalogSpecs(ctx: CatalogContext): ToolSpec[] {
       args: {
         tenantId: z.string().optional().describe(tenantIdDescription(ga, delegated, SESSION_TENANT, SESSION_TENANT)),
       },
+      scopedArgs: ['tenantId', 'includeAnalysis'],
       operations: {
         summary: {
           line: 'status, observation coverage, backend verdict (headline), key-event timeline, rule analysis, stats.',
@@ -175,11 +176,11 @@ export function catalogSpecs(ctx: CatalogContext): ToolSpec[] {
         pageSize: z.coerce.number().int().min(1).max(1000).optional()
           .describe('Rows per page (default 50 on the first page). raw with DataJson in the projection: at most 100.'),
         ...windowWireArgs({
-          scope: 'search, raw',
           days: 'window on the event time, days before to or now.',
           to: 'window end (default now).',
         }),
       },
+      scopedArgs: ['severity', 'source', 'pageSize', 'continuation', 'days', 'from', 'to', 'topK', 'minScore'],
       operations: {
         search: {
           line: 'ranked hybrid keyword + semantic search, across sessions or inside one (sessionId); depth="deep" for exhaustive recall.',
@@ -187,7 +188,8 @@ export function catalogSpecs(ctx: CatalogContext): ToolSpec[] {
             'Candidate event types are chosen semantically and lexically, then each event is scored by prefix- and ' +
             'synonym-aware keyword matching blended with its type\'s relevance, so intent-only queries hit without ' +
             'literal overlap. semanticOnly flags hits without a keyword match. Problem wording (error, fail, stuck, ' +
-            'timeout) lifts failure and Warning events; across sessions the newest of equal hits comes first. An event ' +
+            'timeout) lifts failure and Warning events; among equal hits those of the event types closest to the ' +
+            'question come first, across sessions then the newest. An event ' +
             'with an error code the query names leads, in any spelling (0x80070002 = -2147024894); errorCodes counts the ' +
             'scanned events per code. The words of a script\'s name count when the search covers one tenant or session. ' +
             'Only the top topK return: compare resultCount with eventsMatched; matchedSessionIds are the sessions to drill into. Without sessionId, recall is driven by ' +
@@ -279,6 +281,7 @@ export function catalogSpecs(ctx: CatalogContext): ToolSpec[] {
         minScore: z.coerce.number().min(0).max(1).optional()
           .describe('Minimum similarity (0-1, default 0.25); short keyword queries score low, so the default keeps the marginal band.'),
       },
+      scopedArgs: ['topK', 'minScore'],
       operations: {
         rules: { line: 'analysis/gather rules and IME log patterns: why an enrollment failed, how to fix it; error codes, and rule ids in short queries, match literally.' },
         ...(ctx.docs ? { docs: { line: 'the published customer documentation: how the product works (setup, features, roles, settings, security); quote the result url.' } } : {}),
@@ -332,6 +335,7 @@ export function catalogSpecs(ctx: CatalogContext): ToolSpec[] {
         pageSize,
         continuation,
       },
+      scopedArgs: ['tenantId', 'pageSize', 'continuation', 'eventType', 'severity'],
       operations: {
         audit: { line: 'administrative actions (config changes, device blocks, user management, report submissions); filters are exact matches.' },
         ops: {
@@ -353,6 +357,7 @@ export function catalogSpecs(ctx: CatalogContext): ToolSpec[] {
       args: {
         tenantId: z.string().optional().describe('list: fetch exactly this tenant. config, config_backups: required, the tenant (GUID).'),
       },
+      scopedArgs: ['pageSize', 'continuation'],
       operations: {
         list: {
           line: 'identity, plan, region and lifecycle per tenant; query= resolves a name to its tenantId in one call.',
@@ -371,11 +376,11 @@ export function catalogSpecs(ctx: CatalogContext): ToolSpec[] {
       args: {
         tenantId: z.string().optional().describe(tenantIdDescription(ga, delegated)),
         ...windowWireArgs({
-          scope: 'annotations',
           days: 'window on the last update, days before to or now.',
           to: 'window end (default now).',
         }),
       },
+      scopedArgs: ['tenantId', 'days', 'from', 'to', 'pageSize', 'continuation'],
       operations: {
         deployment: {
           line: 'live vs CI-verified deploy state of backend, web, MCP and agent, with drift.',
@@ -472,6 +477,7 @@ export function catalogSpecs(ctx: CatalogContext): ToolSpec[] {
       title: 'Manage Session',
       summary: 'Write to one enrollment session.',
       discriminator: { name: 'action' },
+      scopedArgs: ['tenantId'],
       args: {
         sessionId: SessionIdSchema.describe('The session to annotate or to copy.'),
         note: z.string().max(4096).nullable().optional()
@@ -532,6 +538,7 @@ function metricsSpec(ctx: CatalogContext, tenantId: z.ZodType, continuation: z.Z
       maxSessions: z.coerce.number().int().min(1).max(2000).optional()
         .describe('Newest N sessions in the window to analyze (default 100 for agent_performance, 500 for agent_efficiency).'),
     },
+    scopedArgs: ['tenantId', 'continuation'],
     operations: {
       enrollments: {
         line: 'session volumes, success rate, durations, hardware, active users.',
@@ -539,7 +546,8 @@ function metricsSpec(ctx: CatalogContext, tenantId: z.ZodType, continuation: z.Z
           'sessions, tenants, performance, hardware, deploymentTypes and appScripts count the sessions started in the ' +
           'window (window.start to window.end): tenants.total = the tenants with such sessions, sessions.today = since ' +
           '00:00 UTC; a 7- or 30-day figure that would reach past a shorter window is left out (omitted names it). ' +
-          'successRate = succeeded / (succeeded + failed) in percent: Incomplete and the open states are not in it. ' +
+          'The status counts add up to total (other = no known status). successRate = succeeded / (succeeded + failed) in ' +
+          'percent: Incomplete and the open states are not in it. ' +
           'performance covers every session with a duration (sampleCount), whatever its outcome; an open one counts ' +
           `until now, at most 7 days${ga || delegated ? ': longer than the durations of get_metrics(metric="fleet"), which cover the succeeded ones' : ''}. ` +
           'Tenant scope adds sessions.totalAllTime (since signup, unaffected by days). users counts sign-ins to the ' +
@@ -652,7 +660,8 @@ function metricsSpec(ctx: CatalogContext, tenantId: z.ZodType, continuation: z.Z
             ? 'enrollment stats plus the newest sessions across ALL your managed tenants (the one call without tenantId).'
             : 'enrollment stats plus the newest sessions across every tenant.',
           notes:
-            'stats and window come with the first page only. The average and median duration cover the succeeded sessions; ' +
+            'stats and window come with the first page only. activeCount = InProgress; it and the other status counts add up ' +
+            'to totalLastNDays. The average and median duration cover the succeeded sessions; ' +
             'get_metrics(metric="enrollments") counts every session with a duration and reads longer.',
         },
       } : {}),

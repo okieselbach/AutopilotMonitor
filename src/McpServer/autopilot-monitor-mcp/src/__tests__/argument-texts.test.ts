@@ -44,6 +44,9 @@ const backendSources = (): string => readdirSync(BACKEND, { recursive: true, enc
   .filter((file) => file.endsWith('.cs') && !/^(bin|obj)[\\/]/.test(file))
   .map((file) => readFileSync(join(BACKEND, file), 'utf8')).join('\n');
 
+/** The arguments many operations share: their names say nothing about which operation takes them. */
+const SHARED_NAMES = ['tenantId', 'days', 'from', 'to', 'pageSize', 'continuation', 'severity', 'source', 'topK', 'minScore', 'includeAnalysis'];
+
 const quoted = (text: string) => [...text.matchAll(/"([^"]+)"/g)].map((match) => match[1]);
 
 describe('argument texts', () => {
@@ -51,6 +54,28 @@ describe('argument texts', () => {
     const single = argumentsOf(role).filter((a) => a.tool === 'get_metrics' && a.takenBy.length === 1);
     expect(single.length).toBeGreaterThan(5);
     expect(single.filter((a) => !a.text.startsWith(a.takenBy[0])).map((a) => `${a.arg}: ${a.text}`)).toEqual([]);
+  });
+
+  it.each(roleNames)('%s: a shared argument that only some operations take names them, or the others', (role) => {
+    const partial = argumentsOf(role).filter((a) => SHARED_NAMES.includes(a.arg) && a.takenBy.length < a.operations.length);
+    expect(partial.length).toBeGreaterThan(5);
+    const names = (a: (typeof partial)[number]) => {
+      const text = a.text.replace('ranking', 'tenant_activity'); // the one paged view of that metric
+      const all = (ops: string[]) => ops.every((op) => new RegExp(`\\b${op}\\b`).test(text));
+      return all(a.takenBy) || all(a.operations.filter((op) => !a.takenBy.includes(op)));
+    };
+    // from and to stand for days ("instead of days"), so its names count for them.
+    const spoken = (a: (typeof partial)[number]) => names(a)
+      || (['from', 'to'].includes(a.arg) && partial.some((b) => b.tool === a.tool && b.arg === 'days' && names(b)));
+    expect(partial.filter((a) => !spoken(a)).map((a) => `${a.tool}.${a.arg}: ${a.text}`)).toEqual([]);
+  });
+
+  it('a scoped argument is one that some operations of the tool do not take', () => {
+    const all = argumentsOf('globalAdmin');
+    const idle = catalogSpecs(ROLES.globalAdmin).flatMap((spec) => (spec.scopedArgs ?? [])
+      .filter((arg) => !all.some((a) => a.tool === spec.name && a.arg === arg && a.takenBy.length < a.operations.length))
+      .map((arg) => `${spec.name}.${arg}`));
+    expect(idle).toEqual([]);
   });
 
   it.each(roleNames)('%s: days names exactly the metrics without a window', (role) => {

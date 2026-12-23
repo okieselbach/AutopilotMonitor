@@ -341,6 +341,7 @@ export const DEVICE_PROPERTIES_CATALOG = {
     'hardware_spec.systemDriveTotalGB': { type: 'number', description: 'Total C: drive size in GB' },
     'hardware_spec.biosVersion': { type: 'string', description: 'BIOS/UEFI version string' },
     'hardware_spec.batteryPresent': { type: 'boolean', description: 'Device has a battery' },
+    'hardware_spec.batteryHealthPercent': { type: 'number', description: 'Full charge capacity as a share of the design capacity in percent, e.g. "<=80" for a worn battery; only from agent 2.0.1522 on, which reports a new battery above 100; later agents cap it' },
     'hardware_spec.gpus': { type: 'array', description: 'GPU details — search for GPU model names' },
   },
   network_interface_info: {

@@ -12,7 +12,7 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
 import { runWithCaller } from '../client.js';
 import {
   compileConcepts, computeKeywordSpecificity, diversifyBySession, fetchEventsViaIndex, MAX_EVENT_TYPE_CANDIDATES,
-  queryHasProblemIntent, rankCeiling, rankEvents, scoreEvent, scoreEvents, type WalkRanking,
+  queryHasProblemIntent, rankCeiling, rankEvents, relatedTypes, scoreEvent, scoreEvents, type WalkRanking,
 } from '../tools/search.js';
 import { callTool, resultText, ROLES } from './helpers/catalog-harness.js';
 
@@ -57,6 +57,7 @@ function rankingOf(keywords: string[], { topK = 10, minScore = 0.1, semantic = n
   return {
     ceiling: (type) => rankCeiling(type, keywords, problem, semantic, specificity, matcher),
     score: (events) => scoreEvents(events, keywords, problem, semantic, specificity, minScore),
+    isRelated: relatedTypes(semantic),
     topK,
     minScore,
   };
@@ -126,7 +127,7 @@ describe('the walk', () => {
       const ranking = rankingOf(keywords, { topK, semantic: new Map(TYPES.map((t) => [t, rnd()])) });
       const list = async (exhaustive: boolean) => {
         const { events, settled } = await fetchEventsViaIndex(TYPES, BASE, undefined, { ...BUDGET, exhaustive }, { fetchPage: backend(rows), ranking });
-        const hits = diversifyBySession(rankEvents(await ranking.score(events), true), topK, undefined, guaranteedTop);
+        const hits = diversifyBySession(rankEvents(await ranking.score(events), true, ranking.isRelated), topK, undefined, guaranteedTop);
         return { read: events.length, settled, hits: hits.map(({ event, rank }) => `${rank} ${event._sessionId} ${event.eventType} ${event.timestamp}`) };
       };
       const [early, full] = [await list(false), await list(true)];
@@ -292,7 +293,7 @@ describe('the walk', () => {
     const ranking = rankingOf(['portal'], { topK: 3 });
     const { events, settled } = await fetchEventsViaIndex(['esp_failure', 'script_failed'], BASE, undefined, BUDGET, { fetchPage: backend(rows), ranking });
 
-    expect(rankEvents(await ranking.score(events), true).slice(0, 3).map((h) => h.event._sessionId)).toEqual(['new10', 'new11', 'new12']);
+    expect(rankEvents(await ranking.score(events), true, ranking.isRelated).slice(0, 3).map((h) => h.event._sessionId)).toEqual(['new10', 'new11', 'new12']);
     expect(settled).toBe(true);
     expect(events).toHaveLength(3 + 20);
   });
@@ -308,7 +309,7 @@ describe('the walk', () => {
     };
     const ranking = rankingOf(['portal'], { topK: 1 });
     const { events } = await fetchEventsViaIndex(['esp_failure', 'script_failed'], BASE, undefined, BUDGET, { fetchPage: timeless, ranking });
-    expect(rankEvents(await ranking.score(events), true)[0].event._sessionId).toBe('new15');
+    expect(rankEvents(await ranking.score(events), true, ranking.isRelated)[0].event._sessionId).toBe('new15');
   });
 
   it('fills the list from more than one session before it stops', async () => {
@@ -318,7 +319,7 @@ describe('the walk', () => {
     ];
     const ranking = rankingOf(['portal'], { topK: 5 });
     const { events } = await fetchEventsViaIndex(['script_failed'], BASE, undefined, BUDGET, { fetchPage: backend(rows), ranking });
-    const hits = diversifyBySession(rankEvents(await ranking.score(events), true), 5, undefined, 0);
+    const hits = diversifyBySession(rankEvents(await ranking.score(events), true, ranking.isRelated), 5, undefined, 0);
     expect(hits.map((h) => h.event._sessionId)).toEqual(['loud', 'loud', 's26', 's27', 's28']);
   });
 

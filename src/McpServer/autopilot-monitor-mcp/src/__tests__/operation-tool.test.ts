@@ -82,6 +82,31 @@ describe('wire definition', () => {
     expect(props.required ?? []).toEqual([]);
   });
 
+  it('puts the operations of a scoped argument first, the shorter side of them, for the operations the caller sees', () => {
+    const reg = (...ops: string[]) => {
+      const registry = new OperationRegistry();
+      const input = { pageSize: z.number().optional().describe('Rows per page.'), days: z.number().optional() };
+      for (const op of ops) {
+        const own: z.ZodRawShape = op === 'c' ? {} : op === 'b' ? { pageSize: input.pageSize } : input;
+        registry.add('demo', op, defineOp({ annotations: READ_ONLY, input: own, run: async () => toolResultText({}, 100) }));
+      }
+      return registry;
+    };
+    const spec: ToolSpec = {
+      ...SPEC, discriminator: { name: 'view' }, scopedArgs: ['pageSize', 'days'],
+      operations: { a: { line: 'a' }, b: { line: 'b' }, c: { line: 'c' } },
+    };
+    const texts = (...ops: string[]) => {
+      const { shape } = capture(spec, reg(...ops))!.inputSchema;
+      return [shape.pageSize?.description, shape.days?.description];
+    };
+    expect(texts('a', 'b', 'c')).toEqual(['Not for c. Rows per page.', 'a:']);
+    expect(texts('a', 'c')).toEqual(['a: Rows per page.', 'a:']);
+    expect(texts('a', 'b')).toEqual(['Rows per page.', 'a:']);
+    expect(texts('a')).toEqual(['Rows per page.', undefined]);
+    expect(capture({ ...spec, scopedArgs: [] }, reg('a', 'b', 'c'))!.inputSchema.shape.pageSize.description).toBe('Rows per page.');
+  });
+
   it('requires an argument only when every visible operation requires it, and the discriminator without a visible default', () => {
     const tool = capture(SPEC, demoRegistry({ list: false }))!;
     expect(tool.description).toBe('Demo rows.\nview:\n- one: one row by id.');

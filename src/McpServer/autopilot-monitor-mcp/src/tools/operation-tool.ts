@@ -158,6 +158,12 @@ export interface ToolSpec {
    * from the identical declaration all its operations share.
    */
   args?: Record<string, z.ZodType>;
+  /**
+   * Arguments whose name does not tell which operations take them (pageSize, severity). Their wire
+   * description starts with those operations, read from the ones the caller may run; nothing is
+   * added where all of them take the argument.
+   */
+  scopedArgs?: readonly string[];
 }
 
 /** The registered shape of one tool, for tests and the catalog audit. */
@@ -264,6 +270,14 @@ function describeTool(spec: ToolSpec, visible: string[]): string {
   return `${spec.summary}\n${spec.discriminator.name}:\n${lines.join('\n')}`;
 }
 
+/** Puts the operations that take an argument before its description, or those that do not where they are fewer. */
+function withScope(schema: z.ZodType, takenBy: string[], visible: string[]): z.ZodType {
+  const others = visible.filter((op) => !takenBy.includes(op));
+  if (others.length === 0) return schema;
+  const scope = others.length < takenBy.length ? `Not for ${others.join(', ')}.` : `${takenBy.join(', ')}:`;
+  return schema.meta({ ...schema.meta(), description: `${scope} ${schema.description ?? ''}`.trim() });
+}
+
 /** Build the wire shape of a tool from its visible operations. */
 function wireShape(spec: ToolSpec, visible: Array<[string, Operation]>): z.ZodRawShape {
   const shape: Record<string, z.ZodType> = {};
@@ -286,9 +300,12 @@ function wireShape(spec: ToolSpec, visible: Array<[string, Operation]>): z.ZodRa
   }
   for (const [arg, list] of declarers) {
     const requiredEverywhere = list.length === visible.length && list.every(([, s]) => isRequired(s));
+    const scoped = (schema: z.ZodType): z.ZodType => (spec.scopedArgs?.includes(arg)
+      ? withScope(schema, list.map(([k]) => k), visible.map(([k]) => k))
+      : schema);
     const override = spec.args?.[arg];
     if (override) {
-      shape[arg] = wireType(override, requiredEverywhere);
+      shape[arg] = scoped(wireType(override, requiredEverywhere));
       continue;
     }
     const prints = new Set(list.map(([, s]) => fingerprint(s)));
@@ -298,7 +315,7 @@ function wireShape(spec: ToolSpec, visible: Array<[string, Operation]>): z.ZodRa
         'declare its wire form in the spec args',
       );
     }
-    shape[arg] = wireType(list[0][1], requiredEverywhere);
+    shape[arg] = scoped(wireType(list[0][1], requiredEverywhere));
   }
   return shape;
 }

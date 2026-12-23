@@ -21,6 +21,9 @@
   },
   "hardware_spec": {
     "batteryChargePercent": "number",
+    "batteryDesignCapacityMWh": "number",
+    "batteryFullChargeCapacityMWh": "number",
+    "batteryHealthPercent": "number",
     "batteryPresent": "boolean",
     "batteryStatus": "string",
     "biosReleaseDate": "string",

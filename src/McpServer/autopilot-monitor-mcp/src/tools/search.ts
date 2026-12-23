@@ -298,12 +298,32 @@ export const TYPE_WALK_CONCURRENCY = 3;
 
 type RankedEvent = { rank: number; event: EventEntry };
 
+/** Whether events of a type are close enough to the question to go before equally strong ones of another type. */
+type IsRelatedType = (eventType: string | undefined) => boolean;
+
+/**
+ * Share of the best type score of the query from which a type counts as close to it. "machine restarted
+ * unexpectedly" names a restart: system_reboot_detected (0.59) and mdm_policy_reboot_required (0.37) both match the
+ * word in their type name and tie, but only the first records one. Measured over the labelled questions of
+ * scripts/eval-event-search-hint.ts, chosen on the first two sets: at 0.75 the right types hold 42 % of the tied
+ * places instead of 33 %, and the other three sets lose none; from 0.8 on they do.
+ */
+const RELATED_TYPE_SHARE = 0.75;
+
+/** The types close to the question by their semantic score; every type where nothing was scored. */
+export function relatedTypes(semanticTypeScores: ReadonlyMap<string, number>): IsRelatedType {
+  const atLeast = Math.max(0, ...semanticTypeScores.values()) * RELATED_TYPE_SHARE;
+  return (eventType) => (semanticTypeScores.get(eventType ?? '') ?? 0) >= atLeast;
+}
+
 /** How the search ranks events, which tells the walk where a better hit can still be. */
 export interface WalkRanking {
   /** The highest rank an event of this type can reach (rankCeiling). */
   ceiling: (eventType: string) => number;
   /** Ranks a page's events, without those below minScore. */
   score: (events: EventEntry[]) => Promise<RankedEvent[]>;
+  /** Which types go first among equal ranks (relatedTypes). */
+  isRelated: IsRelatedType;
   minScore: number;
   topK: number;
 }
@@ -317,28 +337,31 @@ const eventTime = (e: EventEntry): number => Date.parse(e.timestamp ?? '') || 0;
 class BestHits {
   private best: RankedEvent[] = [];
 
-  constructor(private readonly topK: number, private readonly minScore: number) {}
+  constructor(private readonly topK: number, private readonly minScore: number, private readonly isRelated: IsRelatedType) {}
 
   add(hits: RankedEvent[]): void {
     const perSession = new Map<string, number>();
-    this.best = rankEvents([...this.best, ...hits], true).filter(({ event }) => {
+    this.best = rankEvents([...this.best, ...hits], true, this.isRelated).filter(({ event }) => {
       const taken = perSession.get(sessionKey(event)) ?? 0;
       perSession.set(sessionKey(event), taken + 1);
       return taken < RESULTS_PER_SESSION;
     }).slice(0, this.topK);
   }
 
-  /** Whether an event of this rank and time would still enter the list; among equal ranks the newer one does. */
-  admits(rank: number, time: number): boolean {
+  /** Whether an event of this type, rank and time would still enter the list, in the order of rankEvents. */
+  admits(eventType: string, rank: number, time: number): boolean {
     if (rank < this.minScore) return false;
     if (this.best.length < this.topK) return true;
     const last = this.best[this.best.length - 1];
-    return rank > last.rank || (rank === last.rank && time > eventTime(last.event));
+    if (rank !== last.rank) return rank > last.rank;
+    const related = this.isRelated(eventType);
+    return related === this.isRelated(last.event.eventType) ? time > eventTime(last.event) : related;
   }
 }
 
 /** One event type's nextLink chain. */
 interface TypeWalk {
+  eventType: string;
   ceiling: number;
   events: EventEntry[];
   pages: number;
@@ -379,8 +402,9 @@ export async function fetchEventsViaIndex(
   } = {},
 ): Promise<{ events: EventEntry[]; truncated: boolean; settled: boolean; anySucceeded: boolean }> {
   const start = now();
-  const best = ranking && !budget.exhaustive ? new BestHits(ranking.topK, ranking.minScore) : undefined;
+  const best = ranking && !budget.exhaustive ? new BestHits(ranking.topK, ranking.minScore, ranking.isRelated) : undefined;
   const walks = candidates.map((eventType, at): TypeWalk => ({
+    eventType,
     ceiling: ranking?.ceiling(eventType) ?? 0,
     events: [],
     pages: 0,
@@ -396,7 +420,7 @@ export async function fetchEventsViaIndex(
   const dropped = walks.slice(MAX_EVENT_TYPE_CANDIDATES);
   let failed = false;
 
-  const canImprove = (walk: TypeWalk): boolean => !best || best.admits(walk.ceiling, walk.newestUnread);
+  const canImprove = (walk: TypeWalk): boolean => !best || best.admits(walk.eventType, walk.ceiling, walk.newestUnread);
   const highest = Math.max(...walks.slice(0, MAX_EVENT_TYPE_CANDIDATES).map((walk) => walk.ceiling));
   const timeToReadOn = (walk: TypeWalk): number =>
     (walk.ceiling === highest ? budget.strongestMs : undefined) ?? budget.wallClockMs;
@@ -791,6 +815,7 @@ async function fetchSessionEvents(
         ranking: {
           ceiling: (type) => rankCeiling(type, queryKeywords, boostFailures, semanticTypeScores, keywordSpecificity, matcher, isGeneric),
           score: (page) => scoreEvents(page, queryKeywords, boostFailures, semanticTypeScores, keywordSpecificity, minScore, isGeneric),
+          isRelated: relatedTypes(semanticTypeScores),
           minScore,
           topK,
         },
@@ -1557,12 +1582,15 @@ export function cutAtMinScore<T extends { score: number }>(
 }
 
 /**
- * Orders scored events for the result list: strongest first, and among equals the newest where `newestFirst` (a search
- * across sessions, whose question is about now). One session's events keep the order they were recorded in.
+ * Orders scored events for the result list: strongest first, among equals those of the types close to the question
+ * (`isRelated`), then the newest where `newestFirst` (a search across sessions, whose question is about now). One
+ * session's events keep the order they were recorded in.
  */
-export function rankEvents<T extends RankedEvent>(scored: T[], newestFirst: boolean): T[] {
+export function rankEvents<T extends RankedEvent>(scored: T[], newestFirst: boolean, isRelated: IsRelatedType): T[] {
   const at = new Map(newestFirst ? scored.map((s) => [s, eventTime(s.event)] as const) : []);
-  return scored.sort((a, b) => b.rank - a.rank || (at.get(b) ?? 0) - (at.get(a) ?? 0));
+  return scored.sort((a, b) => b.rank - a.rank
+    || Number(isRelated(b.event.eventType)) - Number(isRelated(a.event.eventType))
+    || (at.get(b) ?? 0) - (at.get(a) ?? 0));
 }
 
 /** Default minScore of search_knowledge. */
@@ -1905,7 +1933,7 @@ export function addSearchOperations(reg: OperationRegistry, ctx: CatalogContext)
         await scoreEvents(events, queryKeywords, boostFailures, semanticTypeScores, keywordSpecificity, Math.min(minScore, preset.defaultMinScore), isGeneric),
         minScore, preset.defaultMinScore);
 
-      rankEvents(scored, !sessionId);
+      rankEvents(scored, !sessionId, relatedTypes(semanticTypeScores));
       const errorCodes = errorCodeHits(queryKeywords, scored);
       const top = diversifyBySession(scored, topK, RESULTS_PER_SESSION, guaranteedTopRanked);
       const topEvents = top.map((s) => s.event);
