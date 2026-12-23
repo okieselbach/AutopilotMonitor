@@ -8,17 +8,19 @@ Autopilot Monitor is an open-source, real-time monitoring and troubleshooting pl
 
 The platform supports classic Windows Autopilot and modern Intune provisioning scenarios, including **Windows Autopilot Device Preparation**.
 
+**New here?** The blog post **[Introducing Autopilot Monitor](https://oliverkieselbach.com/2026/12/22/introducing-autopilot-monitor/)** walks through a live enrollment, failure analysis, reporting, and the setup.
+
 ## Availability
 
 Autopilot Monitor is **publicly available** — the Community plan is free. Sign in with your work account at **[autopilotmonitor.com](https://www.autopilotmonitor.com)**; new organizations complete a short activation step after first sign-in.
 
 <p align="center">
-  <img src=".github/assets/SessionList.png" width="45%" alt="Autopilot Monitor dashboard showing live Windows Autopilot and Intune enrollment sessions" />
-  <img src=".github/assets/FleetHealth.png" width="45%" alt="Autopilot Monitor fleet health dashboard with Windows Autopilot enrollment analytics and success metrics" />
+  <img src=".github/assets/SessionList.png" width="45%" alt="Autopilot Monitor dashboard with key figures and Windows Autopilot enrollment sessions, one device in progress" />
+  <img src=".github/assets/FleetHealth.png" width="45%" alt="Autopilot Monitor Fleet Health page with success rate, median enrollment time, daily timeline, and failing models" />
 </p>
 <p align="center">
-  <img src=".github/assets/SessionDetails.png" width="45%" alt="Autopilot Monitor session details showing device information, diagnostics, apps, policies, and enrollment status" />
-  <img src=".github/assets/SessionTimeline.png" width="45%" alt="Windows Autopilot enrollment timeline showing ESP phases, application installs, policies, events, and errors" />
+  <img src=".github/assets/SessionDetails.png" width="45%" alt="Autopilot Monitor session details of a running enrollment with device information and enrollment progress by phase" />
+  <img src=".github/assets/SessionTimeline.png" width="45%" alt="Windows Autopilot event timeline grouped by phase, with an app that changes from installed to failed" />
 </p>
 
 ## Key Features
