@@ -343,7 +343,6 @@ interface AuthContextType {
   hasFleetScope: boolean;
   isLoading: boolean;
   isActivationPending: boolean;
-  activationMessage: string;
   /**
    * auth/me answered 403 TenantSuspended: the caller's tenant is suspended by an operator or is
    * the offboarding tombstone (mid-wipe). The user stays signed in so ProtectedRoute can show the
@@ -468,7 +467,6 @@ function AuthProviderInternal({ children }: { children: React.ReactNode }) {
   const [isLoading, setIsLoading] = useState(true);
   const isLoadingRef = useRef(true);
   const [isActivationPending, setActivationPending] = useState(false);
-  const [activationMessage, setActivationMessage] = useState('');
   const [isTenantSuspended, setTenantSuspended] = useState(false);
   const [suspensionMessage, setSuspensionMessage] = useState('');
 
@@ -515,7 +513,6 @@ function AuthProviderInternal({ children }: { children: React.ReactNode }) {
           if (refusal?.kind === 'activationPending') {
             console.log('[Auth] Tenant not yet activated');
             setActivationPending(true);
-            setActivationMessage(refusal.message || 'Your organization is being activated.');
             // Return basic user info so the user stays logged in but sees the activation page
             return claimsOnlyUserInfo(account);
           }
@@ -528,7 +525,6 @@ function AuthProviderInternal({ children }: { children: React.ReactNode }) {
       // A successful auth/me means the tenant is (now) activated and not suspended — clear any
       // pending state so the activation page's poll can redirect into the portal.
       setActivationPending(false);
-      setActivationMessage('');
       setTenantSuspended(false);
       setSuspensionMessage('');
 
@@ -717,14 +713,13 @@ function AuthProviderInternal({ children }: { children: React.ReactNode }) {
     hasFleetScope: (user?.isGlobalAdmin || user?.isGlobalReader || user?.isDelegated) ?? false,
     isLoading,
     isActivationPending,
-    activationMessage,
     isTenantSuspended,
     suspensionMessage,
     login,
     logout,
     getAccessToken,
     refreshUserInfo,
-  }), [isAuthenticated, user, isLoading, isActivationPending, activationMessage, isTenantSuspended, suspensionMessage, login, logout, getAccessToken, refreshUserInfo]);
+  }), [isAuthenticated, user, isLoading, isActivationPending, isTenantSuspended, suspensionMessage, login, logout, getAccessToken, refreshUserInfo]);
 
   return (
     <AuthContext.Provider value={value}>

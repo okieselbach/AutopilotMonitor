@@ -910,6 +910,24 @@ html.auth-pending .landing-v2::after {
   animation: lpPulse 2s ease-out infinite;
 }
 
+/* Activation page: an estimate, not a measurement. Most of the way over the usual 75 seconds, then a
+   crawl that never reaches the end by itself. Not switched off for reduced motion: without the
+   animation the bar would stand at 100 %. */
+@keyframes lpActivationProgress {
+  from {
+    transform: translateX(-96%);
+  }
+  75% {
+    transform: translateX(-10%);
+  }
+  to {
+    transform: translateX(-4%);
+  }
+}
+.lp-activation-bar {
+  animation: lpActivationProgress 100s linear both;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .lp-reveal {
     opacity: 1;

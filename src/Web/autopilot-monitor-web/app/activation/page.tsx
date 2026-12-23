@@ -8,6 +8,7 @@ import { apiErrorText, fetchOk, jsonBody } from "@/lib/apiClient";
 import { landingTarget } from "@/lib/landingTarget";
 import { consumePostLoginReturnUrl } from "@/lib/postLoginReturn";
 import { DOCS_URL } from "@/lib/config";
+import { LONG_WAIT_MS, nextActivationCheckMs } from "./lib/activationPolling";
 import { BrandMark } from "../../components/BrandMark";
 import type { SaveNotificationEmailRequest } from "@/lib/generated/wire-types.generated";
 
@@ -37,7 +38,7 @@ const rememberDecidedTenant = (tenantId: string) => {
 };
 
 export default function ActivationPage() {
-  const { isAuthenticated, isLoading, user, isActivationPending, activationMessage, logout, getAccessToken, refreshUserInfo } = useAuth();
+  const { isAuthenticated, isLoading, user, isActivationPending, logout, getAccessToken, refreshUserInfo } = useAuth();
   const router = useRouter();
 
   const [notificationEmail, setNotificationEmail] = useState("");
@@ -45,18 +46,19 @@ export default function ActivationPage() {
   const [emailError, setEmailError] = useState("");
   const [decidedHere, setDecidedHere] = useState(false);
 
-  // ?demo=1 renders the page without auth/redirects (placeholder data) so
-  // the design can be reviewed locally and on SWA preview environments.
+  // ?preview=1 renders the page without auth/redirects (placeholder data) so
+  // the design can be reviewed locally and on SWA preview environments. Not
+  // ?demo: that one arms the portal's demo mode and strips itself from the URL.
   // The prerendered HTML uses the server snapshot (false); the client re-renders
   // with the real query flag — no hydration mismatch, no effect-phase setState.
-  const demo = useSyncExternalStore(
+  const preview = useSyncExternalStore(
     subscribeNever,
-    () => new URLSearchParams(window.location.search).has("demo"),
+    () => new URLSearchParams(window.location.search).has("preview"),
     () => false,
   );
 
   // Session-scoped answer from an earlier visit (see ADDRESS_DECIDED_KEY). Read through the
-  // same client-only store pattern as `demo` so the prerender stays stable.
+  // same client-only store pattern as `preview` so the prerender stays stable.
   const decidedTenant = useSyncExternalStore(subscribeNever, readDecidedTenant, () => "");
   const addressDecided = decidedHere || (!!user?.tenantId && decidedTenant === user.tenantId);
 
@@ -68,7 +70,7 @@ export default function ActivationPage() {
 
   // Redirect out of the activation page — but not while the address question is still open.
   useEffect(() => {
-    if (demo) return;
+    if (preview) return;
 
     if (!isLoading && !isAuthenticated) {
       router.push("/");
@@ -93,19 +95,33 @@ export default function ActivationPage() {
     if (leftRef.current) return;
     leftRef.current = true;
     router.push(landingTarget(user, consumePostLoginReturnUrl()));
-  }, [demo, isAuthenticated, isLoading, user, isActivationPending, addressDecided, router]);
+  }, [preview, isAuthenticated, isLoading, user, isActivationPending, addressDecided, router]);
 
-  // Poll while activation is pending: the auto-approve worker activates the tenant
-  // ~1 minute after signup. refreshUserInfo clears isActivationPending on a successful
-  // auth/me, which triggers the redirect effect above — no manual reload needed.
+  // Poll while activation is pending. refreshUserInfo clears isActivationPending on a successful
+  // auth/me, which triggers the redirect effect above — no manual reload needed. The start of the
+  // wait lives in a ref: a token refresh re-runs this effect and must not restart the pace.
+  const waitingSinceRef = useRef<number | null>(null);
+  const [longWait, setLongWait] = useState(false);
   useEffect(() => {
-    if (demo) return;
+    if (preview) return;
     if (isLoading || !isAuthenticated || !isActivationPending) return;
-    const id = setInterval(() => {
-      refreshUserInfo().catch(() => { /* transient — next tick retries */ });
-    }, 30_000);
-    return () => clearInterval(id);
-  }, [demo, isLoading, isAuthenticated, isActivationPending, refreshUserInfo]);
+    const since = (waitingSinceRef.current ??= Date.now());
+    let stopped = false;
+    let timer: ReturnType<typeof setTimeout>;
+    const scheduleCheck = () => {
+      timer = setTimeout(async () => {
+        await refreshUserInfo().catch(() => { /* transient — the next check retries */ });
+        if (stopped) return;
+        if (Date.now() - since >= LONG_WAIT_MS) setLongWait(true);
+        scheduleCheck();
+      }, nextActivationCheckMs(Date.now() - since));
+    };
+    scheduleCheck();
+    return () => {
+      stopped = true;
+      clearTimeout(timer);
+    };
+  }, [preview, isLoading, isAuthenticated, isActivationPending, refreshUserInfo]);
 
   // Both answers release the redirect. Skipping writes nothing: the backend then falls back to
   // the tenant contact address, or records a WelcomeEmailSkipped ops event if there is none.
@@ -139,7 +155,7 @@ export default function ActivationPage() {
     }
   };
 
-  if (!demo && isLoading) {
+  if (!preview && isLoading) {
     return (
       <div className="landing-v2 min-h-screen bg-[var(--lp-bg)] flex items-center justify-center">
         <div className="text-center">
@@ -152,8 +168,8 @@ export default function ActivationPage() {
 
   const upn = user?.upn ?? "you@contoso.com";
   const tenantId = user?.tenantId ?? "00000000-0000-0000-0000-000000000000";
-  // Demo keeps the pending look so the design can be reviewed in its busiest state.
-  const activated = !demo && isAuthenticated && !isActivationPending;
+  // The preview keeps the pending look so the design can be reviewed in its busiest state.
+  const activated = !preview && isAuthenticated && !isActivationPending;
 
   return (
     <div className="landing-v2 min-h-screen bg-[var(--lp-bg)] flex items-center justify-center px-6 py-12">
@@ -187,11 +203,31 @@ export default function ActivationPage() {
             {activated ? "Your organization is ready" : "Activating your organization"}
           </h1>
 
-          <p className="text-[15px] text-[var(--lp-ink-soft)] mb-6 leading-relaxed">
-            {activated
-              ? "Activation is complete. One last thing before you go in."
-              : activationMessage || "Autopilot Monitor is free to use — every new organization goes through a short activation step. Your tenant is being activated."}
-          </p>
+          {activated ? (
+            <p className="text-[15px] text-[var(--lp-ink-soft)] mb-6 leading-relaxed">
+              Activation is complete. One last thing before you go in.
+            </p>
+          ) : longWait ? (
+            <p className="text-[15px] text-[var(--lp-ink-soft)] mb-6 leading-relaxed">
+              This is taking longer than usual. You can stay on this page or sign in again later.
+            </p>
+          ) : (
+            <>
+              <p className="text-[15px] text-[var(--lp-ink-soft)] mb-4 leading-relaxed">
+                This usually takes about a minute.{" "}
+                <strong className="font-semibold text-[var(--lp-ink)]">Stay on this page</strong>{" "}
+                and it takes you straight into the portal.
+              </p>
+              {/* No value: the bar is an estimate, the page only learns "done" from auth/me. */}
+              <div
+                role="progressbar"
+                aria-label="Activation in progress"
+                className="h-1.5 rounded-full bg-[var(--lp-accent-soft)] overflow-hidden mb-6"
+              >
+                <div className="lp-activation-bar h-full rounded-full bg-[var(--lp-accent-ink)]" />
+              </div>
+            </>
+          )}
 
           <div className="bg-[var(--lp-surface-2)] border border-[var(--lp-line-soft)] rounded-xl p-3.5 mb-5">
             <p className="text-sm text-[var(--lp-ink-soft)]">
@@ -211,17 +247,21 @@ export default function ActivationPage() {
               <p className="text-sm text-[var(--lp-ink-soft)]">
                 {activated
                   ? "Taking you into the portal now."
-                  : "Waiting for activation to finish — this page takes you straight in when it does."}
+                  : longWait
+                    ? "Waiting for activation to finish — this page takes you straight in when it does."
+                    : "Almost there. Stay on this page, the portal opens by itself in a moment."}
               </p>
             </div>
           ) : (
             <div className="text-left bg-[var(--lp-accent-soft)] border border-[var(--lp-accent-line)] rounded-xl p-4 mb-5">
-              <p className="text-sm font-semibold text-[var(--lp-ink)] mb-1">Where should we send your welcome email?</p>
+              <p className="text-sm font-semibold text-[var(--lp-ink)] mb-1">
+                {activated ? "Where should we send your welcome email?" : "While you wait: where should we send your welcome email?"}
+              </p>
               <p className="text-sm text-[var(--lp-ink-soft)] mb-3">
                 Setup instructions go to this address. It also becomes your contact address for
                 service notices — you can change it later in Settings.
               </p>
-              <div className="flex gap-2">
+              <div className="flex flex-col sm:flex-row gap-2">
                 <input
                   type="email"
                   value={notificationEmail}
@@ -252,11 +292,11 @@ export default function ActivationPage() {
           )}
 
           <div className="text-left bg-[var(--lp-surface-2)] border border-[var(--lp-line-soft)] rounded-xl p-4 mb-6">
-            <p className="text-sm font-semibold text-[var(--lp-ink)] mb-1">What happens next</p>
+            <p className="text-sm font-semibold text-[var(--lp-ink)] mb-1">{activated ? "What happens next" : "Need to leave?"}</p>
             <p className="text-sm text-[var(--lp-ink-soft)]">
               {activated
                 ? "Your organization is active — answer the question above and this page takes you into the portal. You can also come back and sign in again at any time."
-                : "This page checks automatically and takes you into the portal once activation completes — usually within a couple of minutes. You can also come back and sign in again at any time."}
+                : "Activation continues without you, just sign in again later."}
             </p>
             <p className="text-sm text-[var(--lp-ink-soft)] mt-2">
               In the meantime, you can already review the setup and configuration in the{" "}

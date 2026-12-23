@@ -16,7 +16,7 @@ type Phase = "loading" | "bubble" | "form" | "thankyou" | "hidden";
 const FEEDBACK_MAX_CHARS = SHARED_MANIFEST.submissionLimits.feedbackTextMaxChars;
 
 export default function FeedbackBubble() {
-  const { isAuthenticated, user, getAccessToken } = useAuth();
+  const { isAuthenticated, user, isActivationPending, getAccessToken } = useAuth();
   const pathname = usePathname();
   // Pages with their own shell (push receiver, e-mail links) get no bubble, also for a signed-in visitor. Nor does
   // a view-as tab (lib/viewAs.ts): the prompt is the viewing Global Admin's, and dismissing it would write.
@@ -29,7 +29,9 @@ export default function FeedbackBubble() {
 
   // Check eligibility shortly after mount
   useEffect(() => {
-    if (!isAuthenticated || !user || standDown) return;
+    // While activation is pending the activation page re-reads the user every few seconds, and each read
+    // would ask for the feedback status again.
+    if (!isAuthenticated || !user || isActivationPending || standDown) return;
 
     let cancelled = false;
 
@@ -59,7 +61,7 @@ export default function FeedbackBubble() {
     // used to compete with the page's own data fetches.
     const timer = setTimeout(() => { void checkEligibility(); }, 1500);
     return () => { cancelled = true; clearTimeout(timer); };
-  }, [isAuthenticated, user, getAccessToken, standDown]);
+  }, [isAuthenticated, user, isActivationPending, getAccessToken, standDown]);
 
   const handleDismiss = useCallback(async () => {
     setPhase("hidden");
