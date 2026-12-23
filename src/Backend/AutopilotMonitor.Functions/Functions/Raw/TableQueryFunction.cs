@@ -86,7 +86,9 @@ namespace AutopilotMonitor.Functions.Functions.Raw
                 if (!Constants.TableNames.All.Contains(tableName) &&
                     !Constants.TableNames.All.Any(t => t.Equals(tableName, StringComparison.OrdinalIgnoreCase)))
                 {
-                    return await req.NotFoundAsync($"Table '{tableName}' not found");
+                    return await req.NotFoundAsync(
+                        $"Table '{tableName}' not found",
+                        hint: "The same request without a table name lists the tables.");
                 }
 
                 if (_blacklistedTables.Contains(tableName))

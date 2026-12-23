@@ -48,4 +48,21 @@ public class RawTableQueryErrorTests
         if (hint != null) Assert.Contains(hint, body);
         else Assert.DoesNotContain("single quotes", body);
     }
+
+    [Fact]
+    public async Task An_unknown_table_name_points_to_the_table_list()
+    {
+        var admin = new RequestContext { TenantId = Tenant, TargetTenantId = Tenant, UserPrincipalName = "ga@contoso.com", IsGlobalAdmin = true };
+        var (req, context) = EndpointHarness.Request(Tenant, requestContext: admin);
+        var sut = new TableQueryFunction(
+            NullLogger<TableQueryFunction>.Instance,
+            new TableStorageService(new Mock<TableServiceClient>().Object, NullLogger<TableStorageService>.Instance),
+            new DetectionOptOutService(() => Task.FromResult<IReadOnlySet<string>>(new HashSet<string>())));
+
+        var response = await sut.QueryTable(req, "Session", context);
+
+        Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+        response.Body.Position = 0;
+        Assert.Contains("lists the tables", await new StreamReader(response.Body, Encoding.UTF8).ReadToEndAsync());
+    }
 }
