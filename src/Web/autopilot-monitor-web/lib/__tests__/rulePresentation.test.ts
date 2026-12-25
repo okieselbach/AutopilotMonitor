@@ -37,3 +37,18 @@ describe("resolvePresentation — shared cases (web = MCP)", () => {
     );
   });
 });
+
+describe("resolvePresentation — summary fallback", () => {
+  it.each([
+    ["line breaks without a paragraph", "\r"],
+    ["Unicode line separators", "\u2028"],
+    ["list markers", "-\r"],
+  ])("stays linear in a long run of %s", (_name, unit) => {
+    // A scan that starts again at every line break takes 5 to 10 s for a text of this size; this one takes milliseconds.
+    const explanation = `${unit.repeat(100_000)}Text.`;
+    const start = performance.now();
+    const resolved = resolvePresentation({ role: "cause" }, {}, explanation, interpolateRuleTemplate);
+    expect(performance.now() - start).toBeLessThan(500);
+    expect(resolved?.summary).toBe("Text.");
+  });
+});
