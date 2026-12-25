@@ -3,7 +3,7 @@ import { ApiError, apiFetch, buildQuery, jsonBody, DEFAULT_FIRST_PAGE_SIZE, effe
 import { defineOp, type OperationRegistry } from './operation-tool.js';
 import type { CatalogContext } from './catalog.js';
 import { ALL_FIELDS, CVE_ROW_KEY, LEAN_CVE_FIELDS, LEAN_CVE_NOTE, LEAN_SESSION_FIELDS, SESSION_FIELDS_DESCRIPTION, SESSION_ROW_CHARS, leanFieldsFor, leanRowsOmission, parseSessionFields, projectionFor, rowCharsOf, trimFullRows, withoutEmptyColumns, withoutProjection } from './session-fields.js';
-import { InvalidArgumentsError, READ_ONLY, MAX_RESULT_SIZE_CHARS, FlagSchema, LEAN_EVENT_FIELDS, LEAN_EVENT_OMISSION, leanFieldSelection, SUMMARY_EVENT_FIELDS, scanCappedPage, toolResultText, SessionIdSchema, TenantGuidSchema, isBenignHealthDetectionReport, foreignSuccessRunIds, isCorrectedForeignFailure, tenantIdDescription, pageSizeDescription, CONTINUATION_DESCRIPTION, ContinuationSchema, supportOnlyNotice, otherTenantNote, boundedWindowInput, trailingWindow, windowBounds, rollingWindow, withEventLogTimeNote, sharedRanks } from './shared.js';
+import { InvalidArgumentsError, READ_ONLY, MAX_RESULT_SIZE_CHARS, FlagSchema, LEAN_EVENT_FIELDS, LEAN_EVENT_OMISSION, leanFieldSelection, SUMMARY_EVENT_FIELDS, scanCappedPage, toolResultText, SessionIdSchema, TenantGuidSchema, boundedText, MAX_FIELDS_CHARS, isBenignHealthDetectionReport, foreignSuccessRunIds, isCorrectedForeignFailure, tenantIdDescription, pageSizeDescription, CONTINUATION_DESCRIPTION, ContinuationSchema, supportOnlyNotice, otherTenantNote, boundedWindowInput, trailingWindow, windowBounds, rollingWindow, withEventLogTimeNote, sharedRanks } from './shared.js';
 import { withEventTypeNote, assertKnownDevicePropertyKeys, withDevicePropertyNote } from '../resource-catalog.js';
 import { interpolateAnalysisResults, resolvedPresentationOf } from '../interpolate-rule-template.js';
 import { buildSessionCoverage } from '../session-coverage.js';
@@ -76,6 +76,24 @@ const phaseName = (phase: unknown, enrollmentType: unknown): string => {
 /** Upper bound of the reboot-count filters: far above any session, so the schema names a real number. */
 const REBOOT_COUNT_CAP = 1000;
 
+/** Bounds of a deviceProperties filter: the longest catalogued key has 40 characters, and every entry goes into the URL. */
+const MAX_DEVICE_PROPERTIES = 20;
+const MAX_DEVICE_PROPERTY_KEY_CHARS = 128;
+const MAX_DEVICE_PROPERTY_VALUE_CHARS = 256;
+
+/** Checked as a whole: a refusal by key would repeat the oversized key in its text. */
+const DevicePropertiesSchema = z.record(z.string(), z.string()).refine(
+  (properties) => {
+    const entries = Object.entries(properties);
+    return entries.length <= MAX_DEVICE_PROPERTIES && entries.every(([key, value]) =>
+      key.length <= MAX_DEVICE_PROPERTY_KEY_CHARS && value.length <= MAX_DEVICE_PROPERTY_VALUE_CHARS);
+  },
+  {
+    message: `Must have at most ${MAX_DEVICE_PROPERTIES} entries, with keys of at most ${MAX_DEVICE_PROPERTY_KEY_CHARS} ` +
+      `and values of at most ${MAX_DEVICE_PROPERTY_VALUE_CHARS} characters.`,
+  },
+);
+
 // ── Registration ────────────────────────────────────────────────────────
 
 export function addSessionOperations(reg: OperationRegistry, ctx: CatalogContext): void {
@@ -97,11 +115,11 @@ export function addSessionOperations(reg: OperationRegistry, ctx: CatalogContext
       status: z.enum(SESSION_STATUSES).optional()
         .describe('Enrollment status filter. Pending = White Glove pre-provisioning done, awaiting user enrollment; ' +
                   'Stalled = no progress for a while (non-terminal, can heal back to InProgress).'),
-      serialNumber: z.string().optional().describe('Device serial number (exact match)'),
-      deviceName: z.string().optional().describe('Device name, from its start (e.g. "DESKTOP-")'),
-      manufacturer: z.string().optional().describe('Manufacturer, from the start of the name (e.g. "Dell" finds "Dell Inc.")'),
-      model: z.string().optional().describe('Model, from the start of the name, written as the vendor does (e.g. "Latitude", "ThinkPad T14")'),
-      osBuild: z.string().optional().describe('OS build number prefix (e.g. "26100")'),
+      serialNumber: boundedText().optional().describe('Device serial number (exact match)'),
+      deviceName: boundedText().optional().describe('Device name, from its start (e.g. "DESKTOP-")'),
+      manufacturer: boundedText().optional().describe('Manufacturer, from the start of the name (e.g. "Dell" finds "Dell Inc.")'),
+      model: boundedText().optional().describe('Model, from the start of the name, written as the vendor does (e.g. "Latitude", "ThinkPad T14")'),
+      osBuild: boundedText().optional().describe('OS build number prefix (e.g. "26100")'),
       enrollmentType: z.enum(['v1', 'v2']).optional().describe('Autopilot enrollment type'),
       isPreProvisioned: FlagSchema.optional().describe('Filter by White Glove / pre-provisioned enrollment'),
       isHybridJoin: FlagSchema.optional().describe('Filter by Hybrid Azure AD Join'),
@@ -110,13 +128,13 @@ export function addSessionOperations(reg: OperationRegistry, ctx: CatalogContext
       isCloudPc: FlagSchema.optional().describe(
         'Windows 365 Cloud PC as detected by the agent (Windows365 registry key AND CloudManagedDesktopExtension service; sticky-true). ' +
         'Independent of validatedBy="CloudPc" (server-side Graph check). False on sessions from agents predating the field.'),
-      geoCountry: z.string().optional().describe('Country of enrollment (2-letter ISO code, e.g. "DE", "US")'),
+      geoCountry: boundedText().optional().describe('Country of enrollment (2-letter ISO code, e.g. "DE", "US")'),
       ...boundedWindowInput(),
-      agentVersion: z.string().optional().describe('Monitor Agent version (e.g. "2.0.1520"); with its +commit exactly that build'),
-      agentVersionPrefix: z.string().optional()
+      agentVersion: boundedText().optional().describe('Monitor Agent version (e.g. "2.0.1520"); with its +commit exactly that build'),
+      agentVersionPrefix: boundedText().optional()
         .describe('Monitor Agent version prefix (e.g. "2.0." = every 2.0.x build); agentVersion wins over it.'),
-      imeAgentVersion: z.string().optional().describe('IME Agent version (exact, e.g. "1.109.102.0")'),
-      imeAgentVersionPrefix: z.string().optional()
+      imeAgentVersion: boundedText().optional().describe('IME Agent version (exact, e.g. "1.109.102.0")'),
+      imeAgentVersionPrefix: boundedText().optional()
         .describe('IME Agent version prefix (e.g. "1.109." = every 1.109.x build); imeAgentVersion wins over it.'),
       rebootCountMin: z.coerce.number().int().min(0).max(REBOOT_COUNT_CAP).optional()
         .describe('At least this many reboots during enrollment (e.g. 5). Sessions from before the count existed are excluded.'),
@@ -125,12 +143,12 @@ export function addSessionOperations(reg: OperationRegistry, ctx: CatalogContext
       connectionType: z.enum(['WiFi', 'Ethernet']).optional()
         .describe('Network medium the device reported last; a switch during enrollment shows only in its ' +
                   'network_state_change events. Sessions from before the column existed are excluded.'),
-      groupTag: z.string().optional().describe('Autopilot group tag (exact, case-insensitive)'),
-      deviceEndpoint: z.string().optional().describe('Backend host the device reported to (exact, case-insensitive)'),
-      fields: z.string().optional().describe(SESSION_FIELDS_DESCRIPTION),
+      groupTag: boundedText().optional().describe('Autopilot group tag (exact, case-insensitive)'),
+      deviceEndpoint: boundedText().optional().describe('Backend host the device reported to (exact, case-insensitive)'),
+      fields: boundedText(MAX_FIELDS_CHARS).optional().describe(SESSION_FIELDS_DESCRIPTION),
       format: z.enum(['summary', 'raw']).optional().default('summary')
         .describe('summary: curated camelCase rows. raw: the literal stored SessionsIndex rows, every column verbatim in PascalCase (OsEdition, GeoCity, FailureSource, LastEventAt, …); no deviceProperties or rebootCount filters.'),
-      deviceProperties: z.record(z.string(), z.string()).optional().describe(
+      deviceProperties: DevicePropertiesSchema.optional().describe(
         'Keys "eventType.propertyName" from get_resource(name="device_properties"); unknown prefix rejected. ' +
         'Exact match; numeric ">=8" (>=, <=, >, <); "ARM*" = prefix; "True"/"False"; arrays: substring of any element. ' +
         'E.g. {"tpm_status.specVersion": "2.0"}.'
@@ -209,10 +227,10 @@ export function addSessionOperations(reg: OperationRegistry, ctx: CatalogContext
   reg.add('find_sessions', 'event', defineOp({
     annotations: READ_ONLY,
     input: {
-      eventType: z.string().optional().describe('Event type from get_resource(name="event_types") (e.g. "app_install_failed", "enrollment_failed"), or a gather rule\'s own outputEventType'),
+      eventType: boundedText().optional().describe('Event type from get_resource(name="event_types") (e.g. "app_install_failed", "enrollment_failed"), or a gather rule\'s own outputEventType'),
       tenantId: TenantGuidSchema.optional().describe(tenantIdDescription(ga, delegated)),
       ...boundedWindowInput(),
-      fields: z.string().optional().describe(SESSION_FIELDS_DESCRIPTION),
+      fields: boundedText(MAX_FIELDS_CHARS).optional().describe(SESSION_FIELDS_DESCRIPTION),
       pageSize: z.coerce.number().int().min(1).max(1000).optional()
         .describe(pageSizeDescription(DEFAULT_FIRST_PAGE_SIZE, 1000, 'Raise it for full sweeps.')),
       continuation: ContinuationSchema.optional().describe(CONTINUATION_DESCRIPTION),
@@ -376,10 +394,10 @@ export function addSessionOperations(reg: OperationRegistry, ctx: CatalogContext
     input: {
       sessionId: SessionIdSchema.optional().describe('Session UUID; a follow-up page takes it from the nextLink'),
       tenantId: TenantGuidSchema.optional().describe(sessionTenantIdDescription),
-      eventType: z.string().optional().describe('Only events of this type: a value from get_resource(name="event_types"), or a gather rule\'s own outputEventType'),
+      eventType: boundedText().optional().describe('Only events of this type: a value from get_resource(name="event_types"), or a gather rule\'s own outputEventType'),
       severity: z.enum(EVENT_SEVERITIES).optional(),
-      source: z.string().optional().describe('Collector that recorded the event, or a part of its name (e.g. "ImeLogTracker")'),
-      fields: z.string().optional()
+      source: boundedText().optional().describe('Collector that recorded the event, or a part of its name (e.g. "ImeLogTracker")'),
+      fields: boundedText(MAX_FIELDS_CHARS).optional()
         .describe('Projection. Omitted on an UNFILTERED read = lean default "' + LEAN_EVENT_FIELDS + '" without the multi-KB "data" payload (omittedFields says so); omitted on a FILTERED read = full events incl. "data". List "data" for the whole payload or "data.<key>" (e.g. "data.errorCode") for single keys. Further keys: eventId, sessionId, tenantId, receivedAt, sentAt, rowKey, originalTimestamp, timestampClamped, causedByTransitionStepIndex, causedBySignalOrdinal.'),
       pageSize: z.coerce.number().int().min(1).max(1000).optional()
         .describe(pageSizeDescription(DEFAULT_FIRST_PAGE_SIZE)),
@@ -678,7 +696,7 @@ export function addSessionOperations(reg: OperationRegistry, ctx: CatalogContext
   reg.add('find_sessions', 'cve', defineOp({
     annotations: READ_ONLY,
     input: {
-      cveId: z.string()
+      cveId: boundedText()
         .regex(/^CVE-\d{4}-\d{4,}$/i, 'Must be a CVE identifier like "CVE-2024-21447" (CVE-YYYY-NNNN+).')
         .optional()
         .describe('Required on the first page: the CVE (e.g. "CVE-2024-21447").'),
@@ -686,7 +704,7 @@ export function addSessionOperations(reg: OperationRegistry, ctx: CatalogContext
       ...boundedWindowInput(),
       minCvssScore: z.coerce.number().min(0).max(10).optional().describe('Minimum CVSS score filter (e.g. 7.0 for high+critical)'),
       overallRisk: z.enum(['low', 'medium', 'high', 'critical']).optional(),
-      fields: z.string().optional().describe(SESSION_FIELDS_DESCRIPTION),
+      fields: boundedText(MAX_FIELDS_CHARS).optional().describe(SESSION_FIELDS_DESCRIPTION),
       pageSize: z.coerce.number().int().min(1).max(1000).optional()
         .describe(pageSizeDescription(DEFAULT_FIRST_PAGE_SIZE, 1000, 'Raise it for a full exposure audit.')),
       continuation: ContinuationSchema.optional().describe(CONTINUATION_DESCRIPTION),
@@ -746,8 +764,8 @@ export function addSessionOperations(reg: OperationRegistry, ctx: CatalogContext
   if (ga) reg.add('get_metrics', 'ime_patterns', defineOp({
     annotations: READ_ONLY,
     input: {
-      imeAgentVersion: z.string().optional().describe('ime_patterns: one IME version, its hit rate per pattern.'),
-      patternId: z.string().optional().describe('ime_patterns: one pattern, its hit rate per IME version.'),
+      imeAgentVersion: boundedText().optional().describe('ime_patterns: one IME version, its hit rate per pattern.'),
+      patternId: boundedText().optional().describe('ime_patterns: one pattern, its hit rate per IME version.'),
     },
     argPolicy: { imeAgentVersion: 'plain', patternId: 'plain' },
     run: async (args) => {

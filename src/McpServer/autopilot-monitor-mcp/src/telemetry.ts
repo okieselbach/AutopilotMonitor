@@ -43,14 +43,21 @@ function cap(s: string, max: number): string {
  */
 export type { ArgPolicy };
 
-/** An e-mail address: the local part goes, the domain stays (the agent redacts account names the same way). */
-const EMAIL_ADDRESS = /[A-Za-z0-9._%+'-]+@((?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,})/g;
+/**
+ * An e-mail address: the local part goes, the domain stays (the agent redacts account names the same way).
+ * A run of local-part characters matches whether or not a domain follows it, so a run without one is consumed as it
+ * stands. With the "@" required, every character of the run would start a scan of its own: quadratic in a text the
+ * caller sizes, on the one thread that serves every tenant.
+ */
+const EMAIL_ADDRESS = /[A-Za-z0-9._%+'-]+(?:@((?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}))?/g;
 /** A user or domain SID (S-1-5-21-…, Entra S-1-12-1-…): the authority stays, the sub-authorities go. */
 const USER_SID = /\b(S-1-(?:5-21|12-1))(?:-\d+){2,}/gi;
 
-/** Free text with e-mail addresses and user SIDs replaced; every other word stays. */
+/** Free text with e-mail addresses and user SIDs replaced; every other word stays. Linear in the length of the text. */
 export function scrubFreeText(text: string): string {
-  return text.replace(EMAIL_ADDRESS, '[redacted]@$1').replace(USER_SID, '$1-[redacted]');
+  return text
+    .replace(EMAIL_ADDRESS, (run, domain: string | undefined) => (domain === undefined ? run : `[redacted]@${domain}`))
+    .replace(USER_SID, '$1-[redacted]');
 }
 
 function renderShape(value: unknown): string {

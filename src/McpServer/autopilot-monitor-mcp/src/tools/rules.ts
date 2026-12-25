@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { apiFetch, jsonBody } from '../client.js';
 import { defineOp, type OperationRegistry } from './operation-tool.js';
 import type { CatalogContext } from './catalog.js';
-import { READ_ONLY, MAX_RESULT_SIZE_CHARS, toolResultText, SessionIdSchema } from './shared.js';
+import { READ_ONLY, MAX_RESULT_SIZE_CHARS, toolResultText, SessionIdSchema, boundedObject } from './shared.js';
 import { validateRuleDraft } from '../rule-validation.js';
 import { interpolateRuleTemplate } from '../interpolate-rule-template.js';
 import { resolvePresentation, type PresentationTemplate } from '../generated/rule-presentation.generated.js';
@@ -13,6 +13,9 @@ import type {
   TestLogPatternRequest,
   TestLogPatternResponse,
 } from '../generated/wire-types.generated.js';
+
+/** The longest rule document, the backend's RuleSubmissionService.MaxRuleJsonLength; the longest shipped rule has 9,000 characters. */
+const MAX_RULE_JSON_CHARS = 32_000;
 
 /**
  * Rule-authoring tools: validate a draft gather/analyze rule locally (every role), and
@@ -27,7 +30,7 @@ export function addRuleOperations(reg: OperationRegistry, ctx: CatalogContext): 
   reg.add('test_rule', 'validate', defineOp({
     annotations: READ_ONLY,
     input: {
-      rule: z.record(z.string(), z.unknown()).describe('The draft rule JSON object (gather or analyze — detected automatically)'),
+      rule: boundedObject(MAX_RULE_JSON_CHARS).describe('The draft rule JSON object (gather or analyze — detected automatically)'),
     },
     argPolicy: { rule: 'text' },
     run: async (args) => {
@@ -82,7 +85,7 @@ export function addRuleOperations(reg: OperationRegistry, ctx: CatalogContext): 
     annotations: READ_ONLY,
     input: {
       sessionId: SessionIdSchema.describe('Session UUID to evaluate the draft against'),
-      rule: z.record(z.string(), z.unknown()).describe('The draft analyze rule JSON object. Condition shapes, including the allowed condition `source` values, come from get_resource(name="rule_schemas"); run test_rule(mode="validate") first if not yet validated'),
+      rule: boundedObject(MAX_RULE_JSON_CHARS).describe('The draft analyze rule JSON object. Condition shapes, including the allowed condition `source` values, come from get_resource(name="rule_schemas"); run test_rule(mode="validate") first if not yet validated'),
     },
     argPolicy: { rule: 'text' },
     run: async (args) => {

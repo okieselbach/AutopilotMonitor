@@ -241,6 +241,48 @@ describe('scrubFreeText', () => {
     const kept = 'S-1-5-18 in tenant 1f2e3d4c-0000-4000-8000-000000000001, @timestamp, 0x80070005, DESKTOP-ABC';
     expect(scrubFreeText(kept)).toBe(kept);
   });
+
+  it('redacts exactly what a pattern that requires the "@" redacts', async () => {
+    const { scrubFreeText } = await loadTelemetry(false);
+    // The readable rule, quadratic in a long run: the oracle for short texts only.
+    const oracle = (text: string): string => text.replace(/[A-Za-z0-9._%+'-]+@((?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,})/g, '[redacted]@$1');
+    const parts = ['a', 'B', '1', '.', '-', '_', "'", '@', '@', '.', 'co', 'com', ' ', ',', '"', 'é', '$1', 'x@y.example', 'bob@contoso.example'];
+    let seed = 42;
+    const pick = (n: number): number => {
+      seed = (seed * 1103515245 + 12345) & 0x7fffffff;
+      return seed % n;
+    };
+    let redacted = 0;
+    for (let i = 0; i < 50_000; i++) {
+      const text = Array.from({ length: 1 + pick(12) }, () => parts[pick(parts.length)]).join('');
+      const expected = oracle(text);
+      if (expected !== text) redacted++;
+      if (scrubFreeText(text) !== expected) expect(scrubFreeText(text), JSON.stringify(text)).toBe(expected);
+    }
+    expect(redacted).toBeGreaterThan(5_000);
+  });
+
+  it('stays linear in a text the size of a whole request body', async () => {
+    const { scrubFreeText, summarizeArgs } = await loadTelemetry(false);
+    // One process serves every tenant, so a scrub that takes seconds stalls all of them. A scan per start offset takes
+    // about 30 s for the first text; every one of these takes a few milliseconds.
+    const size = 250_000;
+    const run = 'a'.repeat(size);
+    const timed = (work: () => unknown): number => {
+      const start = performance.now();
+      work();
+      return performance.now() - start;
+    };
+    const texts = {
+      'a run without "@"': run,
+      'a run and a domain without an end': `${'a'.repeat(size / 2)}@${'a.'.repeat(size / 4)}`,
+      'nothing but short runs and "@"': 'a@'.repeat(size / 2),
+      'open user SIDs': 'S-1-5-21-1'.repeat(size / 10),
+    };
+    for (const [name, text] of Object.entries(texts)) expect(timed(() => scrubFreeText(text)), name).toBeLessThan(500);
+    expect(timed(() => summarizeArgs({ rule: run }, { rule: 'text' })), 'text argument').toBeLessThan(500);
+    expect(timed(() => summarizeArgs({ deviceProperties: { [run]: 'x' } }, { deviceProperties: 'shape' })), 'property name').toBeLessThan(500);
+  });
 });
 
 describe('logSearchZeroHit', () => {

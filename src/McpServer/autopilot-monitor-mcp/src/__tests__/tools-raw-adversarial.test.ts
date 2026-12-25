@@ -222,19 +222,19 @@ describe('query_logs(source="telemetry") — KQL forwarded verbatim in POST body
     expect(sent.query).toBe(query);
   });
 
-  // NOTE (hardening gap): there is NO client-side length cap on `query`. This test pins the
-  // current behavior — an oversized KQL string is forwarded intact — so any future cap is a
-  // deliberate, tested change rather than a silent one. The real DoS gate is backend RBAC
-  // (GlobalAdmin-only) + App Insights query limits.
-  it('forwards an oversized KQL string without client-side truncation', async () => {
+  it('forwards a long KQL string whole and refuses an oversized one instead of cutting it', async () => {
     const { calls } = stubFetchCapture();
-    const huge = 'traces | where message contains "' + 'A'.repeat(100_000) + '" | take 1';
+    const kqlOf = (chars: number): string => 'traces | where message contains "'.padEnd(chars - '" | take 1'.length, 'A') + '" | take 1';
+    const longest = kqlOf(16_384);
+    expect(longest).toHaveLength(16_384);
 
-    await runWithCaller(GA, () => kql({ query: huge }));
-
+    await runWithCaller(GA, () => kql({ query: longest }));
     expect(calls).toHaveLength(1);
-    const sent = JSON.parse(calls[0].body ?? '{}');
-    expect(sent.query.length).toBe(huge.length);
+    expect(JSON.parse(calls[0].body ?? '{}').query).toBe(longest);
+
+    const refused = await runWithCaller(GA, () => kql({ query: kqlOf(16_385) }));
+    expect(refused.content[0].text).toContain('query: Must be at most 16384 characters.');
+    expect(calls).toHaveLength(1);
   });
 
   it('applies the PT1H window, the backend store and the 30 s budget when they are omitted', async () => {
