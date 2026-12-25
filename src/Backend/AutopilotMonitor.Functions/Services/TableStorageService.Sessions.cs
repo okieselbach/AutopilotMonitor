@@ -4355,45 +4355,53 @@ namespace AutopilotMonitor.Functions.Services
         }
 
         /// <summary>
-        /// Returns sessions in the given tenant whose EventCount exceeds the threshold.
-        /// Projects only the fields needed for the idempotency check — avoids full entity read.
+        /// Returns sessions in the given tenant that store more events, signals or decision transitions
+        /// than the threshold. Projects only the fields needed for the idempotency check — avoids full entity read.
         /// Never throws: on failure returns an empty list (maintenance scan is best-effort).
         /// </summary>
-        public async Task<List<SessionSummary>> GetSessionsWithEventCountAboveAsync(string tenantId, int threshold)
+        public async Task<List<RunawaySessionCandidate>> GetRunawaySessionCandidatesAsync(string tenantId, int threshold)
         {
             SecurityValidator.EnsureValidGuid(tenantId, nameof(tenantId));
 
-            var matches = new List<SessionSummary>();
+            var matches = new List<RunawaySessionCandidate>();
             try
             {
                 var tableClient = _tableServiceClient.GetTableClient(Constants.TableNames.Sessions);
                 var query = tableClient.QueryAsync<TableEntity>(
-                    filter: $"PartitionKey eq '{tenantId}' and EventCount gt {threshold}",
+                    filter: $"PartitionKey eq '{tenantId}' and (EventCount gt {threshold}"
+                        + $" or {SessionTelemetryLimiter.SignalCountColumn} gt {threshold} or {SessionTelemetryLimiter.TransitionCountColumn} gt {threshold})",
                     // SerialNumber + BlockCause added for the auto-block/kill
                     // path in MaintenanceService — lets us decide and execute in one round-trip
                     // per qualifying session, without a follow-up GetSessionAsync.
                     // Status is mandatory for that path: SessionStatus.InProgress is ordinal 0, so
                     // an unselected column would leave every row looking in-progress and the
                     // auto-action eligibility gate silently always-true.
-                    select: new[] { "PartitionKey", "RowKey", "EventCount", "SerialNumber", "Status", "ExcessiveEventsAlerted", "BlockCause" });
+                    select: new[]
+                    {
+                        "PartitionKey", "RowKey", "EventCount", "SerialNumber", "Status", "ExcessiveEventsAlerted", "BlockCause",
+                        SessionTelemetryLimiter.SignalCountColumn, SessionTelemetryLimiter.TransitionCountColumn,
+                    });
 
                 await foreach (var entity in query)
                 {
-                    matches.Add(new SessionSummary
-                    {
-                        TenantId = entity.PartitionKey,
-                        SessionId = entity.RowKey,
-                        EventCount = SafeGetInt32(entity, "EventCount") ?? 0,
-                        SerialNumber = entity.GetString("SerialNumber") ?? string.Empty,
-                        Status = ParseStatusForAutoAction(entity.GetString("Status")),
-                        ExcessiveEventsAlerted = entity.GetBoolean("ExcessiveEventsAlerted") ?? false,
-                        BlockCause = entity.GetString("BlockCause")
-                    });
+                    matches.Add(new RunawaySessionCandidate(
+                        new SessionSummary
+                        {
+                            TenantId = entity.PartitionKey,
+                            SessionId = entity.RowKey,
+                            EventCount = SafeGetInt32(entity, "EventCount") ?? 0,
+                            SerialNumber = entity.GetString("SerialNumber") ?? string.Empty,
+                            Status = ParseStatusForAutoAction(entity.GetString("Status")),
+                            ExcessiveEventsAlerted = entity.GetBoolean("ExcessiveEventsAlerted") ?? false,
+                            BlockCause = entity.GetString("BlockCause")
+                        },
+                        SafeGetInt32(entity, SessionTelemetryLimiter.SignalCountColumn) ?? 0,
+                        SafeGetInt32(entity, SessionTelemetryLimiter.TransitionCountColumn) ?? 0));
                 }
             }
             catch (Exception ex)
             {
-                _logger.LogWarning(ex, "Failed to query sessions with EventCount > {Threshold} for tenant {TenantId}", threshold, tenantId);
+                _logger.LogWarning(ex, "Failed to query sessions with more than {Threshold} rows for tenant {TenantId}", threshold, tenantId);
             }
             return matches;
         }

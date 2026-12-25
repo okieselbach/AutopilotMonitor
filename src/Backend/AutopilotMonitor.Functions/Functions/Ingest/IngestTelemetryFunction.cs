@@ -61,6 +61,7 @@ namespace AutopilotMonitor.Functions.Functions.Ingest
         private readonly SessionOwnerBindingObserver _ownerBinding;
         private readonly OpsEventService _opsEventService;
         private readonly TenantDeviceEndpointRecorder _deviceEndpoints;
+        private readonly SessionTelemetryLimiter _telemetryLimiter;
 
         public IngestTelemetryFunction(
             ILogger<IngestTelemetryFunction> logger,
@@ -82,7 +83,8 @@ namespace AutopilotMonitor.Functions.Functions.Ingest
             SessionDeletionGuard deletionGuard,
             SessionOwnerBindingObserver ownerBinding,
             OpsEventService opsEventService,
-            TenantDeviceEndpointRecorder deviceEndpoints)
+            TenantDeviceEndpointRecorder deviceEndpoints,
+            SessionTelemetryLimiter telemetryLimiter)
         {
             _logger = logger;
             _sessionRepo = sessionRepo;
@@ -104,6 +106,7 @@ namespace AutopilotMonitor.Functions.Functions.Ingest
             _ownerBinding = ownerBinding;
             _opsEventService = opsEventService;
             _deviceEndpoints = deviceEndpoints;
+            _telemetryLimiter = telemetryLimiter;
         }
 
         [Function("IngestTelemetry")]
@@ -289,7 +292,7 @@ namespace AutopilotMonitor.Functions.Functions.Ingest
                 // the block list too — a mid-session header change must not dodge a block placed
                 // on the registered serial. Cached like every other lookup (negative entries for
                 // healthy devices), so the common case costs nothing.
-                var rowSerial = guardSessionRow?.GetString("SerialNumber");
+                var rowSerial = guardSessionRow.GetString("SerialNumber");
                 if (!string.IsNullOrWhiteSpace(rowSerial)
                     && !string.Equals(rowSerial.Trim(), serialNumberHeader?.Trim(), StringComparison.OrdinalIgnoreCase))
                 {
@@ -315,8 +318,7 @@ namespace AutopilotMonitor.Functions.Functions.Ingest
                     return AsOutput(await req.ErrorAsync(HttpStatusCode.Forbidden, Constants.ApiErrorCodes.SessionOwnerMismatch,
                         "Session is bound to another device identity; the batch was not stored."));
                 }
-                if (guardSessionRow != null)
-                    await _ownerBinding.StampAsync(bodyTenantId, sessionId, ownerDecision);
+                await _ownerBinding.StampAsync(bodyTenantId, sessionId, ownerDecision);
 
                 // P14: device-clock send time of this upload (one value per request). Separates
                 // spool delay from device-vs-server clock offset downstream; absent/garbage → null.
@@ -334,6 +336,17 @@ namespace AutopilotMonitor.Functions.Functions.Ingest
                 var batch = PartitionBatch(items, bodyTenantId, sessionId);
                 if (batch.Rejected.Count > 0)
                     return AsOutput(await WriteItemsRejectedAsync(req, batch, bodyTenantId, sessionId, agentVersionHeader));
+
+                // The ceiling on what one session may store. Rows above it are dropped behind a 200:
+                // the agent clears them from its spool and carries on, and its control signals
+                // (block, admin action) still reach it.
+                var admission = await _telemetryLimiter.AdmitAsync(bodyTenantId, sessionId, guardSessionRow, batch.Volume);
+                if (admission == null)
+                {
+                    return AsOutput(await WriteErrorAsync(req, HttpStatusCode.ServiceUnavailable,
+                        "Storage temporarily unavailable; retry later", StorageRetryAfterSeconds));
+                }
+                batch.LimitTo(admission.Value);
 
                 // Persist. Events are routed through EventIngestProcessor which runs the full
                 // pipeline (rule engine / app-install aggregation / SignalR / webhooks / ...);
@@ -542,7 +555,9 @@ namespace AutopilotMonitor.Functions.Functions.Ingest
                         continue;
                 }
 
-                if (!parsed)
+                if (parsed)
+                    batch.PayloadBytes += System.Text.Encoding.UTF8.GetByteCount(item.PayloadJson);
+                else
                     batch.Rejected.Add(new RejectedItem(item, RejectionCause.UnparseablePayload));
             }
 
@@ -572,9 +587,14 @@ namespace AutopilotMonitor.Functions.Functions.Ingest
         {
             var events = batch.Events;
 
-            // Signals + Transitions write directly; they don't feed into the event pipeline.
-            var signalCount     = await _signalRepo.StoreBatchAsync(batch.Signals);
-            var transitionCount = await _transitionRepo.StoreBatchAsync(batch.Transitions);
+            // Signals + Transitions write directly; they don't feed into the event pipeline. Two
+            // tables that do not depend on each other, so together: that pays for the counter write
+            // in front of them (SessionTelemetryLimiter).
+            var signalWrites     = _signalRepo.StoreBatchAsync(batch.Signals);
+            var transitionWrites = _transitionRepo.StoreBatchAsync(batch.Transitions);
+            await Task.WhenAll(signalWrites, transitionWrites);
+            var signalCount     = await signalWrites;
+            var transitionCount = await transitionWrites;
 
             int eventCount;
             string? adminAction;
@@ -694,6 +714,24 @@ namespace AutopilotMonitor.Functions.Functions.Ingest
             public List<SignalRecord> Signals { get; } = new();
             public List<DecisionTransitionRecord> Transitions { get; } = new();
             public List<RejectedItem> Rejected { get; } = new();
+
+            /// <summary>UTF-8 size of the routed items' payloads.</summary>
+            public long PayloadBytes { get; set; }
+
+            public SessionTelemetryUpload Volume => new(Events.Count, Signals.Count, Transitions.Count, PayloadBytes);
+
+            /// <summary>Keeps the first rows of each kind, as many as the session may still store.</summary>
+            public void LimitTo(SessionTelemetryAdmission admission)
+            {
+                Truncate(Events, admission.Events);
+                Truncate(Signals, admission.Signals);
+                Truncate(Transitions, admission.Transitions);
+
+                static void Truncate<T>(List<T> rows, int count)
+                {
+                    if (rows.Count > count) rows.RemoveRange(count, rows.Count - count);
+                }
+            }
         }
 
         /// <summary>

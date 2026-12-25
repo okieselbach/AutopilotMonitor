@@ -1,9 +1,11 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.IO;
 using System.Linq;
 using System.Net;
 using System.Text.Json;
+using System.Threading;
 using System.Threading.Tasks;
 using AutopilotMonitor.Functions.Helpers;
 using AutopilotMonitor.Functions.Services.Deletion;
@@ -121,15 +123,31 @@ namespace AutopilotMonitor.Functions.Functions.Sessions
 
             // Build the manifest (read-only — no state changes, no blob writes).
             var actor = new DeletionActor { Type = "admin", Actor = actorEmail };
+            var ct = req.FunctionContext.CancellationToken;
             var stopwatch = Stopwatch.StartNew();
             DeletionManifest manifest;
+            DeletionManifestOutline? outline = null;
             try
             {
-                manifest = await _builder.BuildAsync(
-                    tenantId, sessionId,
-                    reason: "preview",
-                    actor: actor,
-                    retentionContext: new DeletionRetentionContext());
+                if (mode == "summary")
+                {
+                    // Counts, size and sample keys need no rows in memory: any session works.
+                    outline = await _builder.WriteAsync(
+                        Stream.Null, tenantId, sessionId, reason: "preview", actor, new DeletionRetentionContext(), ct);
+                    manifest = outline.Manifest;
+                }
+                else
+                {
+                    manifest = await _builder.BuildAsync(
+                        tenantId, sessionId, reason: "preview", actor, new DeletionRetentionContext(), ct);
+                }
+            }
+            catch (DeletionManifestTooLargeException ex)
+            {
+                _logger.LogWarning(ex, "DeletePreview: session too large for mode={Mode}", mode);
+                return await req.ErrorAsync(HttpStatusCode.RequestEntityTooLarge, Constants.ApiErrorCodes.PayloadTooLarge,
+                    "This session is too large to preview with all its rows.",
+                    hint: "Use mode=summary. Deleting the session is not affected by its size.");
             }
             catch (Exception ex)
             {
@@ -166,26 +184,17 @@ namespace AutopilotMonitor.Functions.Functions.Sessions
 
             return mode switch
             {
-                "full"     => await BuildFullResponse(req, manifest, inFlightHint, builderDurationMs),
-                "download" => await BuildDownloadResponse(req, manifest, tenantId, sessionId),
-                _          => await BuildSummaryResponse(req, manifest, inFlightHint, builderDurationMs),
+                "full"     => await BuildFullResponse(req, manifest, inFlightHint, builderDurationMs, ct),
+                "download" => await req.GzipJsonAttachmentAsync(manifest, DeletionManifestJson.SerializerOptions,
+                    $"{tenantId}_{sessionId}_dryrun_{DateTime.UtcNow:yyyyMMddTHHmmssZ}.snapshot.json.gz", ct),
+                _          => await BuildSummaryResponse(req, outline!, inFlightHint, builderDurationMs),
             };
         }
 
         private static async Task<HttpResponseData> BuildSummaryResponse(
-            HttpRequestData req, DeletionManifest manifest, string? inFlightHint, long builderDurationMs)
+            HttpRequestData req, DeletionManifestOutline outline, string? inFlightHint, long builderDurationMs)
         {
-            var sampleKeys = new Dictionary<string, List<DeletionRowKeySample>>(StringComparer.Ordinal);
-            long totalRowCount = 0;
-            foreach (var step in manifest.Steps)
-            {
-                totalRowCount += step.RowCount;
-                if (step.Rows.Count == 0) continue;
-                var key = step.Table ?? step.Step ?? $"order_{step.Order}";
-                sampleKeys[key] = step.Rows.Take(5).Select(r => new DeletionRowKeySample { Pk = r.Pk, Rk = r.Rk }).ToList();
-            }
-
-            var estimatedBytes = EstimateSnapshotSizeBytes(manifest);
+            var manifest = outline.Manifest;
             var response = req.CreateResponse(HttpStatusCode.OK);
             await response.WriteAsJsonAsync(new GetSessionDeletePreviewResponse
             {
@@ -193,9 +202,10 @@ namespace AutopilotMonitor.Functions.Functions.Sessions
                 Mode = "summary",
                 InFlightHint = inFlightHint,
                 PreflightCounts = manifest.PreflightCounts,
-                SampleKeys = sampleKeys,
-                EstimatedRowCount = totalRowCount,
-                EstimatedSnapshotBytes = estimatedBytes,
+                SampleKeys = outline.SampleKeys,
+                EstimatedRowCount = manifest.Steps.Sum(s => (long)s.RowCount),
+                // Uncompressed. The client applies a ratio of ~0.2 for the on-wire size.
+                EstimatedSnapshotBytes = outline.JsonBytes,
                 BuilderDurationMs = builderDurationMs,
                 SchemaHash = manifest.SchemaHash,
                 ManifestId = manifest.ManifestId,
@@ -204,14 +214,13 @@ namespace AutopilotMonitor.Functions.Functions.Sessions
         }
 
         private static async Task<HttpResponseData> BuildFullResponse(
-            HttpRequestData req, DeletionManifest manifest, string? inFlightHint, long builderDurationMs)
+            HttpRequestData req, DeletionManifest manifest, string? inFlightHint, long builderDurationMs, CancellationToken ct)
         {
             // mode=full returns the RAW manifest JSON — byte-identical to what the producer
             // would upload to the deletion-manifests blob container (modulo gzip). This lets
             // operators diff a dry-run against the actual cascade's snapshot without parsing
             // through an envelope. Side-channel data (in-flight hint, builder duration) is
             // surfaced via response headers so the body stays clean.
-            var json = JsonSerializer.SerializeToUtf8Bytes(manifest, DeletionManifestJson.SerializerOptions);
             var response = req.CreateResponse(HttpStatusCode.OK);
             response.Headers.Add("Content-Type", "application/json");
             response.Headers.Add("X-Deletion-Preview-Mode", "full");
@@ -222,30 +231,8 @@ namespace AutopilotMonitor.Functions.Functions.Sessions
             {
                 response.Headers.Add("X-Deletion-Preview-InFlight-Hint", inFlightHint);
             }
-            await response.Body.WriteAsync(json, 0, json.Length);
+            await JsonSerializer.SerializeAsync(response.Body, manifest, DeletionManifestJson.SerializerOptions, ct);
             return response;
-        }
-
-        private static Task<HttpResponseData> BuildDownloadResponse(
-            HttpRequestData req, DeletionManifest manifest, string tenantId, string sessionId)
-        {
-            var json = JsonSerializer.SerializeToUtf8Bytes(manifest, DeletionManifestJson.SerializerOptions);
-            return req.GzipAttachmentAsync(json, $"{tenantId}_{sessionId}_dryrun_{DateTime.UtcNow:yyyyMMddTHHmmssZ}.snapshot.json.gz");
-        }
-
-        private static long EstimateSnapshotSizeBytes(DeletionManifest manifest)
-        {
-            // Cheap estimate — serialize once + report length. Compression ratio of ~0.2 gets
-            // applied client-side if the operator wants the on-wire size.
-            try
-            {
-                var bytes = JsonSerializer.SerializeToUtf8Bytes(manifest, DeletionManifestJson.SerializerOptions);
-                return bytes.LongLength;
-            }
-            catch
-            {
-                return -1;
-            }
         }
     }
 }

@@ -1,11 +1,13 @@
 using System;
-using System.Collections.Generic;
 using System.Linq;
 using System.Net;
+using System.Text;
 using System.Text.Json;
+using System.Threading;
 using System.Threading.Tasks;
 using AutopilotMonitor.Functions.Helpers;
 using AutopilotMonitor.Functions.Services;
+using AutopilotMonitor.Functions.Services.Deletion;
 using AutopilotMonitor.Shared.Models;
 using AutopilotMonitor.Shared.Models.Deletion;
 using AutopilotMonitor.Shared;
@@ -70,12 +72,11 @@ namespace AutopilotMonitor.Functions.Functions.Sessions
                 return await BadRequest(req, "mode must be one of: summary, full, download");
             }
 
-            DeletionManifest manifest;
-            string snapshotSha;
+            var ct = req.FunctionContext.CancellationToken;
+            DeletionManifestSnapshot snapshot;
             try
             {
-                (manifest, snapshotSha) = await _blob.DownloadDeletionManifestWithShaAsync(
-                    tenantId!, sessionId, manifestId!, req.FunctionContext.CancellationToken);
+                snapshot = await _blob.OpenDeletionManifestAsync(tenantId!, sessionId, manifestId!, ct);
             }
             catch (Azure.RequestFailedException rfe) when (rfe.Status == 404)
             {
@@ -99,8 +100,7 @@ namespace AutopilotMonitor.Functions.Functions.Sessions
             DeletionProgress? progress = null;
             try
             {
-                var (p, _) = await _blob.DownloadDeletionProgressAsync(
-                    tenantId!, sessionId, manifestId!, req.FunctionContext.CancellationToken);
+                var (p, _) = await _blob.DownloadDeletionProgressAsync(tenantId!, sessionId, manifestId!, ct);
                 progress = p;
             }
             catch (Azure.RequestFailedException rfe) when (rfe.Status == 404)
@@ -118,9 +118,9 @@ namespace AutopilotMonitor.Functions.Functions.Sessions
 
             return mode switch
             {
-                "full"     => await BuildFullResponse(req, manifest, progress, snapshotSha),
-                "download" => await BuildDownloadResponse(req, manifest, tenantId!, sessionId, manifestId!),
-                _          => await BuildSummaryResponse(req, manifest, progress, snapshotSha),
+                "full"     => await BuildFullResponse(req, snapshot, progress, ct),
+                "download" => await BuildDownloadResponse(req, snapshot, ct),
+                _          => await BuildSummaryResponse(req, snapshot.Outline, progress),
             };
         }
 
@@ -130,21 +130,9 @@ namespace AutopilotMonitor.Functions.Functions.Sessions
         }
 
         private static async Task<HttpResponseData> BuildSummaryResponse(
-            HttpRequestData req, DeletionManifest manifest, DeletionProgress? progress, string snapshotSha)
+            HttpRequestData req, DeletionManifestOutline outline, DeletionProgress? progress)
         {
-            long totalRowCount = 0;
-            var sampleKeys = new Dictionary<string, List<DeletionRowKeySample>>(StringComparer.Ordinal);
-            foreach (var step in manifest.Steps)
-            {
-                totalRowCount += step.RowCount;
-                if (step.Rows.Count == 0) continue;
-                var key = step.Table ?? step.Step ?? $"order_{step.Order}";
-                sampleKeys[key] = step.Rows.Take(5).Select(r => new DeletionRowKeySample { Pk = r.Pk, Rk = r.Rk }).ToList();
-            }
-
-            // Serialize once to report bytes — same projection the producer would upload (modulo gzip).
-            var serializedBytes = JsonSerializer.SerializeToUtf8Bytes(manifest, DeletionManifestJson.SerializerOptions);
-
+            var manifest = outline.Manifest;
             var response = req.CreateResponse(HttpStatusCode.OK);
             await response.WriteAsJsonAsync(new GetSessionDeletionManifestResponse
             {
@@ -153,11 +141,11 @@ namespace AutopilotMonitor.Functions.Functions.Sessions
                 Source = "stored",
                 ManifestId = manifest.ManifestId,
                 SchemaHash = manifest.SchemaHash,
-                SnapshotSha256 = snapshotSha,
-                EstimatedRowCount = totalRowCount,
-                EstimatedSnapshotBytes = serializedBytes.LongLength,
+                SnapshotSha256 = outline.JsonSha256Hex,
+                EstimatedRowCount = manifest.Steps.Sum(s => (long)s.RowCount),
+                EstimatedSnapshotBytes = outline.JsonBytes,
                 PreflightCounts = manifest.PreflightCounts,
-                SampleKeys = sampleKeys,
+                SampleKeys = outline.SampleKeys,
                 Progress = progress == null ? null : new SessionDeletionProgressWire
                 {
                     SnapshotSha256 = progress.SnapshotSha256,
@@ -178,29 +166,37 @@ namespace AutopilotMonitor.Functions.Functions.Sessions
             return response;
         }
 
-        private static async Task<HttpResponseData> BuildFullResponse(
-            HttpRequestData req, DeletionManifest manifest, DeletionProgress? progress, string snapshotSha)
+        // The stored JSON goes to the caller as it is read; only the progress is an object here.
+        private async Task<HttpResponseData> BuildFullResponse(
+            HttpRequestData req, DeletionManifestSnapshot snapshot, DeletionProgress? progress, CancellationToken ct)
         {
+            await using var manifestJson = await _blob.OpenDeletionManifestJsonAsync(snapshot, ct);
+
             var response = req.CreateResponse(HttpStatusCode.OK);
             response.Headers.Add("Content-Type", "application/json");
             response.Headers.Add("X-Deletion-Manifest-Source", "stored");
-            response.Headers.Add("X-Deletion-Manifest-Snapshot-Sha256", snapshotSha);
+            response.Headers.Add("X-Deletion-Manifest-Snapshot-Sha256", snapshot.Sha256Hex);
             response.Headers.Add("X-Deletion-Manifest-Has-Progress", (progress != null).ToString());
-            var json = JsonSerializer.SerializeToUtf8Bytes(new
+
+            await response.Body.WriteAsync("{\"manifest\":"u8.ToArray(), ct);
+            await manifestJson.CopyToAsync(response.Body, ct);
+            if (progress != null)
             {
-                manifest,
-                progress,
-                snapshotSha256 = snapshotSha,
-            }, DeletionManifestJson.SerializerOptions);
-            await response.Body.WriteAsync(json, 0, json.Length);
+                await response.Body.WriteAsync(",\"progress\":"u8.ToArray(), ct);
+                await JsonSerializer.SerializeAsync(response.Body, progress, DeletionManifestJson.SerializerOptions, ct);
+            }
+            await response.Body.WriteAsync(Encoding.UTF8.GetBytes($",\"snapshotSha256\":\"{snapshot.Sha256Hex}\"}}"), ct);
             return response;
         }
 
-        private static Task<HttpResponseData> BuildDownloadResponse(
-            HttpRequestData req, DeletionManifest manifest, string tenantId, string sessionId, string manifestId)
+        private async Task<HttpResponseData> BuildDownloadResponse(
+            HttpRequestData req, DeletionManifestSnapshot snapshot, CancellationToken ct)
         {
-            var json = JsonSerializer.SerializeToUtf8Bytes(manifest, DeletionManifestJson.SerializerOptions);
-            return req.GzipAttachmentAsync(json, $"{tenantId}_{sessionId}_{manifestId}.snapshot.json.gz");
+            await using var gzipped = await _blob.OpenDeletionManifestGzipAsync(snapshot, ct);
+            var manifest = snapshot.Manifest;
+            var response = req.GzipAttachment($"{manifest.TenantId}_{manifest.SessionId}_{manifest.ManifestId}.snapshot.json.gz");
+            await gzipped.CopyToAsync(response.Body, ct);
+            return response;
         }
     }
 }

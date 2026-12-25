@@ -13,6 +13,7 @@ using Azure.Storage.Queues.Models;
 using AutopilotMonitor.Functions.Services;
 using AutopilotMonitor.Functions.Services.Deletion;
 using AutopilotMonitor.Functions.Services.Queueing;
+using AutopilotMonitor.Functions.Tests.Helpers;
 using AutopilotMonitor.Shared;
 using AutopilotMonitor.Shared.DataAccess;
 using AutopilotMonitor.Shared.Models;
@@ -289,23 +290,24 @@ public class SessionDeletionPr4cCodexFixesTests
     // ============================================================ F6: SHA binding ====
 
     [Fact]
-    public async Task F6_DownloadDeletionManifestWithShaAsync_returns_hex_sha_matching_blob_metadata()
+    public async Task F6_OpenDeletionManifestAsync_returns_hex_sha_matching_blob_metadata()
     {
-        // Layer-pure: build a manifest, upload through the fake, download via with-Sha variant,
-        // verify the returned SHA equals the metadata SHA.
-        var fake = new FakeBlobService();
+        // Layer-pure: upload a manifest through the fake, open it again, verify the returned SHA
+        // equals the metadata SHA.
+        var fake = new InMemoryManifestBlobService();
         var manifest = new DeletionManifest
         {
             ManifestId = ManifestId, TenantId = TenantId, SessionId = SessionId,
-            Reason = "admin_delete", SchemaHash = "sha256:test",
+            Reason = "admin_delete",
         };
 
-        var pointer = await fake.UploadDeletionManifestAsync(manifest);
-        var (downloaded, sha) = await fake.DownloadDeletionManifestWithShaAsync(TenantId, SessionId, ManifestId);
+        var (_, pointer) = await fake.UploadDeletionManifestAsync(
+            TenantId, SessionId, ManifestId, (json, ct) => DeletionManifestFakes.WriteAsync(manifest, json, ct));
+        var snapshot = await fake.OpenDeletionManifestAsync(TenantId, SessionId, ManifestId);
 
-        Assert.Equal(manifest.ManifestId, downloaded.ManifestId);
-        Assert.Equal(pointer.SnapshotSha256, sha);
-        Assert.Matches("^[0-9a-f]{64}$", sha);
+        Assert.Equal(manifest.ManifestId, snapshot.Manifest.ManifestId);
+        Assert.Equal(pointer.SnapshotSha256, snapshot.Sha256Hex);
+        Assert.Matches("^[0-9a-f]{64}$", snapshot.Sha256Hex);
     }
 
     [Fact]
@@ -315,13 +317,11 @@ public class SessionDeletionPr4cCodexFixesTests
         harness.SetHappyPath();
         harness.SetFullSessionManifest();
         // Force a mismatch: progress carries one SHA, manifest download returns a different one.
-        harness.Blob.Setup(b => b.DownloadDeletionManifestWithShaAsync(
-                TenantId, SessionId, ManifestId, It.IsAny<CancellationToken>()))
-            .ReturnsAsync((new DeletionManifest
-            {
-                ManifestId = ManifestId, TenantId = TenantId, SessionId = SessionId,
-                Steps = new List<DeletionStep>(),
-            }, "deadbeef" + new string('0', 56)));
+        harness.Blob.ServeDeletionManifest(() => new DeletionManifest
+        {
+            ManifestId = ManifestId, TenantId = TenantId, SessionId = SessionId,
+            Steps = new List<DeletionStep>(),
+        }, "deadbeef" + new string('0', 56));
         harness.ProgressFake.SnapshotSha256 = Sha256;  // different value
 
         await Assert.ThrowsAsync<InvalidDataException>(() => harness.Sut.HandleAsync(harness.Envelope));
@@ -333,9 +333,7 @@ public class SessionDeletionPr4cCodexFixesTests
         var harness = new RestoreHarness();
         harness.SetCompletedCascade();
         // Force the SHA binding to mismatch.
-        harness.Blob.Setup(b => b.DownloadDeletionManifestWithShaAsync(
-                TenantId, SessionId, ManifestId, It.IsAny<CancellationToken>()))
-            .ReturnsAsync((harness.Manifest, "deadbeef" + new string('0', 56)));
+        harness.Blob.ServeDeletionManifest(() => harness.Manifest, "deadbeef" + new string('0', 56));
 
         var result = await harness.Sut.RestoreAsync(TenantId, SessionId, ManifestId, dryRun: false, actor: "ga@example.com");
 
@@ -455,16 +453,14 @@ public class SessionDeletionPr4cCodexFixesTests
                         ? null : new HashSet<string>(p.AggregateDecrementsApplied, StringComparer.Ordinal);
                     return "\"0xFAKE_ETAG_2\"";
                 });
-            Verifier.Setup(v => v.VerifyAsync(It.IsAny<DeletionManifest>(), It.IsAny<CancellationToken>()))
+            Verifier.Setup(v => v.VerifyAsync(It.IsAny<DeletionManifest>(), It.IsAny<Func<DeletionStep, IAsyncEnumerable<IReadOnlyList<DeletionRowKey>>>>(), It.IsAny<CancellationToken>()))
                 .ReturnsAsync(new CascadeVerificationResult(true, new List<CascadeResidualKey>()));
         }
 
         public DeletionManifest SetFullSessionManifest()
         {
             var manifest = BuildFullManifest();
-            Blob.Setup(b => b.DownloadDeletionManifestWithShaAsync(
-                    TenantId, SessionId, ManifestId, It.IsAny<CancellationToken>()))
-                .ReturnsAsync((manifest, FakeManifestSha));
+            Blob.ServeDeletionManifest(() => manifest, FakeManifestSha);
             return manifest;
         }
 
@@ -506,8 +502,7 @@ public class SessionDeletionPr4cCodexFixesTests
 
             Storage.Setup(s => s.GetSessionRowAsync(TenantId, SessionId, It.IsAny<CancellationToken>()))
                 .ReturnsAsync(() => SessionRow);
-            Blob.Setup(b => b.DownloadDeletionManifestWithShaAsync(TenantId, SessionId, ManifestId, It.IsAny<CancellationToken>()))
-                .ReturnsAsync(() => (Manifest, Sha256));
+            Blob.ServeDeletionManifest(() => Manifest, Sha256);
             Blob.Setup(b => b.DownloadDeletionProgressAsync(TenantId, SessionId, ManifestId, It.IsAny<CancellationToken>()))
                 .ReturnsAsync(() => (Progress, "\"0xETAG\""));
             Blob.Setup(b => b.UpdateDeletionProgressAsync(
@@ -695,31 +690,6 @@ public class SessionDeletionPr4cCodexFixesTests
             try { await Task.Delay(duration, cts.Token); } catch (OperationCanceledException) { }
             try { await Sut.StopAsync(CancellationToken.None); } catch (OperationCanceledException) { }
         }
-    }
-
-    /// <summary>
-    /// Fake that captures the manifest upload and replays it on download, mirroring the
-    /// <c>BlobStorageServiceDeletionManifestTests</c> pattern.
-    /// </summary>
-    private sealed class FakeBlobService : BlobStorageService
-    {
-        private byte[]? _bytes;
-        private System.Collections.Generic.IDictionary<string, string>? _metadata;
-
-        public FakeBlobService()
-            : base(new BlobServiceClient("UseDevelopmentStorage=true"), NullLogger<BlobStorageService>.Instance, false) { }
-
-        protected internal override Task WriteDeletionManifestBlobAsync(
-            string blobName, byte[] gzipped, Azure.Storage.Blobs.Models.BlobUploadOptions options, CancellationToken ct)
-        {
-            _bytes = gzipped;
-            _metadata = options.Metadata;
-            return Task.CompletedTask;
-        }
-
-        protected internal override Task<(byte[] Gzipped, System.Collections.Generic.IDictionary<string, string>? Metadata)>
-            ReadDeletionManifestBlobAsync(string blobName, CancellationToken ct)
-            => Task.FromResult((_bytes!, _metadata));
     }
 
     // ============================================================ Shared helpers ====

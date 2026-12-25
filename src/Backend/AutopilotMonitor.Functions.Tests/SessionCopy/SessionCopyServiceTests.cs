@@ -263,6 +263,20 @@ public class SessionCopyServiceTests
         f.Audit.VerifyNoOtherCalls();
     }
 
+    [Fact]
+    public async Task A_source_session_too_large_to_build_in_memory_answers_413_and_writes_nothing()
+    {
+        var f = new Fixture();
+        f.Manifests.Setup(m => m.BuildAsync(SourceTenant, SourceSession, It.IsAny<string>(), It.IsAny<DeletionActor>(),
+                It.IsAny<DeletionRetentionContext>(), It.IsAny<CancellationToken>(), It.IsAny<string?>()))
+            .ThrowsAsync(new DeletionManifestTooLargeException(SourceTenant, SourceSession, budgetBytes: 1));
+
+        var result = await f.CopyAsync(Body());
+
+        Assert.Equal((HttpStatusCode.RequestEntityTooLarge, Constants.ApiErrorCodes.PayloadTooLarge), (result.Status, result.ErrorCode));
+        f.Store.VerifyNoOtherCalls();
+    }
+
     // ---------------------------------------------------------------- fixture
 
     private static SessionCopyRequest Body(Action<SessionCopyRequest>? edit = null)

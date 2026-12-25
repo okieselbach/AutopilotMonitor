@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using Azure.Storage.Queues;
+using AutopilotMonitor.Functions.Helpers;
 using AutopilotMonitor.Functions.Services.Queueing;
 using AutopilotMonitor.Shared;
 using AutopilotMonitor.Shared.DataAccess;
@@ -33,6 +34,10 @@ namespace AutopilotMonitor.Functions.Services.Deletion
         Poisoned,
         /// <summary>Persistent ETag-CAS contention — bounded retries exhausted. Caller returns 503.</summary>
         CasExhausted,
+        /// <summary>An earlier attempt failed to produce the snapshot and the wait after it
+        ///     (<see cref="SessionDeletionBackoff"/>) is not over; <see cref="SessionDeletionEnqueueResult.RetryAt"/>
+        ///     is set. Nothing was read. Caller returns 503 with Retry-After, or skips.</summary>
+        BackingOff,
     }
 
     public class SessionDeletionEnqueueResult
@@ -41,25 +46,29 @@ namespace AutopilotMonitor.Functions.Services.Deletion
         public string? ManifestId { get; set; }
         public string? ExistingState { get; set; }
         public string? Reason { get; set; }
+        /// <summary>UTC time the next attempt may start; only with <see cref="SessionDeletionEnqueueOutcome.BackingOff"/>.</summary>
+        public DateTime? RetryAt { get; set; }
     }
 
     /// <summary>
     /// Cascade-delete producer (Plan §5 PR3). Sequence per <c>EnqueueAsync</c>:
     /// <list type="number">
     ///   <item>Check <see cref="AdminConfiguration.SessionDeletionKillSwitch"/> → 503 if true.</item>
+    ///   <item>Leave the session alone while the wait after a failed attempt runs (<see cref="SessionDeletionBackoff"/>).</item>
     ///   <item>CAS Sessions.DeletionState: <c>None → Preparing</c>, stamp new ManifestId.</item>
-    ///   <item>Build manifest (<see cref="DeletionManifestBuilder"/>) — writers are now blocked.</item>
-    ///   <item>Upload immutable snapshot blob (PR1 helper).</item>
+    ///   <item>Build the manifest (<see cref="DeletionManifestBuilder"/>) straight into the immutable
+    ///         snapshot blob — writers are now blocked, and the rows never sit in memory together.</item>
     ///   <item>Upload mutable progress blob (PR3 helper).</item>
     ///   <item>Audit <c>deletion_started</c>.</item>
     ///   <item>CAS Sessions.DeletionState: <c>Preparing → Queued</c>.</item>
     ///   <item>Send <see cref="SessionDeletionEnvelope"/> to the <c>session-deletion</c> queue.</item>
     /// </list>
-    /// Crash recovery contract (Plan §5 PR3 step 4): if the producer crashes between steps 2 and 8,
+    /// Crash recovery contract (Plan §5 PR3 step 4): if the producer crashes after the first CAS,
     /// the row is left in <c>Preparing</c> with no in-flight queue message. The cascade-maintenance
     /// function (PR6) clears Preparing-with-no-progress-blob rows older than 1h back to <c>None</c>.
-    /// A producer that is still running when step 3 or 4 fails (an exception, or a cancelled
+    /// A producer that is still running when the snapshot fails (an exception, or a cancelled
     /// token at shutdown) reverts its own row at once instead of leaving it for that hour.
+    /// Either way the failure is recorded on the row and raises an ops event.
     /// States <c>Queued</c>, <c>Running</c>, <c>Poisoned</c> are NEVER auto-cleared — operator action only.
     /// </summary>
     public sealed class SessionDeletionProducer : ISessionDeletionEnqueuer
@@ -69,6 +78,7 @@ namespace AutopilotMonitor.Functions.Services.Deletion
         private readonly BlobStorageService _blob;
         private readonly AdminConfigurationService _adminConfig;
         private readonly IMaintenanceRepository _maintenanceRepo;
+        private readonly OpsEventService _opsEvents;
         private readonly QueueClient _queueClient;
         private readonly ILogger<SessionDeletionProducer> _logger;
 
@@ -80,12 +90,15 @@ namespace AutopilotMonitor.Functions.Services.Deletion
         /// </summary>
         internal static readonly TimeSpan PreparingLockReleaseTimeout = TimeSpan.FromSeconds(5);
 
+        private const int MaxFailureChars = 300;
+
         public SessionDeletionProducer(
             TableStorageService storage,
             DeletionManifestBuilder builder,
             BlobStorageService blob,
             AdminConfigurationService adminConfig,
             IMaintenanceRepository maintenanceRepo,
+            OpsEventService opsEvents,
             QueueClientFactory queueFactory,
             ILogger<SessionDeletionProducer> logger)
         {
@@ -94,6 +107,7 @@ namespace AutopilotMonitor.Functions.Services.Deletion
             _blob = blob;
             _adminConfig = adminConfig;
             _maintenanceRepo = maintenanceRepo;
+            _opsEvents = opsEvents;
             _logger = logger;
             _queueClient = queueFactory.Create(Constants.QueueNames.SessionDeletion);
         }
@@ -109,6 +123,7 @@ namespace AutopilotMonitor.Functions.Services.Deletion
             BlobStorageService blob,
             AdminConfigurationService adminConfig,
             IMaintenanceRepository maintenanceRepo,
+            OpsEventService opsEvents,
             QueueClient queueClient,
             ILogger<SessionDeletionProducer> logger)
         {
@@ -117,6 +132,7 @@ namespace AutopilotMonitor.Functions.Services.Deletion
             _blob = blob;
             _adminConfig = adminConfig;
             _maintenanceRepo = maintenanceRepo;
+            _opsEvents = opsEvents;
             _queueClient = queueClient;
             _logger = logger;
         }
@@ -146,6 +162,20 @@ namespace AutopilotMonitor.Functions.Services.Deletion
                     "SessionDeletionProducer rejected (kill-switch active). tenant={TenantId} session={SessionId}",
                     tenantId, sessionId);
                 return new SessionDeletionEnqueueResult { Outcome = SessionDeletionEnqueueOutcome.KillSwitchActive };
+            }
+
+            // An attempt that failed read up to the whole session. Do not repeat that at once.
+            if (SessionDeletionBackoff.For(actor) is { } backoff)
+            {
+                var retryAt = await _storage.GetSessionDeletionRetryAtAsync(
+                    tenantId, sessionId, backoff, cancellationToken).ConfigureAwait(false);
+                if (retryAt > DateTime.UtcNow)
+                {
+                    _logger.LogInformation(
+                        "SessionDeletionProducer: earlier snapshot attempts failed, waiting until {RetryAt:o}. tenant={TenantId} session={SessionId}",
+                        retryAt, tenantId, sessionId);
+                    return new SessionDeletionEnqueueResult { Outcome = SessionDeletionEnqueueOutcome.BackingOff, RetryAt = retryAt };
+                }
             }
 
             // Step 1: CAS None → Preparing with new ManifestId.
@@ -261,36 +291,38 @@ namespace AutopilotMonitor.Functions.Services.Deletion
                     throw new InvalidOperationException("Unhandled CAS outcome: " + cas1.Outcome);
             }
 
-            // Step 2: Build manifest. Pass our pre-allocated ManifestId so the builder stamps
-            // it on the manifest AND computes SchemaHash against it — overwriting after build
-            // would invalidate the hash (Codex finding #3). The guard now blocks any new writers
+            // Steps 2 and 3: build the manifest straight into the immutable snapshot blob. Pass our
+            // pre-allocated ManifestId so the builder stamps it on the manifest AND computes
+            // SchemaHash over it (Codex finding #3). The guard now blocks any new writers
             // across the wired sites (PR3 wiring), so enumeration is consistent.
             //
-            // Steps 2 and 3 share one failure path. Until the progress blob of step 4 exists
+            // Until the progress blob of step 4 exists
             // nothing refers to this ManifestId, and that is the rule the maintenance run
             // reverts a Preparing row by. So a failure up to here gives the lock back at once.
             // From step 4 on the row is left alone: once the progress blob exists the next
             // call resumes it through the Preparing and Queued branches above, and a row whose
             // step 4 failed before the blob was written is reverted by the maintenance run.
             var ctx = retentionContext ?? new DeletionRetentionContext();
-            DeletionManifest manifest;
             DeletionManifestBlobPointer pointer;
             try
             {
-                manifest = await _builder.BuildAsync(
-                    tenantId, sessionId, reason, actor, ctx, cancellationToken,
-                    preAllocatedManifestId: manifestId).ConfigureAwait(false);
-
-                // Step 3: Upload the immutable snapshot blob.
-                pointer = await _blob.UploadDeletionManifestAsync(manifest, cancellationToken).ConfigureAwait(false);
+                (_, pointer) = await _blob.UploadDeletionManifestAsync(
+                    tenantId, sessionId, manifestId,
+                    (json, ct) => _builder.WriteAsync(
+                        json, tenantId, sessionId, reason, actor, ctx, ct, preAllocatedManifestId: manifestId),
+                    cancellationToken).ConfigureAwait(false);
             }
             catch (Exception ex)
             {
-                var released = await TryReleasePreparingLockAsync(tenantId, sessionId, manifestId).ConfigureAwait(false);
+                var failure = DescribeFailure(ex);
+                var failures = await TryReleasePreparingLockAsync(tenantId, sessionId, manifestId, failure).ConfigureAwait(false);
                 _logger.LogError(ex,
                     "Preparing the deletion manifest failed for tenant={TenantId} session={SessionId} manifestId={ManifestId}; {LockOutcome}",
                     tenantId, sessionId, manifestId,
-                    released ? "Preparing lock released" : "row left in Preparing for GC recovery");
+                    failures != null ? "Preparing lock released" : "row left in Preparing for GC recovery");
+                // Without the release the GC records this attempt, so only one of the two reports it.
+                if (failures != null)
+                    await _opsEvents.RecordSessionDeletionSnapshotFailedAsync(tenantId, sessionId, manifestId, failure, failures.Value).ConfigureAwait(false);
                 throw;
             }
 
@@ -363,26 +395,34 @@ namespace AutopilotMonitor.Functions.Services.Deletion
         }
 
         /// <summary>
-        /// Reverts this producer's own <c>Preparing</c> row to <c>None</c>. The revert is bound to
-        /// the ManifestId this call allocated, so it never touches a row another producer or
-        /// the maintenance run has moved on. A failure here is not an error of its own: the
-        /// maintenance run reverts the row after an hour, as it did before.
+        /// Reverts this producer's own <c>Preparing</c> row to <c>None</c> and records the failure on
+        /// it. The revert is bound to the ManifestId this call allocated, so it never touches a row
+        /// another producer or the maintenance run has moved on. A failure here is not an error of
+        /// its own: the maintenance run reverts the row after an hour, as it did before.
+        /// Returns the number of failed attempts so far; null when the row was not reverted.
         /// </summary>
-        private async Task<bool> TryReleasePreparingLockAsync(string tenantId, string sessionId, string manifestId)
+        private async Task<int?> TryReleasePreparingLockAsync(string tenantId, string sessionId, string manifestId, string failure)
         {
             try
             {
                 using var deadline = new CancellationTokenSource(PreparingLockReleaseTimeout);
-                return await _storage.RevertStalePreparingToNoneAsync(
-                    tenantId, sessionId, manifestId, deadline.Token).ConfigureAwait(false);
+                return await _storage.ReleaseFailedPreparingAsync(
+                    tenantId, sessionId, manifestId, failure, deadline.Token).ConfigureAwait(false);
             }
             catch (Exception ex)
             {
                 _logger.LogWarning(ex,
                     "Releasing the Preparing lock failed for tenant={TenantId} session={SessionId} manifestId={ManifestId}",
                     tenantId, sessionId, manifestId);
-                return false;
+                return null;
             }
+        }
+
+        // Azure SDK messages carry the whole response after their first line.
+        private static string DescribeFailure(Exception ex)
+        {
+            var text = $"{ex.GetType().Name}: {ResponseHelper.FirstLine(ex.Message)}";
+            return text.Length <= MaxFailureChars ? text : text.Substring(0, MaxFailureChars);
         }
 
         /// <summary>

@@ -4,6 +4,7 @@ using System.Globalization;
 using System.Linq;
 using System.Text.Json;
 using System.Threading.Tasks;
+using AutopilotMonitor.Functions.Services.Deletion;
 using AutopilotMonitor.Shared;
 using AutopilotMonitor.Shared.DataAccess;
 using AutopilotMonitor.Shared.Models;
@@ -552,6 +553,22 @@ namespace AutopilotMonitor.Functions.Services
         }
 
         /// <summary>
+        /// The deletion snapshot of a session could not be produced, so the session still exists. The
+        /// next retention run that may try again is named in the event; from the third failed attempt
+        /// on the event is an Error, because the session then outlives its retention by days.
+        /// </summary>
+        public Task RecordSessionDeletionSnapshotFailedAsync(
+            string tenantId, string sessionId, string manifestId, string failure, int failureCount)
+        {
+            var retentionRetryAt = SessionDeletionBackoff.Retention.RetryAt(failureCount, DateTime.UtcNow);
+            return WriteAsync(OpsEventCategory.Maintenance, OpsEventTypes.SessionDeletionSnapshotFailed,
+                failureCount >= 3 ? OpsEventSeverity.Error : OpsEventSeverity.Warning,
+                $"Session {sessionId} was not deleted: its snapshot failed (attempt {failureCount}, {failure}). Retention tries again from {retentionRetryAt:yyyy-MM-dd HH:mm} UTC",
+                tenantId, "System.Maintenance",
+                new { tenantId, sessionId, manifestId, failure, failureCount, retentionRetryAt });
+        }
+
+        /// <summary>
         /// Successful end of a <see cref="Functions.Maintenance.SessionDeletionMaintenanceFunction"/>
         /// run — records the per-block totals so dashboards can fold the cadence into the timeline.
         /// PR6 follow-up F3: replaces the prior <c>LogAuditEntryAsync(null!, ...)</c> call, which
@@ -560,19 +577,20 @@ namespace AutopilotMonitor.Functions.Services
         /// <summary>
         /// Run summary of the retention maintenance. Warning instead of Info when
         /// <paramref name="tenantsFailed"/> &gt; 0: those tenants were skipped (nothing deleted), so
-        /// their retention did not run this time.
+        /// their retention did not run this time. Likewise with <paramref name="sessionsFailed"/> &gt; 0:
+        /// those sessions could not be queued for deletion.
         /// </summary>
         public Task RecordSessionDeletionMaintenanceCompletedAsync(
             bool killSwitchActive, int tenantsProcessed, int tenantsFailed, int sessionsEnqueued,
-            int sessionsSkipped, int rateLimitedTenants, int blobsTtlGced, int preparingRowsCleared,
+            int sessionsSkipped, int sessionsFailed, int rateLimitedTenants, int blobsTtlGced, int preparingRowsCleared,
             int strandedQueuedDetected, int durationMs, bool abortedByKillSwitch, bool abortedByBudget,
             int tenantRowsPruned)
             => WriteAsync(OpsEventCategory.Maintenance, OpsEventTypes.SessionDeletionMaintenanceCompleted,
-                tenantsFailed > 0 ? OpsEventSeverity.Warning : OpsEventSeverity.Info,
-                $"SessionDeletionMaintenance completed in {durationMs}ms — tenants={tenantsProcessed} failed={tenantsFailed} enqueued={sessionsEnqueued} skipped={sessionsSkipped} tenantRowsPruned={tenantRowsPruned} blobsTtlGced={blobsTtlGced} preparingCleared={preparingRowsCleared} stranded={strandedQueuedDetected} killSwitch={killSwitchActive} abortedByBudget={abortedByBudget}",
+                tenantsFailed > 0 || sessionsFailed > 0 ? OpsEventSeverity.Warning : OpsEventSeverity.Info,
+                $"SessionDeletionMaintenance completed in {durationMs}ms — tenants={tenantsProcessed} failed={tenantsFailed} enqueued={sessionsEnqueued} skipped={sessionsSkipped} sessionsFailed={sessionsFailed} tenantRowsPruned={tenantRowsPruned} blobsTtlGced={blobsTtlGced} preparingCleared={preparingRowsCleared} stranded={strandedQueuedDetected} killSwitch={killSwitchActive} abortedByBudget={abortedByBudget}",
                 null, "System.Maintenance", new {
                     killSwitchActive, tenantsProcessed, tenantsFailed, sessionsEnqueued,
-                    sessionsSkipped, rateLimitedTenants, blobsTtlGced, preparingRowsCleared,
+                    sessionsSkipped, sessionsFailed, rateLimitedTenants, blobsTtlGced, preparingRowsCleared,
                     strandedQueuedDetected, durationMs, abortedByKillSwitch, abortedByBudget,
                     tenantRowsPruned,
                 });
@@ -1516,10 +1534,22 @@ namespace AutopilotMonitor.Functions.Services
                 tenantId, "System.Ingest",
                 new { sessionId, agentVersion, received, rejected, unknownKind, unparseable, firstRejectedItemId });
 
-        public Task RecordExcessiveSessionEventsAsync(string tenantId, string sessionId, int eventCount, int threshold)
+        /// <summary>
+        /// One session stores far more rows than a normal one. <paramref name="signalCount"/> and
+        /// <paramref name="transitionCount"/> are the ingest's counters, which count a replayed upload
+        /// twice; <paramref name="eventCount"/> is recounted when it is what crossed the threshold.
+        /// </summary>
+        public Task RecordExcessiveSessionEventsAsync(
+            string tenantId, string sessionId, int eventCount, int signalCount, int transitionCount, int threshold)
             => WriteAsync(OpsEventCategory.Agent, OpsEventTypes.ExcessiveSessionEvents, OpsEventSeverity.Warning,
-                $"Session {sessionId} has {eventCount} events (threshold {threshold}) — unusually high event volume",
-                tenantId, "System.Maintenance", new { sessionId, eventCount, threshold });
+                $"Session {sessionId} has {eventCount} events, {signalCount} signals and {transitionCount} decision transitions (threshold {threshold}) — unusually high volume",
+                tenantId, "System.Maintenance", new { sessionId, eventCount, signalCount, transitionCount, threshold });
+
+        /// <summary>The ingest refused rows of this session for the first time; see <see cref="SessionTelemetryLimiter"/>.</summary>
+        public Task RecordSessionTelemetryCeilingReachedAsync(string tenantId, string sessionId, int maxRowsPerTable, long maxPayloadBytes)
+            => WriteAsync(OpsEventCategory.Agent, OpsEventTypes.SessionTelemetryCeilingReached, OpsEventSeverity.Warning,
+                $"Session {sessionId} reached the ceiling on stored telemetry ({maxRowsPerTable} rows per table, {maxPayloadBytes / (1024 * 1024)} MiB); further rows are not stored",
+                tenantId, "System.Ingest", new { sessionId, maxRowsPerTable, maxPayloadBytes });
 
         /// <summary>
         /// Fired when maintenance auto-blocks or auto-kills a device after its session crossed

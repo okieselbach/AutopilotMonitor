@@ -19,11 +19,12 @@ namespace AutopilotMonitor.Functions.Helpers
         /// <summary>
         /// What the agent routes read off the deletion guard's row: the status prefetch
         /// (<see cref="TryReadStatus"/>, the registration's lifecycle entry), the registered serial
-        /// for the kill switch, and the SESSION-OWNER-BINDING columns
-        /// (<c>SessionOwnershipPolicy.Evaluate</c>). The guard adds its own lock columns.
+        /// for the kill switch, the SESSION-OWNER-BINDING columns
+        /// (<c>SessionOwnershipPolicy.Evaluate</c>) and the telemetry counters
+        /// (<see cref="SessionTelemetryLimiter"/>). The guard adds its own lock columns.
         /// </summary>
         public static readonly string[] GuardRow =
-            new[] { "Status", "SerialNumber" }.Concat(SessionOwner.Columns.All).ToArray();
+            new[] { "Status", "SerialNumber" }.Concat(SessionOwner.Columns.All).Concat(SessionTelemetryLimiter.Columns).ToArray();
 
         /// <summary>
         /// What the counter merge (<c>IncrementSessionEventCountAsync</c>) reads for its own

@@ -135,6 +135,7 @@ namespace AutopilotMonitor.Functions.Functions.Sessions
                 case SessionDeletionEnqueueOutcome.Poisoned:
                 case SessionDeletionEnqueueOutcome.KillSwitchActive:
                 case SessionDeletionEnqueueOutcome.SessionNotFound:
+                case SessionDeletionEnqueueOutcome.BackingOff:
                     break;
                 default:
                     _logger.LogError(
@@ -143,7 +144,7 @@ namespace AutopilotMonitor.Functions.Functions.Sessions
                     break;
             }
 
-            return await WriteResponse(req, status, body);
+            return await WriteResponse(req, status, body, RetryAfterSeconds(result, DateTime.UtcNow));
         }
 
         /// <summary>
@@ -157,6 +158,7 @@ namespace AutopilotMonitor.Functions.Functions.Sessions
             SessionDeletionEnqueueOutcome.Poisoned          => HttpStatusCode.Conflict,
             SessionDeletionEnqueueOutcome.KillSwitchActive  => HttpStatusCode.ServiceUnavailable,
             SessionDeletionEnqueueOutcome.CasExhausted      => HttpStatusCode.ServiceUnavailable,
+            SessionDeletionEnqueueOutcome.BackingOff        => HttpStatusCode.ServiceUnavailable,
             SessionDeletionEnqueueOutcome.SessionNotFound   => HttpStatusCode.NotFound,
             _                                               => HttpStatusCode.InternalServerError,
         };
@@ -198,6 +200,11 @@ namespace AutopilotMonitor.Functions.Functions.Sessions
                 Error = "Cascade enqueue exhausted retries; please retry shortly.",
                 Code = Constants.ApiErrorCodes.CasExhaustedRetryLater,
             },
+            SessionDeletionEnqueueOutcome.BackingOff => new SessionDeletionRejectedResponse
+            {
+                Error = "The last attempt to prepare this session for deletion failed.",
+                Code = Constants.ApiErrorCodes.DeletionBackingOff,
+            },
             SessionDeletionEnqueueOutcome.SessionNotFound => new SessionDeletionRejectedResponse
             {
                 Error = $"Session {sessionId} not found",
@@ -210,13 +217,18 @@ namespace AutopilotMonitor.Functions.Functions.Sessions
             },
         };
 
+        /// <summary>Value of the Retry-After header; null when the outcome names no time.</summary>
+        internal static int? RetryAfterSeconds(SessionDeletionEnqueueResult result, DateTime nowUtc) =>
+            result.RetryAt is { } retryAt ? Math.Max(1, (int)Math.Ceiling((retryAt - nowUtc).TotalSeconds)) : null;
+
         /// <summary>
         /// Dispatch on the concrete body type: serializing through the <see cref="IApiResponse"/>
         /// marker would emit an empty object (System.Text.Json writes the declared type).
         /// </summary>
-        private static Task<HttpResponseData> WriteResponse(HttpRequestData req, HttpStatusCode status, IApiResponse body) => body switch
+        private static Task<HttpResponseData> WriteResponse(
+            HttpRequestData req, HttpStatusCode status, IApiResponse body, int? retryAfterSeconds) => body switch
         {
-            SessionDeletionRejectedResponse rejected => req.ErrorAsync(status, rejected),
+            SessionDeletionRejectedResponse rejected => req.ErrorAsync(status, rejected, retryAfterSeconds),
             SessionDeletionQueuedResponse queued => req.JsonAsync(status, queued),
             _ => throw new InvalidOperationException($"Unexpected DeleteSession body {body.GetType().Name}"),
         };

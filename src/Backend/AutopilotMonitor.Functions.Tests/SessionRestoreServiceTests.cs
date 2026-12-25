@@ -9,6 +9,7 @@ using Azure;
 using Azure.Data.Tables;
 using AutopilotMonitor.Functions.Services;
 using AutopilotMonitor.Functions.Services.Deletion;
+using AutopilotMonitor.Functions.Tests.Helpers;
 using AutopilotMonitor.Shared;
 using AutopilotMonitor.Shared.DataAccess;
 using AutopilotMonitor.Shared.Models.Deletion;
@@ -177,7 +178,7 @@ public class SessionRestoreServiceTests
     {
         var harness = new Harness();
         harness.SetCompletedCascade();
-        harness.Blob.Setup(b => b.DownloadDeletionManifestWithShaAsync(TenantId, SessionId, ManifestId, It.IsAny<CancellationToken>()))
+        harness.Blob.Setup(b => b.OpenDeletionManifestAsync(TenantId, SessionId, ManifestId, It.IsAny<CancellationToken>()))
             .ThrowsAsync(new InvalidDataException("Snapshot SHA-256 mismatch"));
 
         var result = await harness.Sut.RestoreAsync(TenantId, SessionId, ManifestId, dryRun: false, actor: "ga@example.com");
@@ -195,7 +196,7 @@ public class SessionRestoreServiceTests
         // is the operator-relevant outcome.
         var harness = new Harness();
         harness.SetCompletedCascade();
-        harness.Blob.Setup(b => b.DownloadDeletionManifestWithShaAsync(TenantId, SessionId, ManifestId, It.IsAny<CancellationToken>()))
+        harness.Blob.Setup(b => b.OpenDeletionManifestAsync(TenantId, SessionId, ManifestId, It.IsAny<CancellationToken>()))
             .ThrowsAsync(new InvalidDataException("corruption"));
 
         await harness.Sut.RestoreAsync(TenantId, SessionId, ManifestId, dryRun: false, actor: "ga@example.com");
@@ -223,7 +224,7 @@ public class SessionRestoreServiceTests
     {
         var harness = new Harness();
         harness.SetCompletedCascade();
-        harness.Blob.Setup(b => b.DownloadDeletionManifestWithShaAsync(TenantId, SessionId, ManifestId, It.IsAny<CancellationToken>()))
+        harness.Blob.Setup(b => b.OpenDeletionManifestAsync(TenantId, SessionId, ManifestId, It.IsAny<CancellationToken>()))
             .ThrowsAsync(new RequestFailedException(404, "BlobNotFound"));
 
         var result = await harness.Sut.RestoreAsync(TenantId, SessionId, ManifestId, dryRun: false, actor: "ga@example.com");
@@ -534,11 +535,9 @@ public class SessionRestoreServiceTests
             Storage.Setup(s => s.GetSessionRowAsync(TenantId, SessionId, It.IsAny<CancellationToken>()))
                 .ReturnsAsync(() => SessionRow);
 
-            // PR4c F6: RestoreService uses DownloadDeletionManifestWithShaAsync; the harness's
-            // Progress.SnapshotSha256 (set to the same Sha256 constant) matches the fake SHA so
+            // PR4c F6: the snapshot is served with its SHA; the harness's Progress.SnapshotSha256 (set to the same Sha256 constant) matches the fake SHA so
             // the snapshot↔progress binding check passes on the happy path.
-            Blob.Setup(b => b.DownloadDeletionManifestWithShaAsync(TenantId, SessionId, ManifestId, It.IsAny<CancellationToken>()))
-                .ReturnsAsync(() => (Manifest, Sha256));
+            Blob.ServeDeletionManifest(() => Manifest, Sha256);
             Blob.Setup(b => b.DownloadDeletionProgressAsync(TenantId, SessionId, ManifestId, It.IsAny<CancellationToken>()))
                 .ReturnsAsync(() => (Progress, "\"0xETAG\""));
 

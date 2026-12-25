@@ -380,6 +380,7 @@ builder.Services.AddHttpClient(LogQuerySourceCatalog.HttpClientName, c => c.Time
 // ImePatternDriftSuspected; singleton because it caches the stats snapshot for evaluation.
 builder.Services.AddSingleton<AutopilotMonitor.Functions.Services.Ime.ImePatternHealthService>();
 builder.Services.AddSingleton<AutopilotMonitor.Functions.Services.SessionOwnerBindingObserver>();
+builder.Services.AddSingleton<AutopilotMonitor.Functions.Services.SessionTelemetryLimiter>();
 builder.Services.AddSingleton<AutopilotMonitor.Functions.Services.TenantDeviceEndpointRecorder>();
 builder.Services.AddSingleton<BlockedDeviceService>();
 builder.Services.AddSingleton<SessionBlockRecorder>();

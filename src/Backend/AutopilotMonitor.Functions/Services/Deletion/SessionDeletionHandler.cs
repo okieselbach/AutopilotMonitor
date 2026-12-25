@@ -92,11 +92,13 @@ namespace AutopilotMonitor.Functions.Services.Deletion
             var sessionId = envelope.SessionId;
             var manifestId = envelope.ManifestId;
 
-            // (1) Download the snapshot. SHA-256 is verified inside DownloadDeletionManifestWithShaAsync;
-            //     any InvalidDataException propagates and the worker will poison after max-dequeue.
-            //     PR4c F6: we use the with-Sha variant so we can additionally verify the
-            //     snapshot↔progress binding once both blobs are loaded.
-            var (manifest, snapshotSha) = await _blob.DownloadDeletionManifestWithShaAsync(tenantId, sessionId, manifestId, cancellationToken);
+            // (1) Verify the snapshot. OpenDeletionManifestAsync reads the whole blob once and
+            //     checks its SHA-256; any InvalidDataException propagates and the worker will
+            //     poison after max-dequeue. What stays in memory is the outline. The rows a device
+            //     can multiply are read again in batches by the step that deletes them.
+            var snapshot = await _blob.OpenDeletionManifestAsync(tenantId, sessionId, manifestId, cancellationToken);
+            var manifest = snapshot.Manifest;
+            var snapshotSha = snapshot.Sha256Hex;
             if (!string.Equals(manifest.TenantId, tenantId, StringComparison.Ordinal)
                 || !string.Equals(manifest.SessionId, sessionId, StringComparison.Ordinal)
                 || !string.Equals(manifest.ManifestId, manifestId, StringComparison.Ordinal))
@@ -140,8 +142,6 @@ namespace AutopilotMonitor.Functions.Services.Deletion
                 if (progress.CompletedSteps.Contains(step.Order)) continue;
                 if (step.Class == DeletionStepClass.Final) continue; // tombstone runs after verification
 
-                GuardStepShape(step);
-
                 var stepStart = sw.ElapsedMilliseconds;
                 DeletionBatchResult result = DeletionBatchResult.Empty;
                 int aggregateProcessed = 0;
@@ -156,7 +156,7 @@ namespace AutopilotMonitor.Functions.Services.Deletion
                         case DeletionStepClass.DiscriminatorPkRkSuffix:
                         case DeletionStepClass.DiscriminatorPkRkExact:
                         case DeletionStepClass.DiscriminatorPkProp:
-                            result = await ExecuteTableStepAsync(step, cancellationToken);
+                            result = await ExecuteTableStepAsync(snapshot, step, cancellationToken);
                             break;
 
                         case DeletionStepClass.Aggregate:
@@ -210,7 +210,8 @@ namespace AutopilotMonitor.Functions.Services.Deletion
             // (5) Live verification (§1 P4). Outcome dictates whether tombstone runs at all.
             if (!progress.VerificationDone)
             {
-                var verification = await _verifier.VerifyAsync(manifest, cancellationToken);
+                var verification = await _verifier.VerifyAsync(
+                    manifest, step => _blob.ReadDeletionManifestRowKeysAsync(snapshot, step, cancellationToken), cancellationToken);
                 if (!verification.IsClean)
                 {
                     // PR-B audit consolidation: verification residuals are diagnostic detail for
@@ -464,43 +465,39 @@ namespace AutopilotMonitor.Functions.Services.Deletion
 
         // ============================================================ Step execution ====
 
-        private static void GuardStepShape(DeletionStep step)
-        {
-            // Per §5 PR4: any DISCRIMINATOR_* or PROP_TENANT_PK step with non-zero RowCount must
-            // carry the matching Rows[] entries — empty rows[] + non-zero count is a corruption
-            // signal. PK_BY_SESSION can be empty (no rows present at preflight) so we don't gate
-            // it. PK_RK_EXACT also allows empty rows (target was absent at preflight, e.g.
-            // VulnerabilityReports for a session with no scan).
-            switch (step.Class)
-            {
-                case DeletionStepClass.PropTenantPk:
-                case DeletionStepClass.DiscriminatorPkRkSuffix:
-                case DeletionStepClass.DiscriminatorPkRkExact:
-                case DeletionStepClass.DiscriminatorPkProp:
-                    if (step.RowCount > 0 && step.Rows.Count == 0)
-                    {
-                        throw new InvalidOperationException(
-                            $"Corruption: step Order={step.Order} Class={step.Class} reports RowCount={step.RowCount} " +
-                            "but Rows[] is empty.");
-                    }
-                    break;
-            }
-        }
-
-        private async Task<DeletionBatchResult> ExecuteTableStepAsync(DeletionStep step, CancellationToken ct)
+        /// <summary>
+        /// Deletes the rows of one table step, batch by batch. A re-run after a crash starts the step
+        /// over; rows that are already gone count as missing.
+        /// </summary>
+        private async Task<DeletionBatchResult> ExecuteTableStepAsync(
+            DeletionManifestSnapshot snapshot, DeletionStep step, CancellationToken ct)
         {
             if (string.IsNullOrEmpty(step.Table))
             {
                 throw new InvalidOperationException(
                     $"Manifest step Order={step.Order} Class={step.Class} has no Table — cannot execute.");
             }
-            if (step.Rows.Count == 0)
+
+            var total = DeletionBatchResult.Empty;
+            if (step.RowCount > 0)
             {
-                return DeletionBatchResult.Empty; // nothing to delete (empty PK_BY_SESSION, absent PK_RK_EXACT, etc.)
+                await foreach (var keys in _blob.ReadDeletionManifestRowKeysAsync(snapshot, step, ct))
+                {
+                    var batch = await _storage.DeleteByExactKeysInBatchesAsync(
+                        step.Table!, keys.Select(k => (k.Pk, k.Rk)).ToList(), ct);
+                    total = new DeletionBatchResult(
+                        total.Attempted + batch.Attempted, total.DeletedNow + batch.DeletedNow, total.AlreadyMissing + batch.AlreadyMissing);
+                }
             }
 
-            var keys = step.Rows.Select(r => (r.Pk, r.Rk)).ToList();
-            return await _storage.DeleteByExactKeysInBatchesAsync(step.Table!, keys, ct);
+            // Fewer keys than the step counts would leave rows behind that the manifest claims to cover.
+            if (total.Attempted != step.RowCount)
+            {
+                throw new InvalidOperationException(
+                    $"Corruption: step Order={step.Order} Class={step.Class} reports RowCount={step.RowCount} " +
+                    $"but holds {total.Attempted} rows.");
+            }
+            return total;
         }
 
         /// <summary>

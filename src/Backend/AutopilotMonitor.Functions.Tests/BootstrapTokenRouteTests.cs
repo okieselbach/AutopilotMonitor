@@ -291,7 +291,8 @@ public sealed class BootstrapTokenRouteTests
                 deletionGuard: new SessionDeletionGuard(sessionRows.Object, NullLogger<SessionDeletionGuard>.Instance),
                 ownerBinding: ownerBinding,
                 opsEventService: opsEvents,
-                deviceEndpoints: null!);
+                deviceEndpoints: null!,
+                telemetryLimiter: null!);
             _uploadUrl = new GetDiagnosticsUploadUrlFunction(
                 logger: NullLogger<GetDiagnosticsUploadUrlFunction>.Instance,
                 configService: ConfigService.Object,

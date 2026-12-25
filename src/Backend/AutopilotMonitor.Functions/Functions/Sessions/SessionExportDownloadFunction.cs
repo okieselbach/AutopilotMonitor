@@ -1,9 +1,11 @@
 using System;
-using System.Text.Json;
+using System.Net;
 using System.Threading.Tasks;
 using AutopilotMonitor.Functions.Helpers;
 using AutopilotMonitor.Functions.Services;
+using AutopilotMonitor.Functions.Services.Deletion;
 using AutopilotMonitor.Functions.Services.SessionExport;
+using AutopilotMonitor.Shared;
 using AutopilotMonitor.Shared.Diagnostics;
 using AutopilotMonitor.Shared.Models.Deletion;
 using Microsoft.Azure.Functions.Worker;
@@ -59,8 +61,14 @@ namespace AutopilotMonitor.Functions.Functions.Sessions
                     return await req.NotFoundAsync($"Session {sessionId} no longer exists.");
                 }
 
-                var json = JsonSerializer.SerializeToUtf8Bytes(build.Document, DeletionManifestJson.SerializerOptions);
-                return await req.GzipAttachmentAsync(json, SessionExportTicketFunction.FileName(sessionId));
+                return await req.GzipJsonAttachmentAsync(
+                    build.Document, DeletionManifestJson.SerializerOptions, SessionExportTicketFunction.FileName(sessionId), context.CancellationToken);
+            }
+            catch (DeletionManifestTooLargeException ex)
+            {
+                _logger.LogWarning(ex, "SessionExportDownload: session {TenantId}/{SessionId} is too large to export", tenantId, sessionId);
+                return await req.ErrorAsync(HttpStatusCode.RequestEntityTooLarge, Constants.ApiErrorCodes.PayloadTooLarge,
+                    $"Session {sessionId} is too large to export.");
             }
             catch (Exception ex)
             {

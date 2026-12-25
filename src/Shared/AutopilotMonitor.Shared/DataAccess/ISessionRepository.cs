@@ -200,11 +200,11 @@ namespace AutopilotMonitor.Shared.DataAccess
 
         // --- Excessive-Event Detection ---
         /// <summary>
-        /// Returns sessions in <paramref name="tenantId"/> whose EventCount exceeds <paramref name="threshold"/>.
-        /// Used by maintenance to find runaway candidates; the stored counter can overcount, so
-        /// the caller recounts before acting on it.
+        /// Returns sessions in <paramref name="tenantId"/> that store more than <paramref name="threshold"/>
+        /// events, signals or decision transitions. Used by maintenance to find runaway candidates; the
+        /// stored counters can overcount, so the caller recounts the events before acting on them.
         /// </summary>
-        Task<List<SessionSummary>> GetSessionsWithEventCountAboveAsync(string tenantId, int threshold);
+        Task<List<RunawaySessionCandidate>> GetRunawaySessionCandidatesAsync(string tenantId, int threshold);
 
         /// <summary>
         /// Marks the session as already-alerted so maintenance only emits one ops event per runaway session.

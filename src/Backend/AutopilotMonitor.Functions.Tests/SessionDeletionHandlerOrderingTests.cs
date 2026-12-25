@@ -7,6 +7,7 @@ using Azure.Data.Tables;
 using Azure.Storage.Blobs;
 using AutopilotMonitor.Functions.Services;
 using AutopilotMonitor.Functions.Services.Deletion;
+using AutopilotMonitor.Functions.Tests.Helpers;
 using AutopilotMonitor.Shared;
 using AutopilotMonitor.Shared.DataAccess;
 using AutopilotMonitor.Shared.Models.Deletion;
@@ -160,9 +161,7 @@ public class SessionDeletionHandlerOrderingTests
                 false);
 
             var manifest = BuildMinimalManifest();
-            blob.Setup(b => b.DownloadDeletionManifestWithShaAsync(
-                    TenantId, SessionId, ManifestId, It.IsAny<CancellationToken>()))
-                .ReturnsAsync((manifest, Sha256));
+            blob.ServeDeletionManifest(() => manifest, Sha256);
 
             blob.Setup(b => b.DownloadDeletionProgressAsync(
                     TenantId, SessionId, ManifestId, It.IsAny<CancellationToken>()))
@@ -193,7 +192,7 @@ public class SessionDeletionHandlerOrderingTests
             var verifier = new Mock<CascadeVerificationService>(
                 Mock.Of<ISessionDeletionInventoryReader>(),
                 NullLogger<CascadeVerificationService>.Instance);
-            verifier.Setup(v => v.VerifyAsync(It.IsAny<DeletionManifest>(), It.IsAny<CancellationToken>()))
+            verifier.Setup(v => v.VerifyAsync(It.IsAny<DeletionManifest>(), It.IsAny<Func<DeletionStep, IAsyncEnumerable<IReadOnlyList<DeletionRowKey>>>>(), It.IsAny<CancellationToken>()))
                 .ReturnsAsync(new CascadeVerificationResult(true, new List<CascadeResidualKey>()));
 
             // --- Maintenance: capture audit call with a sequence number.

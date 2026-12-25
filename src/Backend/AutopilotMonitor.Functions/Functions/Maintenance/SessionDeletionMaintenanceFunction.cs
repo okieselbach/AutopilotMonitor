@@ -57,6 +57,8 @@ namespace AutopilotMonitor.Functions.Functions.Maintenance
         // 10k-event session is < 30s; an hour is a comfortable upper bound.
         internal static readonly TimeSpan StalePreparingAge = TimeSpan.FromHours(1);
 
+        internal const string AbandonedSnapshotFailure = "the process ended before the snapshot was complete";
+
         // Plan §10: Stranded-Queued alert threshold. Worker visibility is 5min × 5 max-dequeue = 25min
         // worst case; 30min ensures we don't false-positive a still-retrying envelope.
         internal static readonly TimeSpan StrandedQueuedAge = TimeSpan.FromMinutes(30);
@@ -235,6 +237,7 @@ namespace AutopilotMonitor.Functions.Functions.Maintenance
                     tenantsFailed: fanoutResult.TenantsFailed,
                     sessionsEnqueued: fanoutResult.SessionsEnqueued,
                     sessionsSkipped: fanoutResult.SessionsSkipped,
+                    sessionsFailed: fanoutResult.SessionsFailed,
                     rateLimitedTenants: fanoutResult.RateLimitedTenants,
                     blobsTtlGced: blobsTtlGced,
                     preparingRowsCleared: preparingRowsCleared,
@@ -245,11 +248,12 @@ namespace AutopilotMonitor.Functions.Functions.Maintenance
                     tenantRowsPruned: fanoutResult.TenantRowsPruned);
 
                 _logger.LogInformation(
-                    "SessionDeletionMaintenance: completed in {Ms}ms — killSwitch={KillSwitch} tenants={Tenants} enqueued={Enqueued} skipped={Skipped} blobs={Blobs} preparing={Preparing} stranded={Stranded} tombstones={Tombstones} abortedByBudget={Budget}",
+                    "SessionDeletionMaintenance: completed in {Ms}ms — killSwitch={KillSwitch} tenants={Tenants} enqueued={Enqueued} skipped={Skipped} failed={Failed} blobs={Blobs} preparing={Preparing} stranded={Stranded} tombstones={Tombstones} abortedByBudget={Budget}",
                     sw.ElapsedMilliseconds, killSwitchActive,
                     fanoutResult.TenantsProcessed,
                     fanoutResult.SessionsEnqueued,
                     fanoutResult.SessionsSkipped,
+                    fanoutResult.SessionsFailed,
                     blobsTtlGced, preparingRowsCleared, strandedQueuedDetected, tombstonesPruned,
                     fanoutResult.AbortedByBudget);
             }
@@ -377,10 +381,15 @@ namespace AutopilotMonitor.Functions.Functions.Maintenance
 
                 try
                 {
-                    var reverted = await _storage.RevertStalePreparingToNoneAsync(tenantId, sessionId, manifestId!, ct);
-                    if (reverted)
+                    // The producer ended without giving the lock back (killed, out of memory, no
+                    // storage). That is a failed attempt like any other: without the record the
+                    // fanout below would start the same work again at once.
+                    var failures = await _storage.ReleaseFailedPreparingAsync(tenantId, sessionId, manifestId!, AbandonedSnapshotFailure, ct);
+                    if (failures != null)
                     {
                         cleared++;
+                        await _opsEvents.RecordSessionDeletionSnapshotFailedAsync(
+                            tenantId, sessionId, manifestId!, AbandonedSnapshotFailure, failures.Value);
                         await _maintenanceRepo.LogAuditEntryAsync(
                             tenantId,
                             "deletion_state_recovered_from_preparing",

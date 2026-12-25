@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using Azure;
@@ -7,6 +8,7 @@ using Azure.Storage.Queues;
 using Azure.Storage.Queues.Models;
 using AutopilotMonitor.Functions.Services;
 using AutopilotMonitor.Functions.Services.Deletion;
+using AutopilotMonitor.Functions.Tests.Helpers;
 using AutopilotMonitor.Shared.DataAccess;
 using AutopilotMonitor.Shared.Models;
 using AutopilotMonitor.Shared.Models.Deletion;
@@ -54,8 +56,8 @@ public class SessionDeletionProducerTests
 
         Assert.Equal(SessionDeletionEnqueueOutcome.SessionNotFound, result.Outcome);
         // Builder, blob upload, audit, queue should NOT be called.
-        harness.Builder.Verify(b => b.BuildAsync(
-            It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<DeletionActor>(),
+        harness.Builder.Verify(b => b.WriteAsync(
+            It.IsAny<Stream>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<DeletionActor>(),
             It.IsAny<DeletionRetentionContext>(), It.IsAny<CancellationToken>(), It.IsAny<string?>()), Times.Never);
     }
 
@@ -73,8 +75,8 @@ public class SessionDeletionProducerTests
         Assert.Equal("EXISTING-MANIFEST-1234", result.ManifestId);
         Assert.Equal(SessionDeletionState.Running, result.ExistingState);
         // Builder must NOT run — we're not building a new manifest, we're reporting the existing one.
-        harness.Builder.Verify(b => b.BuildAsync(
-            It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<DeletionActor>(),
+        harness.Builder.Verify(b => b.WriteAsync(
+            It.IsAny<Stream>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<DeletionActor>(),
             It.IsAny<DeletionRetentionContext>(), It.IsAny<CancellationToken>(), It.IsAny<string?>()), Times.Never);
     }
 
@@ -119,14 +121,15 @@ public class SessionDeletionProducerTests
             SessionDeletionState.None, SessionDeletionState.Preparing,
             It.IsAny<string>(), It.IsAny<CancellationToken>()),
             Times.Once);
-        // Step 2: builder.BuildAsync.
-        harness.Builder.Verify(b => b.BuildAsync(
-            TenantId, SessionId, "admin_delete", It.IsAny<DeletionActor>(),
+        // Step 2: builder.WriteAsync, straight into the upload of step 3.
+        harness.Builder.Verify(b => b.WriteAsync(
+            It.IsAny<Stream>(), TenantId, SessionId, "admin_delete", It.IsAny<DeletionActor>(),
             It.IsAny<DeletionRetentionContext>(), It.IsAny<CancellationToken>(), It.IsAny<string?>()),
             Times.Once);
         // Step 3: snapshot blob upload.
         harness.Blob.Verify(b => b.UploadDeletionManifestAsync(
-            It.IsAny<DeletionManifest>(), It.IsAny<CancellationToken>()),
+            It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
+            It.IsAny<Func<Stream, CancellationToken, Task<DeletionManifestOutline>>>(), It.IsAny<CancellationToken>()),
             Times.Once);
         // Step 4: progress blob upload.
         harness.Blob.Verify(b => b.UploadInitialDeletionProgressAsync(
@@ -158,8 +161,8 @@ public class SessionDeletionProducerTests
         Assert.Equal("admin_delete", envelope.Reason);
         Assert.True(envelope.EnqueuedAt > DateTime.UtcNow.AddMinutes(-5));
         // The lock is handed on to the worker, never given back.
-        harness.Storage.Verify(s => s.RevertStalePreparingToNoneAsync(
-            It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()),
+        harness.Storage.Verify(s => s.ReleaseFailedPreparingAsync(
+            It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()),
             Times.Never);
     }
 
@@ -193,11 +196,14 @@ public class SessionDeletionProducerTests
 
         var result = await harness.Sut.EnqueueAsync(TenantId, SessionId, "admin_delete", AdminActor());
 
-        // The manifest passed to UploadDeletionManifestAsync must use the producer's pre-allocated ID.
+        // The blob and the document written into it must both use the producer's pre-allocated ID.
         harness.Blob.Verify(b => b.UploadDeletionManifestAsync(
-            It.Is<DeletionManifest>(m =>
-                m.ManifestId == result.ManifestId && m.TenantId == TenantId && m.SessionId == SessionId),
-            It.IsAny<CancellationToken>()),
+            TenantId, SessionId, result.ManifestId!,
+            It.IsAny<Func<Stream, CancellationToken, Task<DeletionManifestOutline>>>(), It.IsAny<CancellationToken>()),
+            Times.Once);
+        harness.Builder.Verify(b => b.WriteAsync(
+            It.IsAny<Stream>(), TenantId, SessionId, It.IsAny<string>(), It.IsAny<DeletionActor>(),
+            It.IsAny<DeletionRetentionContext>(), It.IsAny<CancellationToken>(), result.ManifestId),
             Times.Once);
         // Storage CAS-1 must use the SAME ManifestId.
         harness.Storage.Verify(s => s.CasSetSessionDeletionStateAsync(
@@ -227,9 +233,17 @@ public class SessionDeletionProducerTests
         Assert.Equal(SessionId, release.SessionId);
         Assert.False(string.IsNullOrEmpty(harness.StampedManifestId));
         Assert.Equal(harness.StampedManifestId, release.ManifestId);
-        harness.Blob.Verify(b => b.UploadDeletionManifestAsync(
-            It.IsAny<DeletionManifest>(), It.IsAny<CancellationToken>()), Times.Never);
+        Assert.Equal("InvalidOperationException: inventory read failed", release.Failure);
+        harness.Blob.Verify(b => b.UploadInitialDeletionProgressAsync(
+            It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()),
+            Times.Never);
         Assert.Empty(harness.QueueMessages);
+        // Operators learn about it, with the number of attempts that failed so far.
+        var alert = Assert.Single(harness.OpsEvents);
+        Assert.Equal(OpsEventTypes.SessionDeletionSnapshotFailed, alert.EventType);
+        Assert.Equal(TenantId, alert.TenantId);
+        Assert.Contains(SessionId, alert.Message);
+        Assert.Contains("inventory read failed", alert.Details);
     }
 
     [Fact]
@@ -239,7 +253,8 @@ public class SessionDeletionProducerTests
         harness.SetHappyPath();
         harness.TrackLock();
         harness.Blob.Setup(b => b.UploadDeletionManifestAsync(
-                It.IsAny<DeletionManifest>(), It.IsAny<CancellationToken>()))
+                It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
+                It.IsAny<Func<Stream, CancellationToken, Task<DeletionManifestOutline>>>(), It.IsAny<CancellationToken>()))
             .ThrowsAsync(new RequestFailedException(500, "snapshot upload failed"));
 
         await Assert.ThrowsAsync<RequestFailedException>(
@@ -279,14 +294,14 @@ public class SessionDeletionProducerTests
         harness.SetHappyPath();
         harness.TrackLock();
         using var caller = new CancellationTokenSource();
-        harness.Builder.Setup(b => b.BuildAsync(
-                It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
+        harness.Builder.Setup(b => b.WriteAsync(
+                It.IsAny<Stream>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
                 It.IsAny<DeletionActor>(), It.IsAny<DeletionRetentionContext>(), It.IsAny<CancellationToken>(),
                 It.IsAny<string?>()))
-            .Returns((string _, string _, string _, DeletionActor _, DeletionRetentionContext _, CancellationToken ct, string? _) =>
+            .Returns((Stream _, string _, string _, string _, DeletionActor _, DeletionRetentionContext _, CancellationToken ct, string? _) =>
             {
                 caller.Cancel();
-                return Task.FromCanceled<DeletionManifest>(ct);
+                return Task.FromCanceled<DeletionManifestOutline>(ct);
             });
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(
@@ -310,6 +325,60 @@ public class SessionDeletionProducerTests
 
         Assert.Equal("inventory read failed", ex.Message);
         Assert.Single(harness.Releases);
+        // Nothing was recorded on the row: the maintenance run reverts it and reports then.
+        Assert.Empty(harness.OpsEvents);
+    }
+
+    // ── Waiting after a failure ──
+
+    [Theory]
+    [InlineData("maintenance")]
+    [InlineData("admin")]
+    public async Task EnqueueAsync_does_not_touch_a_session_that_still_waits_after_a_failed_attempt(string actorType)
+    {
+        var harness = new Harness();
+        harness.SetHappyPath();
+        var retryAt = DateTime.UtcNow.AddMinutes(30);
+        harness.Storage.Setup(s => s.GetSessionDeletionRetryAtAsync(
+                TenantId, SessionId, It.IsAny<SessionDeletionBackoff>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(retryAt);
+
+        var result = await harness.Sut.EnqueueAsync(TenantId, SessionId, "x", new DeletionActor { Type = actorType, Actor = "a" });
+
+        Assert.Equal(SessionDeletionEnqueueOutcome.BackingOff, result.Outcome);
+        Assert.Equal(retryAt, result.RetryAt);
+        harness.Storage.Verify(s => s.CasSetSessionDeletionStateAsync(
+            It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()),
+            Times.Never);
+        harness.Builder.Verify(b => b.WriteAsync(
+            It.IsAny<Stream>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<DeletionActor>(),
+            It.IsAny<DeletionRetentionContext>(), It.IsAny<CancellationToken>(), It.IsAny<string?>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task EnqueueAsync_tries_again_once_the_wait_is_over()
+    {
+        var harness = new Harness();
+        harness.SetHappyPath();
+        harness.Storage.Setup(s => s.GetSessionDeletionRetryAtAsync(
+                TenantId, SessionId, It.IsAny<SessionDeletionBackoff>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(DateTime.UtcNow.AddMinutes(-1));
+
+        var result = await harness.Sut.EnqueueAsync(TenantId, SessionId, "admin_delete", AdminActor());
+
+        Assert.Equal(SessionDeletionEnqueueOutcome.Enqueued, result.Outcome);
+    }
+
+    [Fact]
+    public async Task EnqueueAsync_for_a_tenant_offboarding_never_waits()
+    {
+        var harness = new Harness();
+        harness.SetHappyPath();
+
+        await harness.Sut.EnqueueAsync(TenantId, SessionId, "tenant_offboard", new DeletionActor { Type = "system", Actor = "offboarding" });
+
+        harness.Storage.Verify(s => s.GetSessionDeletionRetryAtAsync(
+            It.IsAny<string>(), It.IsAny<string>(), It.IsAny<SessionDeletionBackoff>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
     private static DeletionActor AdminActor() => new DeletionActor { Type = "admin", Actor = "alice@example.com" };
@@ -328,8 +397,9 @@ public class SessionDeletionProducerTests
 
         /// <summary>The ManifestId the first CAS stamped on the row (set by <see cref="TrackLock"/>).</summary>
         public string? StampedManifestId { get; private set; }
-        public List<(string TenantId, string SessionId, string ManifestId, bool TokenWasCancelled, bool TokenHadDeadline)> Releases { get; }
+        public List<(string TenantId, string SessionId, string ManifestId, string Failure, bool TokenWasCancelled, bool TokenHadDeadline)> Releases { get; }
             = new();
+        public List<OpsEventEntry> OpsEvents { get; } = new();
 
         public SessionDeletionProducer Sut { get; }
 
@@ -381,7 +451,7 @@ public class SessionDeletionProducerTests
 
             Sut = new SessionDeletionProducer(
                 Storage.Object, Builder.Object, Blob.Object,
-                AdminConfig.Object, Maintenance.Object, Queue.Object,
+                AdminConfig.Object, Maintenance.Object, TestNotifications.CapturingOpsEvents(OpsEvents), Queue.Object,
                 NullLogger<SessionDeletionProducer>.Instance);
         }
 
@@ -407,21 +477,21 @@ public class SessionDeletionProducerTests
                         };
                     });
 
-            Storage.Setup(s => s.RevertStalePreparingToNoneAsync(
-                    It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
-                .Returns<string, string, string, CancellationToken>((tenantId, sessionId, manifestId, ct) =>
+            Storage.Setup(s => s.ReleaseFailedPreparingAsync(
+                    It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+                .Returns<string, string, string, string, CancellationToken>((tenantId, sessionId, manifestId, failure, ct) =>
                 {
-                    Releases.Add((tenantId, sessionId, manifestId, ct.IsCancellationRequested, ct.CanBeCanceled));
+                    Releases.Add((tenantId, sessionId, manifestId, failure, ct.IsCancellationRequested, ct.CanBeCanceled));
                     return releaseThrows != null
-                        ? Task.FromException<bool>(releaseThrows)
-                        : Task.FromResult(true);
+                        ? Task.FromException<int?>(releaseThrows)
+                        : Task.FromResult<int?>(1);
                 });
         }
 
         public void SetBuildFailure(Exception failure)
         {
-            Builder.Setup(b => b.BuildAsync(
-                    It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
+            Builder.Setup(b => b.WriteAsync(
+                    It.IsAny<Stream>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
                     It.IsAny<DeletionActor>(), It.IsAny<DeletionRetentionContext>(), It.IsAny<CancellationToken>(),
                     It.IsAny<string?>()))
                 .ThrowsAsync(failure);
@@ -498,12 +568,12 @@ public class SessionDeletionProducerTests
                     });
 
             // Step 2: Builder honors the producer's pre-allocated ManifestId so SchemaHash stays consistent.
-            Builder.Setup(b => b.BuildAsync(
-                    It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
+            Builder.Setup(b => b.WriteAsync(
+                    It.IsAny<Stream>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
                     It.IsAny<DeletionActor>(), It.IsAny<DeletionRetentionContext>(), It.IsAny<CancellationToken>(),
                     It.IsAny<string?>()))
-                .ReturnsAsync((string tid, string sid, string reason, DeletionActor actor, DeletionRetentionContext ctx, CancellationToken _, string? preAllocatedId) =>
-                    new DeletionManifest
+                .Returns((Stream json, string tid, string sid, string reason, DeletionActor actor, DeletionRetentionContext ctx, CancellationToken ct, string? preAllocatedId) =>
+                    DeletionManifestFakes.WriteAsync(new DeletionManifest
                     {
                         ManifestId = preAllocatedId ?? "BUILDER-FALLBACK",
                         TenantId = tid,
@@ -512,19 +582,10 @@ public class SessionDeletionProducerTests
                         CreatedBy = actor,
                         Reason = reason,
                         RetentionContext = ctx,
-                        SchemaHash = "sha256:test",
-                    });
+                    }, json, ct));
 
-            // Step 3: snapshot blob upload returns a pointer.
-            Blob.Setup(b => b.UploadDeletionManifestAsync(
-                    It.IsAny<DeletionManifest>(), It.IsAny<CancellationToken>()))
-                .ReturnsAsync((DeletionManifest m, CancellationToken _) => new DeletionManifestBlobPointer
-                {
-                    ContainerName = "deletion-manifests",
-                    BlobName = $"{m.TenantId}/{m.SessionId}/{m.ManifestId}.snapshot.json.gz",
-                    SnapshotSha256 = new string('a', 64),
-                    SizeBytes = 12345,
-                });
+            // Step 3: snapshot blob upload runs the builder and returns a pointer.
+            Blob.AcceptDeletionManifestUpload(new string('a', 64));
 
             // Step 4: progress blob upload returns an ETag.
             Blob.Setup(b => b.UploadInitialDeletionProgressAsync(

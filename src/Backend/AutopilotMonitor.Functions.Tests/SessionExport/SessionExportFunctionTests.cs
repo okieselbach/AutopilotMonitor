@@ -174,6 +174,20 @@ public class SessionExportFunctionTests
     }
 
     [Fact]
+    public async Task A_session_too_large_to_build_in_memory_answers_413()
+    {
+        var builder = Builder(sessionRow: null);
+        builder.Setup(b => b.BuildAsync(HomeTenant, Session, It.IsAny<string>(), It.IsAny<DeletionActor>(),
+                It.IsAny<DeletionRetentionContext>(), It.IsAny<CancellationToken>(), It.IsAny<string?>()))
+            .ThrowsAsync(new DeletionManifestTooLargeException(HomeTenant, Session, budgetBytes: 1));
+
+        var response = await RunDownload(builder, ExportTicket());
+
+        Assert.Equal(HttpStatusCode.RequestEntityTooLarge, response.StatusCode);
+        Assert.Equal(Constants.ApiErrorCodes.PayloadTooLarge, EndpointHarness.ErrorCode(response));
+    }
+
+    [Fact]
     public async Task The_download_is_a_gzip_attachment_named_after_the_session()
     {
         var response = await RunDownload(Builder(SessionRow("Succeeded")), ExportTicket());

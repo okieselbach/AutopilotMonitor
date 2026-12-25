@@ -107,6 +107,9 @@ const OPS_EVENT_TYPES: Record<string, string[]> = {
     // tenant admins see only the lifecycle endpoints (deletion_started/completed/restored).
     // Operators wire an alert rule on this event + read it in the Session Cleanup admin page.
     "SessionDeletionPoisoned",
+    // The deletion snapshot of a session could not be produced: the session still exists and the
+    // retention run waits before it tries again. Backend helper RecordSessionDeletionSnapshotFailedAsync.
+    "SessionDeletionSnapshotFailed",
     // Critical-table backup (plan §PR1) — dual-register per memory feedback_ops_event_types_dual_register.
     // Dispatched by CriticalTableBackupQueueWorker + CriticalTableBackupTimerFunction.
     // Backend helpers: RecordCriticalTableBackup{Completed,Partial,Failed,SkippedLocked}Async.
@@ -297,6 +300,9 @@ const OPS_EVENT_TYPES: Record<string, string[]> = {
     "NewImeVersionDetected",
     "ImePatternDriftSuspected",
     "ExcessiveSessionEvents",
+    // Once per session, from the ingest (backend SessionTelemetryLimiter): the session holds as much
+    // telemetry as one session may, further rows are not stored.
+    "SessionTelemetryCeilingReached",
     // 48h session-age emergency break reported over the agent's emergency channel — the
     // "are we silently losing agents?" signal. Emitted once per session by
     // ReportAgentErrorFunction (RecordAgentEmergencyBreakAsync). Dual-register per memory
@@ -611,7 +617,7 @@ export function OpsAlertRulesSection({
                                 onChange={(e) => setExcessiveThreshold(parseInt(e.target.value, 10) || 0)}
                                 className="w-24 text-xs px-2 py-1 rounded border border-amber-300 dark:border-amber-600 bg-white dark:bg-gray-700 text-gray-900 dark:text-gray-100 focus:outline-none focus:ring-1 focus:ring-amber-500"
                               />
-                              <span className="text-xs text-amber-600 dark:text-amber-400">events per session (0 = disabled)</span>
+                              <span className="text-xs text-amber-600 dark:text-amber-400">events, signals or transitions per session (0 = disabled)</span>
                             </div>
                           )}
                           {et === "ExcessiveSessionEventsAutoActioned" && (

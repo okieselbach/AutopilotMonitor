@@ -654,7 +654,9 @@ namespace AutopilotMonitor.Functions.Services
         /// auto-action threshold (<see cref="AdminConfiguration.ExcessiveEventAutoActionThreshold"/>).
         /// <para>
         /// Warn path: emits one <c>ExcessiveSessionEvents</c> ops event per session and marks
-        /// <c>ExcessiveEventsAlerted</c> for idempotency.
+        /// <c>ExcessiveEventsAlerted</c> for idempotency. A session also warns when its signals or
+        /// decision transitions alone cross the threshold: a device can upload those without a
+        /// single event.
         /// </para>
         /// <para>
         /// Auto-action path (Block/Kill): when <see cref="AdminConfiguration.ExcessiveEventAutoActionMode"/>
@@ -663,7 +665,9 @@ namespace AutopilotMonitor.Functions.Services
         /// <c>ExcessiveSessionEventsAutoActioned</c> ops event, and records the block on the
         /// session (<see cref="SessionBlockRecorder"/>) — its <c>BlockCause</c> is the auto-action's
         /// idempotency marker. Warn and auto-action are tracked apart so flipping the mode
-        /// mid-run never re-fires the warn.
+        /// mid-run never re-fires the warn. Only events block a device: they are recounted first,
+        /// the signal and transition counters are not, and the ingest ceiling
+        /// (<see cref="SessionTelemetryLimiter"/>) bounds those anyway.
         /// </para>
         /// Both paths skip when their threshold is 0; the whole sweep no-ops when both are off.
         /// <para>
@@ -712,9 +716,20 @@ namespace AutopilotMonitor.Functions.Services
             {
                 try
                 {
-                    var runaways = await _sessionRepo.GetSessionsWithEventCountAboveAsync(tenantId, queryThreshold);
-                    foreach (var candidate in runaways)
+                    var runaways = await _sessionRepo.GetRunawaySessionCandidatesAsync(tenantId, queryThreshold);
+                    foreach (var (candidate, signalCount, transitionCount) in runaways)
                     {
+                        // Too many signals or transitions, while the events alone would not warn.
+                        if (warnEnabled && !candidate.ExcessiveEventsAlerted
+                            && candidate.EventCount <= warnThreshold
+                            && Math.Max(signalCount, transitionCount) > warnThreshold)
+                        {
+                            await _opsEventService.RecordExcessiveSessionEventsAsync(
+                                tenantId, candidate.SessionId, candidate.EventCount, signalCount, transitionCount, warnThreshold);
+                            await _sessionRepo.MarkExcessiveEventsAlertedAsync(tenantId, candidate.SessionId);
+                            totalAlerted++;
+                        }
+
                         if (!HasPendingExcessiveEventAction(
                                 candidate.EventCount, candidate.Status,
                                 candidate.ExcessiveEventsAlerted, candidate.BlockCause == SessionBlockCauses.EventLimit,
@@ -735,7 +750,7 @@ namespace AutopilotMonitor.Functions.Services
                         if (warnEnabled && session.EventCount > warnThreshold && !session.ExcessiveEventsAlerted)
                         {
                             await _opsEventService.RecordExcessiveSessionEventsAsync(
-                                tenantId, session.SessionId, session.EventCount, warnThreshold);
+                                tenantId, session.SessionId, session.EventCount, signalCount, transitionCount, warnThreshold);
                             await _sessionRepo.MarkExcessiveEventsAlertedAsync(tenantId, session.SessionId);
                             totalAlerted++;
                         }

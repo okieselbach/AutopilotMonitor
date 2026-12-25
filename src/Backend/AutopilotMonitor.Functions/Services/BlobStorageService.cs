@@ -1,5 +1,5 @@
 using System.IO.Compression;
-using System.Security.Cryptography;
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using Azure;
 using Azure.Identity;
@@ -11,6 +11,7 @@ using AutopilotMonitor.Shared.Models.Deletion;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using AutopilotMonitor.Functions.Helpers;
+using AutopilotMonitor.Functions.Services.Deletion;
 
 namespace AutopilotMonitor.Functions.Services
 {
@@ -154,41 +155,46 @@ namespace AutopilotMonitor.Functions.Services
 
         // ============================================================ Cascade-deletion manifests ====
 
+        // Upload and download move the snapshot in blocks of this size, so neither ever holds more
+        // than a few of them whatever the size of the session.
+        internal const int DeletionManifestBlockBytes = 4 * 1024 * 1024;
+
+        // A batch of rows ends at whichever limit it reaches first. Keys are small, so only their
+        // number counts; 100 rows are one table transaction.
+        internal const int DeletionManifestRowsPerBatch = 100;
+        internal const int DeletionManifestBytesPerBatch = 4 * 1024 * 1024;
+        internal const int DeletionManifestKeysPerBatch = 1000;
+
         /// <summary>
         /// Uploads the immutable snapshot blob for a cascade-deletion manifest. Path:
-        /// <c>{tenantId}/{sessionId}/{manifestId}.snapshot.json.gz</c>. Gzipped on the wire,
-        /// SHA-256 of the uncompressed payload pinned to the blob's <c>sha256</c> metadata.
-        /// Uses <c>If-None-Match=*</c> so a duplicate-id upload fails loud — the snapshot is
+        /// <c>{tenantId}/{sessionId}/{manifestId}.snapshot.json.gz</c>. <paramref name="writeJson"/>
+        /// writes the uncompressed JSON; it is gzipped and staged block by block, so the snapshot
+        /// never exists in memory as a whole. The SHA-256 of the uncompressed payload is pinned to
+        /// the blob's <c>sha256</c> metadata.
+        /// The blob appears only with the final commit, which uses <c>If-None-Match=*</c>: a failed
+        /// write leaves nothing behind, and a duplicate-id upload fails loud — the snapshot is
         /// supposed to be written exactly once per producer attempt (plan §1 P1).
         /// </summary>
-        public virtual async Task<DeletionManifestBlobPointer> UploadDeletionManifestAsync(
-            DeletionManifest manifest, CancellationToken cancellationToken = default)
+        public virtual async Task<(DeletionManifestOutline Outline, DeletionManifestBlobPointer Pointer)> UploadDeletionManifestAsync(
+            string tenantId, string sessionId, string manifestId,
+            Func<Stream, CancellationToken, Task<DeletionManifestOutline>> writeJson,
+            CancellationToken cancellationToken = default)
         {
-            if (manifest == null) throw new ArgumentNullException(nameof(manifest));
-            if (string.IsNullOrEmpty(manifest.ManifestId)) throw new ArgumentException("Manifest.ManifestId is required", nameof(manifest));
-            if (string.IsNullOrEmpty(manifest.TenantId)) throw new ArgumentException("Manifest.TenantId is required", nameof(manifest));
-            if (string.IsNullOrEmpty(manifest.SessionId)) throw new ArgumentException("Manifest.SessionId is required", nameof(manifest));
+            RequireManifestKey(tenantId, sessionId, manifestId);
+            if (writeJson == null) throw new ArgumentNullException(nameof(writeJson));
 
-            var uncompressed = JsonSerializer.SerializeToUtf8Bytes(manifest, DeletionManifestJson.SerializerOptions);
+            var blobName = BuildSnapshotBlobName(tenantId, sessionId, manifestId);
+            await using var blocks = new BlockStagingStream(
+                DeletionManifestBlockBytes, (index, block, ct) => StageDeletionManifestBlockAsync(blobName, index, block, ct));
 
-            string sha256Hex;
-            using (var sha = SHA256.Create())
+            DeletionManifestOutline outline;
+            await using (var gzip = new GZipStream(blocks, CompressionLevel.Optimal, leaveOpen: true))
             {
-                sha256Hex = Convert.ToHexString(sha.ComputeHash(uncompressed)).ToLowerInvariant();
+                outline = await writeJson(gzip, cancellationToken);
             }
+            await blocks.StageRemainderAsync(cancellationToken);
 
-            byte[] gzipped;
-            using (var output = new MemoryStream())
-            {
-                using (var gzip = new GZipStream(output, CompressionLevel.Optimal, leaveOpen: true))
-                {
-                    await gzip.WriteAsync(uncompressed, 0, uncompressed.Length, cancellationToken);
-                }
-                gzipped = output.ToArray();
-            }
-
-            var blobName = BuildSnapshotBlobName(manifest.TenantId, manifest.SessionId, manifest.ManifestId);
-            var options = new BlobUploadOptions
+            await CommitDeletionManifestBlobAsync(blobName, blocks.BlockCount, new CommitBlockListOptions
             {
                 HttpHeaders = new BlobHttpHeaders
                 {
@@ -197,129 +203,177 @@ namespace AutopilotMonitor.Functions.Services
                 },
                 Metadata = new Dictionary<string, string>(StringComparer.Ordinal)
                 {
-                    ["sha256"] = sha256Hex,
+                    ["sha256"] = outline.JsonSha256Hex,
                 },
                 Conditions = new BlobRequestConditions
                 {
                     IfNoneMatch = ETag.All,
                 },
-            };
-
-            await WriteDeletionManifestBlobAsync(blobName, gzipped, options, cancellationToken);
+            }, cancellationToken);
 
             _logger.LogInformation(
-                "Uploaded deletion manifest snapshot blob={Blob} sha256={Sha} sizeBytes={Size}",
-                blobName, sha256Hex, gzipped.Length);
+                "Uploaded deletion manifest snapshot blob={Blob} sha256={Sha} sizeBytes={Size} uncompressedBytes={UncompressedBytes}",
+                blobName, outline.JsonSha256Hex, blocks.BytesStaged, outline.JsonBytes);
 
-            return new DeletionManifestBlobPointer
+            return (outline, new DeletionManifestBlobPointer
             {
                 ContainerName = DeletionManifestsContainer,
                 BlobName = blobName,
-                SnapshotSha256 = sha256Hex,
-                SizeBytes = gzipped.Length,
-            };
+                SnapshotSha256 = outline.JsonSha256Hex,
+                SizeBytes = blocks.BytesStaged,
+            });
         }
 
         /// <summary>
-        /// Downloads the immutable snapshot blob, gunzips it, deserializes the manifest, and
+        /// Reads a stored snapshot once from start to end: gunzips it, checks its structure and
         /// verifies the uncompressed-payload SHA-256 against the blob's <c>sha256</c> metadata.
+        /// Returns the outline, not the rows; those follow in bounded batches with
+        /// <see cref="ReadDeletionManifestRowsAsync"/> / <see cref="ReadDeletionManifestRowKeysAsync"/>.
         /// Throws <see cref="InvalidDataException"/> on hash mismatch (corruption signal — plan §13
         /// restore semantics rely on this); rethrows the underlying <see cref="RequestFailedException"/>
         /// on 404 or other storage error.
+        /// <para>
+        /// The caller compares <see cref="DeletionManifestSnapshot.Sha256Hex"/> against
+        /// <see cref="DeletionProgress.SnapshotSha256"/> and refuses to proceed on mismatch
+        /// (snapshot↔progress binding, plan §3).
+        /// </para>
         /// </summary>
-        public virtual async Task<DeletionManifest> DownloadDeletionManifestAsync(
+        public virtual async Task<DeletionManifestSnapshot> OpenDeletionManifestAsync(
             string tenantId, string sessionId, string manifestId, CancellationToken cancellationToken = default)
         {
-            var (manifest, _) = await DownloadDeletionManifestWithShaAsync(tenantId, sessionId, manifestId, cancellationToken).ConfigureAwait(false);
-            return manifest;
-        }
-
-        /// <summary>
-        /// PR4c F6: variant of <see cref="DownloadDeletionManifestAsync"/> that also returns the
-        /// verified snapshot SHA-256 (hex string, lowercase) so the caller can enforce the
-        /// snapshot↔progress binding (plan §3): the caller compares this against
-        /// <see cref="DeletionProgress.SnapshotSha256"/> and refuses to proceed on mismatch.
-        /// Existing behaviour is preserved — the helper still throws
-        /// <see cref="InvalidDataException"/> on blob-metadata vs payload SHA mismatch.
-        /// </summary>
-        public virtual async Task<(DeletionManifest Manifest, string Sha256Hex)> DownloadDeletionManifestWithShaAsync(
-            string tenantId, string sessionId, string manifestId, CancellationToken cancellationToken = default)
-        {
-            if (string.IsNullOrEmpty(tenantId)) throw new ArgumentException("tenantId is required", nameof(tenantId));
-            if (string.IsNullOrEmpty(sessionId)) throw new ArgumentException("sessionId is required", nameof(sessionId));
-            if (string.IsNullOrEmpty(manifestId)) throw new ArgumentException("manifestId is required", nameof(manifestId));
+            RequireManifestKey(tenantId, sessionId, manifestId);
 
             var blobName = BuildSnapshotBlobName(tenantId, sessionId, manifestId);
-            var (gzipped, metadata) = await ReadDeletionManifestBlobAsync(blobName, cancellationToken);
+            var (gzipped, metadata, etag) = await OpenDeletionManifestBlobAsync(blobName, ifMatch: null, cancellationToken);
 
-            byte[] uncompressed;
-            using (var input = new MemoryStream(gzipped, writable: false))
-            using (var gunzip = new GZipStream(input, CompressionMode.Decompress))
-            using (var output = new MemoryStream())
+            DeletionManifestOutline outline;
+            await using (gzipped)
+            await using (var json = new GZipStream(gzipped, CompressionMode.Decompress))
             {
-                await gunzip.CopyToAsync(output, cancellationToken);
-                uncompressed = output.ToArray();
+                outline = await DeletionManifestJsonReader.ReadOutlineAsync(json, cancellationToken);
             }
 
-            string actualSha256;
-            using (var sha = SHA256.Create())
-            {
-                actualSha256 = Convert.ToHexString(sha.ComputeHash(uncompressed)).ToLowerInvariant();
-            }
-
-            string? expectedSha256 = null;
-            if (metadata != null && metadata.TryGetValue("sha256", out var meta))
-            {
-                expectedSha256 = meta;
-            }
-
-            if (string.IsNullOrEmpty(expectedSha256))
+            if (metadata == null || !metadata.TryGetValue("sha256", out var expectedSha256) || string.IsNullOrEmpty(expectedSha256))
             {
                 throw new InvalidDataException(
                     $"Deletion manifest blob {blobName} is missing the required 'sha256' metadata; refusing to use it (corruption signal).");
             }
-            if (!string.Equals(expectedSha256, actualSha256, StringComparison.OrdinalIgnoreCase))
+            if (!string.Equals(expectedSha256, outline.JsonSha256Hex, StringComparison.OrdinalIgnoreCase))
             {
                 throw new InvalidDataException(
-                    $"Deletion manifest blob {blobName} SHA-256 mismatch: expected {expectedSha256}, got {actualSha256} (corruption signal).");
+                    $"Deletion manifest blob {blobName} SHA-256 mismatch: expected {expectedSha256}, got {outline.JsonSha256Hex} (corruption signal).");
             }
+            return new DeletionManifestSnapshot(outline, etag);
+        }
 
-            var manifest = JsonSerializer.Deserialize<DeletionManifest>(uncompressed, DeletionManifestJson.SerializerOptions);
-            if (manifest == null)
+        /// <summary>
+        /// The rows of one step in batches of at most <see cref="DeletionManifestRowsPerBatch"/> rows
+        /// and about <see cref="DeletionManifestBytesPerBatch"/> bytes, read from the verified blob
+        /// version while the caller consumes them. Rows the outline already carries need no read.
+        /// </summary>
+        public virtual IAsyncEnumerable<IReadOnlyList<DeletionRowDump>> ReadDeletionManifestRowsAsync(
+            DeletionManifestSnapshot snapshot, DeletionStep step, CancellationToken cancellationToken = default)
+            => DeletionManifestOutline.KeepsRows(step.Class)
+                ? step.Rows.Chunk(DeletionManifestRowsPerBatch).ToAsyncEnumerable()
+                : ReadDeletionManifestBatchesAsync<DeletionRowDump>(
+                    snapshot, step, DeletionManifestRowsPerBatch, DeletionManifestBytesPerBatch, cancellationToken);
+
+        /// <summary>
+        /// Like <see cref="ReadDeletionManifestRowsAsync"/>, but only the keys, in batches of at most
+        /// <see cref="DeletionManifestKeysPerBatch"/>.
+        /// </summary>
+        public virtual IAsyncEnumerable<IReadOnlyList<DeletionRowKey>> ReadDeletionManifestRowKeysAsync(
+            DeletionManifestSnapshot snapshot, DeletionStep step, CancellationToken cancellationToken = default)
+            => DeletionManifestOutline.KeepsRows(step.Class)
+                ? step.Rows.Select(r => new DeletionRowKey(r.Pk, r.Rk)).Chunk(DeletionManifestKeysPerBatch).ToAsyncEnumerable()
+                : ReadDeletionManifestBatchesAsync<DeletionRowKey>(
+                    snapshot, step, DeletionManifestKeysPerBatch, int.MaxValue, cancellationToken);
+
+        private async IAsyncEnumerable<IReadOnlyList<TRow>> ReadDeletionManifestBatchesAsync<TRow>(
+            DeletionManifestSnapshot snapshot, DeletionStep step, int maxRows, int maxBytes,
+            [EnumeratorCancellation] CancellationToken cancellationToken)
+        {
+            if (step.RowCount == 0) yield break;
+
+            await using var json = await OpenDeletionManifestJsonAsync(snapshot, cancellationToken);
+            await foreach (var batch in DeletionManifestJsonReader.ReadStepRowsAsync<TRow>(
+                json, step.Order, maxRows, maxBytes, cancellationToken))
             {
-                throw new InvalidDataException($"Deletion manifest blob {blobName} deserialized to null.");
+                yield return batch;
             }
-            return (manifest, actualSha256);
         }
 
         /// <summary>
-        /// Test seam: writes the gzipped manifest blob with the supplied upload options. The
-        /// production override calls Azure Blob Storage; tests subclass this method to capture
-        /// the bytes + options without spinning up Azurite or wrestling with BlobsModelFactory.
+        /// The uncompressed JSON of a verified snapshot as a stream. The caller disposes it.
         /// </summary>
-        protected internal virtual async Task WriteDeletionManifestBlobAsync(
-            string blobName, byte[] gzipped, BlobUploadOptions options, CancellationToken cancellationToken)
+        public virtual async Task<Stream> OpenDeletionManifestJsonAsync(
+            DeletionManifestSnapshot snapshot, CancellationToken cancellationToken = default)
+            => new GZipStream(await OpenDeletionManifestGzipAsync(snapshot, cancellationToken), CompressionMode.Decompress);
+
+        /// <summary>The stored gzip bytes of a verified snapshot as a stream. The caller disposes it.</summary>
+        public virtual async Task<Stream> OpenDeletionManifestGzipAsync(
+            DeletionManifestSnapshot snapshot, CancellationToken cancellationToken = default)
         {
-            var containerClient = _blobServiceClient.GetBlobContainerClient(DeletionManifestsContainer);
-            await containerClient.CreateIfNotExistsAsync(cancellationToken: cancellationToken);
-            var blobClient = containerClient.GetBlobClient(blobName);
-            using var ms = new MemoryStream(gzipped, writable: false);
-            await blobClient.UploadAsync(ms, options, cancellationToken);
+            var manifest = snapshot.Manifest;
+            var blobName = BuildSnapshotBlobName(manifest.TenantId, manifest.SessionId, manifest.ManifestId);
+            var (gzipped, _, _) = await OpenDeletionManifestBlobAsync(blobName, snapshot.ETag, cancellationToken);
+            return gzipped;
+        }
+
+        private static void RequireManifestKey(string tenantId, string sessionId, string manifestId)
+        {
+            if (string.IsNullOrEmpty(tenantId)) throw new ArgumentException("tenantId is required", nameof(tenantId));
+            if (string.IsNullOrEmpty(sessionId)) throw new ArgumentException("sessionId is required", nameof(sessionId));
+            if (string.IsNullOrEmpty(manifestId)) throw new ArgumentException("manifestId is required", nameof(manifestId));
         }
 
         /// <summary>
-        /// Test seam: reads the gzipped manifest blob and its metadata. Production override
-        /// calls Azure Blob Storage; tests subclass this method to return canned bytes.
+        /// Test seam: stages one gzipped block of a manifest blob. The production override calls
+        /// Azure Blob Storage; tests subclass this method to capture the bytes without spinning up
+        /// Azurite or wrestling with BlobsModelFactory.
         /// </summary>
-        protected internal virtual async Task<(byte[] Gzipped, IDictionary<string, string>? Metadata)>
-            ReadDeletionManifestBlobAsync(string blobName, CancellationToken cancellationToken)
+        protected internal virtual async Task StageDeletionManifestBlockAsync(
+            string blobName, int blockIndex, ArraySegment<byte> block, CancellationToken cancellationToken)
         {
             var containerClient = _blobServiceClient.GetBlobContainerClient(DeletionManifestsContainer);
-            var blobClient = containerClient.GetBlobClient(blobName);
-            using var downloaded = new MemoryStream();
-            await blobClient.DownloadToAsync(downloaded, cancellationToken);
-            var properties = await blobClient.GetPropertiesAsync(cancellationToken: cancellationToken);
-            return (downloaded.ToArray(), properties.Value?.Metadata);
+            if (blockIndex == 0) await containerClient.CreateIfNotExistsAsync(cancellationToken: cancellationToken);
+            using var content = new MemoryStream(block.Array!, block.Offset, block.Count, writable: false);
+            await containerClient.GetBlockBlobClient(blobName)
+                .StageBlockAsync(DeletionManifestBlockId(blockIndex), content, cancellationToken: cancellationToken);
+        }
+
+        /// <summary>
+        /// Test seam: makes the staged blocks <c>0 … blockCount - 1</c> the content of the blob.
+        /// </summary>
+        protected internal virtual async Task CommitDeletionManifestBlobAsync(
+            string blobName, int blockCount, CommitBlockListOptions options, CancellationToken cancellationToken)
+        {
+            await _blobServiceClient.GetBlobContainerClient(DeletionManifestsContainer).GetBlockBlobClient(blobName)
+                .CommitBlockListAsync(Enumerable.Range(0, blockCount).Select(DeletionManifestBlockId), options, cancellationToken);
+        }
+
+        // Block ids of one blob must be base64 and of equal length.
+        private static string DeletionManifestBlockId(int blockIndex)
+            => Convert.ToBase64String(System.Text.Encoding.ASCII.GetBytes(blockIndex.ToString("D8", System.Globalization.CultureInfo.InvariantCulture)));
+
+        /// <summary>
+        /// Test seam: opens the gzipped manifest blob with its metadata and ETag. The production
+        /// override calls Azure Blob Storage, which fetches the content in ranges as it is read and
+        /// fails with 412 if the blob is no longer the version <paramref name="ifMatch"/> names;
+        /// tests subclass this method to return canned bytes.
+        /// </summary>
+        protected internal virtual async Task<(Stream Gzipped, IDictionary<string, string>? Metadata, ETag ETag)>
+            OpenDeletionManifestBlobAsync(string blobName, ETag? ifMatch, CancellationToken cancellationToken)
+        {
+            var blobClient = _blobServiceClient.GetBlobContainerClient(DeletionManifestsContainer).GetBlobClient(blobName);
+            var properties = (await blobClient.GetPropertiesAsync(
+                ifMatch == null ? null : new BlobRequestConditions { IfMatch = ifMatch }, cancellationToken)).Value;
+            var content = await blobClient.OpenReadAsync(new BlobOpenReadOptions(allowModifications: false)
+            {
+                BufferSize = DeletionManifestBlockBytes,
+                Conditions = new BlobRequestConditions { IfMatch = properties.ETag },
+            }, cancellationToken);
+            return (content, properties.Metadata, properties.ETag);
         }
 
         /// <summary>

@@ -199,8 +199,8 @@ namespace AutopilotMonitor.Functions.DataAccess.TableStorage
             string connectionType)
             => _storage.UpdateSessionConnectionTypeAsync(tenantId, sessionId, connectionType);
 
-        public Task<List<SessionSummary>> GetSessionsWithEventCountAboveAsync(string tenantId, int threshold)
-            => _storage.GetSessionsWithEventCountAboveAsync(tenantId, threshold);
+        public Task<List<RunawaySessionCandidate>> GetRunawaySessionCandidatesAsync(string tenantId, int threshold)
+            => _storage.GetRunawaySessionCandidatesAsync(tenantId, threshold);
 
         public Task MarkExcessiveEventsAlertedAsync(string tenantId, string sessionId)
             => _storage.MarkExcessiveEventsAlertedAsync(tenantId, sessionId);

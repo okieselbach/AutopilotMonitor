@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
-using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Threading;
@@ -20,8 +19,7 @@ namespace AutopilotMonitor.Functions.Services.Deletion
 {
     /// <summary>
     /// Read-only enumerator that produces a <see cref="DeletionManifest"/> snapshot of every
-    /// row a cascade-delete would target for a given (tenant, session). PR1 ships only the
-    /// builder; the producer + worker that actually use the manifest land in PR3 / PR4.
+    /// row a cascade-delete would target for a given (tenant, session).
     /// <para>
     /// Per plan §1 P1 / §3: the manifest IS the backup. A row not captured here will not be
     /// deleted; a row captured here can be restored byte-faithful from the JSON dump. The
@@ -30,33 +28,28 @@ namespace AutopilotMonitor.Functions.Services.Deletion
     /// </summary>
     public class DeletionManifestBuilder
     {
-        private readonly ISessionDeletionInventoryReader _reader;
+        /// <summary>
+        /// Memory a caller that needs every row at once may use, rows and their managed overhead
+        /// included. The largest sessions seen in production need about half of it.
+        /// </summary>
+        internal const long MaxInMemoryManifestBytes = 256L * 1024 * 1024;
 
-        // Per-row dump for the rare 0-row table is allowed; per-class step is always emitted.
-        private static readonly JsonSerializerOptions HashSerializerOptions = new JsonSerializerOptions
-        {
-            PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
-            DictionaryKeyPolicy = JsonNamingPolicy.CamelCase,
-            DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull,
-            WriteIndented = false,
-        };
+        private readonly ISessionDeletionInventoryReader _reader;
 
         public DeletionManifestBuilder(ISessionDeletionInventoryReader reader)
         {
             _reader = reader;
         }
 
+        /// <summary>In-memory budget of <see cref="BuildAsync"/>; tests lower it.</summary>
+        protected internal virtual long InMemoryBudgetBytes => MaxInMemoryManifestBytes;
+
         /// <summary>
-        /// Builds a complete cascade snapshot for the given session. Read-only; safe to call
-        /// from a preview endpoint. The returned manifest carries full row dumps suitable for
-        /// both forward execution (cascade) and reverse execution (restore).
-        /// <para>
-        /// Pass <paramref name="preAllocatedManifestId"/> when the caller has already CAS-stamped
-        /// a ManifestId on the Sessions row (producer's <c>None → Preparing</c> step). The
-        /// builder then computes <c>SchemaHash</c> against the FINAL ManifestId, so post-build
-        /// overwrites by the caller don't invalidate the hash. The preview endpoint passes null
-        /// (transient ID, never persisted to a Sessions row).
-        /// </para>
+        /// Builds the complete snapshot of the given session in memory, for the callers that need
+        /// every row at once (export, copy, full preview). Read-only.
+        /// Throws <see cref="DeletionManifestTooLargeException"/> once the rows would use more than a
+        /// fixed budget, so the size of a session never decides how much memory is used. The cascade
+        /// itself uses <see cref="WriteAsync"/>, which has no such limit.
         /// </summary>
         public virtual async Task<DeletionManifest> BuildAsync(
             string tenantId,
@@ -66,6 +59,42 @@ namespace AutopilotMonitor.Functions.Services.Deletion
             DeletionRetentionContext retentionContext,
             CancellationToken cancellationToken = default,
             string? preAllocatedManifestId = null)
+        {
+            var outline = await WriteCoreAsync(
+                Stream.Null, tenantId, sessionId, reason, actor, retentionContext,
+                preAllocatedManifestId, InMemoryBudgetBytes, cancellationToken);
+            return outline.Manifest;
+        }
+
+        /// <summary>
+        /// Writes the complete snapshot of the given session as JSON to <paramref name="utf8Json"/>
+        /// and returns its outline. Read-only on the tables. Rows go from the table to the stream one
+        /// by one, so the memory used does not depend on the size of the session.
+        /// Pass <see cref="Stream.Null"/> to learn counts, size and hashes only.
+        /// <para>
+        /// Pass <paramref name="preAllocatedManifestId"/> when the caller has already CAS-stamped
+        /// a ManifestId on the Sessions row (producer's <c>None → Preparing</c> step), so that the
+        /// document and its <c>SchemaHash</c> carry that id. The preview endpoint passes null
+        /// (transient ID, never persisted to a Sessions row).
+        /// </para>
+        /// </summary>
+        public virtual Task<DeletionManifestOutline> WriteAsync(
+            Stream utf8Json,
+            string tenantId,
+            string sessionId,
+            string reason,
+            DeletionActor actor,
+            DeletionRetentionContext retentionContext,
+            CancellationToken cancellationToken = default,
+            string? preAllocatedManifestId = null)
+            => WriteCoreAsync(
+                utf8Json, tenantId, sessionId, reason, actor, retentionContext,
+                preAllocatedManifestId, keepAllRowsBudget: null, cancellationToken);
+
+        private async Task<DeletionManifestOutline> WriteCoreAsync(
+            Stream utf8Json, string tenantId, string sessionId, string reason, DeletionActor actor,
+            DeletionRetentionContext retentionContext, string? preAllocatedManifestId,
+            long? keepAllRowsBudget, CancellationToken cancellationToken)
         {
             var manifest = new DeletionManifest
             {
@@ -95,28 +124,47 @@ namespace AutopilotMonitor.Functions.Services.Deletion
             var safeTenantId = ODataSanitizer.EscapeValue(tenantId);
             var safeSessionId = ODataSanitizer.EscapeValue(sessionId);
             var compositeSessionPk = $"{tenantId}_{sessionId}";
+            var sessionPartition = $"PartitionKey eq '{safeTenantId}_{safeSessionId}'";
+            var sessionRowsOfTenant = $"PartitionKey eq '{safeTenantId}' and SessionId eq '{safeSessionId}'";
+            // Server-side: PK prefix scan. The row key is then matched client-side.
+            var tenantDiscriminators = $"PartitionKey ge '{safeTenantId}_' and PartitionKey lt '{safeTenantId}_~'";
+            var sessionSuffix = $"_{sessionId}";
+
+            using var writer = new DeletionManifestJsonWriter(utf8Json, manifest, keepAllRowsBudget);
+
+            Task AddQueryStepAsync(int order, string table, string stepClass, string filter, Func<TableEntity, bool>? isSessionRow = null)
+                => WriteStepAsync(
+                    writer, new DeletionStep { Order = order, Table = table, Class = stepClass },
+                    _reader.QueryAsync(table, filter, cancellationToken), isSessionRow, cancellationToken);
+
+            async Task AddPkRkExactStepAsync(int order, string table, string partitionKey, string rowKey)
+                => await WriteStepAsync(
+                    writer, new DeletionStep { Order = order, Table = table, Class = DeletionStepClass.PkRkExact },
+                    await _reader.GetEntityOrNullAsync(table, partitionKey, rowKey, cancellationToken), cancellationToken);
 
             // ---- Steps 1-10: cascade tables, in the §3 order. ----
-            await AddPkBySessionStepAsync(manifest, order: 1, table: Constants.TableNames.Events, safeTenantId, safeSessionId, cancellationToken);
-            await AddPkBySessionStepAsync(manifest, order: 2, table: Constants.TableNames.RuleResults, safeTenantId, safeSessionId, cancellationToken);
-            await AddPropTenantPkStepAsync(manifest, order: 3, table: Constants.TableNames.AppInstallSummaries, safeTenantId, safeSessionId, cancellationToken);
-            await AddPkRkExactStepAsync(manifest, order: 4, table: Constants.TableNames.VulnerabilityReports, partitionKey: compositeSessionPk, rowKey: "report", cancellationToken);
-            await AddPkRkExactStepAsync(manifest, order: 5, table: Constants.TableNames.DeviceSnapshot, partitionKey: tenantId, rowKey: sessionId, cancellationToken);
-            await AddPkRkExactStepAsync(manifest, order: 6, table: Constants.TableNames.EventSessionIndex, partitionKey: tenantId, rowKey: sessionId, cancellationToken);
-            await AddPkBySessionStepAsync(manifest, order: 7, table: Constants.TableNames.Signals, safeTenantId, safeSessionId, cancellationToken);
-            await AddPkBySessionStepAsync(manifest, order: 8, table: Constants.TableNames.DecisionTransitions, safeTenantId, safeSessionId, cancellationToken);
-            await AddDiscriminatorPkRkSuffixStepAsync(manifest, order: 9, table: Constants.TableNames.EventTypeIndex, sessionId, safeTenantId, cancellationToken);
-            await AddDiscriminatorPkRkExactStepAsync(manifest, order: 10, table: Constants.TableNames.CveIndex, sessionId, safeTenantId, cancellationToken);
+            await AddQueryStepAsync(1, Constants.TableNames.Events, DeletionStepClass.PkBySession, sessionPartition);
+            await AddQueryStepAsync(2, Constants.TableNames.RuleResults, DeletionStepClass.PkBySession, sessionPartition);
+            await AddQueryStepAsync(3, Constants.TableNames.AppInstallSummaries, DeletionStepClass.PropTenantPk, sessionRowsOfTenant);
+            await AddPkRkExactStepAsync(4, Constants.TableNames.VulnerabilityReports, partitionKey: compositeSessionPk, rowKey: "report");
+            await AddPkRkExactStepAsync(5, Constants.TableNames.DeviceSnapshot, partitionKey: tenantId, rowKey: sessionId);
+            await AddPkRkExactStepAsync(6, Constants.TableNames.EventSessionIndex, partitionKey: tenantId, rowKey: sessionId);
+            await AddQueryStepAsync(7, Constants.TableNames.Signals, DeletionStepClass.PkBySession, sessionPartition);
+            await AddQueryStepAsync(8, Constants.TableNames.DecisionTransitions, DeletionStepClass.PkBySession, sessionPartition);
+            await AddQueryStepAsync(9, Constants.TableNames.EventTypeIndex, DeletionStepClass.DiscriminatorPkRkSuffix, tenantDiscriminators,
+                entity => entity.RowKey != null && entity.RowKey.EndsWith(sessionSuffix, StringComparison.Ordinal));
+            await AddQueryStepAsync(10, Constants.TableNames.CveIndex, DeletionStepClass.DiscriminatorPkRkExact, tenantDiscriminators,
+                entity => string.Equals(entity.RowKey, sessionId, StringComparison.Ordinal));
 
             // ---- Step 11: F1 time-attribution breakdown (PK=tenant, RK=sessionId; PR2). ----
-            await AddPkRkExactStepAsync(manifest, order: 11, table: Constants.TableNames.SessionTimeBreakdowns, partitionKey: tenantId, rowKey: sessionId, cancellationToken);
+            await AddPkRkExactStepAsync(11, Constants.TableNames.SessionTimeBreakdowns, partitionKey: tenantId, rowKey: sessionId);
 
             // ---- Steps 12-14: session annotations (PK=tenant, RK="{sessionId}_{lane}"). ----
             // Lanes are a closed set of 3, so exact-RK steps cover every possible row.
             var annotationOrder = 12;
             foreach (var lane in AnnotationLanes.All)
             {
-                await AddPkRkExactStepAsync(manifest, order: annotationOrder++, table: Constants.TableNames.SessionAnnotations, partitionKey: tenantId, rowKey: $"{sessionId}_{lane}", cancellationToken);
+                await AddPkRkExactStepAsync(annotationOrder++, Constants.TableNames.SessionAnnotations, partitionKey: tenantId, rowKey: $"{sessionId}_{lane}");
             }
 
             // ---- Steps 15 + 16: SoftwareInventory side-row (omit both for pre-side-row sessions). ----
@@ -124,169 +172,60 @@ namespace AutopilotMonitor.Functions.Services.Deletion
                 Constants.TableNames.SessionInventoryContributions, tenantId, sessionId, cancellationToken);
             if (contributionsRow != null)
             {
-                AddSoftwareInventoryDecrementStep(manifest, order: 15, contributionsRow);
-                AddContributionsRowStep(manifest, order: 16, contributionsRow);
+                var decrements = DecodeDecrementKeys(contributionsRow);
+                await WriteStepAsync(writer, new DeletionStep
+                {
+                    Order = 15,
+                    Step = DeletionStepNames.SoftwareInventoryDecrement,
+                    Class = DeletionStepClass.Aggregate,
+                    RowCount = decrements.Count,
+                    Decrements = decrements,
+                }, entity: null, cancellationToken);
+                await WriteStepAsync(
+                    writer, new DeletionStep { Order = 16, Table = Constants.TableNames.SessionInventoryContributions, Class = DeletionStepClass.PkRkExact },
+                    contributionsRow, cancellationToken);
             }
 
             // ---- Step 17: sessionId → tenantId lookup row (PK=sessionId, RK="tenant"). ----
             // Deleted just before the tombstone so cross-tenant resolution keeps working for
             // as long as the session itself exists; absent for legacy sessions (0-row step).
-            await AddPkRkExactStepAsync(manifest, order: 17, table: Constants.TableNames.SessionTenantLookup, partitionKey: sessionId, rowKey: "tenant", cancellationToken);
+            await AddPkRkExactStepAsync(17, Constants.TableNames.SessionTenantLookup, partitionKey: sessionId, rowKey: "tenant");
 
             // ---- Step 18: Tombstone (SessionsIndex first, then Sessions). ----
-            AddTombstoneStep(manifest, order: 18, sessionsIndexRow, sessionRow);
+            await WriteTombstoneStepAsync(writer, order: 18, sessionsIndexRow, sessionRow, cancellationToken);
 
             // PreflightCounts derive from each step's RowCount, plus the AGGREGATE decrements length.
-            manifest.PreflightCounts = ComputePreflightCounts(manifest);
-
-            // SchemaHash is over the entire manifest content (with SchemaHash field blanked) so the
-            // worker can detect tampering between snapshot upload and pickup.
-            manifest.SchemaHash = ComputeSchemaHash(manifest);
-
-            return manifest;
+            return await writer.CompleteAsync(ComputePreflightCounts(manifest), cancellationToken);
         }
 
-        // ============================================================ Step builders ============
+        // ============================================================ Step writers ============
 
-        private async Task AddPkBySessionStepAsync(
-            DeletionManifest manifest, int order, string table, string safeTenantId, string safeSessionId,
+        private static async Task WriteStepAsync(
+            DeletionManifestJsonWriter writer, DeletionStep step, IAsyncEnumerable<TableEntity> entities,
+            Func<TableEntity, bool>? isSessionRow, CancellationToken cancellationToken)
+        {
+            writer.BeginStep(step);
+            await foreach (var entity in entities)
+            {
+                if (isSessionRow != null && !isSessionRow(entity)) continue;
+                await writer.WriteRowAsync(TableEntityDumpConverter.MapEntityToDump(entity), cancellationToken);
+            }
+            await writer.EndStepAsync(cancellationToken);
+        }
+
+        private static async Task WriteStepAsync(
+            DeletionManifestJsonWriter writer, DeletionStep step, TableEntity? entity, CancellationToken cancellationToken)
+        {
+            writer.BeginStep(step);
+            if (entity != null) await writer.WriteRowAsync(TableEntityDumpConverter.MapEntityToDump(entity), cancellationToken);
+            await writer.EndStepAsync(cancellationToken);
+        }
+
+        private static async Task WriteTombstoneStepAsync(
+            DeletionManifestJsonWriter writer, int order, TableEntity? sessionsIndexRow, TableEntity? sessionRow,
             CancellationToken cancellationToken)
         {
-            var filter = $"PartitionKey eq '{safeTenantId}_{safeSessionId}'";
-            var rows = new List<DeletionRowDump>();
-            await foreach (var entity in _reader.QueryAsync(table, filter, cancellationToken))
-            {
-                rows.Add(TableEntityDumpConverter.MapEntityToDump(entity));
-            }
-            manifest.Steps.Add(new DeletionStep
-            {
-                Order = order,
-                Table = table,
-                Class = DeletionStepClass.PkBySession,
-                RowCount = rows.Count,
-                Rows = rows,
-            });
-        }
-
-        private async Task AddPropTenantPkStepAsync(
-            DeletionManifest manifest, int order, string table, string safeTenantId, string safeSessionId,
-            CancellationToken cancellationToken)
-        {
-            var filter = $"PartitionKey eq '{safeTenantId}' and SessionId eq '{safeSessionId}'";
-            var rows = new List<DeletionRowDump>();
-            await foreach (var entity in _reader.QueryAsync(table, filter, cancellationToken))
-            {
-                rows.Add(TableEntityDumpConverter.MapEntityToDump(entity));
-            }
-            manifest.Steps.Add(new DeletionStep
-            {
-                Order = order,
-                Table = table,
-                Class = DeletionStepClass.PropTenantPk,
-                RowCount = rows.Count,
-                Rows = rows,
-            });
-        }
-
-        private async Task AddPkRkExactStepAsync(
-            DeletionManifest manifest, int order, string table,
-            string partitionKey, string rowKey,
-            CancellationToken cancellationToken)
-        {
-            var entity = await _reader.GetEntityOrNullAsync(table, partitionKey, rowKey, cancellationToken);
-            var rows = new List<DeletionRowDump>();
-            if (entity != null)
-            {
-                rows.Add(TableEntityDumpConverter.MapEntityToDump(entity));
-            }
-            manifest.Steps.Add(new DeletionStep
-            {
-                Order = order,
-                Table = table,
-                Class = DeletionStepClass.PkRkExact,
-                RowCount = rows.Count,
-                Rows = rows,
-            });
-        }
-
-        private async Task AddDiscriminatorPkRkSuffixStepAsync(
-            DeletionManifest manifest, int order, string table, string sessionId, string safeTenantId,
-            CancellationToken cancellationToken)
-        {
-            // Server-side: PK prefix scan. Client-side: RK ends with "_{sessionId}".
-            var filter = $"PartitionKey ge '{safeTenantId}_' and PartitionKey lt '{safeTenantId}_~'";
-            var suffix = $"_{sessionId}";
-            var rows = new List<DeletionRowDump>();
-            await foreach (var entity in _reader.QueryAsync(table, filter, cancellationToken))
-            {
-                if (entity.RowKey != null && entity.RowKey.EndsWith(suffix, StringComparison.Ordinal))
-                {
-                    rows.Add(TableEntityDumpConverter.MapEntityToDump(entity));
-                }
-            }
-            manifest.Steps.Add(new DeletionStep
-            {
-                Order = order,
-                Table = table,
-                Class = DeletionStepClass.DiscriminatorPkRkSuffix,
-                RowCount = rows.Count,
-                Rows = rows,
-            });
-        }
-
-        private async Task AddDiscriminatorPkRkExactStepAsync(
-            DeletionManifest manifest, int order, string table, string sessionId, string safeTenantId,
-            CancellationToken cancellationToken)
-        {
-            // Server-side: PK prefix scan. Client-side: RK == sessionId.
-            var filter = $"PartitionKey ge '{safeTenantId}_' and PartitionKey lt '{safeTenantId}_~'";
-            var rows = new List<DeletionRowDump>();
-            await foreach (var entity in _reader.QueryAsync(table, filter, cancellationToken))
-            {
-                if (string.Equals(entity.RowKey, sessionId, StringComparison.Ordinal))
-                {
-                    rows.Add(TableEntityDumpConverter.MapEntityToDump(entity));
-                }
-            }
-            manifest.Steps.Add(new DeletionStep
-            {
-                Order = order,
-                Table = table,
-                Class = DeletionStepClass.DiscriminatorPkRkExact,
-                RowCount = rows.Count,
-                Rows = rows,
-            });
-        }
-
-        private void AddSoftwareInventoryDecrementStep(DeletionManifest manifest, int order, TableEntity contributionsRow)
-        {
-            var decrements = DecodeDecrementKeys(contributionsRow);
-            manifest.Steps.Add(new DeletionStep
-            {
-                Order = order,
-                Step = DeletionStepNames.SoftwareInventoryDecrement,
-                Class = DeletionStepClass.Aggregate,
-                RowCount = decrements.Count,
-                Rows = new List<DeletionRowDump>(),
-                Decrements = decrements,
-            });
-        }
-
-        private void AddContributionsRowStep(DeletionManifest manifest, int order, TableEntity contributionsRow)
-        {
-            manifest.Steps.Add(new DeletionStep
-            {
-                Order = order,
-                Table = Constants.TableNames.SessionInventoryContributions,
-                Class = DeletionStepClass.PkRkExact,
-                RowCount = 1,
-                Rows = new List<DeletionRowDump> { TableEntityDumpConverter.MapEntityToDump(contributionsRow) },
-            });
-        }
-
-        private void AddTombstoneStep(DeletionManifest manifest, int order, TableEntity? sessionsIndexRow, TableEntity? sessionRow)
-        {
-            var rows = new List<DeletionRowDump>(2);
+            writer.BeginStep(new DeletionStep { Order = order, Step = DeletionStepNames.Tombstone, Class = DeletionStepClass.Final });
             // §5 PR4 mandates SessionsIndex deleted FIRST so UI listings drop the session before the canonical row goes.
             // The FINAL step mixes two tables while DeletionStep.Table stays null, so each row
             // carries its source table explicitly (DeletionTombstoneTables.Resolve falls back to
@@ -295,22 +234,15 @@ namespace AutopilotMonitor.Functions.Services.Deletion
             {
                 var dump = TableEntityDumpConverter.MapEntityToDump(sessionsIndexRow);
                 dump.Table = Constants.TableNames.SessionsIndex;
-                rows.Add(dump);
+                await writer.WriteRowAsync(dump, cancellationToken);
             }
             if (sessionRow != null)
             {
                 var dump = TableEntityDumpConverter.MapEntityToDump(sessionRow);
                 dump.Table = Constants.TableNames.Sessions;
-                rows.Add(dump);
+                await writer.WriteRowAsync(dump, cancellationToken);
             }
-            manifest.Steps.Add(new DeletionStep
-            {
-                Order = order,
-                Step = DeletionStepNames.Tombstone,
-                Class = DeletionStepClass.Final,
-                RowCount = rows.Count,
-                Rows = rows,
-            });
+            await writer.EndStepAsync(cancellationToken);
         }
 
         // ============================================================ Mapping + helpers ========
@@ -430,25 +362,6 @@ namespace AutopilotMonitor.Functions.Services.Deletion
         {
             if (string.IsNullOrEmpty(s)) return s;
             return char.ToLowerInvariant(s[0]) + s.Substring(1);
-        }
-
-        private static string ComputeSchemaHash(DeletionManifest manifest)
-        {
-            // Hash over the manifest with SchemaHash blanked out, so the field can reproducibly
-            // be compared by the worker after download. See plan §3.
-            var savedHash = manifest.SchemaHash;
-            manifest.SchemaHash = string.Empty;
-            try
-            {
-                var json = JsonSerializer.SerializeToUtf8Bytes(manifest, HashSerializerOptions);
-                using var sha = SHA256.Create();
-                var hash = sha.ComputeHash(json);
-                return "sha256:" + Convert.ToHexString(hash).ToLowerInvariant();
-            }
-            finally
-            {
-                manifest.SchemaHash = savedHash;
-            }
         }
 
         private static string NewManifestId()

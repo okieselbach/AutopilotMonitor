@@ -2,24 +2,24 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
+using System.Linq;
 using System.Text.Json;
-using System.Threading;
 using System.Threading.Tasks;
 using Azure;
-using Azure.Storage.Blobs;
-using Azure.Storage.Blobs.Models;
+using Azure.Data.Tables;
 using AutopilotMonitor.Functions.Services;
+using AutopilotMonitor.Functions.Services.Deletion;
+using AutopilotMonitor.Functions.Services.Tables;
+using AutopilotMonitor.Functions.Tests.Helpers;
 using AutopilotMonitor.Shared.Models.Deletion;
-using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
 
 namespace AutopilotMonitor.Functions.Tests;
 
 /// <summary>
-/// Verifies the gzip + SHA-256 + IfNoneMatch behaviour of the new manifest upload/download
-/// helpers on <see cref="BlobStorageService"/>. Uses a small subclass that overrides the two
-/// virtual blob-IO seams — much simpler than wrestling with <c>BlobsModelFactory</c>'s
-/// shifting parameter list, and matches repo convention (no Azurite).
+/// Verifies the gzip + SHA-256 + IfNoneMatch behaviour of the manifest upload and read helpers on
+/// <see cref="BlobStorageService"/> through <see cref="InMemoryManifestBlobService"/>, which
+/// replaces only the blob-IO seams (repo convention: no Azurite).
 /// </summary>
 public class BlobStorageServiceDeletionManifestTests
 {
@@ -27,132 +27,257 @@ public class BlobStorageServiceDeletionManifestTests
     private const string SessionId = "22222222-2222-2222-2222-222222222222";
 
     [Fact]
-    public async Task Upload_then_download_round_trips_manifest()
+    public async Task Upload_then_open_round_trips_manifest()
     {
         var manifest = SampleManifest();
-        var sut = new FakeBlobStorageService();
+        var sut = new InMemoryManifestBlobService();
 
-        var pointer = await sut.UploadDeletionManifestAsync(manifest);
+        var (written, pointer) = await Upload(sut, manifest);
 
         Assert.Equal($"{TenantId}/{SessionId}/{manifest.ManifestId}.snapshot.json.gz", pointer.BlobName);
         Assert.Equal("deletion-manifests", pointer.ContainerName);
-        Assert.True(pointer.SizeBytes > 0);
         Assert.Matches("^[0-9a-f]{64}$", pointer.SnapshotSha256);
-        Assert.NotNull(sut.LastWrittenBytes);
-        Assert.Equal(sut.LastWrittenBytes!.Length, pointer.SizeBytes);
+        Assert.Equal(sut.Blobs[pointer.BlobName].Length, pointer.SizeBytes);
 
-        // Replay back through Download — uses the bytes the Upload captured.
-        var roundTripped = await sut.DownloadDeletionManifestAsync(TenantId, SessionId, manifest.ManifestId);
+        var snapshot = await sut.OpenDeletionManifestAsync(TenantId, SessionId, manifest.ManifestId);
 
-        Assert.Equal(manifest.ManifestId, roundTripped.ManifestId);
-        Assert.Equal(manifest.TenantId, roundTripped.TenantId);
-        Assert.Equal(manifest.SessionId, roundTripped.SessionId);
-        Assert.Equal(manifest.Reason, roundTripped.Reason);
-        Assert.Equal(manifest.Steps.Count, roundTripped.Steps.Count);
-        Assert.Equal(manifest.SchemaHash, roundTripped.SchemaHash);
+        Assert.Equal(pointer.SnapshotSha256, snapshot.Sha256Hex);
+        Assert.Equal(manifest.ManifestId, snapshot.Manifest.ManifestId);
+        Assert.Equal(manifest.TenantId, snapshot.Manifest.TenantId);
+        Assert.Equal(manifest.SessionId, snapshot.Manifest.SessionId);
+        Assert.Equal(manifest.Reason, snapshot.Manifest.Reason);
+        Assert.Equal(manifest.CreatedAt, snapshot.Manifest.CreatedAt);
+        Assert.Equal(90, snapshot.Manifest.RetentionContext.TenantRetentionDays);
+        Assert.Equal(written.Manifest.SchemaHash, snapshot.Manifest.SchemaHash);
+        Assert.Equal(new[] { 250, 1, 2 }, snapshot.Manifest.Steps.Select(s => s.RowCount));
+        Assert.Equal("Office", Assert.Single(snapshot.Manifest.Steps[1].Decrements!).Name);
+    }
+
+    [Fact]
+    public async Task Open_leaves_the_rows_a_device_can_multiply_in_the_blob()
+    {
+        var sut = new InMemoryManifestBlobService();
+        var manifest = SampleManifest();
+        await Upload(sut, manifest);
+
+        var snapshot = await sut.OpenDeletionManifestAsync(TenantId, SessionId, manifest.ManifestId);
+
+        Assert.Empty(snapshot.Manifest.Steps[0].Rows);
+        Assert.Equal(new[] { "index", "session" }, snapshot.Manifest.Steps[2].Rows.Select(r => r.Rk));
+        Assert.Equal(DeletionManifestOutline.SampleKeysPerTable, snapshot.Outline.SampleKeys["Events"].Count);
+    }
+
+    [Fact]
+    public async Task Rows_and_keys_are_read_back_in_bounded_batches_from_the_verified_version()
+    {
+        var sut = new InMemoryManifestBlobService();
+        var manifest = SampleManifest();
+        await Upload(sut, manifest);
+        var snapshot = await sut.OpenDeletionManifestAsync(TenantId, SessionId, manifest.ManifestId);
+
+        var rows = await sut.ReadDeletionManifestRowsAsync(snapshot, snapshot.Manifest.Steps[0]).ToListAsync();
+        var keys = await sut.ReadDeletionManifestRowKeysAsync(snapshot, snapshot.Manifest.Steps[0]).ToListAsync();
+        var tombstone = await sut.ReadDeletionManifestRowsAsync(snapshot, snapshot.Manifest.Steps[2]).ToListAsync();
+
+        Assert.Equal(new[] { 100, 100, 50 }, rows.Select(b => b.Count));
+        Assert.Equal(manifest.Steps[0].Rows.Select(r => r.Rk), rows.SelectMany(b => b).Select(r => r.Rk));
+        Assert.Equal("message 249", rows[2][49].Props["Message"].Value.GetString());
+        Assert.Equal(manifest.Steps[0].Rows.Select(r => (r.Pk, r.Rk)), keys.SelectMany(b => b).Select(k => (k.Pk, k.Rk)));
+        Assert.Equal(2, Assert.Single(tombstone).Count);
+        // The verifying read has no condition; every later one is pinned to what it verified.
+        // The tombstone rows are in the outline and need no read.
+        Assert.Equal(new ETag?[] { null, snapshot.ETag, snapshot.ETag }, sut.ReadConditions);
     }
 
     [Fact]
     public async Task Upload_sets_content_encoding_gzip_and_sha256_metadata()
     {
-        var manifest = SampleManifest();
-        var sut = new FakeBlobStorageService();
+        var sut = new InMemoryManifestBlobService();
 
-        await sut.UploadDeletionManifestAsync(manifest);
+        var (_, pointer) = await Upload(sut, SampleManifest());
 
-        Assert.NotNull(sut.LastWrittenOptions);
-        Assert.Equal("application/json", sut.LastWrittenOptions!.HttpHeaders!.ContentType);
-        Assert.Equal("gzip", sut.LastWrittenOptions.HttpHeaders.ContentEncoding);
-        Assert.NotNull(sut.LastWrittenOptions.Metadata);
-        Assert.True(sut.LastWrittenOptions.Metadata!.ContainsKey("sha256"));
-        Assert.Matches("^[0-9a-f]{64}$", sut.LastWrittenOptions.Metadata["sha256"]);
+        var options = sut.LastCommitOptions!;
+        Assert.Equal("application/json", options.HttpHeaders!.ContentType);
+        Assert.Equal("gzip", options.HttpHeaders.ContentEncoding);
+        Assert.Equal(pointer.SnapshotSha256, options.Metadata!["sha256"]);
         // Plan §1 P1: snapshot is written exactly once → IfNoneMatch=* makes overwrites fail loud.
-        Assert.NotNull(sut.LastWrittenOptions.Conditions);
-        Assert.Equal(ETag.All, sut.LastWrittenOptions.Conditions!.IfNoneMatch);
+        Assert.Equal(ETag.All, options.Conditions!.IfNoneMatch);
     }
 
     [Fact]
-    public async Task Upload_payload_is_gzipped_and_decompresses_to_canonical_manifest_json()
+    public async Task Upload_payload_is_gzipped_manifest_json_and_carries_its_own_hash()
     {
         var manifest = SampleManifest();
-        var sut = new FakeBlobStorageService();
+        var sut = new InMemoryManifestBlobService();
 
-        await sut.UploadDeletionManifestAsync(manifest);
+        var (_, pointer) = await Upload(sut, manifest);
 
-        var captured = sut.LastWrittenBytes;
-        Assert.NotNull(captured);
-        // Magic bytes 0x1F 0x8B identify the payload as GZip.
-        Assert.Equal(0x1F, captured![0]);
-        Assert.Equal(0x8B, captured[1]);
-
-        // Gunzip and confirm the bytes are valid manifest JSON.
-        using var input = new MemoryStream(captured);
-        using var gunzip = new GZipStream(input, CompressionMode.Decompress);
-        using var output = new MemoryStream();
-        gunzip.CopyTo(output);
-        var decoded = JsonSerializer.Deserialize<DeletionManifest>(output.ToArray(), DeletionManifestJson.SerializerOptions);
-        Assert.NotNull(decoded);
-        Assert.Equal(manifest.ManifestId, decoded!.ManifestId);
+        var json = Gunzip(sut.Blobs[pointer.BlobName]);
+        Assert.Equal(pointer.SnapshotSha256, Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(json)).ToLowerInvariant());
+        // Any reader of the format can still read it whole.
+        var decoded = JsonSerializer.Deserialize<DeletionManifest>(json, DeletionManifestJson.SerializerOptions)!;
+        Assert.Equal(manifest.ManifestId, decoded.ManifestId);
+        Assert.Equal(manifest.Steps[0].Rows.Select(r => r.Rk), decoded.Steps[0].Rows.Select(r => r.Rk));
     }
 
     [Fact]
-    public async Task Download_fails_loud_on_sha256_mismatch()
+    public async Task Open_reads_a_snapshot_written_before_the_format_was_streamed()
+    {
+        // The serializer writes the properties in declaration order: counts before the rows.
+        var manifest = SampleManifest();
+        var sut = new InMemoryManifestBlobService();
+        var (_, pointer) = await Upload(sut, manifest);
+        Replace(sut, pointer.BlobName, JsonSerializer.SerializeToUtf8Bytes(manifest, DeletionManifestJson.SerializerOptions), updateHash: true);
+
+        var snapshot = await sut.OpenDeletionManifestAsync(TenantId, SessionId, manifest.ManifestId);
+        var rows = await sut.ReadDeletionManifestRowsAsync(snapshot, snapshot.Manifest.Steps[0]).ToListAsync();
+
+        Assert.Equal("sha256:placeholder", snapshot.Manifest.SchemaHash);
+        Assert.Equal(250, rows.Sum(b => b.Count));
+    }
+
+    [Fact]
+    public async Task Open_fails_loud_on_sha256_mismatch()
     {
         var manifest = SampleManifest();
-        var sut = new FakeBlobStorageService();
-        await sut.UploadDeletionManifestAsync(manifest);
+        var sut = new InMemoryManifestBlobService();
+        await Upload(sut, manifest);
 
         // Tamper with the captured metadata so the recorded sha differs from the actual hash.
-        sut.LastWrittenOptions!.Metadata!["sha256"] = new string('0', 64);
+        sut.LastCommitOptions!.Metadata!["sha256"] = new string('0', 64);
 
         var ex = await Assert.ThrowsAsync<InvalidDataException>(
-            () => sut.DownloadDeletionManifestAsync(TenantId, SessionId, manifest.ManifestId));
+            () => sut.OpenDeletionManifestAsync(TenantId, SessionId, manifest.ManifestId));
         Assert.Contains("SHA-256 mismatch", ex.Message);
     }
 
     [Fact]
-    public async Task Download_fails_loud_when_sha256_metadata_missing()
+    public async Task Open_fails_loud_when_one_row_was_changed()
     {
         var manifest = SampleManifest();
-        var sut = new FakeBlobStorageService();
-        await sut.UploadDeletionManifestAsync(manifest);
-
-        sut.LastWrittenOptions!.Metadata!.Remove("sha256");
+        var sut = new InMemoryManifestBlobService();
+        var (_, pointer) = await Upload(sut, manifest);
+        var json = System.Text.Encoding.UTF8.GetString(Gunzip(sut.Blobs[pointer.BlobName]));
+        Replace(sut, pointer.BlobName, System.Text.Encoding.UTF8.GetBytes(json.Replace("message 249", "message 248")), updateHash: false);
 
         var ex = await Assert.ThrowsAsync<InvalidDataException>(
-            () => sut.DownloadDeletionManifestAsync(TenantId, SessionId, manifest.ManifestId));
+            () => sut.OpenDeletionManifestAsync(TenantId, SessionId, manifest.ManifestId));
+        Assert.Contains("SHA-256 mismatch", ex.Message);
+    }
+
+    [Fact]
+    public async Task Open_fails_loud_when_sha256_metadata_missing()
+    {
+        var manifest = SampleManifest();
+        var sut = new InMemoryManifestBlobService();
+        await Upload(sut, manifest);
+
+        sut.LastCommitOptions!.Metadata!.Remove("sha256");
+
+        var ex = await Assert.ThrowsAsync<InvalidDataException>(
+            () => sut.OpenDeletionManifestAsync(TenantId, SessionId, manifest.ManifestId));
         Assert.Contains("missing the required 'sha256' metadata", ex.Message);
     }
 
     [Fact]
     public async Task Upload_fails_loud_on_overwrite_attempt()
     {
-        var manifest = SampleManifest();
-        var sut = new FakeBlobStorageService
+        var sut = new InMemoryManifestBlobService
         {
             // Simulate the IfNoneMatch=* race — second producer for the same manifestId hits 409.
-            UploadException = new RequestFailedException(409, "BlobAlreadyExists", "BlobAlreadyExists", innerException: null),
+            CommitException = new RequestFailedException(409, "BlobAlreadyExists", "BlobAlreadyExists", innerException: null),
         };
 
-        var ex = await Assert.ThrowsAsync<RequestFailedException>(
-            () => sut.UploadDeletionManifestAsync(manifest));
+        var ex = await Assert.ThrowsAsync<RequestFailedException>(() => Upload(sut, SampleManifest()));
         Assert.Equal(409, ex.Status);
     }
 
     [Fact]
-    public async Task Upload_throws_on_missing_required_fields()
+    public async Task A_large_snapshot_goes_up_in_blocks_of_a_fixed_size_and_reads_back_whole()
     {
-        var sut = new FakeBlobStorageService();
+        // Random bytes do not compress, so the gzip stream exceeds several blocks.
+        var random = new Random(42);
+        var manifest = SampleManifest();
+        manifest.Steps[0].Rows = Enumerable.Range(0, 300).Select(i => TableEntityDumpConverter.MapEntityToDump(
+            new TableEntity($"{TenantId}_{SessionId}", $"evt-{i:D4}") { ["Message"] = Convert.ToBase64String(RandomBytes(random, 40 * 1024)) })).ToList();
+        manifest.Steps[0].RowCount = 300;
+        var sut = new InMemoryManifestBlobService();
 
-        await Assert.ThrowsAsync<ArgumentNullException>(
-            () => sut.UploadDeletionManifestAsync(null!));
-        await Assert.ThrowsAsync<ArgumentException>(
-            () => sut.UploadDeletionManifestAsync(new DeletionManifest()));
+        var (_, pointer) = await Upload(sut, manifest);
+
+        Assert.True(sut.StagedBlockSizes.Count >= 3, $"{sut.StagedBlockSizes.Count} blocks");
+        Assert.All(sut.StagedBlockSizes.SkipLast(1), size => Assert.Equal(sut.StagedBlockSizes[0], size));
+        Assert.InRange(sut.StagedBlockSizes[^1], 1, sut.StagedBlockSizes[0]);
+        Assert.Equal(pointer.SizeBytes, sut.StagedBlockSizes.Sum(size => (long)size));
+        var snapshot = await sut.OpenDeletionManifestAsync(TenantId, SessionId, manifest.ManifestId);
+        var rows = (await sut.ReadDeletionManifestRowsAsync(snapshot, snapshot.Manifest.Steps[0]).ToListAsync()).SelectMany(batch => batch);
+        Assert.Equal(
+            manifest.Steps[0].Rows.Select(r => (r.Rk, r.Props["Message"].Value.GetString())),
+            rows.Select(r => (r.Rk, r.Props["Message"].Value.GetString())));
+    }
+
+    [Fact]
+    public async Task Upload_that_fails_halfway_leaves_no_blob()
+    {
+        var sut = new InMemoryManifestBlobService();
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => sut.UploadDeletionManifestAsync(
+            TenantId, SessionId, "M-1",
+            async (json, ct) =>
+            {
+                await json.WriteAsync(new byte[1024], ct);
+                throw new InvalidOperationException("table read failed");
+            }));
+
+        Assert.Empty(sut.Blobs);
+        Assert.Null(sut.LastCommitOptions);
+    }
+
+    [Theory]
+    [InlineData("", SessionId, "M-1")]
+    [InlineData(TenantId, "", "M-1")]
+    [InlineData(TenantId, SessionId, "")]
+    public async Task Upload_throws_on_missing_required_fields(string tenantId, string sessionId, string manifestId)
+    {
+        var sut = new InMemoryManifestBlobService();
+
+        await Assert.ThrowsAsync<ArgumentException>(() => sut.UploadDeletionManifestAsync(
+            tenantId, sessionId, manifestId, (json, ct) => DeletionManifestFakes.WriteAsync(SampleManifest(), json, ct)));
+        await Assert.ThrowsAsync<ArgumentNullException>(() => sut.UploadDeletionManifestAsync(TenantId, SessionId, "M-1", null!));
     }
 
     // ---------------------------------------------------------------- Test fixture ----
 
-    private static DeletionManifest SampleManifest() => new DeletionManifest
+    private static Task<(DeletionManifestOutline Outline, DeletionManifestBlobPointer Pointer)> Upload(
+        InMemoryManifestBlobService sut, DeletionManifest manifest)
+        => sut.UploadDeletionManifestAsync(
+            manifest.TenantId, manifest.SessionId, manifest.ManifestId,
+            (json, ct) => DeletionManifestFakes.WriteAsync(manifest, json, ct));
+
+    private static byte[] RandomBytes(Random random, int count)
+    {
+        var bytes = new byte[count];
+        random.NextBytes(bytes);
+        return bytes;
+    }
+
+    private static byte[] Gunzip(byte[] gzipped)
+    {
+        using var gunzip = new GZipStream(new MemoryStream(gzipped), CompressionMode.Decompress);
+        using var output = new MemoryStream();
+        gunzip.CopyTo(output);
+        return output.ToArray();
+    }
+
+    private static void Replace(InMemoryManifestBlobService sut, string blobName, byte[] json, bool updateHash)
+    {
+        using var output = new MemoryStream();
+        using (var gzip = new GZipStream(output, CompressionLevel.Fastest, leaveOpen: true)) gzip.Write(json);
+        sut.Blobs[blobName] = output.ToArray();
+        if (updateHash) sut.LastCommitOptions!.Metadata!["sha256"] = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(json));
+    }
+
+    private static DeletionManifest SampleManifest() => new()
     {
         ManifestId = "0123456789ABCDEF_FEDCBA9876543210",
         TenantId = TenantId,
@@ -163,45 +288,23 @@ public class BlobStorageServiceDeletionManifestTests
         RetentionContext = new DeletionRetentionContext { TenantRetentionDays = 90 },
         Steps = new List<DeletionStep>
         {
-            new DeletionStep { Order = 1, Table = "Events", Class = DeletionStepClass.PkBySession, RowCount = 0 },
+            new()
+            {
+                Order = 1, Table = "Events", Class = DeletionStepClass.PkBySession, RowCount = 250,
+                Rows = Enumerable.Range(0, 250).Select(i => TableEntityDumpConverter.MapEntityToDump(
+                    new TableEntity($"{TenantId}_{SessionId}", $"evt-{i:D4}") { ["Message"] = $"message {i}" })).ToList(),
+            },
+            new()
+            {
+                Order = 15, Step = DeletionStepNames.SoftwareInventoryDecrement, Class = DeletionStepClass.Aggregate, RowCount = 1,
+                Decrements = new List<DeletionDecrementKey> { new() { Vendor = "Microsoft", Name = "Office", Version = "16.0" } },
+            },
+            new()
+            {
+                Order = 18, Step = DeletionStepNames.Tombstone, Class = DeletionStepClass.Final, RowCount = 2,
+                Rows = new List<DeletionRowDump> { new() { Pk = TenantId, Rk = "index" }, new() { Pk = TenantId, Rk = "session" } },
+            },
         },
         SchemaHash = "sha256:placeholder",
     };
-
-    /// <summary>
-    /// Captures the bytes + options written by Upload and replays them on Download. The
-    /// production overrides hit Azure Blob Storage; this fake bypasses the SDK entirely so
-    /// tests assert behaviour without sweating the BlobsModelFactory shape.
-    /// </summary>
-    private sealed class FakeBlobStorageService : BlobStorageService
-    {
-        public byte[]? LastWrittenBytes { get; private set; }
-        public BlobUploadOptions? LastWrittenOptions { get; private set; }
-        public Exception? UploadException { get; set; }
-
-        public FakeBlobStorageService()
-            : base(new BlobServiceClient("UseDevelopmentStorage=true"), NullLogger<BlobStorageService>.Instance, usesManagedIdentity: false)
-        {
-        }
-
-        protected internal override Task WriteDeletionManifestBlobAsync(
-            string blobName, byte[] gzipped, BlobUploadOptions options, CancellationToken cancellationToken)
-        {
-            if (UploadException != null) throw UploadException;
-            LastWrittenBytes = gzipped;
-            LastWrittenOptions = options;
-            return Task.CompletedTask;
-        }
-
-        protected internal override Task<(byte[] Gzipped, IDictionary<string, string>? Metadata)>
-            ReadDeletionManifestBlobAsync(string blobName, CancellationToken cancellationToken)
-        {
-            if (LastWrittenBytes == null)
-            {
-                throw new InvalidOperationException("Test must call UploadDeletionManifestAsync before DownloadDeletionManifestAsync.");
-            }
-            return Task.FromResult<(byte[], IDictionary<string, string>?)>(
-                (LastWrittenBytes, LastWrittenOptions?.Metadata));
-        }
-    }
 }

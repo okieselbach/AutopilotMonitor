@@ -67,11 +67,12 @@ namespace AutopilotMonitor.Shared.DataAccess
         /// Sessions older than <paramref name="cutoffDate"/> for a tenant, capped at
         /// <paramref name="maxResults"/> (server-bounded read). The retention fanout passes its
         /// per-run dispatch cap so it never materializes a backlog it cannot process in one run.
-        /// <paramref name="excludeInFlightDeletions"/> skips sessions whose DeletionState is a
-        /// lock state (Preparing/Queued/Running/Poisoned) without counting them toward the cap —
-        /// otherwise ≥cap permanently stuck sessions at the RowKey head starve the tail forever.
+        /// <paramref name="onlyDeletable"/> skips sessions whose DeletionState is a
+        /// lock state (Preparing/Queued/Running/Poisoned), or whose last deletion attempt failed and
+        /// still waits, without counting them toward the cap — otherwise ≥cap permanently stuck
+        /// sessions at the RowKey head starve the tail forever.
         /// </summary>
-        Task<List<SessionSummary>> GetSessionsOlderThanAsync(string tenantId, DateTime cutoffDate, int maxResults = int.MaxValue, bool excludeInFlightDeletions = false);
+        Task<List<SessionSummary>> GetSessionsOlderThanAsync(string tenantId, DateTime cutoffDate, int maxResults = int.MaxValue, bool onlyDeletable = false);
         /// <summary>
         /// Sessions whose StartedAt lies in [startDate, endDate), optionally scoped to one tenant.
         /// Cross-tenant (tenantId null) fans out one partition query per onboarded tenant.

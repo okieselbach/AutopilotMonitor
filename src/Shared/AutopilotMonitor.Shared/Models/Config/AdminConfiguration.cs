@@ -95,8 +95,8 @@ namespace AutopilotMonitor.Shared.Models
         public int DesktopDetectorNoCandidateTimeoutMinutes { get; set; } = 10;
 
         /// <summary>
-        /// Maintenance alarm threshold: sessions with more events than this value trigger an
-        /// ExcessiveSessionEvents ops alert (dispatched through the alert rules).
+        /// Maintenance alarm threshold: sessions with more events, signals or decision transitions than
+        /// this value trigger an ExcessiveSessionEvents ops alert (dispatched through the alert rules).
         /// 0 = disabled. Default: 2000 (largest real sessions observed are ~500).
         /// </summary>
         public int ExcessiveEventCountThreshold { get; set; } = 2000;

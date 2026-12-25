@@ -42,6 +42,7 @@ public class DeleteSessionFunctionTests
     [InlineData(SessionDeletionEnqueueOutcome.Poisoned,         HttpStatusCode.Conflict)]
     [InlineData(SessionDeletionEnqueueOutcome.KillSwitchActive, HttpStatusCode.ServiceUnavailable)]
     [InlineData(SessionDeletionEnqueueOutcome.CasExhausted,     HttpStatusCode.ServiceUnavailable)]
+    [InlineData(SessionDeletionEnqueueOutcome.BackingOff,       HttpStatusCode.ServiceUnavailable)]
     [InlineData(SessionDeletionEnqueueOutcome.SessionNotFound,  HttpStatusCode.NotFound)]
     public void MapEnqueueOutcomeToStatus_returns_expected_status(
         SessionDeletionEnqueueOutcome outcome, HttpStatusCode expected)
@@ -95,6 +96,26 @@ public class DeleteSessionFunctionTests
         Assert.Equal(Constants.ApiErrorCodes.CascadeAlreadyInFlight, body.Code);
         Assert.Equal(ManifestId, body.ManifestId);
         Assert.Equal("Running", body.DeletionState);
+    }
+
+    [Fact]
+    public void BuildV2ResponseBody_BackingOff_carries_its_code_and_the_wait_as_retry_after()
+    {
+        var now = new DateTime(2026, 12, 25, 12, 0, 0, DateTimeKind.Utc);
+        var result = new SessionDeletionEnqueueResult
+        {
+            Outcome = SessionDeletionEnqueueOutcome.BackingOff,
+            RetryAt = now.AddMinutes(10),
+        };
+
+        var body = Rejected(DeleteSessionFunction.BuildV2ResponseBody(result, SessionId));
+
+        Assert.Equal(Constants.ApiErrorCodes.DeletionBackingOff, body.Code);
+        Assert.Equal(600, DeleteSessionFunction.RetryAfterSeconds(result, now));
+        // The wait may end while the answer is written: never zero or negative.
+        Assert.Equal(1, DeleteSessionFunction.RetryAfterSeconds(result, now.AddHours(1)));
+        Assert.Null(DeleteSessionFunction.RetryAfterSeconds(
+            new SessionDeletionEnqueueResult { Outcome = SessionDeletionEnqueueOutcome.CasExhausted }, now));
     }
 
     [Fact]

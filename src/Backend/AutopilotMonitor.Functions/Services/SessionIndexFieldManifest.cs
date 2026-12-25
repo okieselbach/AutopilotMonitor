@@ -123,6 +123,16 @@ namespace AutopilotMonitor.Functions.Services
             "PendingActionsQueuedAt",
             "DeletionState",
             "PendingDeletionManifestId",
+            // Telemetry counters behind the per-session ceiling (SessionTelemetryLimiter).
+            "AdmittedEventCount",
+            "SignalCount",
+            "TransitionCount",
+            "TelemetryBytes",
+            "TelemetryCeilingAt",
+            // Failed deletion snapshots and the wait after them (SessionDeletionBackoff).
+            "DeletionFailureCount",
+            "DeletionLastFailedAt",
+            "DeletionLastFailure",
             // SESSION-OWNER-BINDING: device identity the session is bound to. Consumed only by the
             // agent write paths (which read the primary row anyway) — deliberately never mirrored
             // and never surfaced on SessionSummary, so no certificate identity travels to clients.

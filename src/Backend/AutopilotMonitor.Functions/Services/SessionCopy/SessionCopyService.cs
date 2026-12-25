@@ -229,8 +229,18 @@ namespace AutopilotMonitor.Functions.Services.SessionCopy
             }
 
             var actorRecord = new DeletionActor { Type = "admin", Actor = actor };
-            var manifest = await _manifests.BuildAsync(source, sourceSession, "session copy", actorRecord, new DeletionRetentionContext(), ct)
-                .ConfigureAwait(false);
+            DeletionManifest manifest;
+            try
+            {
+                manifest = await _manifests.BuildAsync(source, sourceSession, "session copy", actorRecord, new DeletionRetentionContext(), ct)
+                    .ConfigureAwait(false);
+            }
+            catch (DeletionManifestTooLargeException ex)
+            {
+                _logger.LogWarning(ex, "Session copy: source session is too large");
+                return Fail(HttpStatusCode.RequestEntityTooLarge, Constants.ApiErrorCodes.PayloadTooLarge,
+                    $"Session {sourceSession} is too large to copy.");
+            }
             var copySource = SessionCopySource.FromManifest(manifest);
             foreach (var (rowKey, row) in await SoftwareInventoryRows.ReadAsync(_store, copySource.TenantId, copySource.InventoryKeys, ct).ConfigureAwait(false))
                 copySource.InventoryRows[rowKey] = row;

@@ -50,9 +50,16 @@ namespace AutopilotMonitor.Functions.Services.Deletion
         /// Returns the outcome plus the residual sample to attach to the audit log. The caller
         /// (Handler) decides whether to throw on a non-clean outcome.
         /// </summary>
-        public virtual async Task<CascadeVerificationResult> VerifyAsync(DeletionManifest manifest, CancellationToken ct = default)
+        /// <param name="manifest">The manifest or its outline; only the steps are used, not their rows.</param>
+        /// <param name="readRowKeys">Reads the row keys of a step whose check is a lookup per key.</param>
+        /// <param name="ct">Cancels the pass.</param>
+        public virtual async Task<CascadeVerificationResult> VerifyAsync(
+            DeletionManifest manifest,
+            Func<DeletionStep, IAsyncEnumerable<IReadOnlyList<DeletionRowKey>>> readRowKeys,
+            CancellationToken ct = default)
         {
             if (manifest == null) throw new ArgumentNullException(nameof(manifest));
+            if (readRowKeys == null) throw new ArgumentNullException(nameof(readRowKeys));
 
             var residuals = new List<CascadeResidualKey>();
             var safeTenantId = ODataSanitizer.EscapeValue(manifest.TenantId);
@@ -76,7 +83,7 @@ namespace AutopilotMonitor.Functions.Services.Deletion
                         $"Manifest step Order={step.Order} Class={step.Class} has no Table — verification cannot proceed.");
                 }
 
-                var found = await VerifyStepAsync(step, safeTenantId, safeSessionId, manifest.SessionId, ct);
+                var found = await VerifyStepAsync(step, readRowKeys, safeTenantId, safeSessionId, manifest.SessionId, ct);
                 if (found.Count == 0) continue;
 
                 _logger.LogWarning(
@@ -100,7 +107,8 @@ namespace AutopilotMonitor.Functions.Services.Deletion
         }
 
         private async Task<List<CascadeResidualKey>> VerifyStepAsync(
-            DeletionStep step, string safeTenantId, string safeSessionId, string sessionId, CancellationToken ct)
+            DeletionStep step, Func<DeletionStep, IAsyncEnumerable<IReadOnlyList<DeletionRowKey>>> readRowKeys,
+            string safeTenantId, string safeSessionId, string sessionId, CancellationToken ct)
         {
             var found = new List<CascadeResidualKey>();
             var table = step.Table!;
@@ -130,16 +138,19 @@ namespace AutopilotMonitor.Functions.Services.Deletion
                 }
 
                 case DeletionStepClass.PkRkExact:
+                case DeletionStepClass.DiscriminatorPkRkExact:
                 {
-                    // The manifest stamped (PK, RK) at preflight; verification is the same lookup.
-                    foreach (var row in step.Rows)
+                    // The manifest stamped (PK, RK) at preflight; verification is the same lookup
+                    // per key (§12-Q8: manifest-key only, no scan).
+                    if (step.RowCount == 0) break;
+                    await foreach (var keys in readRowKeys(step).WithCancellation(ct))
                     {
-                        ct.ThrowIfCancellationRequested();
-                        var entity = await _reader.GetEntityOrNullAsync(table, row.Pk, row.Rk, ct);
-                        if (entity != null)
+                        foreach (var key in keys)
                         {
-                            found.Add(new CascadeResidualKey(table, row.Pk, row.Rk));
-                            if (found.Count >= MaxResidualSampleSize) break;
+                            ct.ThrowIfCancellationRequested();
+                            if (await _reader.GetEntityOrNullAsync(table, key.Pk, key.Rk, ct) == null) continue;
+                            found.Add(new CascadeResidualKey(table, key.Pk, key.Rk));
+                            if (found.Count >= MaxResidualSampleSize) return found;
                         }
                     }
                     break;
@@ -154,22 +165,6 @@ namespace AutopilotMonitor.Functions.Services.Deletion
                         if (entity.RowKey != null && entity.RowKey.EndsWith(suffix, StringComparison.Ordinal))
                         {
                             found.Add(new CascadeResidualKey(table, entity.PartitionKey ?? string.Empty, entity.RowKey));
-                            if (found.Count >= MaxResidualSampleSize) break;
-                        }
-                    }
-                    break;
-                }
-
-                case DeletionStepClass.DiscriminatorPkRkExact:
-                {
-                    // §12-Q8: manifest-key only — direct GetEntity per (PK, RK).
-                    foreach (var row in step.Rows)
-                    {
-                        ct.ThrowIfCancellationRequested();
-                        var entity = await _reader.GetEntityOrNullAsync(table, row.Pk, row.Rk, ct);
-                        if (entity != null)
-                        {
-                            found.Add(new CascadeResidualKey(table, row.Pk, row.Rk));
                             if (found.Count >= MaxResidualSampleSize) break;
                         }
                     }

@@ -52,8 +52,8 @@ namespace AutopilotMonitor.Functions.DataAccess.TableStorage
         public Task<int> DeleteTenantAuditLogsOlderThanAsync(string tenantId, DateTime cutoffUtc)
             => _storage.DeleteTenantAuditLogsOlderThanAsync(tenantId, cutoffUtc);
 
-        public Task<List<SessionSummary>> GetSessionsOlderThanAsync(string tenantId, DateTime cutoffDate, int maxResults = int.MaxValue, bool excludeInFlightDeletions = false)
-            => _storage.GetSessionsOlderThanAsync(tenantId, cutoffDate, maxResults, excludeInFlightDeletions);
+        public Task<List<SessionSummary>> GetSessionsOlderThanAsync(string tenantId, DateTime cutoffDate, int maxResults = int.MaxValue, bool onlyDeletable = false)
+            => _storage.GetSessionsOlderThanAsync(tenantId, cutoffDate, maxResults, onlyDeletable);
 
         public Task<List<SessionSummary>> GetSessionsByDateRangeAsync(DateTime startDate, DateTime endDate, string? tenantId = null, CancellationToken cancellationToken = default)
             => _storage.GetSessionsByDateRangeAsync(startDate, endDate, tenantId, cancellationToken);

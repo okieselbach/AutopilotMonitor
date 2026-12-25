@@ -31,7 +31,7 @@ public class SessionDeletionPr3CodexFixesTests
     // ============================================================ F3: SchemaHash consistency ====
 
     [Fact]
-    public async Task BuildAsync_preallocated_manifestId_is_used_and_schemaHash_is_consistent()
+    public async Task WriteAsync_preallocated_manifestId_is_used_and_schemaHash_is_consistent()
     {
         // Plan §3 / Codex F3: producer pre-allocates the ManifestId so the snapshot blob path
         // matches its CAS marker. Builder must stamp the supplied ID *before* hashing so a
@@ -49,31 +49,28 @@ public class SessionDeletionPr3CodexFixesTests
         var builder = new DeletionManifestBuilder(reader.Object);
 
         const string preAllocated = "PR3-PREALLOCATED-MANIFEST-ID";
-        var manifest = await builder.BuildAsync(
-            TenantId, SessionId, "admin_delete",
+        using var written = new System.IO.MemoryStream();
+        var outline = await builder.WriteAsync(
+            written, TenantId, SessionId, "admin_delete",
             new DeletionActor { Type = "admin", Actor = "alice@example.com" },
             new DeletionRetentionContext(),
             cancellationToken: CancellationToken.None,
             preAllocatedManifestId: preAllocated);
 
-        Assert.Equal(preAllocated, manifest.ManifestId);
+        Assert.Equal(preAllocated, outline.Manifest.ManifestId);
 
-        // Re-compute the schema hash with the SAME logic the builder uses (SchemaHash blanked).
-        var savedHash = manifest.SchemaHash;
-        manifest.SchemaHash = string.Empty;
-        var json = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(manifest, new System.Text.Json.JsonSerializerOptions
-        {
-            PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.CamelCase,
-            DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull,
-            WriteIndented = false,
-        });
-        using var sha = System.Security.Cryptography.SHA256.Create();
-        var expected = "sha256:" + Convert.ToHexString(sha.ComputeHash(json)).ToLowerInvariant();
-        manifest.SchemaHash = savedHash;
+        // Re-compute the schema hash the way any reader of the blob can: over everything the
+        // document says before the hash itself.
+        var json = System.Text.Encoding.UTF8.GetString(written.ToArray());
+        var hashed = json[..json.LastIndexOf(",\"schemaHash\"", StringComparison.Ordinal)];
+        var expected = "sha256:" + Convert.ToHexString(
+            System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(hashed))).ToLowerInvariant();
 
         // The hash MUST match the manifest content as-shipped (with the pre-allocated ManifestId).
         // Pre-fix: hash was over an internally-generated ID then producer overwrote → mismatch.
-        Assert.Equal(expected, manifest.SchemaHash);
+        Assert.Contains(preAllocated, hashed);
+        Assert.Equal(expected, outline.Manifest.SchemaHash);
+        Assert.EndsWith($"\"schemaHash\":\"{expected}\"}}", json);
     }
 
     [Fact]
@@ -218,7 +215,7 @@ public class SessionDeletionPr3CodexFixesTests
 
             Sut = new SessionDeletionProducer(
                 Storage.Object, Builder.Object, Blob.Object,
-                AdminConfig.Object, Maintenance.Object, Queue.Object,
+                AdminConfig.Object, Maintenance.Object, TestNotifications.CapturingOpsEvents(new List<OpsEventEntry>()), Queue.Object,
                 NullLogger<SessionDeletionProducer>.Instance);
         }
 

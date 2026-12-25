@@ -313,14 +313,18 @@ public class SessionDeletionMaintenanceFunctionTests
             .Setup(b => b.DeletionProgressBlobExistsAsync(TenantA, SessionA2, Manifest1 + "X", It.IsAny<CancellationToken>()))
             .ReturnsAsync(true);
         harness.StorageMock
-            .Setup(s => s.RevertStalePreparingToNoneAsync(TenantA, SessionA1, Manifest1, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(true);
+            .Setup(s => s.ReleaseFailedPreparingAsync(TenantA, SessionA1, Manifest1, It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(2);
 
         await harness.Sut.RunCoreAsync("Test", CancellationToken.None);
 
-        harness.StorageMock.Verify(s => s.RevertStalePreparingToNoneAsync(TenantA, SessionA1, Manifest1, It.IsAny<CancellationToken>()), Times.Once);
-        harness.StorageMock.Verify(s => s.RevertStalePreparingToNoneAsync(TenantA, SessionA2, Manifest1 + "X", It.IsAny<CancellationToken>()), Times.Never);
+        harness.StorageMock.Verify(s => s.ReleaseFailedPreparingAsync(TenantA, SessionA1, Manifest1, It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Once);
+        harness.StorageMock.Verify(s => s.ReleaseFailedPreparingAsync(TenantA, SessionA2, Manifest1 + "X", It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
         Assert.Contains(harness.AuditCalls, a => a.Action == "deletion_state_recovered_from_preparing" && a.EntityId == SessionA1);
+        // The process that prepared the snapshot is gone, so this run reports its failure.
+        var alert = Assert.Single(harness.OpsEvents, e => e.EventName == "SessionDeletionSnapshotFailed");
+        Assert.Contains(SessionA1, alert.Message);
+        Assert.Contains("the process ended before the snapshot was complete", alert.Details);
     }
 
     [Fact]
@@ -334,7 +338,7 @@ public class SessionDeletionMaintenanceFunctionTests
 
         await harness.Sut.RunCoreAsync("Test", CancellationToken.None);
 
-        harness.StorageMock.Verify(s => s.RevertStalePreparingToNoneAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
+        harness.StorageMock.Verify(s => s.ReleaseFailedPreparingAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
     // ============================================================ Harness ====
@@ -364,8 +368,8 @@ public class SessionDeletionMaintenanceFunctionTests
             StorageMock = new Mock<TableStorageService>(Mock.Of<TableServiceClient>(), NullLogger<TableStorageService>.Instance);
             StorageMock.Setup(s => s.GetSessionsByDeletionStateAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
                 .Returns((string state, CancellationToken _) => EnumerateAsync(_sessionsByState.TryGetValue(state, out var rows) ? rows : new List<TableEntity>()));
-            StorageMock.Setup(s => s.RevertStalePreparingToNoneAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
-                .ReturnsAsync(true);
+            StorageMock.Setup(s => s.ReleaseFailedPreparingAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+                .ReturnsAsync(1);
             // Codex F3: tombstone-marker pruning runs every maintenance tick; default to an empty
             // stream so unrelated tests don't need to populate it.
             StorageMock.Setup(s => s.EnumerateExpiredSessionTombstonesAsync(It.IsAny<DateTime>(), It.IsAny<CancellationToken>()))

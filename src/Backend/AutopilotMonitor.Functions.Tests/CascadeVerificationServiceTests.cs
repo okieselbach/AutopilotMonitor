@@ -6,6 +6,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Azure.Data.Tables;
 using AutopilotMonitor.Functions.Services.Deletion;
+using AutopilotMonitor.Functions.Tests.Helpers;
 using AutopilotMonitor.Shared.Models.Deletion;
 using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
@@ -30,7 +31,7 @@ public class CascadeVerificationServiceTests
         var sut = new CascadeVerificationService(reader, NullLogger<CascadeVerificationService>.Instance);
         var manifest = BuildManifestWithAllClasses();
 
-        var result = await sut.VerifyAsync(manifest);
+        var result = await sut.VerifyAsync(manifest, step => DeletionManifestFakes.ReadKeys(manifest, step));
 
         Assert.True(result.IsClean);
         Assert.Empty(result.Residuals);
@@ -51,7 +52,7 @@ public class CascadeVerificationServiceTests
             },
         };
 
-        await sut.VerifyAsync(manifest);
+        await sut.VerifyAsync(manifest, step => DeletionManifestFakes.ReadKeys(manifest, step));
 
         var call = Assert.Single(reader.QueryCalls);
         Assert.Equal("Events", call.Table);
@@ -73,7 +74,7 @@ public class CascadeVerificationServiceTests
             },
         };
 
-        await sut.VerifyAsync(manifest);
+        await sut.VerifyAsync(manifest, step => DeletionManifestFakes.ReadKeys(manifest, step));
 
         var call = Assert.Single(reader.QueryCalls);
         Assert.Equal($"PartitionKey eq '{TenantId}' and SessionId eq '{SessionId}'", call.Filter);
@@ -98,7 +99,7 @@ public class CascadeVerificationServiceTests
             },
         };
 
-        await sut.VerifyAsync(manifest);
+        await sut.VerifyAsync(manifest, step => DeletionManifestFakes.ReadKeys(manifest, step));
 
         Assert.Empty(reader.QueryCalls);
         var get = Assert.Single(reader.GetCalls);
@@ -132,7 +133,7 @@ public class CascadeVerificationServiceTests
             },
         };
 
-        await sut.VerifyAsync(manifest);
+        await sut.VerifyAsync(manifest, step => DeletionManifestFakes.ReadKeys(manifest, step));
 
         Assert.Empty(reader.QueryCalls); // no tenant-prefix scan
         Assert.Equal(2, reader.GetCalls.Count);
@@ -160,7 +161,7 @@ public class CascadeVerificationServiceTests
             },
         };
 
-        var result = await sut.VerifyAsync(manifest);
+        var result = await sut.VerifyAsync(manifest, step => DeletionManifestFakes.ReadKeys(manifest, step));
 
         var call = Assert.Single(reader.QueryCalls);
         Assert.Contains($"PartitionKey ge '{TenantId}_'", call.Filter);
@@ -186,7 +187,7 @@ public class CascadeVerificationServiceTests
             },
         };
 
-        await sut.VerifyAsync(manifest);
+        await sut.VerifyAsync(manifest, step => DeletionManifestFakes.ReadKeys(manifest, step));
 
         var call = Assert.Single(reader.QueryCalls);
         Assert.Contains($"PartitionKey ge '{TenantId}_'", call.Filter);
@@ -217,7 +218,7 @@ public class CascadeVerificationServiceTests
             },
         };
 
-        var result = await sut.VerifyAsync(manifest);
+        var result = await sut.VerifyAsync(manifest, step => DeletionManifestFakes.ReadKeys(manifest, step));
 
         Assert.True(result.IsClean);
         Assert.Empty(reader.QueryCalls);
@@ -247,7 +248,7 @@ public class CascadeVerificationServiceTests
             },
         };
 
-        var result = await sut.VerifyAsync(manifest);
+        var result = await sut.VerifyAsync(manifest, step => DeletionManifestFakes.ReadKeys(manifest, step));
 
         Assert.True(result.IsClean);
         Assert.Empty(reader.QueryCalls);
@@ -273,7 +274,7 @@ public class CascadeVerificationServiceTests
             },
         };
 
-        var result = await sut.VerifyAsync(manifest);
+        var result = await sut.VerifyAsync(manifest, step => DeletionManifestFakes.ReadKeys(manifest, step));
 
         Assert.False(result.IsClean);
         var residual = Assert.Single(result.Residuals);
@@ -300,7 +301,7 @@ public class CascadeVerificationServiceTests
             },
         };
 
-        var result = await sut.VerifyAsync(manifest);
+        var result = await sut.VerifyAsync(manifest, step => DeletionManifestFakes.ReadKeys(manifest, step));
 
         Assert.False(result.IsClean);
         Assert.Equal(CascadeVerificationService.MaxResidualSampleSize, result.Residuals.Count);
@@ -332,7 +333,7 @@ public class CascadeVerificationServiceTests
             },
         };
 
-        var result = await sut.VerifyAsync(manifest);
+        var result = await sut.VerifyAsync(manifest, step => DeletionManifestFakes.ReadKeys(manifest, step));
 
         Assert.False(result.IsClean);
         // Only Events was queried; RuleResults short-circuited.

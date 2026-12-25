@@ -97,6 +97,7 @@ namespace AutopilotMonitor.Functions.Services.Deletion
             public int TenantsFailed { get; set; }         // tenant skipped on an exception (e.g. unreadable config) — nothing deleted
             public int SessionsEnqueued { get; set; }     // enqueued for cascade
             public int SessionsSkipped { get; set; }       // already locked / poisoned / kill-switch / etc.
+            public int SessionsFailed { get; set; }        // the attempt threw; the session is recorded and waits (SessionDeletionBackoff)
             public int RateLimitedTenants { get; set; }    // tenants that hit MaxEnqueuesPerTenantPerRun
             public bool AbortedByKillSwitch { get; set; }  // kill-switch flipped mid-run
             public bool AbortedByBudget { get; set; }      // run-budget deadline crossed mid-run
@@ -218,12 +219,13 @@ namespace AutopilotMonitor.Functions.Services.Deletion
             // every run is wasted I/O that grows with the backlog. The "+1" is a cheap probe that
             // lets us tell "exactly cap eligible, done" from "cap+ eligible, more deferred" without
             // scanning the rest — it is observability only and is never dispatched.
-            // excludeInFlightDeletions: sessions already locked in a deletion state (Poisoned /
+            // onlyDeletable: sessions already locked in a deletion state (Poisoned /
             // stranded Queued are never auto-cleared) must not occupy slots in the capped head —
-            // ≥cap of them at the RowKey front would otherwise starve the tail on every run.
+            // ≥cap of them at the RowKey front would otherwise starve the tail on every run. The same
+            // holds for sessions whose last attempt failed and that still wait.
             const int fetchLimit = MaxEnqueuesPerTenantPerRun + 1;
             var oldSessions = await _maintenanceRepo.GetSessionsOlderThanAsync(
-                tenantId, cutoffUtc, fetchLimit, excludeInFlightDeletions: true).ConfigureAwait(false);
+                tenantId, cutoffUtc, fetchLimit, onlyDeletable: true).ConfigureAwait(false);
             bool moreRemaining = oldSessions.Count > MaxEnqueuesPerTenantPerRun;
 
             if (oldSessions.Count == 0)
@@ -235,6 +237,7 @@ namespace AutopilotMonitor.Functions.Services.Deletion
             int processed = 0;
             int enqueued = 0;
             int skipped = 0;
+            int failed = 0;
 
             foreach (var session in oldSessions)
             {
@@ -276,7 +279,24 @@ namespace AutopilotMonitor.Functions.Services.Deletion
                     break;
                 }
 
-                var outcome = await EnqueueAsync(session, cancellationToken).ConfigureAwait(false);
+                SessionDeletionEnqueueOutcome? outcome;
+                try
+                {
+                    outcome = await EnqueueAsync(session, cancellationToken).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    // One session must not hold back the rest of the tenant. The producer has
+                    // recorded the failure on the row and in the ops events.
+                    _logger.LogError(ex,
+                        "SessionRetentionFanout: session {SessionId} of {TenantId} could not be queued for deletion — continuing with the next session",
+                        session.SessionId, tenantId);
+                    outcome = null;
+                }
 
                 // The producer's own kill-switch check (Step 0) flipped between our pre-check
                 // and the producer call. Abort the inner loop AND mark the fanout aborted so
@@ -295,7 +315,8 @@ namespace AutopilotMonitor.Functions.Services.Deletion
 
                 // Live counters on the shared result (in addition to the per-tenant locals used
                 // for the audit entry) so the maintenance watchdog reports real progress.
-                if (outcome == SessionDeletionEnqueueOutcome.Enqueued) { enqueued++; result.SessionsEnqueued++; }
+                if (outcome == null) { failed++; result.SessionsFailed++; }
+                else if (outcome == SessionDeletionEnqueueOutcome.Enqueued) { enqueued++; result.SessionsEnqueued++; }
                 else { skipped++; result.SessionsSkipped++; }
 
                 processed++;
@@ -315,8 +336,8 @@ namespace AutopilotMonitor.Functions.Services.Deletion
             if (enqueued == 0 && moreRemaining && !result.AbortedByKillSwitch)
             {
                 _logger.LogWarning(
-                    "Tenant {TenantId}: retention fanout enqueued 0 of {Processed} dispatchable sessions with more remaining — no progress this run (skipped={Skipped})",
-                    tenantId, processed, skipped);
+                    "Tenant {TenantId}: retention fanout enqueued 0 of {Processed} dispatchable sessions with more remaining — no progress this run (skipped={Skipped}, failed={Failed})",
+                    tenantId, processed, skipped, failed);
             }
 
             // result.SessionsEnqueued / SessionsSkipped are already bumped live inside the loop.
@@ -336,13 +357,14 @@ namespace AutopilotMonitor.Functions.Services.Deletion
                     { "MoreRemaining", moreRemaining.ToString() },
                     { "Enqueued", enqueued.ToString() },
                     { "Skipped", skipped.ToString() },
+                    { "Failed", failed.ToString() },
                     { "AbortedByKillSwitch", result.AbortedByKillSwitch.ToString() },
                     { "AbortedByBudget", result.AbortedByBudget.ToString() },
                 }).ConfigureAwait(false);
 
             _logger.LogInformation(
-                "Tenant {TenantId}: retention fanout — cutoff={Cutoff:o} eligibleThisRun={Eligible} moreRemaining={More} enqueued={Enqueued} skipped={Skipped}",
-                tenantId, cutoffUtc, Math.Min(oldSessions.Count, MaxEnqueuesPerTenantPerRun), moreRemaining, enqueued, skipped);
+                "Tenant {TenantId}: retention fanout — cutoff={Cutoff:o} eligibleThisRun={Eligible} moreRemaining={More} enqueued={Enqueued} skipped={Skipped} failed={Failed}",
+                tenantId, cutoffUtc, Math.Min(oldSessions.Count, MaxEnqueuesPerTenantPerRun), moreRemaining, enqueued, skipped, failed);
         }
 
         /// <summary>
@@ -421,6 +443,11 @@ namespace AutopilotMonitor.Functions.Services.Deletion
                     _logger.LogWarning(
                         "Retention fanout: ETag-CAS exhausted for session {SessionId} — will retry next run",
                         session.SessionId);
+                    return result.Outcome;
+                case SessionDeletionEnqueueOutcome.BackingOff:
+                    _logger.LogInformation(
+                        "Retention fanout: earlier attempts to delete session {SessionId} failed — waiting until {RetryAt:o}",
+                        session.SessionId, result.RetryAt);
                     return result.Outcome;
                 default:
                     _logger.LogError(

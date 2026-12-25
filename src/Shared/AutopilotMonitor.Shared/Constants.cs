@@ -588,6 +588,8 @@ namespace AutopilotMonitor.Shared
             public const string CascadePoisonedUseRestore = "CascadePoisonedUseRestore";
             public const string KillSwitchActive = "KillSwitchActive";
             public const string CasExhaustedRetryLater = "CasExhaustedRetryLater";
+            /// <summary>503 with Retry-After: an earlier attempt failed and the wait after it is not over.</summary>
+            public const string DeletionBackingOff = "DeletionBackingOff";
 
             // ── queued operator runs (backup trigger, session-deletion maintenance trigger) ──
             /// <summary>409: a run of the same kind already holds the lease.</summary>

@@ -1,5 +1,6 @@
 using System.IO.Compression;
 using System.Net;
+using System.Text.Json;
 using AutopilotMonitor.Shared;
 using AutopilotMonitor.Shared.Models;
 using AutopilotMonitor.Functions.Helpers;
@@ -43,25 +44,27 @@ public static class ResponseHelper
     }
 
     /// <summary>
-    /// 200 OK with <paramref name="content"/> gzip-compressed as a file attachment (<c>application/gzip</c>): a
-    /// download an operator saves, never an API body a client parses.
+    /// 200 OK with <paramref name="value"/> as gzip-compressed JSON in a file attachment (<c>application/gzip</c>): a
+    /// download an operator saves, never an API body a client parses. Serialized straight into the response body, so
+    /// neither the JSON nor its gzip is ever held as a whole.
     /// </summary>
-    public static async Task<HttpResponseData> GzipAttachmentAsync(this HttpRequestData req, byte[] content, string fileName)
+    public static async Task<HttpResponseData> GzipJsonAttachmentAsync<T>(
+        this HttpRequestData req, T value, JsonSerializerOptions options, string fileName, CancellationToken cancellationToken = default)
     {
-        byte[] gzipped;
-        using (var output = new MemoryStream())
+        var response = req.GzipAttachment(fileName);
+        await using (var gzip = new GZipStream(response.Body, CompressionLevel.Optimal, leaveOpen: true))
         {
-            using (var gzip = new GZipStream(output, CompressionLevel.Optimal, leaveOpen: true))
-            {
-                await gzip.WriteAsync(content, 0, content.Length);
-            }
-            gzipped = output.ToArray();
+            await JsonSerializer.SerializeAsync(gzip, value, options, cancellationToken);
         }
+        return response;
+    }
 
+    /// <summary>200 OK as a gzip file attachment (<c>application/gzip</c>) whose compressed bytes the caller writes to the body.</summary>
+    public static HttpResponseData GzipAttachment(this HttpRequestData req, string fileName)
+    {
         var response = req.CreateResponse(HttpStatusCode.OK);
         response.Headers.Add("Content-Type", "application/gzip");
         response.Headers.Add("Content-Disposition", $"attachment; filename=\"{fileName}\"");
-        await response.Body.WriteAsync(gzipped, 0, gzipped.Length);
         return response;
     }
 

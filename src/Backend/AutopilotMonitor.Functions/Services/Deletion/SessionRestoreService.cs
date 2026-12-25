@@ -109,26 +109,26 @@ namespace AutopilotMonitor.Functions.Services.Deletion
                 "SessionRestoreService: starting restore for tenant={TenantId} session={SessionId} manifestId={ManifestId} actor={Actor}",
                 tenantId, sessionId, manifestId, actor);
 
-            // (2) Download manifest (SHA-verified) + progress. PR4c F6: use the with-Sha variant
-            // and verify the snapshot↔progress binding once both blobs are loaded (plan §3).
-            DeletionManifest manifest;
-            string snapshotSha;
+            // (2) Verify the snapshot (whole-blob SHA) + download progress, then check the
+            // snapshot↔progress binding (plan §3). Only the outline stays in memory; the rows are
+            // read again in batches while they are restored.
+            DeletionManifestSnapshot snapshot;
             DeletionProgress progress;
             string progressEtag;
             try
             {
-                (manifest, snapshotSha) = await _blob.DownloadDeletionManifestWithShaAsync(tenantId, sessionId, manifestId, ct).ConfigureAwait(false);
+                snapshot = await _blob.OpenDeletionManifestAsync(tenantId, sessionId, manifestId, ct).ConfigureAwait(false);
                 (progress, progressEtag) = await _blob.DownloadDeletionProgressAsync(tenantId, sessionId, manifestId, ct).ConfigureAwait(false);
 
                 // PR4c F6: enforce the snapshot↔progress SHA binding. Producer wrote the manifest's
                 // SHA into progress.SnapshotSha256 at upload time; if they diverge, the artifacts
                 // were tampered with or the producer crashed in a bad way.
                 if (!string.IsNullOrEmpty(progress.SnapshotSha256)
-                    && !string.Equals(progress.SnapshotSha256, snapshotSha, StringComparison.OrdinalIgnoreCase))
+                    && !string.Equals(progress.SnapshotSha256, snapshot.Sha256Hex, StringComparison.OrdinalIgnoreCase))
                 {
                     throw new InvalidDataException(
                         $"Snapshot/progress SHA binding mismatch: progress.SnapshotSha256={progress.SnapshotSha256} " +
-                        $"manifest SHA={snapshotSha} — corruption signal.");
+                        $"manifest SHA={snapshot.Sha256Hex} — corruption signal.");
                 }
             }
             catch (Azure.RequestFailedException ex) when (ex.Status == 404)
@@ -149,6 +149,8 @@ namespace AutopilotMonitor.Functions.Services.Deletion
                 result.DurationMs = sw.ElapsedMilliseconds;
                 return result;
             }
+
+            var manifest = snapshot.Manifest;
 
             // (3) Read Sessions row, dispatch by state (§13.4 table).
             var sessionRow = await _storage.GetSessionRowAsync(tenantId, sessionId, ct).ConfigureAwait(false);
@@ -224,8 +226,8 @@ namespace AutopilotMonitor.Functions.Services.Deletion
                 foreach (var step in manifest.Steps)
                 {
                     if (step.Class == DeletionStepClass.Aggregate || step.Class == DeletionStepClass.Final) continue;
-                    if (string.IsNullOrEmpty(step.Table) || step.Rows.Count == 0) continue;
-                    result.WouldRestoreByTable[step.Table!] = step.Rows.Count;
+                    if (string.IsNullOrEmpty(step.Table) || step.RowCount == 0) continue;
+                    result.WouldRestoreByTable[step.Table!] = step.RowCount;
                 }
                 // Tombstone rows: split by Sessions vs SessionsIndex.
                 var tombstone = manifest.Steps.FirstOrDefault(s => s.Class == DeletionStepClass.Final);
@@ -249,7 +251,7 @@ namespace AutopilotMonitor.Functions.Services.Deletion
             if (mode == "full")
             {
                 (progress, progressEtag) = await RunFullRestoreAsync(
-                    tenantId, sessionId, manifestId, manifest, progress, progressEtag, result, ct).ConfigureAwait(false);
+                    tenantId, sessionId, manifestId, snapshot, progress, progressEtag, result, ct).ConfigureAwait(false);
 
                 // Codex F3: Full-restore re-inserted the Sessions row. The tombstone marker was
                 // the only thing standing between fresh agent ingest and the just-restored session
@@ -260,7 +262,7 @@ namespace AutopilotMonitor.Functions.Services.Deletion
             else
             {
                 (progress, progressEtag) = await RunPartialRestoreAsync(
-                    tenantId, sessionId, manifestId, manifest, progress, progressEtag, result, ct).ConfigureAwait(false);
+                    tenantId, sessionId, manifestId, snapshot, progress, progressEtag, result, ct).ConfigureAwait(false);
                 if (result.Outcome == SessionRestoreOutcome.RejectCasConflictOnClear)
                 {
                     result.DurationMs = sw.ElapsedMilliseconds;
@@ -300,12 +302,12 @@ namespace AutopilotMonitor.Functions.Services.Deletion
         /// </summary>
         private async Task<(DeletionProgress, string)> RunFullRestoreAsync(
             string tenantId, string sessionId, string manifestId,
-            DeletionManifest manifest, DeletionProgress progress, string progressEtag,
+            DeletionManifestSnapshot snapshot, DeletionProgress progress, string progressEtag,
             SessionRestoreResult result, CancellationToken ct)
         {
             // Pass 1: every non-FINAL step in REVERSE cascade order (17 → 16 → … → 1).
             // AGGREGATE re-increment uses per-key idempotency (PR4c F4).
-            foreach (var step in manifest.Steps
+            foreach (var step in snapshot.Manifest.Steps
                 .Where(s => s.Class != DeletionStepClass.Final)
                 .OrderByDescending(s => s.Order))
             {
@@ -324,14 +326,8 @@ namespace AutopilotMonitor.Functions.Services.Deletion
                     case DeletionStepClass.DiscriminatorPkRkSuffix:
                     case DeletionStepClass.DiscriminatorPkRkExact:
                     case DeletionStepClass.DiscriminatorPkProp:
-                    {
-                        if (string.IsNullOrEmpty(step.Table) || step.Rows.Count == 0) break;
-                        var res = await _storage.RestoreRowsByExactKeysInBatchesAsync(
-                            step.Table!, step.Rows, RestoreMode.Full, ct).ConfigureAwait(false);
-                        AddCount(result.RowsRestoredByTable, step.Table!, res.Restored);
-                        AddCount(result.RowsSkippedByTable, step.Table!, res.Skipped);
+                        await RestoreStepRowsAsync(snapshot, step, RestoreMode.Full, result, ct).ConfigureAwait(false);
                         break;
-                    }
 
                     default:
                         throw new InvalidOperationException($"Unsupported step.Class='{step.Class}' in restore (Order={step.Order}).");
@@ -340,7 +336,7 @@ namespace AutopilotMonitor.Functions.Services.Deletion
 
             // Pass 2: FINAL step in BUILDER ORDER (SessionsIndex first, Sessions LAST).
             // Builder emits [SessionsIndex, Sessions] (DeletionManifestBuilder.AddTombstoneStep).
-            var tombstone = manifest.Steps.FirstOrDefault(s => s.Class == DeletionStepClass.Final);
+            var tombstone = snapshot.Manifest.Steps.FirstOrDefault(s => s.Class == DeletionStepClass.Final);
             if (tombstone != null)
             {
                 foreach (var row in tombstone.Rows)
@@ -361,7 +357,7 @@ namespace AutopilotMonitor.Functions.Services.Deletion
 
         private async Task<(DeletionProgress, string)> RunPartialRestoreAsync(
             string tenantId, string sessionId, string manifestId,
-            DeletionManifest manifest, DeletionProgress progress, string progressEtag,
+            DeletionManifestSnapshot snapshot, DeletionProgress progress, string progressEtag,
             SessionRestoreResult result, CancellationToken ct)
         {
             // Re-increment policy in partial-restore: the AGGREGATE step's CompletedSteps marker
@@ -373,7 +369,7 @@ namespace AutopilotMonitor.Functions.Services.Deletion
             // decrement call) — re-increment exactly those keys.
 
             // Pass 1: every non-FINAL step in REVERSE cascade order.
-            foreach (var step in manifest.Steps
+            foreach (var step in snapshot.Manifest.Steps
                 .Where(s => s.Class != DeletionStepClass.Final)
                 .OrderByDescending(s => s.Order))
             {
@@ -414,14 +410,8 @@ namespace AutopilotMonitor.Functions.Services.Deletion
                     case DeletionStepClass.DiscriminatorPkRkSuffix:
                     case DeletionStepClass.DiscriminatorPkRkExact:
                     case DeletionStepClass.DiscriminatorPkProp:
-                    {
-                        if (string.IsNullOrEmpty(step.Table) || step.Rows.Count == 0) break;
-                        var res = await _storage.RestoreRowsByExactKeysInBatchesAsync(
-                            step.Table!, step.Rows, RestoreMode.Partial, ct).ConfigureAwait(false);
-                        AddCount(result.RowsRestoredByTable, step.Table!, res.Restored);
-                        AddCount(result.RowsSkippedByTable, step.Table!, res.Skipped);
+                        await RestoreStepRowsAsync(snapshot, step, RestoreMode.Partial, result, ct).ConfigureAwait(false);
                         break;
-                    }
 
                     default:
                         throw new InvalidOperationException($"Unsupported step.Class='{step.Class}' in restore (Order={step.Order}).");
@@ -433,7 +423,7 @@ namespace AutopilotMonitor.Functions.Services.Deletion
             // poisoned before tombstone) → 409-skip each. The Sessions LAST ordering doesn't
             // matter in the typical partial case (both rows already there), but stays consistent
             // with the full-restore order for retry-after-partial-fail safety.
-            var tombstone = manifest.Steps.FirstOrDefault(s => s.Class == DeletionStepClass.Final);
+            var tombstone = snapshot.Manifest.Steps.FirstOrDefault(s => s.Class == DeletionStepClass.Final);
             if (tombstone != null)
             {
                 foreach (var row in tombstone.Rows)
@@ -467,6 +457,19 @@ namespace AutopilotMonitor.Functions.Services.Deletion
             }
 
             return (progress, progressEtag);
+        }
+
+        /// <summary>Re-inserts the rows of one table step, batch by batch from the verified snapshot.</summary>
+        private async Task RestoreStepRowsAsync(
+            DeletionManifestSnapshot snapshot, DeletionStep step, RestoreMode mode, SessionRestoreResult result, CancellationToken ct)
+        {
+            if (string.IsNullOrEmpty(step.Table) || step.RowCount == 0) return;
+            await foreach (var rows in _blob.ReadDeletionManifestRowsAsync(snapshot, step, ct).ConfigureAwait(false))
+            {
+                var res = await _storage.RestoreRowsByExactKeysInBatchesAsync(step.Table!, rows, mode, ct).ConfigureAwait(false);
+                AddCount(result.RowsRestoredByTable, step.Table!, res.Restored);
+                AddCount(result.RowsSkippedByTable, step.Table!, res.Skipped);
+            }
         }
 
         /// <summary>

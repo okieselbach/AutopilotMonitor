@@ -689,6 +689,7 @@
     "SessionDeletionMaintenanceFailed",
     "SessionDeletionStrandedQueued",
     "SessionDeletionPoisoned",
+    "SessionDeletionSnapshotFailed",
     "SessionDeletionMaintenanceCompleted",
     "SessionDeletionMaintenanceFanoutSkipped",
     "CriticalTableBackupCompleted",
@@ -763,6 +764,7 @@
     "AgentBinaryIntegrityMismatch",
     "CmTraceTimeSkewRegression",
     "ExcessiveSessionEvents",
+    "SessionTelemetryCeilingReached",
     "NewImeVersionDetected",
     "ImePatternDriftSuspected",
     "BlobStorageMissing",
@@ -876,6 +878,7 @@
     "CascadePoisonedUseRestore",
     "KillSwitchActive",
     "CasExhaustedRetryLater",
+    "DeletionBackingOff",
     "RunAlreadyActive",
     "EnqueueFailed",
     "PeerBenchmarkNotAvailable",
@@ -1930,7 +1933,7 @@
             "kind": "primitive",
             "name": "number"
           },
-          "doc": "Maintenance alarm threshold: sessions with more events than this value trigger an ExcessiveSessionEvents ops alert (dispatched through the alert rules). 0 = disabled. Default: 2000 (largest real sessions observed are ~500)."
+          "doc": "Maintenance alarm threshold: sessions with more events, signals or decision transitions than this value trigger an ExcessiveSessionEvents ops alert (dispatched through the alert rules). 0 = disabled. Default: 2000 (largest real sessions observed are ~500)."
         },
         {
           "name": "excessiveEventAutoActionMode",
@@ -25112,7 +25115,7 @@
             "kind": "primitive",
             "name": "string"
           },
-          "doc": "Constants.ApiErrorCodes: CascadeAlreadyInFlight, CascadePoisonedUseRestore, KillSwitchActive, CasExhaustedRetryLater, NotFound, InternalError."
+          "doc": "Constants.ApiErrorCodes: CascadeAlreadyInFlight, CascadePoisonedUseRestore, KillSwitchActive, CasExhaustedRetryLater, DeletionBackingOff, NotFound, InternalError."
         },
         {
           "name": "correlationId",

@@ -236,7 +236,7 @@ public class SessionDeletionPr3CodexFixesRound2Tests
 
             Sut = new SessionDeletionProducer(
                 Storage.Object, Builder.Object, Blob.Object,
-                AdminConfig.Object, Maintenance.Object, Queue.Object,
+                AdminConfig.Object, Maintenance.Object, TestNotifications.CapturingOpsEvents(new List<OpsEventEntry>()), Queue.Object,
                 NullLogger<SessionDeletionProducer>.Instance);
         }
 

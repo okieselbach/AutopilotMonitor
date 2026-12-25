@@ -457,16 +457,17 @@ namespace AutopilotMonitor.Functions.Services
         /// The retention fanout only advances a fixed number of sessions per run, so the read is
         /// server-bounded to that cap instead of materializing the whole backlog every run.
         /// <para>
-        /// <paramref name="excludeInFlightDeletions"/>: skip rows whose <c>DeletionState</c> is a
-        /// lock state (Preparing/Queued/Running/Poisoned) WITHOUT counting them toward the cap.
-        /// Azure Tables returns rows in RowKey order, so without this a head of ≥cap permanently
-        /// stuck sessions (Poisoned / stranded Queued are never auto-cleared) would fill every
-        /// capped read and starve the tail forever. Cannot be a server-side filter: rows written
+        /// <paramref name="onlyDeletable"/>: skip rows whose <c>DeletionState</c> is a
+        /// lock state (Preparing/Queued/Running/Poisoned), or whose last deletion attempt failed and
+        /// still waits (<see cref="SessionDeletionBackoff.Retention"/>), WITHOUT counting them toward
+        /// the cap. Azure Tables returns rows in RowKey order, so without this a head of ≥cap
+        /// permanently stuck sessions (Poisoned / stranded Queued are never auto-cleared) would fill
+        /// every capped read and starve the tail forever. Cannot be a server-side filter: rows written
         /// before the deletion feature have no <c>DeletionState</c> column and a property
         /// comparison would silently drop them.
         /// </para>
         /// </summary>
-        public async Task<List<SessionSummary>> GetSessionsOlderThanAsync(string tenantId, DateTime cutoffDate, int maxResults = int.MaxValue, bool excludeInFlightDeletions = false)
+        public async Task<List<SessionSummary>> GetSessionsOlderThanAsync(string tenantId, DateTime cutoffDate, int maxResults = int.MaxValue, bool onlyDeletable = false)
         {
             SecurityValidator.EnsureValidGuid(tenantId, nameof(tenantId));
             if (maxResults <= 0) return new List<SessionSummary>();
@@ -483,18 +484,25 @@ namespace AutopilotMonitor.Functions.Services
                 // maxResults rows in RowKey order — the same ordering as the previous full scan, it
                 // just stops reading once the cap is reached. Unbounded callers pass int.MaxValue,
                 // which caps to the server default of 1000.
-                // With excludeInFlightDeletions the scan continues past locked rows, so it may read
+                // With onlyDeletable the scan continues past skipped rows, so it may read
                 // more pages than maxResults — bounded by the tenant's eligible backlog.
                 var query = tableClient.QueryAsync<TableEntity>(filter: filter, maxPerPage: AzureTablesPaginator.ServerPageSize(maxResults));
 
                 var sessions = new List<SessionSummary>();
                 int skippedInFlight = 0;
+                int skippedWaiting = 0;
+                var nowUtc = DateTime.UtcNow;
                 await foreach (var entity in query)
                 {
-                    if (excludeInFlightDeletions &&
+                    if (onlyDeletable &&
                         AutopilotMonitor.Shared.Models.Deletion.SessionDeletionState.IsLocked(entity.GetString("DeletionState")))
                     {
                         skippedInFlight++;
+                        continue;
+                    }
+                    if (onlyDeletable && SessionDeletionBackoff.Retention.IsWaiting(entity, nowUtc))
+                    {
+                        skippedWaiting++;
                         continue;
                     }
 
@@ -514,7 +522,7 @@ namespace AutopilotMonitor.Functions.Services
                 }
                 else
                 {
-                    _logger.LogInformation($"Found {sessions.Count} sessions older than {cutoffDate:yyyy-MM-dd} for tenant {tenantId} (cap={maxResults}, skippedInFlight={skippedInFlight})");
+                    _logger.LogInformation($"Found {sessions.Count} sessions older than {cutoffDate:yyyy-MM-dd} for tenant {tenantId} (cap={maxResults}, skippedInFlight={skippedInFlight}, skippedAfterFailure={skippedWaiting})");
                 }
                 return sessions;
             }

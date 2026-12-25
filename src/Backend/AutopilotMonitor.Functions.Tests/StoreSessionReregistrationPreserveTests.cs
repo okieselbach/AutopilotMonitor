@@ -6,6 +6,7 @@ using System.Threading.Tasks;
 using Azure;
 using Azure.Data.Tables;
 using AutopilotMonitor.Functions.Services;
+using AutopilotMonitor.Functions.Services.Deletion;
 using AutopilotMonitor.Shared;
 using AutopilotMonitor.Shared.Models;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -76,6 +77,42 @@ public class StoreSessionReregistrationPreserveTests
         // Merge-mode field (UpdateSessionConnectionTypeAsync) — must survive the Replace so the
         // value isn't lost in the window until the restarted agent re-emits network_interface_info.
         Assert.Equal("Ethernet", harness.Written.GetString("ConnectionType"));
+    }
+
+    [Fact]
+    public async Task StoreSessionAsync_keeps_the_telemetry_ceiling_and_the_deletion_backoff_across_reregistration()
+    {
+        // A device decides when it registers: a restart must neither give it a fresh ceiling nor
+        // end the wait after a failed deletion snapshot.
+        var at = new DateTimeOffset(new DateTime(2026, 1, 1, 8, 30, 0, DateTimeKind.Utc));
+        var kept = new Dictionary<string, object>
+        {
+            [SessionTelemetryLimiter.AdmittedEventCountColumn] = 44,
+            [SessionTelemetryLimiter.SignalCountColumn] = 19_000,
+            [SessionTelemetryLimiter.TransitionCountColumn] = 20_000,
+            [SessionTelemetryLimiter.PayloadBytesColumn] = 123_456_789L,
+            [SessionTelemetryLimiter.CeilingReachedAtColumn] = at,
+            [SessionDeletionBackoff.Columns.FailureCount] = 2,
+            [SessionDeletionBackoff.Columns.LastFailedAt] = at,
+            [SessionDeletionBackoff.Columns.LastFailure] = "IOException: x",
+        };
+        var existing = new TableEntity(TenantId, SessionId)
+        {
+            ["StartedAt"] = new DateTimeOffset(new DateTime(2026, 1, 1, 8, 0, 0, DateTimeKind.Utc)),
+            ["Status"] = "InProgress",
+            ["EventCount"] = 42,
+        };
+        foreach (var (column, value) in kept) existing[column] = value;
+        existing.ETag = new ETag("0xEXISTING");
+        var harness = new Harness(existing);
+
+        await harness.Store(new SessionRegistration
+        {
+            TenantId = TenantId, SessionId = SessionId, SerialNumber = "SN-1",
+            StartedAt = new DateTime(2026, 1, 1, 9, 0, 0, DateTimeKind.Utc),
+        });
+
+        Assert.All(kept, column => Assert.Equal(column.Value, harness.Written![column.Key]));
     }
 
     [Fact]

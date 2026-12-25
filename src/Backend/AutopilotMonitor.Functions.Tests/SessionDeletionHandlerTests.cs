@@ -7,6 +7,7 @@ using Azure;
 using Azure.Data.Tables;
 using AutopilotMonitor.Functions.Services;
 using AutopilotMonitor.Functions.Services.Deletion;
+using AutopilotMonitor.Functions.Tests.Helpers;
 using AutopilotMonitor.Shared;
 using AutopilotMonitor.Shared.DataAccess;
 using AutopilotMonitor.Shared.Models.Deletion;
@@ -176,8 +177,7 @@ public class SessionDeletionHandlerTests
         harness.SetHappyPath();
         harness.SetFullSessionManifest();
         // BlobStorageService throws InvalidDataException on SHA mismatch (existing helper contract).
-        // PR4c F6: Handler uses the with-Sha variant; mock it to throw on the same condition.
-        harness.Blob.Setup(b => b.DownloadDeletionManifestWithShaAsync(
+        harness.Blob.Setup(b => b.OpenDeletionManifestAsync(
                 TenantId, SessionId, ManifestId, It.IsAny<CancellationToken>()))
             .ThrowsAsync(new System.IO.InvalidDataException("snapshot SHA mismatch"));
 
@@ -217,7 +217,7 @@ public class SessionDeletionHandlerTests
         harness.SetHappyPath();
         harness.SetFullSessionManifest();
         // Verifier reports residuals → handler aborts before tombstone.
-        harness.Verifier.Setup(v => v.VerifyAsync(It.IsAny<DeletionManifest>(), It.IsAny<CancellationToken>()))
+        harness.Verifier.Setup(v => v.VerifyAsync(It.IsAny<DeletionManifest>(), It.IsAny<Func<DeletionStep, IAsyncEnumerable<IReadOnlyList<DeletionRowKey>>>>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new CascadeVerificationResult(
                 isClean: false,
                 residuals: new List<CascadeResidualKey> { new CascadeResidualKey("Events", "ghost-pk", "ghost-rk") }));
@@ -250,7 +250,7 @@ public class SessionDeletionHandlerTests
         var harness = new Harness();
         harness.SetHappyPath();
         harness.SetFullSessionManifest();
-        harness.Verifier.Setup(v => v.VerifyAsync(It.IsAny<DeletionManifest>(), It.IsAny<CancellationToken>()))
+        harness.Verifier.Setup(v => v.VerifyAsync(It.IsAny<DeletionManifest>(), It.IsAny<Func<DeletionStep, IAsyncEnumerable<IReadOnlyList<DeletionRowKey>>>>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new CascadeVerificationResult(
                 isClean: false,
                 residuals: new List<CascadeResidualKey>
@@ -291,7 +291,7 @@ public class SessionDeletionHandlerTests
         var residualsAtCap = Enumerable.Range(0, observedAtCap)
             .Select(i => new CascadeResidualKey("Events", "pk", $"ghost-{i}"))
             .ToList();
-        harness.Verifier.Setup(v => v.VerifyAsync(It.IsAny<DeletionManifest>(), It.IsAny<CancellationToken>()))
+        harness.Verifier.Setup(v => v.VerifyAsync(It.IsAny<DeletionManifest>(), It.IsAny<Func<DeletionStep, IAsyncEnumerable<IReadOnlyList<DeletionRowKey>>>>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new CascadeVerificationResult(isClean: false, residuals: residualsAtCap));
 
         await Assert.ThrowsAsync<InvalidOperationException>(() => harness.Sut.HandleAsync(harness.Envelope));
@@ -513,7 +513,7 @@ public class SessionDeletionHandlerTests
         harness.Storage.Verify(s => s.DecrementSoftwareInventoryEntryAsync(
             It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()),
             Times.Never);
-        harness.Verifier.Verify(v => v.VerifyAsync(It.IsAny<DeletionManifest>(), It.IsAny<CancellationToken>()), Times.Never);
+        harness.Verifier.Verify(v => v.VerifyAsync(It.IsAny<DeletionManifest>(), It.IsAny<Func<DeletionStep, IAsyncEnumerable<IReadOnlyList<DeletionRowKey>>>>(), It.IsAny<CancellationToken>()), Times.Never);
         harness.Storage.Verify(s => s.CasSetSessionDeletionStateAsync(
             It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
             It.IsAny<string?>(), It.IsAny<CancellationToken>()),
@@ -738,7 +738,7 @@ public class SessionDeletionHandlerTests
                 });
 
             // Verifier reports clean by default.
-            Verifier.Setup(v => v.VerifyAsync(It.IsAny<DeletionManifest>(), It.IsAny<CancellationToken>()))
+            Verifier.Setup(v => v.VerifyAsync(It.IsAny<DeletionManifest>(), It.IsAny<Func<DeletionStep, IAsyncEnumerable<IReadOnlyList<DeletionRowKey>>>>(), It.IsAny<CancellationToken>()))
                 .ReturnsAsync(new CascadeVerificationResult(true, new List<CascadeResidualKey>()));
         }
 
@@ -777,16 +777,13 @@ public class SessionDeletionHandlerTests
                     It.IsAny<string?>(), It.IsAny<bool>(), It.IsAny<AuditLogQueryFilters?>()),
                 times);
 
-        // PR4c F6: Handler uses DownloadDeletionManifestWithShaAsync; return a stable sha hex
-        // string that matches the harness's progress.SnapshotSha256 so the binding check passes.
+        // PR4c F6: the snapshot is served with a stable sha hex string that matches the harness's progress.SnapshotSha256 so the binding check passes.
         private const string FakeManifestSha = "1111111111111111111111111111111111111111111111111111111111111111";
 
         public DeletionManifest SetFullSessionManifest()
         {
             var manifest = BuildFullManifest();
-            Blob.Setup(b => b.DownloadDeletionManifestWithShaAsync(
-                    TenantId, SessionId, ManifestId, It.IsAny<CancellationToken>()))
-                .ReturnsAsync((manifest, FakeManifestSha));
+            Blob.ServeDeletionManifest(() => manifest, FakeManifestSha);
             return manifest;
         }
 
@@ -798,9 +795,7 @@ public class SessionDeletionHandlerTests
                 .Where(s => s.Class != DeletionStepClass.Aggregate
                             && !(s.Class == DeletionStepClass.PkRkExact && s.Table == Constants.TableNames.SessionInventoryContributions))
                 .ToList();
-            Blob.Setup(b => b.DownloadDeletionManifestWithShaAsync(
-                    TenantId, SessionId, ManifestId, It.IsAny<CancellationToken>()))
-                .ReturnsAsync((manifest, FakeManifestSha));
+            Blob.ServeDeletionManifest(() => manifest, FakeManifestSha);
             return manifest;
         }
 
@@ -824,9 +819,7 @@ public class SessionDeletionHandlerTests
                     },
                 },
             };
-            Blob.Setup(b => b.DownloadDeletionManifestWithShaAsync(
-                    TenantId, SessionId, ManifestId, It.IsAny<CancellationToken>()))
-                .ReturnsAsync((manifest, FakeManifestSha));
+            Blob.ServeDeletionManifest(() => manifest, FakeManifestSha);
             return manifest;
         }
 

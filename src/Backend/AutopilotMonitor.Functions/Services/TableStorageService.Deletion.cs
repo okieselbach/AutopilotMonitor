@@ -260,14 +260,17 @@ namespace AutopilotMonitor.Functions.Services
         }
 
         /// <summary>
-        /// Conditional <c>Preparing → None</c> revert used by the stale-Preparing GC (PR6).
+        /// Conditional <c>Preparing → None</c> revert of a session whose deletion snapshot was not
+        /// produced; used by the producer that failed and by the stale-Preparing GC (PR6).
         /// Reads the row, verifies it is still in <c>Preparing</c> with the expected manifest id,
         /// then writes back the cleared state under the captured ETag so a racing producer that
-        /// just transitioned the row to <c>Queued</c> wins (412 → returns false). On success
-        /// the manifest id is also cleared so the slot can be re-acquired on the next admin click.
+        /// just transitioned the row to <c>Queued</c> wins (412 → returns null). The same write
+        /// clears the manifest id and records <paramref name="failure"/>, which starts the wait of
+        /// <see cref="SessionDeletionBackoff"/>.
+        /// Returns how many attempts have failed so far; null when the row was not reverted.
         /// </summary>
-        public virtual async Task<bool> RevertStalePreparingToNoneAsync(
-            string tenantId, string sessionId, string expectedManifestId, CancellationToken cancellationToken = default)
+        public virtual async Task<int?> ReleaseFailedPreparingAsync(
+            string tenantId, string sessionId, string expectedManifestId, string failure, CancellationToken cancellationToken = default)
         {
             if (string.IsNullOrEmpty(tenantId)) throw new ArgumentException("tenantId is required", nameof(tenantId));
             if (string.IsNullOrEmpty(sessionId)) throw new ArgumentException("sessionId is required", nameof(sessionId));
@@ -284,28 +287,46 @@ namespace AutopilotMonitor.Functions.Services
             }
             catch (RequestFailedException ex) when (ex.Status == 404)
             {
-                return false;
+                return null;
             }
 
             var currentState = entity.GetString("DeletionState");
             var currentManifestId = entity.GetString("PendingDeletionManifestId");
 
-            if (!string.Equals(currentState, AutopilotMonitor.Shared.Models.Deletion.SessionDeletionState.Preparing, StringComparison.Ordinal)) return false;
-            if (!string.Equals(currentManifestId, expectedManifestId, StringComparison.Ordinal)) return false;
+            if (!string.Equals(currentState, AutopilotMonitor.Shared.Models.Deletion.SessionDeletionState.Preparing, StringComparison.Ordinal)) return null;
+            if (!string.Equals(currentManifestId, expectedManifestId, StringComparison.Ordinal)) return null;
 
             entity["DeletionState"] = AutopilotMonitor.Shared.Models.Deletion.SessionDeletionState.None;
             entity["PendingDeletionManifestId"] = null;
 
+            var failures = (entity.GetInt32(SessionDeletionBackoff.Columns.FailureCount) ?? 0) + 1;
+            entity[SessionDeletionBackoff.Columns.FailureCount] = failures;
+            entity[SessionDeletionBackoff.Columns.LastFailedAt] = DateTime.UtcNow;
+            entity[SessionDeletionBackoff.Columns.LastFailure] = failure;
+
             try
             {
                 await tableClient.UpdateEntityAsync(entity, etag, TableUpdateMode.Replace, cancellationToken);
-                return true;
+                return failures;
             }
             catch (RequestFailedException ex) when (ex.Status == 412)
             {
                 // Concurrent producer beat us to it — Preparing → Queued already happened. Caller treats as no-op.
-                return false;
+                return null;
             }
+        }
+
+        /// <summary>
+        /// When the next attempt to delete this session may start after failed ones; null when none
+        /// failed or the row is gone.
+        /// </summary>
+        public virtual async Task<DateTime?> GetSessionDeletionRetryAtAsync(
+            string tenantId, string sessionId, SessionDeletionBackoff backoff, CancellationToken cancellationToken = default)
+        {
+            var row = await _tableServiceClient.GetTableClient(Shared.Constants.TableNames.Sessions)
+                .GetEntityIfExistsAsync<TableEntity>(
+                    tenantId, sessionId, SessionDeletionBackoff.Columns.All, cancellationToken);
+            return row.HasValue ? backoff.RetryAt(row.Value!) : null;
         }
 
         // ============================================================ Delete helpers (PR2) ====

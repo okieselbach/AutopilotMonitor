@@ -49,7 +49,7 @@ namespace AutopilotMonitor.Shared.Models
     public class SessionDeletionRejectedResponse : IApiErrorResponse
     {
         public string Error { get; set; } = default!;
-        /// <summary>Constants.ApiErrorCodes: CascadeAlreadyInFlight, CascadePoisonedUseRestore, KillSwitchActive, CasExhaustedRetryLater, NotFound, InternalError.</summary>
+        /// <summary>Constants.ApiErrorCodes: CascadeAlreadyInFlight, CascadePoisonedUseRestore, KillSwitchActive, CasExhaustedRetryLater, DeletionBackingOff, NotFound, InternalError.</summary>
         public string Code { get; set; } = default!;
         public string CorrelationId { get; set; } = string.Empty;
         /// <summary>The in-flight cascade's state on the 409 arms; absent otherwise.</summary>
