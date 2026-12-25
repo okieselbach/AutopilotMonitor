@@ -72,6 +72,13 @@
       "expected": { "role": "advisory", "summary": null, "subject": null, "facts": [] }
     },
     {
+      "name": "summary fallback drops the markers of an indented list, across every kind of line break",
+      "presentation": { "role": "advisory" },
+      "matchedConditions": {},
+      "explanation": "  1. Check\r\n\t- the proxy\r\r  2) and\u2028 * the 3 firewalls. Then retry.",
+      "expected": { "role": "advisory", "summary": "Check the proxy and the 3 firewalls.", "subject": null, "facts": [] }
+    },
+    {
       "name": "a subject whose key was not recorded is no subject; a missing name shows the key",
       "presentation": { "role": "cause", "summary": "x", "subject": { "kind": "app", "key": "{{failed.appId}}" } },
       "matchedConditions": { "failed": { "appId": "00000000-0000-4000-8000-000000000004" } },

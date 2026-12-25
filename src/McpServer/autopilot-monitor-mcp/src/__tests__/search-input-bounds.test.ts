@@ -3,10 +3,13 @@
  * single request may cost no more than a small multiple of its event volume. Pins the compiled concept
  * matcher against the per-keyword rule it implements (seeded differential test), its keyword-count-free
  * per-event cost, the cooperative scoring loop, the keyword and error-code caps, and the schema bounds
- * on query, keywords and continuation, and the docs section is one of the corpus.
+ * on query, keywords and continuation, and the docs section is one of the corpus. The bounds of the other arguments are
+ * pinned here where they mirror a backend limit or once let a caller stall the process; arg-policy.test.ts checks that
+ * every argument has one.
  *
  * Pure unit tests: fetch is stubbed and the registered tool handlers are invoked directly.
  */
+import { readFileSync } from 'node:fs';
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import type { z } from 'zod';
 import { buildQuery, runWithCaller } from '../client.js';
@@ -379,6 +382,84 @@ describe('schema bounds', () => {
       expect(continuation.safeParse(nextLink).success, name).toBe(true);
       expect(continuation.safeParse(forged).success, name).toBe(false);
     }
+  });
+});
+
+describe('oversized arguments', () => {
+  const tools = registeredTools();
+  const RUN = 'a'.repeat(250_000);
+  /** What a call answers, and whether it got as far as the backend. */
+  const call = async (tool: string, args: Record<string, unknown>): Promise<{ text: string; reachedBackend: boolean }> => {
+    const fetchMock = vi.fn(async () => ({ ok: true, status: 200, json: async () => ({}), text: async () => '{}' }) as unknown as Response);
+    vi.stubGlobal('fetch', fetchMock);
+    const res = await runWithCaller(GA, () => tools[tool].handler(args));
+    return { text: resultText(res), reachedBackend: fetchMock.mock.calls.length > 0 };
+  };
+  const refused = async (tool: string, args: Record<string, unknown>): Promise<string> => {
+    const { text, reachedBackend } = await call(tool, args);
+    expect(text).toMatch(/^MCP error -32602: Input validation error: /);
+    expect(reachedBackend).toBe(false);
+    // Neither toolError's summary of the arguments nor the value itself.
+    expect(text).not.toContain('Parameters used');
+    expect(text.length).toBeLessThan(500);
+    return text;
+  };
+  /** An object of exactly `chars` characters as JSON. */
+  const jsonOf = (chars: number): Record<string, string> => ({ x: 'a'.repeat(chars - '{"x":""}'.length) });
+  const backendLimit = (file: string, name: string): number => {
+    const source = readFileSync(new URL(`../../../../Backend/AutopilotMonitor.Functions/${file}`, import.meta.url), 'utf8');
+    return Number(new RegExp(`const int ${name} = ([\\d_]+);`).exec(source)![1].replaceAll('_', ''));
+  };
+
+  it('refuses a deviceProperties filter with a long key, a long value or too many entries', async () => {
+    for (const deviceProperties of [
+      { [RUN]: 'x' },
+      { [`tpm_status.${RUN}`]: 'x' },
+      { 'tpm_status.specVersion': RUN },
+      Object.fromEntries(Array.from({ length: 21 }, (_, i) => [`tpm_status.k${i}`, 'x'])),
+    ]) {
+      expect(await refused('find_sessions', { by: 'filters', deviceProperties })).toContain('deviceProperties: Must have at most 20 entries');
+    }
+    const ordinary = await call('find_sessions', { by: 'filters', deviceProperties: { 'tpm_status.specVersion': '2.0' } });
+    expect(ordinary.reachedBackend).toBe(true);
+  });
+
+  it('refuses a window bound that hides a text of any size in a date comment', async () => {
+    const { text } = await call('find_sessions', { by: 'filters', from: '2024-01-15T00:00:00.0000000+00:00' });
+    expect(text).not.toContain('Input validation error');
+    expect(await refused('find_sessions', { by: 'filters', from: `2024-01-15 (${RUN})` })).toContain('from: ');
+  });
+
+  it('takes a rule of the size the backend takes, and no larger or endlessly nested one', async () => {
+    const limit = backendLimit('Services/RuleSubmissionService.cs', 'MaxRuleJsonLength');
+    expect((await call('test_rule', { mode: 'validate', rule: jsonOf(limit) })).text).toContain('"valid"');
+    let nested: unknown = {};
+    for (let i = 0; i < 50_000; i++) nested = [nested];
+    for (const mode of ['validate', 'session']) {
+      const session = mode === 'session' ? { sessionId: SESSION } : {};
+      expect(await refused('test_rule', { mode, ...session, rule: jsonOf(limit + 1) })).toContain(`rule: Must be at most ${limit} characters as JSON`);
+      expect(await refused('test_rule', { mode, ...session, rule: { nested } })).toContain('nesting');
+    }
+  });
+
+  it('takes a configuration patch and a session copy up to the limits of the backend', async () => {
+    const TENANT = '11111111-1111-4111-8111-111111111111';
+    const patch = { action: 'update', tenantId: TENANT, reason: 'r' };
+    const patchLimit = backendLimit('Functions/Config/PatchTenantConfigurationFieldsFunction.cs', 'MaxBodyBytes');
+    expect((await call('manage_tenant_config', { ...patch, fields: jsonOf(patchLimit) })).reachedBackend).toBe(true);
+    await refused('manage_tenant_config', { ...patch, fields: jsonOf(patchLimit + 1) });
+
+    const copy = { action: 'copy', sessionId: SESSION, targetTenantId: TENANT };
+    const COPY_SERVICE = 'Services/SessionCopy/SessionCopyService.cs';
+    const entries = backendLimit(COPY_SERVICE, 'MaxReplacements');
+    const chars = backendLimit(COPY_SERVICE, 'MaxReplacementChars');
+    const replacements = (n: number, length: number) => Array.from({ length: n }, () => ({ from: 'a'.repeat(length), to: 'b' }));
+    const names = (n: number) => Array.from({ length: n }, () => 'first.last');
+    expect(backendLimit(COPY_SERVICE, 'MaxNamePool')).toBe(entries);
+    expect((await call('manage_session', { ...copy, replacements: replacements(entries, chars), namePool: names(entries) })).reachedBackend).toBe(true);
+    await refused('manage_session', { ...copy, replacements: replacements(entries + 1, 3) });
+    await refused('manage_session', { ...copy, replacements: replacements(1, chars + 1) });
+    await refused('manage_session', { ...copy, namePool: names(entries + 1) });
   });
 });
 

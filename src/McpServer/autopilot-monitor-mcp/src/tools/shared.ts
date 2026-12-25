@@ -568,6 +568,45 @@ export const CONTINUATION_DESCRIPTION =
  */
 export const ContinuationSchema = z.string().max(4096);
 
+/** The longest name, id, version or prefix an argument takes; real ones stay far below. */
+const MAX_NAME_CHARS = 256;
+
+/** The longest fields= list: the widest projection takes well under half of it. */
+export const MAX_FIELDS_CHARS = 4096;
+
+/** The longest note or reason, the backend's SessionAnnotation.MaxNoteLength. */
+export const MAX_NOTE_CHARS = 4096;
+
+/**
+ * A text argument with an upper length. Every argument needs a bound (arg-policy.test.ts): what a caller sends goes
+ * into log lines, error texts and backend URLs, and an oversized value has to be refused before any of them sees it.
+ * The bound is a refinement, which leaves it out of the wire schema: the catalog is always-on context for the model,
+ * and no real value comes near it.
+ */
+export function boundedText(max = MAX_NAME_CHARS) {
+  return z.string().refine((s) => s.length <= max, { message: `Must be at most ${max} characters.` });
+}
+
+/** A list argument with an upper number of entries, bounded like boundedText. */
+export function boundedList<T extends z.ZodType>(item: T, max: number) {
+  return z.array(item).refine((list) => list.length <= max, { message: `Must have at most ${max} entries.` });
+}
+
+/** Characters of a value as JSON; Infinity for one nested too deep to serialize, for a log line as for the backend. */
+function jsonChars(value: unknown): number {
+  try {
+    return JSON.stringify(value).length;
+  } catch {
+    return Infinity;
+  }
+}
+
+/** A JSON object argument with an upper size, bounded like boundedText. */
+export function boundedObject(max: number) {
+  return z.record(z.string(), z.unknown())
+    .refine((value) => jsonChars(value) <= max, { message: `Must be at most ${max} characters as JSON, without excessive nesting.` });
+}
+
 // ---------------------------------------------------------------------------
 // Lists the backend answers whole: the tool slices them and pages by offset.
 // ---------------------------------------------------------------------------
@@ -681,12 +720,15 @@ export function parseInstant(value: string): number {
   return Date.parse(zoneless ? `${value}Z` : value);
 }
 
+/** Longer than any ISO 8601 date-time with fraction and offset. */
+const MAX_INSTANT_CHARS = 64;
+
 /**
  * A window bound: an ISO 8601 date or date-time. Unparseable text is refused here: a backend
- * would read it as no bound at all.
+ * would read it as no bound at all. The length is bounded because Date.parse skips a comment in parentheses of any size.
  */
 export const IsoInstantSchema = z.string().refine(
-  (s) => !Number.isNaN(parseInstant(s)),
+  (s) => s.length <= MAX_INSTANT_CHARS && !Number.isNaN(parseInstant(s)),
   { message: 'Must be a parseable ISO 8601 date/datetime, e.g. "2024-01-15" or "2024-01-15T00:00:00Z".' },
 );
 

@@ -72,12 +72,18 @@ export function resolvePresentation(
   return { role: presentation.role, summary, subject, facts };
 }
 
+/**
+ * A list marker with the indentation of its own line. Not "^\s*": that runs on over the blank lines before the marker
+ * and starts again at each of them, which is quadratic, and the MCP server resolves rule texts of every tenant on one thread.
+ */
+const LIST_MARKER = /^[^\S\n\r\u2028\u2029]*(?:[-*+]|\d+[.)])\s+/gm;
+
 /** First sentence of the explanation's first paragraph, without markdown markers. */
 function firstSentence(explanation: string | null | undefined): string | null {
   if (!explanation) return null;
   const paragraph = explanation.replace(/\r\n/g, "\n").split(/\n\s*\n/)[0] ?? "";
   const plain = paragraph
-    .replace(/^\s*(?:[-*+]|\d+[.)])\s+/gm, "")
+    .replace(LIST_MARKER, "")
     .replace(/\*\*|__|`/g, "")
     .replace(/\s+/g, " ")
     .trim();

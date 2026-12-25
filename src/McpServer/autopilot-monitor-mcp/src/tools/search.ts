@@ -4,7 +4,7 @@ import { logSearchZeroHit } from '../telemetry.js';
 import { defineOp, type OperationRegistry } from './operation-tool.js';
 import type { CatalogContext } from './catalog.js';
 import type { SearchProvider, SearchResult } from '../search-provider.js';
-import { READ_ONLY, MAX_RESULT_SIZE_CHARS, toolResultText, SessionIdSchema, TenantGuidSchema, isBenignHealthDetectionReport, tenantIdDescription, boundedWindowInput, windowBounds } from './shared.js';
+import { READ_ONLY, MAX_RESULT_SIZE_CHARS, toolResultText, SessionIdSchema, TenantGuidSchema, boundedText, isBenignHealthDetectionReport, tenantIdDescription, boundedWindowInput, windowBounds } from './shared.js';
 import { keyEventErrorCode } from '../session-key-events.js';
 import { scriptNameField, scriptNamesOf, scriptRefOf } from '../script-names.js';
 import type {
@@ -1888,7 +1888,7 @@ export function addSearchOperations(reg: OperationRegistry, ctx: CatalogContext)
         .describe('Minimum relevance score (0-1). Defaults: 0.1 (fast) / 0.05 (deep). Lower surfaces weaker matches.'),
       keywords: z.array(z.string().max(MAX_SEARCH_KEYWORD_CHARS)).max(MAX_SEARCH_KEYWORDS).optional()
         .describe('Additional exact keywords, merged (case-insensitively) with those auto-extracted from the query.'),
-      eventType: z.string().optional().describe('Search only events of this type.'),
+      eventType: boundedText().optional().describe('Search only events of this type.'),
       ...boundedWindowInput(),
       guaranteedTopRanked: z.coerce.number().min(0).max(50).optional().default(3)
         .describe('How many top hits (by pure score) stay at the head in rank order, exempt from cross-session diversification (default 3). Set =topK to disable diversification, 0 for maximum session spread. Ignored with sessionId.'),

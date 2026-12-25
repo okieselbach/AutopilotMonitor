@@ -4,7 +4,7 @@ import { defineOp, type OperationRegistry } from './operation-tool.js';
 import type { CatalogContext } from './catalog.js';
 import { getResourceContent, withEventTypeNote, RESOURCE_NAMES } from '../resource-catalog.js';
 import { ALL_FIELDS, FLEET_WAY_BACK, LEAN_LOCATION_ROW_KEYS, LEAN_SESSION_FIELDS, LOCATION_NOTE, LOCATION_ROW_KEYS, SESSION_FIELDS_DESCRIPTION, SESSION_ROW_CHARS, leanRowsOmission, locationProjection, parseSessionFields, projectRow, withoutEmptyColumns, withProjection } from './session-fields.js';
-import { InvalidArgumentsError, parseFieldKeys, otherTenantNote, READ_ONLY, READ_ONLY_OPEN, MUTATING, MAX_RESULT_SIZE_CHARS, FlagSchema, LEAN_RAW_EVENT_FIELDS, LEAN_RAW_EVENT_OMISSION, leanFieldSelection, withEventLogTimeNote, sharedRanks, calendarWindow, rollingWindow, scanCappedPage, toolResultText, SessionIdSchema, TenantGuidSchema, ObjectIdSchema, tenantIdDescription, pageSizeDescription, CONTINUATION_DESCRIPTION, ContinuationSchema, trailingWindow, boundedWindowInput, windowBounds, windowDates, windowTimespan, offsetPageRequest, offsetNextLink, type OffsetPage, type PageSizeCapMark } from './shared.js';
+import { InvalidArgumentsError, boundedList, boundedObject, boundedText, MAX_FIELDS_CHARS, MAX_NOTE_CHARS, parseFieldKeys, otherTenantNote, READ_ONLY, READ_ONLY_OPEN, MUTATING, MAX_RESULT_SIZE_CHARS, FlagSchema, LEAN_RAW_EVENT_FIELDS, LEAN_RAW_EVENT_OMISSION, leanFieldSelection, withEventLogTimeNote, sharedRanks, calendarWindow, rollingWindow, scanCappedPage, toolResultText, SessionIdSchema, TenantGuidSchema, ObjectIdSchema, tenantIdDescription, pageSizeDescription, CONTINUATION_DESCRIPTION, ContinuationSchema, trailingWindow, boundedWindowInput, windowBounds, windowDates, windowTimespan, offsetPageRequest, offsetNextLink, type OffsetPage, type PageSizeCapMark } from './shared.js';
 import { API_BASE_URL } from '../config.js';
 import { collectDeploymentState } from '../deployment-state.js';
 
@@ -338,6 +338,12 @@ export const TENANT_SAFE_FIELDS: ReadonlySet<string> = new Set([
 
 /** Rows read to learn a table's columns; tables have no schema to ask. */
 const COLUMN_SAMPLE_ROWS = 50;
+/** Azure Table Storage takes partition and row keys of up to 1,024 characters. */
+const MAX_TABLE_KEY_CHARS = 1024;
+/** An OData filter travels in the URL and holds at most 15 comparisons. */
+const MAX_FILTER_CHARS = 4096;
+/** Room for a query with a list of a few hundred ids. */
+const MAX_KQL_CHARS = 16_384;
 
 /** What an OData filter holds besides column names once its quoted values are gone. */
 const ODATA_WORDS: ReadonlySet<string> = new Set([
@@ -566,6 +572,13 @@ const PLATFORM_ANNOTATION_LANE = 'globaladmin' satisfies AnnotationLane;
 
 /** A copied session moves by at most ten years either way. */
 const TIME_SHIFT_MAX_DAYS = 3650;
+/** Limits of the backend's SessionCopyService: MaxReplacements and MaxNamePool, and MaxReplacementChars. */
+const MAX_COPY_LIST_ENTRIES = 500;
+const MAX_REPLACEMENT_CHARS = 512;
+/** The backend's PatchTenantConfigurationFieldsFunction.MaxBodyBytes: a larger patch is refused there. */
+const MAX_CONFIG_PATCH_CHARS = 65_536;
+/** Azure Blob Storage takes names of up to 1,024 characters. */
+const MAX_BLOB_NAME_CHARS = 1024;
 
 /** What an incomplete telemetry result needs said; a complete one carries no word of it. */
 const PARTIAL_QUERY_NOTE =
@@ -759,14 +772,14 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
     annotations: READ_ONLY,
     notesFor: locationWindow.note,
     input: {
-      locationKey: z.string().optional().describe('Location key copied verbatim from a get_metrics(metric="geography") row (e.g. "US", "Saxony, DE", "Falkenstein, Saxony, DE"). Any grouping level works. If provided, country/region/city are ignored.'),
-      country: z.string().optional().describe('Country filter, matched against the session GeoCountry exactly as shown by get_metrics(metric="geography") (typically a 2-letter code, e.g. "DE", "US", "CH"). Used when locationKey is not provided; lists the whole country on its own.'),
-      region: z.string().optional().describe('Region/state filter (e.g. "Saxony", "North Carolina"). Optional; used with country to narrow.'),
-      city: z.string().optional().describe('City filter (e.g. "Falkenstein"). Optional; used with country to narrow.'),
+      locationKey: boundedText().optional().describe('Location key copied verbatim from a get_metrics(metric="geography") row (e.g. "US", "Saxony, DE", "Falkenstein, Saxony, DE"). Any grouping level works. If provided, country/region/city are ignored.'),
+      country: boundedText().optional().describe('Country filter, matched against the session GeoCountry exactly as shown by get_metrics(metric="geography") (typically a 2-letter code, e.g. "DE", "US", "CH"). Used when locationKey is not provided; lists the whole country on its own.'),
+      region: boundedText().optional().describe('Region/state filter (e.g. "Saxony", "North Carolina"). Optional; used with country to narrow.'),
+      city: boundedText().optional().describe('City filter (e.g. "Falkenstein"). Optional; used with country to narrow.'),
       cloudPc: FlagSchema.optional()
         .describe('true = only Cloud PCs (a cloudPcLocations row), false = only physical devices; omit for both.'),
       tenantId: TenantGuidSchema.optional().describe(tenantIdDescription(ga, delegated)),
-      fields: z.string().optional().describe(SESSION_FIELDS_DESCRIPTION),
+      fields: boundedText(MAX_FIELDS_CHARS).optional().describe(SESSION_FIELDS_DESCRIPTION),
       ...locationWindow.input,
       pageSize: z.coerce.number().int().min(1).max(1000).optional()
         .describe(pageSizeDescription(50)),
@@ -1016,7 +1029,7 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
   if (ga || delegated) reg.add('get_tenants', 'list', defineOp({
     annotations: READ_ONLY,
     input: {
-      query: z.string().optional()
+      query: boundedText().optional()
         .describe('Resolve a tenant by name: case-insensitive substring match against domainName (there is no separate ' +
                   'displayName) and, forgivingly, against tenantId. Auto-paginates internally and returns every match in one ' +
                   'call. Ignored if tenantId is also set.'),
@@ -1029,7 +1042,7 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
           .describe('true: only the tenants flagged detectionImprovementOptOut; false: only the others. Filter mode; ' +
                     'combines with query.'),
       } : {}),
-      fields: z.string().optional()
+      fields: boundedText(MAX_FIELDS_CHARS).optional()
         .describe('Comma-separated subset of safe fields to return (e.g. "tenantId,domainName"). tenantId is always ' +
                   'included; default: all safe fields. An unknown key is refused with the list of keys.'),
       pageSize: z.coerce.number().int().min(1).max(1000).optional()
@@ -1129,10 +1142,10 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
     input: {
       tenantId: TenantGuidSchema.optional().describe(tenantIdDescription(ga, delegated)),
       ...boundedWindowInput(),
-      action: z.string().optional().describe('Exact action: CREATE, UPDATE, PATCH, DELETE, or one of a session (e.g. "deletion_started", "session_copied").'),
-      performedBy: z.string().optional().describe('Exact actor: a UPN (e.g. "alice@contoso.com"), or "System.Maintenance" for a device the platform blocked.'),
-      entityType: z.string().optional().describe('Exact type of the affected entity (e.g. "TenantConfiguration", "TenantAdmin", "DeviceBlock").'),
-      entityId: z.string().optional().describe('Exact id of the affected entity (e.g. a tenant or session id, a UPN, the serial number of a blocked device).'),
+      action: boundedText().optional().describe('Exact action: CREATE, UPDATE, PATCH, DELETE, or one of a session (e.g. "deletion_started", "session_copied").'),
+      performedBy: boundedText().optional().describe('Exact actor: a UPN (e.g. "alice@contoso.com"), or "System.Maintenance" for a device the platform blocked.'),
+      entityType: boundedText().optional().describe('Exact type of the affected entity (e.g. "TenantConfiguration", "TenantAdmin", "DeviceBlock").'),
+      entityId: boundedText(MAX_TABLE_KEY_CHARS).optional().describe('Exact id of the affected entity (e.g. a tenant or session id, a UPN, the serial number of a blocked device).'),
       includeDeletions: FlagSchema.optional().default(false)
         .describe('true: also the sessions the retention deleted on its own.'),
       pageSize: z.coerce.number().int().min(1).max(1000).optional()
@@ -1173,7 +1186,7 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
     annotations: READ_ONLY,
     input: {
       category: z.enum(OPS_EVENT_CATEGORIES).optional().describe('Filter by category (OpsEvents partition key).'),
-      eventType: z.string().optional()
+      eventType: boundedText().optional()
         .describe('Exact event type, case-sensitive (e.g. "AgentEmergencyBreak", "MaintenanceFailed"). Prefer this over fetching a whole category.'),
       severity: z.enum(OPS_EVENT_SEVERITIES).optional()
         .describe('Exact severity. Use minSeverity instead for "this level and worse".'),
@@ -1376,7 +1389,7 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
         .describe('Shown to the submitter. Required for decline; for approve it explains the adaptation, if any.'),
       willBeAdapted: FlagSchema.optional()
         .describe('approve only — the published rule will be adapted (generalised) before it ships.'),
-      publishedRuleId: z.string().trim().optional()
+      publishedRuleId: boundedText().trim().optional()
         .describe('approve only — the reserved id the rule ships under; must be free in catalog, global partition and other approvals.'),
     },
     argPolicy: { submissionId: 'plain', decision: 'plain', reviewComment: 'shape', willBeAdapted: 'plain', publishedRuleId: 'plain' },
@@ -1443,7 +1456,7 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
   if (strictGa) reg.addSole('run_maintenance', defineOp({
     annotations: MUTATING,
     input: {
-      tasks: z.array(z.enum(MAINTENANCE_TASK_NAMES)).min(1).optional()
+      tasks: boundedList(z.enum(MAINTENANCE_TASK_NAMES), MAINTENANCE_TASK_NAMES.length).min(1).optional()
         .describe('The tasks to run. Give either tasks or all=true.'),
       all: FlagSchema.optional().describe('true runs every task of the catalog, the on-request ones included.'),
       date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional()
@@ -1471,18 +1484,19 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
       sessionId: SessionIdSchema.describe('The session to copy.'),
       targetTenantId: TenantGuidSchema.describe('The receiving tenant.'),
       sourceTenantId: TenantGuidSchema.optional().describe('The session\'s tenant, if the lookup does not know the session.'),
-      replacements: z.array(z.object({ from: z.string(), to: z.string() })).optional()
+      replacements: boundedList(
+        z.object({ from: boundedText(MAX_REPLACEMENT_CHARS), to: boundedText(MAX_REPLACEMENT_CHARS) }), MAX_COPY_LIST_ENTRIES).optional()
         .describe('On top of the dry run\'s suggestions: the same from overrides one, to equal to from keeps the value, ' +
                   'a new from is replaced everywhere (case-insensitive; letters-and-digits values as whole words).'),
       scrub: FlagSchema.optional().describe('Within one tenant: replace identities too.'),
-      namePool: z.array(z.string()).optional().describe('first.last names instead of the built-in pool.'),
+      namePool: boundedList(boundedText(), MAX_COPY_LIST_ENTRIES).optional().describe('first.last names instead of the built-in pool.'),
       timeShiftDays: z.number().int().min(-TIME_SHIFT_MAX_DAYS).max(TIME_SHIFT_MAX_DAYS).optional().describe('Move the session by whole days; not with startDate.'),
       startDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().describe('yyyy-MM-dd: the UTC day the session starts on.'),
       allowFuture: FlagSchema.optional().describe('Accept session times after now.'),
-      geo: z.object({ city: z.string(), region: z.string(), country: z.string(), latitude: z.number(), longitude: z.number() })
+      geo: z.object({ city: boundedText(), region: boundedText(), country: boundedText(), latitude: z.number(), longitude: z.number() })
         .optional().describe('New location (two-letter country); drops the network operator.'),
-      note: z.string().optional().describe('Operator note of the copy (the receiving tenant sees it).'),
-      planToken: z.string().optional().describe('Token of a clean dry run; only with it is anything written.'),
+      note: boundedText(MAX_NOTE_CHARS).optional().describe('Operator note of the copy (the receiving tenant sees it).'),
+      planToken: boundedText().optional().describe('Token of a clean dry run; only with it is anything written.'),
     },
     // replacements, namePool and note name the source's people and domains: the tool log keeps their count only.
     argPolicy: {
@@ -1516,7 +1530,7 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
   if (ga) reg.add('get_platform', 'report_download', defineOp({
     annotations: READ_ONLY,
     input: {
-      blobName: z.string().min(1).describe(
+      blobName: boundedText(MAX_BLOB_NAME_CHARS).min(1).describe(
         'Flat blob name from get_platform(view="session_reports"): `blobName` (report ZIP, …_diag_request_….zip), ' +
         '`diagnosticsBlobName` (preserved diagnostics copy, …_diag_archive_….zip) or a diag-files report (…_diag_files_….zip).'),
     },
@@ -1563,7 +1577,7 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
         .describe('One annotation lane.'),
       verdict: z.enum(ANNOTATION_VERDICTS).optional()
         .describe('One structured verdict.'),
-      ruleId: z.string().optional()
+      ruleId: boundedText().optional()
         .describe('Only annotations whose rule-id snapshot contains this rule (e.g. "ANALYZE-ESP-001").'),
       query: z.string().trim().min(1).max(200).optional()
         .describe('annotations: free text, a case-insensitive substring of the note or the verdict ' +
@@ -1640,11 +1654,11 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
     input: {
       tenantId: TenantGuidSchema.optional().describe(tenantIdDescription(ga, delegated, 'Scope to one tenant; omit for cross-tenant or to auto-resolve from sessionId.')),
       sessionId: SessionIdSchema.optional().describe('Filter to a specific session'),
-      eventType: z.string().optional().describe('Event type filter (e.g. "app_install_failed", "script_failed")'),
+      eventType: boundedText().optional().describe('Event type filter (e.g. "app_install_failed", "script_failed")'),
       severity: z.enum(EVENT_SEVERITIES).optional(),
-      source: z.string().optional().describe('Filter by event source/app name (substring match)'),
+      source: boundedText().optional().describe('Filter by event source/app name (substring match)'),
       ...boundedWindowInput(),
-      fields: z.string().optional()
+      fields: boundedText(MAX_FIELDS_CHARS).optional()
         .describe('Keep-list of column names; PartitionKey + RowKey always kept. Columns: PartitionKey, RowKey, Timestamp (storage write time), OccurredUtc (event time), EventId, SessionId, TenantId, EventType, Severity (int), Source, Phase (int), Message, Sequence, DataJson (raw string), ReceivedAt, SentAt, OriginalTimestamp, TimestampClamped, CausedByTransitionStepIndex, CausedBySignalOrdinal. Default: all but DataJson on an unfiltered read; the full row on a filtered read (eventType/severity/source).'),
       pageSize: z.coerce.number().int().min(1).max(1000).optional()
         .describe(pageSizeDescription(DEFAULT_FIRST_PAGE_SIZE, 1000, 'Index rows walked per call. When the projection includes DataJson the ceiling is ' + RAW_EVENTS_PAYLOAD_PAGE_MAX + ' (default ' + RAW_EVENTS_PAYLOAD_PAGE_DEFAULT + '); a larger value is refused.')),
@@ -1699,12 +1713,12 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
   if (strictGa) reg.addSole('query_table', defineOp({
     annotations: READ_ONLY,
     input: {
-      tableName: z.string().optional()
+      tableName: boundedText().optional()
         .describe('Table name (e.g. "Sessions", "Events", "RuleResults", "TenantConfiguration"). Omit to list the tables.'),
-      partitionKey: z.string().optional().describe('Filter by exact partition key (usually TenantId)'),
-      rowKeyPrefix: z.string().optional().describe('Filter by row key prefix'),
-      filter: z.string().optional().describe('OData filter expression (e.g. "Status eq \'Failed\'")'),
-      fields: z.string().optional()
+      partitionKey: boundedText(MAX_TABLE_KEY_CHARS).optional().describe('Filter by exact partition key (usually TenantId)'),
+      rowKeyPrefix: boundedText(MAX_TABLE_KEY_CHARS).optional().describe('Filter by row key prefix'),
+      filter: boundedText(MAX_FILTER_CHARS).optional().describe('OData filter expression (e.g. "Status eq \'Failed\'")'),
+      fields: boundedText(MAX_FIELDS_CHARS).optional()
         .describe('Comma-separated column names to keep (e.g. "PartitionKey,RowKey,Status", case-insensitive); other ' +
                   'columns are dropped server-side. PartitionKey and RowKey are always kept.'),
       pageSize: z.coerce.number().int().min(1).max(1000).optional()
@@ -1746,11 +1760,11 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
   if (strictGa) reg.add('query_logs', 'telemetry', defineOp({
     annotations: READ_ONLY_OPEN,
     input: {
-      query: z.string().describe(
+      query: boundedText(MAX_KQL_CHARS).describe(
         'KQL, e.g. "traces | where message contains \'error\' | take 50" (single-quoted strings, reserved names as [\'kind\']). The window (from, ' +
         'days or timespan) bounds the scan; ago() only filters inside it.'),
       ...boundedWindowInput(),
-      timespan: z.string().optional()
+      timespan: boundedText().optional()
         .describe('ISO 8601 duration ending at to or now (default PT1H; e.g. PT30M, P1D). from and days win over it.'),
       store: z.enum(LOG_SOURCES).optional().default('backend')
         .describe(
@@ -1818,11 +1832,11 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
     annotations: MUTATING,
     input: {
       tenantId: TenantGuidSchema.describe('Tenant ID (GUID) whose configuration to change.'),
-      fields: z.record(z.string(), z.unknown())
+      fields: boundedObject(MAX_CONFIG_PATCH_CHARS)
         .describe('Object of fieldName → newValue for ONLY the fields to change (e.g. {"dataRetentionDays": 90}). ' +
                   'Field names, JSON types and writability come from get_tenants(view="config_schema"); get_tenants(view="config") ' +
                   'shows the CURRENT values but not the full field set, so it cannot tell you what is writable.'),
-      reason: z.string().min(1)
+      reason: boundedText(MAX_NOTE_CHARS).min(1)
         .describe('REQUIRED: why this change is being made. Stored with the backup snapshot and the audit log entry.'),
     },
     // `fields` carries the REAL clear-text values (webhook/SAS URLs, custom
@@ -1853,12 +1867,12 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
     annotations: MUTATING,
     input: {
       tenantId: TenantGuidSchema.describe('Tenant ID (GUID) whose configuration to revert.'),
-      backupId: z.string().min(1)
+      backupId: boundedText().min(1)
         .describe('REQUIRED for revert: a backupId from get_tenants(view="config_backups") or from the answer of an update.'),
       includeProtectedFields: FlagSchema.optional()
         .describe('DANGEROUS, default false: also restore plan/trial, homedAppClientId and auth-provenance fields ' +
                   'from the snapshot. Only set when the snapshot\'s values for those are explicitly wanted.'),
-      reason: z.string().min(1)
+      reason: boundedText(MAX_NOTE_CHARS).min(1)
         .describe('REQUIRED: why this revert is being made. Stored with the new backup and the audit log entry.'),
     },
     argPolicy: { backupId: 'plain', includeProtectedFields: 'plain', reason: 'shape' },
@@ -1956,7 +1970,7 @@ export function addAdminOperations(reg: OperationRegistry, ctx: CatalogContext):
     annotations: READ_ONLY,
     input: {
       tenantId: TenantGuidSchema.optional().describe(tenantIdDescription(ga, delegated, undefined, 'Ignored — data is scoped to your tenant.')),
-      enrollmentClass: z.string().optional().describe('time: one enrollment class as the rows name it, e.g. "whiteglove".'),
+      enrollmentClass: boundedText().optional().describe('time: one enrollment class as the rows name it, e.g. "whiteglove".'),
       includeDaily: FlagSchema.optional()
         .describe(ga ? 'time: daily trend rows (default only with tenantId; without one, add enrollmentClass).' : 'time: daily trend rows (default true).'),
     },
