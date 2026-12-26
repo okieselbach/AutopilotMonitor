@@ -16,6 +16,7 @@ import type { Session } from "../types";
 import type { SignalRMessageName } from "@/lib/signalrMessages";
 import type { BlockedDeviceListResponse, SearchSessionsResponse, SessionListResponse } from "@/lib/generated/wire-types.generated";
 import { ApiError, fetchJson, nullOnApiError } from "@/lib/apiClient";
+import { retryCutOffCall } from "@/lib/retryCutOffCall";
 import { getSessionsFetchPageSize } from "./sessionsPageSize";
 
 // Server-side search sweep bounds: per request the backend looks at up to ten index rows per
@@ -165,6 +166,9 @@ export function useDashboardSessions({
   // (filterTenantId, days) tuple → next loadMore round-trips it back to the
   // backend → 400 filter_mismatch → auto-load-more retries forever → buttons flicker.
   const fetchGenRef = useRef(0);
+  // Counts the answered first pages: a background re-read that fails after a later one loaded the
+  // list has nothing left to retry or to report.
+  const firstPageAnswersRef = useRef(0);
   // Tenant filter as captured at the time of the last refetch/refetchWith. Continuation
   // tokens bind to (filterTenantId, days) at the issuing call — pagination is only valid
   // while that scope is unchanged. Using the live `tenantIdFilterRef` for fetches would
@@ -229,10 +233,15 @@ export function useDashboardSessions({
   // same URL, see lib/dashboardSeed.ts). Own-tenant load-more keeps that size so the
   // user-visible cadence is uniform; cross-tenant follow-up pages batch larger, because
   // every such page costs one backend query per enrolled tenant (see sessionsPageSize.ts).
+  // `background` marks a re-read nobody asked for: it gets a second try before a failure is reported.
   const fetchSessionsBatch = useCallback(async (
     loadMoreContinuation?: string,
     globalTenantIdOverride?: string,
+    background = false,
   ): Promise<{ sessions: Session[]; hasMore: boolean; nextContinuation: string | null } | null> => {
+    const gen = fetchGenRef.current;
+    const answersBefore = firstPageAnswersRef.current;
+    const isObsolete = () => gen !== fetchGenRef.current || answersBefore !== firstPageAnswersRef.current;
     try {
       // Use the SUBMITTED filter (last refetch's value) instead of the live ref so
       // a loadMore-with-continuation always queries with the same filter scope the
@@ -263,7 +272,8 @@ export function useDashboardSessions({
 
       let data: SessionListResponse;
       try {
-        data = await fetchJson<SessionListResponse>(endpoint, getAccessToken);
+        const load = () => fetchJson<SessionListResponse>(endpoint, getAccessToken);
+        data = await (background ? retryCutOffCall(load, isObsolete) : load());
       } catch (err) {
         if (!(err instanceof ApiError)) throw err;
         // Surface the backend's error reason (e.g. "Invalid continuation token (filter_mismatch).")
@@ -272,6 +282,7 @@ export function useDashboardSessions({
         notifyApiError(addNotification, "Backend Error", err, "backend-error", "Failed to fetch sessions.");
         return null;
       }
+      if (!loadMoreContinuation) firstPageAnswersRef.current++;
       const nextContinuation = extractContinuation(data.nextLink);
       return {
         sessions: data.sessions || [],
@@ -280,6 +291,7 @@ export function useDashboardSessions({
       };
     } catch (error) {
       console.error("Failed to fetch sessions:", error);
+      if (background && isObsolete()) return null;
       addNotification(
         "error",
         "Backend Not Reachable",
@@ -291,11 +303,15 @@ export function useDashboardSessions({
   }, [getAccessToken, addNotification, globalAdminModeRef, tenantIdRef, isDelegatedScopeRef, delegatedTenantIdsRef]);
 
   // High-level fetch that applies result to state (initial load + single load-more).
-  const fetchSessions = useCallback(async (loadMoreContinuation?: string, globalTenantIdOverride?: string) => {
+  const fetchSessions = useCallback(async (
+    loadMoreContinuation?: string,
+    globalTenantIdOverride?: string,
+    background = false,
+  ) => {
     // Capture generation BEFORE the await — if a refetch/global-mode-toggle bumps it
     // while we're in flight, our result is stale and must not land in state.
     const myGen = fetchGenRef.current;
-    const result = await fetchSessionsBatch(loadMoreContinuation, globalTenantIdOverride);
+    const result = await fetchSessionsBatch(loadMoreContinuation, globalTenantIdOverride, background);
 
     // Stale fetch — a newer refetch has taken over. Drop the result silently.
     // Don't even toggle loading flags: the active refetch owns those.
@@ -321,6 +337,9 @@ export function useDashboardSessions({
     setLoading(false);
     setLoadingMore(false);
   }, [fetchSessionsBatch, fetchBlockedDevices]);
+
+  /** Page 1 again without the user asking for it. */
+  const refreshInBackground = useCallback(() => fetchSessions(undefined, undefined, true), [fetchSessions]);
 
   const refetch = useCallback(() => {
     loadAllTokenRef.current++; // cancel any in-flight progressive loader
@@ -502,12 +521,12 @@ export function useDashboardSessions({
 
   // Refetch after every connection gap: sessions pushed meanwhile were missed.
   useSignalRResync(() => {
-    if (hasInitialFetch.current) fetchSessions();
+    if (hasInitialFetch.current) refreshInBackground();
   });
 
   // Without a live connection the list re-reads every 30 s instead (page 1, like the resync).
   useDisconnectedFallbackPoll(isConnected, true, () => {
-    if (hasInitialFetch.current) fetchSessions();
+    if (hasInitialFetch.current) refreshInBackground();
   });
 
   // Join the cross-tenant global-admins broadcast group while in GA mode. Real GA only (joinGlobalAdmins) — a
@@ -558,7 +577,7 @@ export function useDashboardSessions({
         });
       } else {
         console.warn("newSession event received without session data, falling back to fetch");
-        fetchSessions();
+        refreshInBackground();
       }
     };
 

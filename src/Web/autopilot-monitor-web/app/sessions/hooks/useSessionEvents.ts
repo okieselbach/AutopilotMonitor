@@ -7,10 +7,12 @@ import { extractContinuation, MAX_EAGER_PAGES } from "@/lib/paginationLink";
 import { isGuid } from "@/lib/inputValidation";
 import { isTerminalStatus } from "@/lib/sessionStatus";
 import { useDisconnectedFallbackPoll } from "@/hooks/useDisconnectedFallbackPoll";
+import { useLatest } from "@/hooks/useLatest";
 import { EnrollmentEvent, Session } from "@/types";
 import { type NotificationType, notifyApiError } from "@/contexts/NotificationContext";
 import type { GetSessionEventsResponse } from "@/lib/generated/wire-types.generated";
 import { ApiError, fetchJson } from "@/lib/apiClient";
+import { retryCutOffCall } from "@/lib/retryCutOffCall";
 
 const TIMELINE_PAGE_SIZE = 200;
 
@@ -91,7 +93,7 @@ interface UseSessionEventsParams {
   sessionStatus: string | null | undefined;
   resolveEffectiveTenantId: () => string | null;
   sessionRef: React.RefObject<Session | null>;
-  fetchSessionDetails: () => Promise<void>;
+  fetchSessionDetails: (background?: boolean) => Promise<void>;
   setLoading: React.Dispatch<React.SetStateAction<boolean>>;
   isConnected: boolean;
   getAccessToken: (forceRefresh?: boolean) => Promise<string | null>;
@@ -101,7 +103,8 @@ interface UseSessionEventsParams {
 export interface UseSessionEventsReturn {
   events: EnrollmentEvent[];
   setEvents: React.Dispatch<React.SetStateAction<EnrollmentEvent[]>>;
-  fetchEvents: () => Promise<void>;
+  /** `background` marks a re-read nobody asked for: it gets a second try before a failure is reported. */
+  fetchEvents: (background?: boolean) => Promise<void>;
   /**
    * Coalesced live refetch — call on every SignalR signal, the scheduler decides when to fetch.
    * The "join-catch-up" reason is dropped while a walk is in flight (see shouldScheduleFetch).
@@ -152,12 +155,13 @@ export function useSessionEvents({
   const fetchEventsQueued = useRef(false);
   // The queued follow-up re-invokes fetchEvents through this ref: a memoized callback
   // that calls itself directly cannot be memoized by the React compiler.
-  const fetchEventsRef = useRef<() => Promise<void>>(async () => {});
+  const fetchEventsRef = useRef<(background?: boolean) => Promise<void>>(async () => {});
   // Created lazily on the first signal (refs stay out of render); runs through
   // fetchEventsRef so it always calls the latest fetchEvents.
   const eventRefreshScheduler = useRef<BurstScheduler | null>(null);
+  const sessionIdRef = useLatest(sessionId);
 
-  const fetchEvents = useCallback(async () => {
+  const fetchEvents = useCallback(async (background = false) => {
     // Deduplication: if a fetch is already in flight, queue one follow-up instead of
     // stacking concurrent requests (SignalR signal + 30s timer + group-join can overlap).
     if (fetchEventsInFlight.current) {
@@ -170,6 +174,11 @@ export function useSessionEvents({
     }
     fetchEventsInFlight.current = true;
     fetchEventsQueued.current = false;
+    const isObsolete = () => sessionIdRef.current !== sessionId;
+    const loadPage = (url: string) => {
+      const load = () => fetchJson<GetSessionEventsResponse>(url, getAccessToken);
+      return background ? retryCutOffCall(load, isObsolete) : load();
+    };
 
     // Pattern A — progressive eager fetch:
     // 1. Fetch the first page (pageSize=200), render immediately so the user sees
@@ -186,7 +195,7 @@ export function useSessionEvents({
       });
       let firstData: GetSessionEventsResponse;
       try {
-        firstData = await fetchJson<GetSessionEventsResponse>(firstPageUrl, getAccessToken);
+        firstData = await loadPage(firstPageUrl);
       } catch (err) {
         if (!(err instanceof ApiError)) throw err;
         notifyApiError(addNotification, 'Backend Error', err, 'session-events-fetch-error', 'Failed to load session events.');
@@ -230,7 +239,7 @@ export function useSessionEvents({
           });
           let pageData: GetSessionEventsResponse;
           try {
-            pageData = await fetchJson<GetSessionEventsResponse>(url, getAccessToken);
+            pageData = await loadPage(url);
           } catch (err) {
             if (!(err instanceof ApiError)) throw err;
             console.warn(`[SessionDetail] eager-fetch stopped at page ${pagesFetched + 1} (status=${err.status})`);
@@ -260,11 +269,12 @@ export function useSessionEvents({
         console.info(
           `[SessionDetail] Terminal event detected but session status is '${currentStatus}' — refetching session details`
         );
-        fetchSessionDetails();
+        fetchSessionDetails(true);
       }
     } catch (error) {
       aborted = true;
       console.error("Failed to fetch events:", error);
+      if (background && isObsolete()) return;
       addNotification('error', 'Backend Not Reachable', 'Unable to load session events. Please check your connection.', 'session-events-fetch-error');
     } finally {
       setLoading(false);
@@ -274,10 +284,10 @@ export function useSessionEvents({
       // If another fetch was requested while we were in flight, run it now
       if (fetchEventsQueued.current) {
         fetchEventsQueued.current = false;
-        void fetchEventsRef.current();
+        void fetchEventsRef.current(true);
       }
     }
-  }, [sessionId, resolveEffectiveTenantId, sessionRef, fetchSessionDetails, setLoading, getAccessToken, addNotification]);
+  }, [sessionId, sessionIdRef, resolveEffectiveTenantId, sessionRef, fetchSessionDetails, setLoading, getAccessToken, addNotification]);
 
   useEffect(() => {
     fetchEventsRef.current = fetchEvents;
@@ -286,7 +296,7 @@ export function useSessionEvents({
   const scheduleFetchEvents = useCallback((reason: FetchEventsReason = "signal") => {
     if (!shouldScheduleFetch(reason, fetchEventsInFlight.current)) return;
     eventRefreshScheduler.current ??= createBurstScheduler(
-      () => { void fetchEventsRef.current(); },
+      () => { void fetchEventsRef.current(true); },
       { trailingMs: EVENT_REFRESH_TRAILING_MS, maxWaitMs: EVENT_REFRESH_MAX_WAIT_MS },
     );
     eventRefreshScheduler.current.trigger();
@@ -318,7 +328,7 @@ export function useSessionEvents({
     if (!isTerminalStatus(sessionStatus)) return;
     const timer = setTimeout(() => {
       if (document.visibilityState !== "visible") return;
-      fetchEvents();
+      fetchEvents(true);
     }, TERMINAL_TRAILING_REFETCH_DELAY_MS);
     return () => clearTimeout(timer);
   }, [sessionStatus, fetchEvents]);
@@ -330,7 +340,7 @@ export function useSessionEvents({
   useDisconnectedFallbackPoll(isConnected, !!sessionId, () => {
     if (!resolveEffectiveTenantId()) return;
     if (isTerminalStatus(sessionRef.current?.status)) return;
-    fetchEvents();
+    fetchEvents(true);
   });
 
   return { events, setEvents, fetchEvents, scheduleFetchEvents, isStreamingMore, initialWalkComplete };

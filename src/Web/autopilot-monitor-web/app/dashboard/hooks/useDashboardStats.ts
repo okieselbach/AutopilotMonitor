@@ -11,6 +11,7 @@ import { isHomeTenantTarget } from "@/lib/homeTenantScope";
 import type { SignalRMessageName } from "@/lib/signalrMessages";
 import type { SessionStatsResponse } from "@/lib/generated/wire-types.generated";
 import { ApiError, fetchJson } from "@/lib/apiClient";
+import { retryCutOffCall } from "@/lib/retryCutOffCall";
 import { DASHBOARD_STATS_DEFAULT_DAYS } from "./sessionsPageSize";
 
 export interface DashboardStats {
@@ -149,7 +150,10 @@ export function useDashboardStats({
 
       let body: SessionStatsResponse;
       try {
-        body = await fetchJson<SessionStatsResponse>(url, getAccessToken);
+        body = await retryCutOffCall(
+          () => fetchJson<SessionStatsResponse>(url, getAccessToken),
+          () => myGen !== fetchGenRef.current,
+        );
       } catch (err) {
         // Stale fetch: a newer scope change won the race. Drop silently.
         if (myGen !== fetchGenRef.current) return;

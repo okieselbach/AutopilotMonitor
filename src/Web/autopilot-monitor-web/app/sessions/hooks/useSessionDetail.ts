@@ -8,6 +8,7 @@ import { Session } from "@/types";
 import { type NotificationType, notifyApiError } from "@/contexts/NotificationContext";
 import type { GetSessionResponse } from "@/lib/generated/wire-types.generated";
 import { ApiError, fetchJson } from "@/lib/apiClient";
+import { retryCutOffCall } from "@/lib/retryCutOffCall";
 
 type AddNotification = (
   type: NotificationType,
@@ -50,7 +51,8 @@ export interface UseSessionDetailReturn {
   peerBenchmarkGroup: string | undefined;
   loading: boolean;
   setLoading: React.Dispatch<React.SetStateAction<boolean>>;
-  fetchSessionDetails: () => Promise<void>;
+  /** `background` marks a re-read nobody asked for: it gets a second try before a failure is reported. */
+  fetchSessionDetails: (background?: boolean) => Promise<void>;
   resolveEffectiveTenantId: () => string | null;
   sessionRef: React.RefObject<Session | null>;
   sessionIdRef: React.RefObject<string>;
@@ -86,6 +88,9 @@ export function useSessionDetail({
   const tenantIdOverrideRef = useRef<string | undefined>(tenantIdOverride);
   const hasInitialFetch = useRef(false);
   const lastFetchedSessionId = useRef<string | null>(null);
+  // Counts the answered reads: a background re-read that fails after a later one loaded the
+  // session has nothing left to retry or to report.
+  const answersRef = useRef(0);
 
   useEffect(() => { sessionRef.current = session; }, [session]);
   useEffect(() => { sessionIdRef.current = sessionId; }, [sessionId]);
@@ -104,7 +109,9 @@ export function useSessionDetail({
     return tenantIdRef.current || null;
   }, []);
 
-  const fetchSessionDetails = useCallback(async () => {
+  const fetchSessionDetails = useCallback(async (background = false) => {
+    const answersBefore = answersRef.current;
+    const isObsolete = () => sessionIdRef.current !== sessionId || answersBefore !== answersRef.current;
     try {
       const knownTenantId = resolveEffectiveTenantId();
       // Always use the direct session endpoint — the backend resolves the tenant
@@ -115,7 +122,8 @@ export function useSessionDetail({
 
       let data: GetSessionResponse;
       try {
-        data = await fetchJson<GetSessionResponse>(endpoint, getAccessToken);
+        const load = () => fetchJson<GetSessionResponse>(endpoint, getAccessToken);
+        data = await (background ? retryCutOffCall(load, isObsolete) : load());
       } catch (err) {
         if (err instanceof ApiError) {
           notifyApiError(addNotification, 'Backend Error', err, 'session-detail-fetch-error', 'Failed to load session details.');
@@ -123,6 +131,7 @@ export function useSessionDetail({
         }
         throw err;
       }
+      answersRef.current++;
       // Accept only a session whose id matches the one we asked for: a misrouted or
       // unexpected 200 must never hydrate the page (defense in depth behind the GUID gate).
       const candidate: Session | undefined = data.session;
@@ -139,6 +148,7 @@ export function useSessionDetail({
         return;
       }
       console.error("Failed to fetch session details:", error);
+      if (background && isObsolete()) return;
       addNotification('error', 'Backend Not Reachable', 'Unable to load session details. Please check your connection.', 'session-detail-fetch-error');
       // Allow retry on network errors
       hasInitialFetch.current = false;

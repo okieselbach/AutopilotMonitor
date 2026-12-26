@@ -31,7 +31,7 @@ interface UseSessionSignalRParams {
   scheduleFetchEvents: (reason?: FetchEventsReason) => void;
   setSession: React.Dispatch<React.SetStateAction<Session | null>>;
   setSessionTenantId: React.Dispatch<React.SetStateAction<string | null>>;
-  fetchSessionDetails: () => Promise<void>;
+  fetchSessionDetails: (background?: boolean) => Promise<void>;
   fetchAnalysisResults: (reanalyze?: boolean) => Promise<void>;
   fetchVulnerabilityReport: (rescan?: boolean) => Promise<void>;
   /** Called on every event or session push for this session (the diagnosis page refetches its verdict). */
@@ -91,7 +91,7 @@ export function useSessionSignalR({
   // only have their pushes, so they are re-read here.
   useSignalRResync(() => {
     if (!sessionIdRef.current) return;
-    void fetchSessionDetails();
+    void fetchSessionDetails(true);
     void fetchAnalysisResults();
     void fetchVulnerabilityReport();
   });

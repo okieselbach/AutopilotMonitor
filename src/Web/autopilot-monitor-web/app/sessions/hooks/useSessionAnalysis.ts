@@ -5,6 +5,8 @@ import { RuleResult } from "@/types";
 import { isGuid } from "@/lib/inputValidation";
 import type { GetRuleResultsResponse, GetVulnerabilityReportResponse } from "@/lib/generated/wire-types.generated";
 import { fetchJson } from "@/lib/apiClient";
+import { retryCutOffCall } from "@/lib/retryCutOffCall";
+import { useLatest } from "@/hooks/useLatest";
 
 export function useSessionAnalysis(
   sessionId: string,
@@ -29,14 +31,21 @@ export function useSessionAnalysis(
   // Rule IDs the most recent reanalyze stopped at its time limit; they kept their previous result.
   const [stoppedRuleIds, setStoppedRuleIds] = useState<string[]>([]);
 
+  // Reads get a second try when the network cut them off; a click runs once and reports.
+  const sessionIdRef = useLatest(sessionId);
+  const read = useCallback(<T,>(url: string, clicked: boolean): Promise<T> => {
+    const load = () => fetchJson<T>(url, getAccessToken);
+    return clicked ? load() : retryCutOffCall(load, () => sessionIdRef.current !== sessionId);
+  }, [sessionId, sessionIdRef, getAccessToken]);
+
   const fetchAnalysisResults = useCallback(async (reanalyze = false) => {
     if (!sessionTenantId || !isGuid(sessionTenantId)) return;
     try {
       setLoadingAnalysis(true);
 
-      const data = await fetchJson<GetRuleResultsResponse>(
+      const data = await read<GetRuleResultsResponse>(
         api.sessions.analysis(sessionId, sessionTenantId, reanalyze || undefined),
-        getAccessToken
+        reanalyze
       );
       if (data.results) {
         setAnalysisResults([...data.results].sort((a: RuleResult, b: RuleResult) => b.confidenceScore - a.confidenceScore));
@@ -54,20 +63,20 @@ export function useSessionAnalysis(
     } finally {
       setLoadingAnalysis(false);
     }
-  }, [sessionId, sessionTenantId, getAccessToken, notifyError]);
+  }, [sessionId, sessionTenantId, read, notifyError]);
 
   const fetchVulnerabilityReport = useCallback(async (rescan = false) => {
     if (!withVulnerabilityReport || !sessionTenantId || !isGuid(sessionTenantId)) return;
     try {
-      const data = await fetchJson<GetVulnerabilityReportResponse>(
+      const data = await read<GetVulnerabilityReportResponse>(
         api.sessions.vulnerabilityReport(sessionId, sessionTenantId, rescan || undefined),
-        getAccessToken
+        rescan
       );
       setVulnerabilityReport(data.report ?? null);
     } catch (error) {
       console.error("Failed to fetch vulnerability report:", error);
     }
-  }, [withVulnerabilityReport, sessionId, sessionTenantId, getAccessToken]);
+  }, [withVulnerabilityReport, sessionId, sessionTenantId, read]);
 
   // Initial fetch on mount / when sessionTenantId resolves. Without these calls the
   // page-reload path shows empty placeholders ("No issues detected yet" / "No vulnerability
