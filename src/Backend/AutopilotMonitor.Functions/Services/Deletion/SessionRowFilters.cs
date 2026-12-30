@@ -4,15 +4,16 @@ using AutopilotMonitor.Functions.Security;
 using AutopilotMonitor.Shared;
 using AutopilotMonitor.Shared.Models;
 
-namespace AutopilotMonitor.Functions.Services.Maintenance
+namespace AutopilotMonitor.Functions.Services.Deletion
 {
     /// <summary>
-    /// The OData filter that selects every row of ONE session in each table the orphan sweep
-    /// clears — the key shape of the table's writer, not of the cascade manifest (a session
-    /// without a Sessions row has no manifest). Pure, so the shapes are unit-tested against the
-    /// writers once instead of trusted per call.
+    /// The OData filter that selects every row of ONE session in a table: the key shape of the
+    /// table's writer. The orphan sweep clears its tables through it (a session without a Sessions
+    /// row has no manifest); the manifest build and the cascade verification read the two indexes
+    /// through it that are partitioned by event type and by CVE. Pure, so the shapes are
+    /// unit-tested against the writers once instead of trusted per call.
     /// </summary>
-    public static class OrphanSessionRowFilters
+    public static class SessionRowFilters
     {
         /// <summary>
         /// Tables cleared through a filter, in the order the sweep runs them. The handle
@@ -65,10 +66,10 @@ namespace AutopilotMonitor.Functions.Services.Maintenance
                 case Constants.TableNames.AppInstallSummaries:
                     return $"PartitionKey eq '{t}' and SessionId eq '{s}'";
 
-                // PK {tenantId}_{eventType}, RK {invertedTicks}_{sessionId}: the RowKey of a session
-                // without a Sessions row is not reconstructible (one row per batch), so the session
-                // is found by its column across the tenant's partitions. Tenant ids are GUIDs, so the
-                // '_'..'_~' range cannot reach another tenant.
+                // PK {tenantId}_{eventType}, RK {invertedTicks}_{sessionId}: the RowKey is not
+                // reconstructible, also with a Sessions row (a row can still stand under a former start
+                // of the session), so the session is found by its column across the tenant's partitions.
+                // Tenant ids are GUIDs, so the '_'..'_~' range cannot reach another tenant.
                 case Constants.TableNames.EventTypeIndex:
                     return $"PartitionKey ge '{t}_' and PartitionKey lt '{t}_~' and SessionId eq '{s}'";
 
@@ -86,7 +87,7 @@ namespace AutopilotMonitor.Functions.Services.Maintenance
                     return $"PartitionKey eq '{s}' and RowKey eq 'tenant' and TenantId eq '{t}'";
 
                 default:
-                    throw new ArgumentException($"No orphan-sweep filter is declared for table '{table}'.", nameof(table));
+                    throw new ArgumentException($"No session filter is declared for table '{table}'.", nameof(table));
             }
         }
     }

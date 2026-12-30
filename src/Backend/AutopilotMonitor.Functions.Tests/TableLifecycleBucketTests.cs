@@ -105,7 +105,7 @@ public class TableLifecycleBucketTests
         var sweptButNotCascaded = swept.Except(cascade, StringComparer.Ordinal).OrderBy(t => t, StringComparer.Ordinal).ToList();
 
         Assert.True(missingFromSweep.Count == 0,
-            "Per-session cascade tables the orphan sweep does not clear — add them to OrphanSessionRowFilters.Tables "
+            "Per-session cascade tables the orphan sweep does not clear — add them to SessionRowFilters.Tables "
             + "(with the writer's key shape) or handle them in OrphanSessionSweeper:\n  - " + string.Join("\n  - ", missingFromSweep));
         Assert.True(sweptButNotCascaded.Count == 0,
             "Orphan sweep clears tables the cascade manifest does not know — add a manifest step first:\n  - "

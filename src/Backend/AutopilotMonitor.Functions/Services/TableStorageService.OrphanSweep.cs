@@ -90,7 +90,7 @@ namespace AutopilotMonitor.Functions.Services
 
         public async Task<int> DeleteOrphanSessionRowsAsync(string table, string tenantId, string sessionId, CancellationToken ct = default)
         {
-            var filter = Maintenance.OrphanSessionRowFilters.For(table, tenantId, sessionId);
+            var filter = Deletion.SessionRowFilters.For(table, tenantId, sessionId);
             var client = _tableServiceClient.GetTableClient(table);
             var keys = new List<(string Pk, string Rk)>();
             await foreach (var row in client.QueryAsync<TableEntity>(

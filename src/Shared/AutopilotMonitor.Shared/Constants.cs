@@ -2253,12 +2253,13 @@ namespace AutopilotMonitor.Shared
             public const string CriticalTableBackupPoison = "critical-table-backup-jobs-poison";
 
             /// <summary>
-            /// Manual-trigger queue for the session-deletion maintenance run. Producer = HTTP
-            /// trigger <c>/api/global/session-deletions/maintenance/trigger</c> (fail-hard);
-            /// consumer = <c>SessionDeletionMaintenanceQueueWorker</c> (self-managed
-            /// BackgroundService, VisibilityTimeout=60min — the run budget is 50min plus cushion).
-            /// Carries a tiny envelope <c>{ triggeredBy }</c>; concurrency against the 12h timer
-            /// is serialized by the session-deletion maintenance blob lease, not the queue.
+            /// Queue of the session-deletion maintenance run: runs a Global Admin asked for and the
+            /// following parts of a long run. Producers = HTTP trigger
+            /// <c>/api/global/session-deletions/maintenance/trigger</c> and the run itself (both
+            /// fail-hard); consumer = <c>SessionDeletionMaintenanceQueueFunction</c> (host-managed
+            /// queue trigger). Carries a tiny envelope <c>{ triggeredBy, resumeFromTenantId, part }</c>;
+            /// concurrency against the 12h timer is serialized by the session-deletion maintenance
+            /// blob lease, not the queue.
             /// Poison-suffix <c>-poison</c>, max-dequeue 5.
             /// </summary>
             public const string SessionDeletionMaintenance = "session-deletion-maintenance";

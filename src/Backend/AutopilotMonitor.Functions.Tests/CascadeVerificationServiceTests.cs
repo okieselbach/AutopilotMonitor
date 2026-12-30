@@ -140,14 +140,12 @@ public class CascadeVerificationServiceTests
     }
 
     [Fact]
-    public async Task DiscriminatorPkRkSuffix_uses_tenant_prefix_scan_with_client_side_suffix_filter()
+    public async Task DiscriminatorPkRkSuffix_lets_the_storage_filter_by_session()
     {
         var reader = new FakeReader();
-        // Seed with a row matching the suffix and one that doesn't — client-side filter must drop the non-match.
         reader.QueryResults["EventTypeIndex"] = new List<TableEntity>
         {
-            BuildEntity($"{TenantId}_install_failed", $"6299999999999999_{SessionId}"), // matches
-            BuildEntity($"{TenantId}_install_failed", "6299999999999999_other-session"), // does not match
+            BuildEntity($"{TenantId}_install_failed", $"6299999999999999_{SessionId}"),
         };
         var sut = new CascadeVerificationService(reader, NullLogger<CascadeVerificationService>.Instance);
         var manifest = new DeletionManifest
@@ -162,10 +160,9 @@ public class CascadeVerificationServiceTests
 
         var result = await sut.VerifyAsync(manifest);
 
+        // Without the session in the filter every deletion reads the tenant's whole index.
         var call = Assert.Single(reader.QueryCalls);
-        Assert.Contains($"PartitionKey ge '{TenantId}_'", call.Filter);
-        Assert.Contains($"PartitionKey lt '{TenantId}_~'", call.Filter);
-        // Suffix-matching row is the only residual reported.
+        Assert.Equal($"PartitionKey ge '{TenantId}_' and PartitionKey lt '{TenantId}_~' and SessionId eq '{SessionId}'", call.Filter);
         Assert.False(result.IsClean);
         Assert.Single(result.Residuals);
         Assert.EndsWith($"_{SessionId}", result.Residuals[0].Rk);

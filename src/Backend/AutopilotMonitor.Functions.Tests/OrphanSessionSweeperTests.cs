@@ -352,12 +352,12 @@ public class OrphanSessionSweeperTests
 
         var result = await h.RunCoreAsync();
 
-        foreach (var table in OrphanSessionRowFilters.Tables)
+        foreach (var table in SessionRowFilters.Tables)
             Assert.Contains($"delete:{table}:{SessionA}", h.Log);
         Assert.Equal($"handle:{SessionA}", h.Log.Last());
         h.Maint.Verify(m => m.DeleteEventSessionIndexHandleAsync(TenantId, SessionA, "etag-stamped", It.IsAny<CancellationToken>()), Times.Once);
         Assert.Equal(1, result.TotalsByTable[Constants.TableNames.EventSessionIndex]);
-        Assert.Equal(OrphanSessionRowFilters.Tables.Length, Assert.Single(result.Cleaned).TotalRows);
+        Assert.Equal(SessionRowFilters.Tables.Length, Assert.Single(result.Cleaned).TotalRows);
     }
 
     [Fact]

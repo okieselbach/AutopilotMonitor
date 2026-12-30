@@ -221,10 +221,10 @@ builder.Services.AddSingleton(new BackendProcessShape(backendRole, queuePollingW
 // retention fanout (V2 + legacy), manifest-blob TTL sweep, stale-Preparing GC, and stranded-
 // Queued detection. Independent cadence + kill-switch from the generic 2h Maintenance timer.
 builder.Services.AddSingleton<AutopilotMonitor.Functions.Services.Deletion.SessionRetentionFanoutService>();
-// Manual-trigger path: blob-lease lock store (serializes timer vs manual runs), fail-hard
-// queue producer for POST /api/global/session-deletions/maintenance/trigger, and the
-// BackgroundService worker that consumes trigger envelopes. The maintenance Function class is
-// registered explicitly so the worker can invoke the same RunCoreAsync body the timer uses.
+// Blob-lease lock store (serializes timer, manual runs and the parts of a run) and the fail-hard
+// queue producer for POST /api/global/session-deletions/maintenance/trigger and the hand-over to
+// the next part. The maintenance Function class is registered explicitly so the queue function
+// (SessionDeletionMaintenanceQueueFunction) can invoke the same RunCoreAsync body the timer uses.
 builder.Services.AddSingleton<AutopilotMonitor.Functions.Services.Deletion.SessionDeletionMaintenanceLockStore>();
 builder.Services.AddSingleton<
     AutopilotMonitor.Functions.Services.Deletion.ISessionDeletionMaintenanceTriggerProducer,

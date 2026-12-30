@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using AutopilotMonitor.Functions.Helpers;
@@ -99,38 +100,52 @@ namespace AutopilotMonitor.Functions.Services.Deletion
             public int SessionsSkipped { get; set; }       // already locked / poisoned / kill-switch / etc.
             public int RateLimitedTenants { get; set; }    // tenants that hit MaxEnqueuesPerTenantPerRun
             public bool AbortedByKillSwitch { get; set; }  // kill-switch flipped mid-run
-            public bool AbortedByBudget { get; set; }      // run-budget deadline crossed mid-run
+            public bool AbortedByBudget { get; set; }      // run-budget deadline crossed mid-tenant — the rest of that tenant waits for the next run
+            public string? ContinueAtTenantId { get; set; } // first tenant left for a following part; null = every tenant had its turn
             public int TenantRowsPruned { get; set; }      // aggregate/rule-stats/peer-benchmark-month/audit rows beyond tenant retention
         }
 
+        /// <summary>What one part of a run takes on: from which tenant, and when it stops.</summary>
+        /// <param name="HandOverAtUtc">From here on no further tenant is started; the rest goes to the next part.</param>
+        /// <param name="DeadlineUtc">Hard stop, also inside a tenant: well before the host's function timeout.</param>
+        /// <param name="ResumeFromTenantId">First tenant of this part; null starts at the front.</param>
+        public sealed record FanoutWindow(DateTime HandOverAtUtc, DateTime DeadlineUtc, string? ResumeFromTenantId = null);
+
         /// <summary>
-        /// Runs the fanout for every tenant returned by <see cref="IMaintenanceRepository.GetAllTenantIdsAsync"/>.
+        /// Runs the fanout for the tenants returned by <see cref="IMaintenanceRepository.GetAllTenantIdsAsync"/>,
+        /// in ordinal order of their id from <see cref="FanoutWindow.ResumeFromTenantId"/> on.
         /// Each tenant is processed independently; an exception on tenant A is logged and the loop
         /// continues with tenant B (matches the existing maintenance behaviour: per-tenant
         /// failures must not cascade).
         /// <para>
-        /// <paramref name="deadlineUtc"/> is the run-budget cutoff: once crossed, the fanout stops
-        /// cleanly at the next tenant/session boundary and sets <see cref="FanoutResult.AbortedByBudget"/>
-        /// — the remaining backlog is picked up by the next run. This keeps the maintenance
-        /// function comfortably inside the Flex Consumption 60min <c>functionTimeout</c> instead of
-        /// being hard-aborted by the host mid-tenant.
+        /// A run works in parts, so that its length follows the backlog and not the host's 60min
+        /// <c>functionTimeout</c>. Whatever stops a part early for time names the tenant the next part
+        /// starts with in <see cref="FanoutResult.ContinueAtTenantId"/>. That is always a tenant this
+        /// run has not started: <see cref="MaxEnqueuesPerTenantPerRun"/> stays the limit of a tenant
+        /// per run however many parts it has, and a part cannot come back to where it began. A tenant
+        /// the deadline cuts off (<see cref="FanoutResult.AbortedByBudget"/>) keeps its rest for the
+        /// next run, like one that reached that limit.
         /// </para>
         /// </summary>
-        public virtual async Task RunAsync(FanoutResult result, DateTime deadlineUtc, CancellationToken cancellationToken)
+        public virtual async Task RunAsync(FanoutResult result, FanoutWindow window, CancellationToken cancellationToken)
         {
-            var tenantIds = await _maintenanceRepo.GetAllTenantIdsAsync().ConfigureAwait(false);
+            // Compared, not searched: the tenant a part was to start with can be offboarded by now.
+            var tenantIds = (await _maintenanceRepo.GetAllTenantIdsAsync().ConfigureAwait(false))
+                .Where(id => window.ResumeFromTenantId == null || string.CompareOrdinal(id, window.ResumeFromTenantId) >= 0)
+                .OrderBy(id => id, StringComparer.Ordinal)
+                .ToList();
 
-            foreach (var tenantId in tenantIds)
+            for (var i = 0; i < tenantIds.Count; i++)
             {
+                var tenantId = tenantIds[i];
                 cancellationToken.ThrowIfCancellationRequested();
 
-                // Run-budget check at the tenant boundary — cheapest clean stopping point.
-                if (_utcNow() >= deadlineUtc)
+                if (_utcNow() >= window.HandOverAtUtc)
                 {
-                    _logger.LogWarning(
-                        "SessionRetentionFanout: run budget exhausted — halting before tenant {TenantId} (deadline {Deadline:o})",
-                        tenantId, deadlineUtc);
-                    result.AbortedByBudget = true;
+                    _logger.LogInformation(
+                        "SessionRetentionFanout: part is over after {Processed} tenants — the next one starts with tenant {TenantId}",
+                        result.TenantsProcessed, tenantId);
+                    result.ContinueAtTenantId = tenantId;
                     break;
                 }
 
@@ -147,7 +162,7 @@ namespace AutopilotMonitor.Functions.Services.Deletion
 
                 try
                 {
-                    await RunForTenantAsync(tenantId, deadlineUtc, result, cancellationToken).ConfigureAwait(false);
+                    await RunForTenantAsync(tenantId, window.DeadlineUtc, result, cancellationToken).ConfigureAwait(false);
                     result.TenantsProcessed++;
                 }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -162,9 +177,12 @@ namespace AutopilotMonitor.Functions.Services.Deletion
 
                 // The inner loop sets these when the producer's Step 0 reports KillSwitchActive
                 // mid-tenant, or when the budget deadline is crossed mid-tenant. Both are
-                // authoritative stop signals — don't touch the remaining tenants.
+                // authoritative stop signals — don't touch the remaining tenants. Only the deadline
+                // leaves them to a following part: a flipped switch means stop.
                 if (result.AbortedByKillSwitch || result.AbortedByBudget)
                 {
+                    if (!result.AbortedByKillSwitch && i + 1 < tenantIds.Count)
+                        result.ContinueAtTenantId = tenantIds[i + 1];
                     _logger.LogWarning(
                         "SessionRetentionFanout: aborting outer loop after tenant {TenantId} (killSwitch={KillSwitch}, budget={Budget})",
                         tenantId, result.AbortedByKillSwitch, result.AbortedByBudget);
@@ -252,9 +270,9 @@ namespace AutopilotMonitor.Functions.Services.Deletion
                     break;
                 }
 
-                // Run-budget check per session — a single tenant's batch can take tens of
-                // minutes (manifest build ~7-25s per session), so the tenant-boundary check
-                // alone would not stop a run drifting into the host's hard functionTimeout.
+                // Run-budget check per session: a single tenant's batch has no time limit of its
+                // own, so on slow storage the tenant-boundary check alone would not stop a part
+                // drifting into the host's hard functionTimeout.
                 if (_utcNow() >= deadlineUtc)
                 {
                     _logger.LogWarning(

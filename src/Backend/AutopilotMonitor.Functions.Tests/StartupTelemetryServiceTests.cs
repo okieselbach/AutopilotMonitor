@@ -43,7 +43,7 @@ namespace AutopilotMonitor.Functions.Tests
 
         [Theory]
         [InlineData(BackendRole.Portal, "portal", 0)]
-        [InlineData(BackendRole.Device, "device", 4)]
+        [InlineData(BackendRole.Device, "device", 3)]
         public async Task ApplicationStarted_EmitsStartupAndTableInitMetrics(BackendRole role, string roleName, int queuePollingWorkers)
         {
             var channel = new CapturingChannel();

@@ -644,7 +644,7 @@ public class BackendRoleTests
             .OrderBy(t => t.FullName, StringComparer.Ordinal)
             .ToArray();
         Assert.Equal(QueuePollingWorkerTypes(), registered);
-        Assert.Equal(4, count);
+        Assert.Equal(3, count);
     }
 
     [Theory]

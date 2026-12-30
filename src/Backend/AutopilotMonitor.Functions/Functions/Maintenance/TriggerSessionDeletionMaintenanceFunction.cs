@@ -73,7 +73,7 @@ namespace AutopilotMonitor.Functions.Functions.Maintenance
 
             try
             {
-                await _producer.EnqueueAsync(new SessionDeletionMaintenanceTriggerEnvelope { TriggeredBy = actor }, ct);
+                await _producer.EnqueueAsync(new SessionDeletionMaintenanceTriggerEnvelope { TriggeredBy = actor }, ct: ct);
             }
             catch (Exception ex)
             {

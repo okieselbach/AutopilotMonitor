@@ -64,7 +64,7 @@ namespace AutopilotMonitor.Functions.Services.Maintenance
         /// Every table the sweep clears: the filter tables, the inventory pair (side row + the
         /// SoftwareInventory decrements) and the handle. Pinned against the cascade manifest.
         /// </summary>
-        public static readonly IReadOnlyList<string> SweptTables = OrphanSessionRowFilters.Tables
+        public static readonly IReadOnlyList<string> SweptTables = SessionRowFilters.Tables
             .Concat(new[]
             {
                 Constants.TableNames.SessionInventoryContributions,
@@ -311,7 +311,7 @@ namespace AutopilotMonitor.Functions.Services.Maintenance
             }
             await _vulnRepo.DeleteSessionInventoryContributionsAsync(tenantId, sessionId, ct).ConfigureAwait(false);
 
-            foreach (var table in OrphanSessionRowFilters.Tables)
+            foreach (var table in SessionRowFilters.Tables)
             {
                 var rows = await _maintenanceRepo.DeleteOrphanSessionRowsAsync(table, tenantId, sessionId, ct).ConfigureAwait(false);
                 cleaned.RowsByTable[table] = rows;

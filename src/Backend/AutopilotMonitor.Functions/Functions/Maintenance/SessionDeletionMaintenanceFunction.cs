@@ -34,18 +34,26 @@ namespace AutopilotMonitor.Functions.Functions.Maintenance
     /// <para>
     /// 30-minute watchdog emits a Warning OpsEvent; 60-minute watchdog escalates to Error. The
     /// 60-minute mark matches the Flex Consumption hard <c>functionTimeout</c> (host.json) so the
-    /// operator gets an alert before the Azure runtime abort. The retention fanout stops
-    /// itself at the <see cref="RunBudget"/> (50min) deadline so a growing backlog degrades into
-    /// a clean <c>BudgetExceeded</c> + partial sweep instead of a host abort. Cron
+    /// operator gets an alert before the Azure runtime abort. Cron
     /// <c>0 0 */12 * * *</c> (every 12h at 00:00 / 12:00 UTC) — const per repo convention;
     /// change-and-redeploy if you need a different cadence.
     /// </para>
     /// <para>
+    /// <b>Parts.</b> A run is as many invocations as its backlog needs. From
+    /// <see cref="HandOverAfter"/> (20min) on the retention fanout starts no further tenant; the rest
+    /// goes back to the queue as the next part, which begins with that tenant and does the fanout
+    /// alone. <see cref="RunBudget"/> (50min) is the hard stop for a single tenant that takes longer
+    /// than that: its rest waits for the next run (<c>BudgetExceeded</c>), the tenants behind it
+    /// still get their part.
+    /// </para>
+    /// <para>
     /// Runs are serialized by a blob lease (<see cref="SessionDeletionMaintenanceLockStore"/>):
-    /// the timer and the manual trigger (<c>POST /api/global/session-deletions/maintenance/trigger</c>
-    /// → <see cref="SessionDeletionMaintenanceQueueWorker"/>) both enter through
-    /// <see cref="RunCoreAsync"/>, which acquires the lease first and emits
-    /// <c>SkippedLocked</c> when another run is active.
+    /// the timer, the manual trigger (<c>POST /api/global/session-deletions/maintenance/trigger</c>)
+    /// and the parts of a run (both through <see cref="Queue.SessionDeletionMaintenanceQueueFunction"/>)
+    /// enter through <see cref="RunCoreAsync(SessionDeletionMaintenanceTriggerEnvelope, CancellationToken)"/>,
+    /// which acquires the lease first and emits <c>SkippedLocked</c> when another run is active. A
+    /// part that is skipped is not repeated: the run that holds the lease goes through every tenant
+    /// from the front itself.
     /// </para>
     /// </summary>
     public sealed class SessionDeletionMaintenanceFunction
@@ -73,6 +81,15 @@ namespace AutopilotMonitor.Functions.Functions.Maintenance
         // stop cleanly at 50min so the 60min host functionTimeout never aborts us mid-tenant.
         internal static readonly TimeSpan RunBudget = TimeSpan.FromMinutes(50);
 
+        // Where a part ends. Far enough below the 30min watchdog that a tenant started in the last
+        // minute (up to 100 sessions) still finishes without a LongRunning warning.
+        internal static readonly TimeSpan HandOverAfter = TimeSpan.FromMinutes(20);
+
+        // The next part is sent while this one still holds the lease, and it would skip itself on
+        // meeting it. Longer than the lease lives without a renewal (60s), so that also holds for a
+        // release that failed.
+        internal static readonly TimeSpan HandOverDelay = TimeSpan.FromSeconds(90);
+
         private readonly TableStorageService _storage;
         private readonly BlobStorageService _blob;
         private readonly AdminConfigurationService _adminConfig;
@@ -80,6 +97,7 @@ namespace AutopilotMonitor.Functions.Functions.Maintenance
         private readonly IMaintenanceRepository _maintenanceRepo;
         private readonly SessionRetentionFanoutService _fanout;
         private readonly SessionDeletionMaintenanceLockStore _lockStore;
+        private readonly ISessionDeletionMaintenanceTriggerProducer _producer;
         private readonly ILogger<SessionDeletionMaintenanceFunction> _logger;
         private readonly TimeSpan _watchdogWarning;
         private readonly TimeSpan _watchdogSevere;
@@ -93,8 +111,9 @@ namespace AutopilotMonitor.Functions.Functions.Maintenance
             IMaintenanceRepository maintenanceRepo,
             SessionRetentionFanoutService fanout,
             SessionDeletionMaintenanceLockStore lockStore,
+            ISessionDeletionMaintenanceTriggerProducer producer,
             ILogger<SessionDeletionMaintenanceFunction> logger)
-            : this(storage, blob, adminConfig, opsEvents, maintenanceRepo, fanout, lockStore, logger, WatchdogWarning, WatchdogSevere, RunBudget)
+            : this(storage, blob, adminConfig, opsEvents, maintenanceRepo, fanout, lockStore, producer, logger, WatchdogWarning, WatchdogSevere, RunBudget)
         {
         }
 
@@ -111,6 +130,7 @@ namespace AutopilotMonitor.Functions.Functions.Maintenance
             IMaintenanceRepository maintenanceRepo,
             SessionRetentionFanoutService fanout,
             SessionDeletionMaintenanceLockStore lockStore,
+            ISessionDeletionMaintenanceTriggerProducer producer,
             ILogger<SessionDeletionMaintenanceFunction> logger,
             TimeSpan watchdogWarning,
             TimeSpan watchdogSevere,
@@ -123,6 +143,7 @@ namespace AutopilotMonitor.Functions.Functions.Maintenance
             _maintenanceRepo = maintenanceRepo;
             _fanout = fanout;
             _lockStore = lockStore;
+            _producer = producer;
             _logger = logger;
             _watchdogWarning = watchdogWarning;
             _watchdogSevere = watchdogSevere;
@@ -136,14 +157,24 @@ namespace AutopilotMonitor.Functions.Functions.Maintenance
         }
 
         /// <summary>
-        /// Testable core. Separated from the TimerTrigger entry so unit tests can drive it
-        /// directly without a TimerInfo / FunctionContext, and shared with the manual-trigger
-        /// queue worker. <paramref name="triggeredBy"/> is <c>"Timer"</c> for the cron path and
+        /// A run from the front. <paramref name="triggeredBy"/> is <c>"Timer"</c> for the cron path and
         /// the requesting Global Admin's identifier for manual runs.
         /// </summary>
-        internal async Task RunCoreAsync(string triggeredBy, CancellationToken cancellationToken)
+        internal Task RunCoreAsync(string triggeredBy, CancellationToken cancellationToken)
+            => RunCoreAsync(new SessionDeletionMaintenanceTriggerEnvelope { TriggeredBy = triggeredBy }, cancellationToken);
+
+        /// <summary>
+        /// Testable core. Separated from the TimerTrigger entry so unit tests can drive it
+        /// directly without a TimerInfo / FunctionContext, and shared with the queue function, which
+        /// brings the manual runs and the following parts of a run.
+        /// </summary>
+        internal async Task RunCoreAsync(SessionDeletionMaintenanceTriggerEnvelope request, CancellationToken cancellationToken)
         {
-            _logger.LogInformation("SessionDeletionMaintenance: tick started at {Now:o} (triggeredBy={TriggeredBy})", DateTime.UtcNow, triggeredBy);
+            var triggeredBy = request.TriggeredBy;
+            var part = request.Part ?? 1;
+            var isFollowingPart = request.ResumeFromTenantId != null;
+
+            _logger.LogInformation("SessionDeletionMaintenance: tick started at {Now:o} (triggeredBy={TriggeredBy}, part={Part})", DateTime.UtcNow, triggeredBy, part);
 
             // Serialize timer vs manual trigger vs second host instance. Acquired BEFORE the
             // Started OpsEvent so a lease-skip never masquerades as an active run to the UI.
@@ -162,7 +193,9 @@ namespace AutopilotMonitor.Functions.Functions.Maintenance
             }
 
             var sw = Stopwatch.StartNew();
-            var deadlineUtc = DateTime.UtcNow + _runBudget;
+            var startedUtc = DateTime.UtcNow;
+            var window = new SessionRetentionFanoutService.FanoutWindow(
+                startedUtc + HandOverAfter, startedUtc + _runBudget, request.ResumeFromTenantId);
 
             // handlerCts: cancelled by the lease holder on renewal failure so the run never
             // continues rogue under an expired lease. The body + watchdogs run off this token.
@@ -183,7 +216,7 @@ namespace AutopilotMonitor.Functions.Functions.Maintenance
 
             try
             {
-                await _opsEvents.RecordSessionDeletionMaintenanceStartedAsync(triggeredBy);
+                await _opsEvents.RecordSessionDeletionMaintenanceStartedAsync(triggeredBy, part);
 
                 var ct = handlerCts.Token;
 
@@ -191,20 +224,27 @@ namespace AutopilotMonitor.Functions.Functions.Maintenance
                 // across all Function-host instances.
                 var killSwitchActive = await _adminConfig.IsSessionDeletionKillSwitchActiveAsync();
 
-                // (1) Manifest-Blob-TTL sweep — runs even when kill-switch=true (Plan PR6 step 3).
-                var blobsTtlGced = await SweepManifestBlobsAsync(ct);
+                // Steps 1-3b belong to the run, not to each of its parts. Repeated in a following part,
+                // step 3 would also report the deletions the parts before it queued and the worker has
+                // not reached yet as stranded.
+                int blobsTtlGced = 0, preparingRowsCleared = 0, strandedQueuedDetected = 0, tombstonesPruned = 0;
+                if (!isFollowingPart)
+                {
+                    // (1) Manifest-Blob-TTL sweep — runs even when kill-switch=true (Plan PR6 step 3).
+                    blobsTtlGced = await SweepManifestBlobsAsync(ct);
 
-                // (2) Stale-Preparing GC — runs even when kill-switch=true.
-                var preparingRowsCleared = await GcStalePreparingAsync(ct);
+                    // (2) Stale-Preparing GC — runs even when kill-switch=true.
+                    preparingRowsCleared = await GcStalePreparingAsync(ct);
 
-                // (3) Stranded-Queued detection (alert-only) — runs even when kill-switch=true.
-                var strandedQueuedDetected = await DetectStrandedQueuedAsync(ct);
+                    // (3) Stranded-Queued detection (alert-only) — runs even when kill-switch=true.
+                    strandedQueuedDetected = await DetectStrandedQueuedAsync(ct);
 
-                // (3b) Tombstone-marker pruning — physically remove rows past their ExpiresAt
-                // (Codex F3). Runs even when kill-switch=true: these markers are short-lived
-                // race-shields, not policy-bound deletion artefacts. Failures are non-fatal
-                // because the in-flight Guard already treats expired markers as absent.
-                var tombstonesPruned = await PruneExpiredTombstonesAsync(ct);
+                    // (3b) Tombstone-marker pruning — physically remove rows past their ExpiresAt
+                    // (Codex F3). Runs even when kill-switch=true: these markers are short-lived
+                    // race-shields, not policy-bound deletion artefacts. Failures are non-fatal
+                    // because the in-flight Guard already treats expired markers as absent.
+                    tombstonesPruned = await PruneExpiredTombstonesAsync(ct);
+                }
 
                 // (4) Retention fanout — skipped when kill-switch=true. Emit a Fanout-Skipped
                 // OpsEvent so the operator can fold the skip into the OpsEvents dashboard alongside
@@ -218,12 +258,27 @@ namespace AutopilotMonitor.Functions.Functions.Maintenance
                 }
                 else
                 {
-                    await _fanout.RunAsync(fanoutResult, deadlineUtc, ct);
+                    await _fanout.RunAsync(fanoutResult, window, ct);
 
                     if (fanoutResult.AbortedByBudget)
                     {
                         await _opsEvents.RecordSessionDeletionMaintenanceBudgetExceededAsync(
                             (int)_runBudget.TotalMinutes, fanoutResult.TenantsProcessed, fanoutResult.SessionsEnqueued);
+                    }
+
+                    // Before the Completed event: a hand-over that cannot be sent fails the run, and
+                    // the operator sees that instead of a run that silently left tenants out.
+                    if (fanoutResult.ContinueAtTenantId != null)
+                    {
+                        await _producer.EnqueueAsync(
+                            new SessionDeletionMaintenanceTriggerEnvelope
+                            {
+                                TriggeredBy = triggeredBy,
+                                ResumeFromTenantId = fanoutResult.ContinueAtTenantId,
+                                Part = part + 1,
+                            },
+                            visibleAfter: HandOverDelay,
+                            ct: ct);
                     }
                 }
 
@@ -242,16 +297,18 @@ namespace AutopilotMonitor.Functions.Functions.Maintenance
                     durationMs: (int)sw.ElapsedMilliseconds,
                     abortedByKillSwitch: fanoutResult.AbortedByKillSwitch,
                     abortedByBudget: fanoutResult.AbortedByBudget,
-                    tenantRowsPruned: fanoutResult.TenantRowsPruned);
+                    tenantRowsPruned: fanoutResult.TenantRowsPruned,
+                    part: part,
+                    continuesAtTenantId: fanoutResult.ContinueAtTenantId);
 
                 _logger.LogInformation(
-                    "SessionDeletionMaintenance: completed in {Ms}ms — killSwitch={KillSwitch} tenants={Tenants} enqueued={Enqueued} skipped={Skipped} blobs={Blobs} preparing={Preparing} stranded={Stranded} tombstones={Tombstones} abortedByBudget={Budget}",
-                    sw.ElapsedMilliseconds, killSwitchActive,
+                    "SessionDeletionMaintenance: part {Part} completed in {Ms}ms — killSwitch={KillSwitch} tenants={Tenants} enqueued={Enqueued} skipped={Skipped} blobs={Blobs} preparing={Preparing} stranded={Stranded} tombstones={Tombstones} abortedByBudget={Budget} continuesAt={ContinuesAt}",
+                    part, sw.ElapsedMilliseconds, killSwitchActive,
                     fanoutResult.TenantsProcessed,
                     fanoutResult.SessionsEnqueued,
                     fanoutResult.SessionsSkipped,
                     blobsTtlGced, preparingRowsCleared, strandedQueuedDetected, tombstonesPruned,
-                    fanoutResult.AbortedByBudget);
+                    fanoutResult.AbortedByBudget, fanoutResult.ContinueAtTenantId);
             }
             catch (Exception ex)
             {

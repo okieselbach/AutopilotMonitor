@@ -87,9 +87,9 @@ namespace AutopilotMonitor.Functions.Services.Deletion
         protected override bool UseHeartbeat => true;
 
         /// <summary>
-        /// Four cascades at once per process. The retention fan-out queues up to about thirty
-        /// sessions a minute and one cascade takes about five seconds, so a single loop falls
-        /// behind whenever the app that runs this worker is down to one process. The handler is
+        /// Four cascades at once per process. The retention fan-out queues sessions faster than one
+        /// loop works them off (a cascade takes seconds), so a single loop falls behind whenever the
+        /// app that runs this worker is down to one process. The handler is
         /// built for a cascade beside it (CAS on the session's deletion state, ETag-CAS on the
         /// progress blob); the kill-switch is read by every loop before every receive.
         /// </summary>

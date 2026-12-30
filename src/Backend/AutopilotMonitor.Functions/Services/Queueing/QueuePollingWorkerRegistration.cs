@@ -25,8 +25,6 @@ public static class QueuePollingWorkerRegistration
         var before = services.Count;
         // Session cascade delete: drains the queue DeleteSessionFunction and the retention fanout fill.
         services.AddHostedService<SessionDeletionWorker>();
-        // Manual trigger of the deletion maintenance run (the timer runs the same body).
-        services.AddHostedService<SessionDeletionMaintenanceQueueWorker>();
         // Tenant offboarding cascade, one envelope per tenant.
         services.AddHostedService<TenantOffboardingWorker>();
         // Manually started critical-table backups; the lease and state machine are per message.

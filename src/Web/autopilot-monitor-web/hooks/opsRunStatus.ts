@@ -16,12 +16,19 @@ export interface OpsRunLifecycle {
    * stopped (deploy, restart, timeout) writes no terminal event; past this age its Started counts as interrupted.
    */
   maxActiveMs: number;
+  /** Only for a run that can have several parts, each with its own Started and Completed. */
+  parts?: {
+    /** Whether a Completed (its details) announces another part. */
+    continues: (details: string | null | undefined) => boolean;
+    /** How long the next part may take to start; past this the run counts as interrupted between two parts. */
+    maxGapMs: number;
+  };
 }
 
 export type OpsRunStatus =
   | { kind: "loading" }
-  | { kind: "active"; since: string; triggeredBy: string }
-  | { kind: "interrupted"; since: string; triggeredBy: string }
+  | { kind: "active"; since: string; triggeredBy: string; part: number }
+  | { kind: "interrupted"; since: string; triggeredBy: string; part: number }
   | { kind: "failed"; at: string; message: string }
   | { kind: "completed"; at: string; details: string | null }
   | { kind: "none" }; // no lifecycle events in the window
@@ -37,8 +44,9 @@ export function parseOpsDetails<T>(raw: string | null | undefined): T {
 
 /**
  * The latest Started newer than the latest terminal event (Completed/Failed) is a run without an end: active while it
- * is younger than `lifecycle.maxActiveMs`, interrupted after that. Otherwise the latest terminal event is the last
- * run's outcome. `nowMs` is the time the events were loaded.
+ * is younger than `lifecycle.maxActiveMs`, interrupted after that. A Completed that announces another part has not
+ * ended the run either. Otherwise the latest terminal event is the last run's outcome. `nowMs` is the time the events
+ * were loaded.
  */
 export function deriveOpsRunStatus(events: readonly OpsEventEntry[], lifecycle: OpsRunLifecycle, nowMs: number): OpsRunStatus {
   // Backend returns newest-first; keep it defensive anyway.
@@ -46,14 +54,18 @@ export function deriveOpsRunStatus(events: readonly OpsEventEntry[], lifecycle: 
   const started = sorted.find((e) => e.eventType === lifecycle.started);
   const terminal = sorted.find((e) => e.eventType === lifecycle.completed || e.eventType === lifecycle.failed);
 
-  if (started && (!terminal || started.timestamp > terminal.timestamp)) {
-    const triggeredBy = parseOpsDetails<{ triggeredBy?: string }>(started.details).triggeredBy ?? "unknown";
+  // `last` is the event the run was last heard from, `maxQuietMs` how long it may stay quiet after it.
+  const unfinished = (last: OpsEventEntry, maxQuietMs: number): OpsRunStatus => {
+    const { triggeredBy = "unknown", part = 1 } = parseOpsDetails<{ triggeredBy?: string; part?: number }>(started?.details);
     // An unreadable timestamp cannot age out: the run stays active, as it did before the cap.
-    const startedMs = parseUtcMs(started.timestamp);
-    const interrupted = startedMs !== null && nowMs - startedMs > lifecycle.maxActiveMs;
-    return interrupted
-      ? { kind: "interrupted", since: started.timestamp, triggeredBy }
-      : { kind: "active", since: started.timestamp, triggeredBy };
+    const lastMs = parseUtcMs(last.timestamp);
+    const kind = lastMs !== null && nowMs - lastMs > maxQuietMs ? "interrupted" : "active";
+    return { kind, since: (started ?? last).timestamp, triggeredBy, part };
+  };
+
+  if (started && (!terminal || started.timestamp > terminal.timestamp)) return unfinished(started, lifecycle.maxActiveMs);
+  if (terminal?.eventType === lifecycle.completed && lifecycle.parts?.continues(terminal.details)) {
+    return unfinished(terminal, lifecycle.parts.maxGapMs);
   }
 
   if (!terminal) return { kind: "none" };

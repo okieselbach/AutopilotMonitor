@@ -6,7 +6,9 @@ using System.Threading;
 using System.Threading.Tasks;
 using Azure;
 using Azure.Data.Tables;
+using Azure.Storage.Queues.Models;
 using AutopilotMonitor.Functions.Functions.Maintenance;
+using AutopilotMonitor.Functions.Functions.Queue;
 using AutopilotMonitor.Functions.Services;
 using AutopilotMonitor.Functions.Services.Deletion;
 using AutopilotMonitor.Shared;
@@ -16,6 +18,7 @@ using AutopilotMonitor.Shared.Models.Deletion;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
+using Newtonsoft.Json;
 using Xunit;
 
 namespace AutopilotMonitor.Functions.Tests;
@@ -49,7 +52,7 @@ public class SessionDeletionMaintenanceFunctionTests
         await harness.Sut.RunCoreAsync("Test", CancellationToken.None);
 
         harness.BlobMock.Verify(b => b.DeleteDeletionManifestPairAsync("t", "s", "m", It.IsAny<CancellationToken>()), Times.Once);
-        harness.Fanout.Verify(f => f.RunAsync(It.IsAny<SessionRetentionFanoutService.FanoutResult>(), It.IsAny<DateTime>(), It.IsAny<CancellationToken>()), Times.Once);
+        harness.Fanout.Verify(f => f.RunAsync(It.IsAny<SessionRetentionFanoutService.FanoutResult>(), It.IsAny<SessionRetentionFanoutService.FanoutWindow>(), It.IsAny<CancellationToken>()), Times.Once);
         // PR6 follow-up F3: lifecycle status now lives on OpsEvents, not AuditLogs (the latter
         // would silently fail because PartitionKey requires a non-null tenantId).
         Assert.Contains(harness.OpsEvents, e => e.EventName == "SessionDeletionMaintenanceCompleted");
@@ -67,7 +70,7 @@ public class SessionDeletionMaintenanceFunctionTests
         // GCs still ran — TTL sweep emitted the DeleteDeletionManifestPairAsync call.
         harness.BlobMock.Verify(b => b.DeleteDeletionManifestPairAsync("t", "s", "m", It.IsAny<CancellationToken>()), Times.Once);
         // Fanout was skipped.
-        harness.Fanout.Verify(f => f.RunAsync(It.IsAny<SessionRetentionFanoutService.FanoutResult>(), It.IsAny<DateTime>(), It.IsAny<CancellationToken>()), Times.Never);
+        harness.Fanout.Verify(f => f.RunAsync(It.IsAny<SessionRetentionFanoutService.FanoutResult>(), It.IsAny<SessionRetentionFanoutService.FanoutWindow>(), It.IsAny<CancellationToken>()), Times.Never);
         // PR6 follow-up F3: fanout-skip + completion now both live on OpsEvents.
         Assert.Contains(harness.OpsEvents, e => e.EventName == "SessionDeletionMaintenanceFanoutSkipped");
         Assert.Contains(harness.OpsEvents, e => e.EventName == "SessionDeletionMaintenanceCompleted");
@@ -83,8 +86,8 @@ public class SessionDeletionMaintenanceFunctionTests
         // fire in the moment between warn firing and the body completing (which cancels it).
         var harness = new Harness(watchdogWarn: TimeSpan.FromMilliseconds(20), watchdogSevere: TimeSpan.FromMinutes(10));
         harness.SetKillSwitch(false);
-        harness.Fanout.Setup(f => f.RunAsync(It.IsAny<SessionRetentionFanoutService.FanoutResult>(), It.IsAny<DateTime>(), It.IsAny<CancellationToken>()))
-            .Returns(async (SessionRetentionFanoutService.FanoutResult r, DateTime _, CancellationToken ct) =>
+        harness.Fanout.Setup(f => f.RunAsync(It.IsAny<SessionRetentionFanoutService.FanoutResult>(), It.IsAny<SessionRetentionFanoutService.FanoutWindow>(), It.IsAny<CancellationToken>()))
+            .Returns(async (SessionRetentionFanoutService.FanoutResult r, SessionRetentionFanoutService.FanoutWindow _, CancellationToken ct) =>
             {
                 r.TenantsProcessed = 1;
                 await harness.WaitForEventAsync("SessionDeletionMaintenanceLongRunning");
@@ -108,8 +111,8 @@ public class SessionDeletionMaintenanceFunctionTests
         // body-sleep-vs-threshold race.
         var harness = new Harness(watchdogWarn: TimeSpan.FromMilliseconds(50), watchdogSevere: TimeSpan.FromMinutes(10));
         harness.SetKillSwitch(false);
-        harness.Fanout.Setup(f => f.RunAsync(It.IsAny<SessionRetentionFanoutService.FanoutResult>(), It.IsAny<DateTime>(), It.IsAny<CancellationToken>()))
-            .Returns(async (SessionRetentionFanoutService.FanoutResult r, DateTime _, CancellationToken ct) =>
+        harness.Fanout.Setup(f => f.RunAsync(It.IsAny<SessionRetentionFanoutService.FanoutResult>(), It.IsAny<SessionRetentionFanoutService.FanoutWindow>(), It.IsAny<CancellationToken>()))
+            .Returns(async (SessionRetentionFanoutService.FanoutResult r, SessionRetentionFanoutService.FanoutWindow _, CancellationToken ct) =>
             {
                 r.TenantsProcessed = 3;
                 r.SessionsEnqueued = 7;
@@ -131,8 +134,8 @@ public class SessionDeletionMaintenanceFunctionTests
         // in the finally would then drop a warn delay whose callback had not run yet.
         var harness = new Harness(watchdogWarn: TimeSpan.FromMilliseconds(20), watchdogSevere: TimeSpan.FromMilliseconds(60));
         harness.SetKillSwitch(false);
-        harness.Fanout.Setup(f => f.RunAsync(It.IsAny<SessionRetentionFanoutService.FanoutResult>(), It.IsAny<DateTime>(), It.IsAny<CancellationToken>()))
-            .Returns(async (SessionRetentionFanoutService.FanoutResult _, DateTime _, CancellationToken ct) =>
+        harness.Fanout.Setup(f => f.RunAsync(It.IsAny<SessionRetentionFanoutService.FanoutResult>(), It.IsAny<SessionRetentionFanoutService.FanoutWindow>(), It.IsAny<CancellationToken>()))
+            .Returns(async (SessionRetentionFanoutService.FanoutResult _, SessionRetentionFanoutService.FanoutWindow _, CancellationToken ct) =>
             {
                 await harness.WaitForEventAsync("SessionDeletionMaintenanceLongRunning");
                 await harness.WaitForEventAsync("SessionDeletionMaintenanceLongRunningSevere");
@@ -199,8 +202,8 @@ public class SessionDeletionMaintenanceFunctionTests
     {
         var harness = new Harness();
         harness.SetKillSwitch(false);
-        harness.Fanout.Setup(f => f.RunAsync(It.IsAny<SessionRetentionFanoutService.FanoutResult>(), It.IsAny<DateTime>(), It.IsAny<CancellationToken>()))
-            .Returns((SessionRetentionFanoutService.FanoutResult r, DateTime _, CancellationToken _) =>
+        harness.Fanout.Setup(f => f.RunAsync(It.IsAny<SessionRetentionFanoutService.FanoutResult>(), It.IsAny<SessionRetentionFanoutService.FanoutWindow>(), It.IsAny<CancellationToken>()))
+            .Returns((SessionRetentionFanoutService.FanoutResult r, SessionRetentionFanoutService.FanoutWindow _, CancellationToken _) =>
             {
                 r.TenantsProcessed = 12;
                 r.SessionsEnqueued = 40;
@@ -228,7 +231,7 @@ public class SessionDeletionMaintenanceFunctionTests
         Assert.Contains(harness.OpsEvents, e => e.EventName == "SessionDeletionMaintenanceSkippedLocked");
         Assert.DoesNotContain(harness.OpsEvents, e => e.EventName == "SessionDeletionMaintenanceStarted");
         Assert.DoesNotContain(harness.OpsEvents, e => e.EventName == "SessionDeletionMaintenanceCompleted");
-        harness.Fanout.Verify(f => f.RunAsync(It.IsAny<SessionRetentionFanoutService.FanoutResult>(), It.IsAny<DateTime>(), It.IsAny<CancellationToken>()), Times.Never);
+        harness.Fanout.Verify(f => f.RunAsync(It.IsAny<SessionRetentionFanoutService.FanoutResult>(), It.IsAny<SessionRetentionFanoutService.FanoutWindow>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
     [Fact]
@@ -243,6 +246,147 @@ public class SessionDeletionMaintenanceFunctionTests
         Assert.Contains("admin@contoso.com", started.Message);
     }
 
+    // ────────────────────────────────────────────────────────────────────────── Parts of a run ─
+
+    [Fact]
+    public async Task RunCore_sends_the_tenants_it_leaves_as_the_next_part()
+    {
+        var harness = new Harness();
+        harness.FanoutLeaves(TenantB);
+
+        await harness.Sut.RunCoreAsync("Timer", CancellationToken.None);
+
+        var (next, visibleAfter, eventsBefore) = Assert.Single(harness.Sent);
+        Assert.Equal(("Timer", TenantB, 2), (next.TriggeredBy, next.ResumeFromTenantId, next.Part));
+        // The next part would skip itself on meeting the lease this one still holds.
+        Assert.True(visibleAfter > AutopilotMonitor.Functions.Services.Backup.BlobBackupStore.MaintenanceLeaseDuration);
+        // Sent before the run reports its end, so that a hand-over that fails is a failed run.
+        Assert.DoesNotContain("SessionDeletionMaintenanceCompleted", eventsBefore);
+        var completed = Assert.Single(harness.OpsEvents, e => e.EventName == "SessionDeletionMaintenanceCompleted");
+        Assert.Contains($"\"continuesAtTenantId\":\"{TenantB}\"", completed.Details);
+        Assert.Contains("\"part\":1", completed.Details);
+        // A hand-over is the normal course of a long run, not a warning.
+        Assert.All(harness.OpsEvents, e => Assert.Equal("Info", e.Severity));
+    }
+
+    [Fact]
+    public async Task RunCore_sends_nothing_when_every_tenant_had_its_turn()
+    {
+        var harness = new Harness();
+
+        await harness.Sut.RunCoreAsync("Timer", CancellationToken.None);
+
+        Assert.Empty(harness.Sent);
+        var completed = Assert.Single(harness.OpsEvents, e => e.EventName == "SessionDeletionMaintenanceCompleted");
+        Assert.Contains("\"continuesAtTenantId\":null", completed.Details);
+    }
+
+    [Fact]
+    public async Task RunCore_does_only_the_fanout_in_a_following_part()
+    {
+        var harness = new Harness();
+        harness.SeedTtlBlobs(("t", "s", "m", DateTime.UtcNow.AddDays(-31)));
+        harness.SeedSessionsByState(SessionDeletionState.Preparing, (TenantA, SessionA1, Manifest1, DateTime.UtcNow.AddHours(-2)));
+        // Queued by the part before, not reached by the worker yet.
+        harness.SeedSessionsByState(SessionDeletionState.Queued, (TenantA, SessionA2, Manifest2, DateTime.UtcNow.AddMinutes(-31)));
+        harness.SeedExpiredTombstones((TenantA, SessionA1, Manifest1));
+        var before = DateTime.UtcNow;
+
+        await harness.Sut.RunCoreAsync(
+            new SessionDeletionMaintenanceTriggerEnvelope { TriggeredBy = "Timer", ResumeFromTenantId = TenantB, Part = 2 }, CancellationToken.None);
+
+        var window = Assert.Single(harness.Windows);
+        Assert.Equal(TenantB, window.ResumeFromTenantId);
+        Assert.InRange(window.HandOverAtUtc, before.AddMinutes(20), DateTime.UtcNow.AddMinutes(20));
+        Assert.InRange(window.DeadlineUtc, before.AddMinutes(50), DateTime.UtcNow.AddMinutes(50));
+        harness.BlobMock.Verify(b => b.DeleteDeletionManifestPairAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
+        harness.StorageMock.Verify(s => s.RevertStalePreparingToNoneAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
+        harness.StorageMock.Verify(s => s.DeleteSessionTombstoneAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
+        Assert.DoesNotContain(harness.OpsEvents, e => e.EventName == "SessionDeletionStrandedQueued");
+        var started = Assert.Single(harness.OpsEvents, e => e.EventName == "SessionDeletionMaintenanceStarted");
+        Assert.Contains("\"part\":2", started.Details);
+    }
+
+    [Fact]
+    public async Task RunCore_hands_over_and_warns_when_the_budget_cuts_a_tenant_off()
+    {
+        var harness = new Harness();
+        harness.FanoutLeaves(TenantB, abortedByBudget: true);
+
+        await harness.Sut.RunCoreAsync("Timer", CancellationToken.None);
+
+        Assert.Single(harness.Sent);
+        Assert.Equal("Warning", Assert.Single(harness.OpsEvents, e => e.EventName == "SessionDeletionMaintenanceBudgetExceeded").Severity);
+    }
+
+    [Fact]
+    public async Task RunCore_fails_when_the_next_part_cannot_be_sent()
+    {
+        var harness = new Harness();
+        harness.FanoutLeaves(TenantB);
+        harness.Producer.Setup(p => p.EnqueueAsync(It.IsAny<SessionDeletionMaintenanceTriggerEnvelope>(), It.IsAny<TimeSpan?>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new RequestFailedException(503, "busy"));
+
+        await Assert.ThrowsAsync<RequestFailedException>(() => harness.Sut.RunCoreAsync("Timer", CancellationToken.None));
+
+        Assert.Contains(harness.OpsEvents, e => e.EventName == "SessionDeletionMaintenanceFailed");
+        Assert.DoesNotContain(harness.OpsEvents, e => e.EventName == "SessionDeletionMaintenanceCompleted");
+    }
+
+    // ────────────────────────────────────────────────────────────────────────── Queue function ─
+
+    private static async Task DeliverAsync(Harness harness, string body) =>
+        await new SessionDeletionMaintenanceQueueFunction(harness.Sut, NullLogger<SessionDeletionMaintenanceQueueFunction>.Instance)
+            .Run(QueuesModelFactory.QueueMessage("msg", "pop", new BinaryData(body), dequeueCount: 1), CancellationToken.None);
+
+    [Fact]
+    public async Task Queue_function_runs_a_message_of_the_build_before_as_a_whole_run()
+    {
+        var harness = new Harness();
+        harness.SeedTtlBlobs(("t", "s", "m", DateTime.UtcNow.AddDays(-31)));
+
+        await DeliverAsync(harness, "{\"TriggeredBy\":\"admin@contoso.com\"}");
+
+        Assert.Null(Assert.Single(harness.Windows).ResumeFromTenantId);
+        harness.BlobMock.Verify(b => b.DeleteDeletionManifestPairAsync("t", "s", "m", It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task Queue_function_runs_the_part_the_run_before_it_sent()
+    {
+        var first = new Harness();
+        first.FanoutLeaves(TenantB);
+        await first.Sut.RunCoreAsync("Timer", CancellationToken.None);
+        var second = new Harness();
+
+        await DeliverAsync(second, JsonConvert.SerializeObject(Assert.Single(first.Sent).Envelope));
+
+        Assert.Equal(TenantB, Assert.Single(second.Windows).ResumeFromTenantId);
+        Assert.Contains("\"part\":2", Assert.Single(second.OpsEvents, e => e.EventName == "SessionDeletionMaintenanceStarted").Details);
+    }
+
+    [Fact]
+    public async Task Queue_function_throws_a_failure_so_that_the_host_delivers_the_part_again()
+    {
+        var harness = new Harness();
+        harness.Fanout.Setup(f => f.RunAsync(It.IsAny<SessionRetentionFanoutService.FanoutResult>(), It.IsAny<SessionRetentionFanoutService.FanoutWindow>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new InvalidOperationException("fanout exploded"));
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => DeliverAsync(harness, "{\"TriggeredBy\":\"Timer\"}"));
+    }
+
+    [Theory]
+    [InlineData("not json")]
+    [InlineData("{\"ResumeFromTenantId\":\"22222222-2222-2222-2222-222222222222\"}")]
+    public async Task Queue_function_drops_a_message_it_cannot_read(string body)
+    {
+        var harness = new Harness();
+
+        await DeliverAsync(harness, body);
+
+        Assert.Empty(harness.OpsEvents);
+    }
+
     // ────────────────────────────────────────────────────────────────────────── Exception path ─
 
     [Fact]
@@ -251,7 +395,7 @@ public class SessionDeletionMaintenanceFunctionTests
         var harness = new Harness();
         harness.SetKillSwitch(false);
         // Make the fanout throw.
-        harness.Fanout.Setup(f => f.RunAsync(It.IsAny<SessionRetentionFanoutService.FanoutResult>(), It.IsAny<DateTime>(), It.IsAny<CancellationToken>()))
+        harness.Fanout.Setup(f => f.RunAsync(It.IsAny<SessionRetentionFanoutService.FanoutResult>(), It.IsAny<SessionRetentionFanoutService.FanoutWindow>(), It.IsAny<CancellationToken>()))
             .ThrowsAsync(new InvalidOperationException("fanout exploded"));
 
         var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => harness.Sut.RunCoreAsync("Test", CancellationToken.None));
@@ -346,6 +490,11 @@ public class SessionDeletionMaintenanceFunctionTests
         public Mock<AdminConfigurationService> AdminConfig { get; }
         public Mock<SessionRetentionFanoutService> Fanout { get; }
         public Mock<SessionDeletionMaintenanceLockStore> LockStore { get; }
+        public Mock<ISessionDeletionMaintenanceTriggerProducer> Producer { get; } = new();
+        public List<SessionRetentionFanoutService.FanoutWindow> Windows { get; } = new();
+
+        /// <summary>The parts the run handed over, each with its delay and the events recorded until then.</summary>
+        public List<(SessionDeletionMaintenanceTriggerEnvelope Envelope, TimeSpan? VisibleAfter, List<string> EventsBefore)> Sent { get; } = new();
         public List<CapturedOpsEvent> OpsEvents { get; } = new();
         public List<AuditEntry> AuditCalls { get; } = new();
         public SessionDeletionMaintenanceFunction Sut { get; }
@@ -420,7 +569,12 @@ public class SessionDeletionMaintenanceFunctionTests
                 Mock.Of<ISessionDeletionEnqueuer>(),
                 AdminConfig.Object,
                 NullLogger<SessionRetentionFanoutService>.Instance);
-            Fanout.Setup(f => f.RunAsync(It.IsAny<SessionRetentionFanoutService.FanoutResult>(), It.IsAny<DateTime>(), It.IsAny<CancellationToken>()))
+            Fanout.Setup(f => f.RunAsync(It.IsAny<SessionRetentionFanoutService.FanoutResult>(), It.IsAny<SessionRetentionFanoutService.FanoutWindow>(), It.IsAny<CancellationToken>()))
+                .Callback((SessionRetentionFanoutService.FanoutResult _, SessionRetentionFanoutService.FanoutWindow window, CancellationToken _) => Windows.Add(window))
+                .Returns(Task.CompletedTask);
+            Producer.Setup(p => p.EnqueueAsync(It.IsAny<SessionDeletionMaintenanceTriggerEnvelope>(), It.IsAny<TimeSpan?>(), It.IsAny<CancellationToken>()))
+                .Callback((SessionDeletionMaintenanceTriggerEnvelope envelope, TimeSpan? visibleAfter, CancellationToken _) =>
+                    Sent.Add((envelope, visibleAfter, OpsEvents.Select(e => e.EventName).ToList())))
                 .Returns(Task.CompletedTask);
 
             // Lease store: default acquire succeeds with a mocked lease client. The renewal loop
@@ -434,11 +588,22 @@ public class SessionDeletionMaintenanceFunctionTests
             Sut = new SessionDeletionMaintenanceFunction(
                 StorageMock.Object, BlobMock.Object, AdminConfig.Object, opsService, maintRepo.Object, Fanout.Object,
                 LockStore.Object,
+                Producer.Object,
                 NullLogger<SessionDeletionMaintenanceFunction>.Instance,
                 watchdogWarning: watchdogWarn ?? TimeSpan.FromSeconds(30),
                 watchdogSevere:  watchdogSevere ?? TimeSpan.FromMinutes(1),
                 runBudget: TimeSpan.FromMinutes(50));
         }
+
+        /// <summary>The fanout ends early and names <paramref name="tenantId"/> as the first tenant it did not start.</summary>
+        public void FanoutLeaves(string tenantId, bool abortedByBudget = false) =>
+            Fanout.Setup(f => f.RunAsync(It.IsAny<SessionRetentionFanoutService.FanoutResult>(), It.IsAny<SessionRetentionFanoutService.FanoutWindow>(), It.IsAny<CancellationToken>()))
+                .Returns((SessionRetentionFanoutService.FanoutResult r, SessionRetentionFanoutService.FanoutWindow _, CancellationToken _) =>
+                {
+                    r.ContinueAtTenantId = tenantId;
+                    r.AbortedByBudget = abortedByBudget;
+                    return Task.CompletedTask;
+                });
 
         public void SetKillSwitch(bool active) =>
             AdminConfig.Setup(a => a.IsSessionDeletionKillSwitchActiveAsync()).ReturnsAsync(active);

@@ -55,8 +55,6 @@ namespace AutopilotMonitor.Functions.Services.Deletion
             if (manifest == null) throw new ArgumentNullException(nameof(manifest));
 
             var residuals = new List<CascadeResidualKey>();
-            var safeTenantId = ODataSanitizer.EscapeValue(manifest.TenantId);
-            var safeSessionId = ODataSanitizer.EscapeValue(manifest.SessionId);
 
             foreach (var step in manifest.Steps)
             {
@@ -76,7 +74,7 @@ namespace AutopilotMonitor.Functions.Services.Deletion
                         $"Manifest step Order={step.Order} Class={step.Class} has no Table — verification cannot proceed.");
                 }
 
-                var found = await VerifyStepAsync(step, safeTenantId, safeSessionId, manifest.SessionId, ct);
+                var found = await VerifyStepAsync(step, manifest.TenantId, manifest.SessionId, ct);
                 if (found.Count == 0) continue;
 
                 _logger.LogWarning(
@@ -100,8 +98,10 @@ namespace AutopilotMonitor.Functions.Services.Deletion
         }
 
         private async Task<List<CascadeResidualKey>> VerifyStepAsync(
-            DeletionStep step, string safeTenantId, string safeSessionId, string sessionId, CancellationToken ct)
+            DeletionStep step, string tenantId, string sessionId, CancellationToken ct)
         {
+            var safeTenantId = ODataSanitizer.EscapeValue(tenantId);
+            var safeSessionId = ODataSanitizer.EscapeValue(sessionId);
             var found = new List<CascadeResidualKey>();
             var table = step.Table!;
 
@@ -147,15 +147,11 @@ namespace AutopilotMonitor.Functions.Services.Deletion
 
                 case DeletionStepClass.DiscriminatorPkRkSuffix:
                 {
-                    var filter = $"PartitionKey ge '{safeTenantId}_' and PartitionKey lt '{safeTenantId}_~'";
-                    var suffix = $"_{sessionId}";
+                    var filter = SessionRowFilters.For(table, tenantId, sessionId);
                     await foreach (var entity in _reader.QueryAsync(table, filter, ct))
                     {
-                        if (entity.RowKey != null && entity.RowKey.EndsWith(suffix, StringComparison.Ordinal))
-                        {
-                            found.Add(new CascadeResidualKey(table, entity.PartitionKey ?? string.Empty, entity.RowKey));
-                            if (found.Count >= MaxResidualSampleSize) break;
-                        }
+                        found.Add(new CascadeResidualKey(table, entity.PartitionKey ?? string.Empty, entity.RowKey ?? string.Empty));
+                        if (found.Count >= MaxResidualSampleSize) break;
                     }
                     break;
                 }

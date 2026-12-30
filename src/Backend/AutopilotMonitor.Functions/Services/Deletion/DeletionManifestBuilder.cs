@@ -105,8 +105,8 @@ namespace AutopilotMonitor.Functions.Services.Deletion
             await AddPkRkExactStepAsync(manifest, order: 6, table: Constants.TableNames.EventSessionIndex, partitionKey: tenantId, rowKey: sessionId, cancellationToken);
             await AddPkBySessionStepAsync(manifest, order: 7, table: Constants.TableNames.Signals, safeTenantId, safeSessionId, cancellationToken);
             await AddPkBySessionStepAsync(manifest, order: 8, table: Constants.TableNames.DecisionTransitions, safeTenantId, safeSessionId, cancellationToken);
-            await AddDiscriminatorPkRkSuffixStepAsync(manifest, order: 9, table: Constants.TableNames.EventTypeIndex, sessionId, safeTenantId, cancellationToken);
-            await AddDiscriminatorPkRkExactStepAsync(manifest, order: 10, table: Constants.TableNames.CveIndex, sessionId, safeTenantId, cancellationToken);
+            await AddDiscriminatorPkStepAsync(manifest, order: 9, table: Constants.TableNames.EventTypeIndex, DeletionStepClass.DiscriminatorPkRkSuffix, cancellationToken);
+            await AddDiscriminatorPkStepAsync(manifest, order: 10, table: Constants.TableNames.CveIndex, DeletionStepClass.DiscriminatorPkRkExact, cancellationToken);
 
             // ---- Step 11: F1 time-attribution breakdown (PK=tenant, RK=sessionId; PR2). ----
             await AddPkRkExactStepAsync(manifest, order: 11, table: Constants.TableNames.SessionTimeBreakdowns, partitionKey: tenantId, rowKey: sessionId, cancellationToken);
@@ -209,50 +209,26 @@ namespace AutopilotMonitor.Functions.Services.Deletion
             });
         }
 
-        private async Task AddDiscriminatorPkRkSuffixStepAsync(
-            DeletionManifest manifest, int order, string table, string sessionId, string safeTenantId,
+        /// <summary>
+        /// A table partitioned by <c>{tenantId}_{discriminator}</c>: the session's rows lie spread over
+        /// the tenant's partitions. The storage filters them out of that range; reading the range and
+        /// filtering here costs every enqueue a scan that grows with the tenant.
+        /// </summary>
+        private async Task AddDiscriminatorPkStepAsync(
+            DeletionManifest manifest, int order, string table, string stepClass,
             CancellationToken cancellationToken)
         {
-            // Server-side: PK prefix scan. Client-side: RK ends with "_{sessionId}".
-            var filter = $"PartitionKey ge '{safeTenantId}_' and PartitionKey lt '{safeTenantId}_~'";
-            var suffix = $"_{sessionId}";
+            var filter = SessionRowFilters.For(table, manifest.TenantId, manifest.SessionId);
             var rows = new List<DeletionRowDump>();
             await foreach (var entity in _reader.QueryAsync(table, filter, cancellationToken))
             {
-                if (entity.RowKey != null && entity.RowKey.EndsWith(suffix, StringComparison.Ordinal))
-                {
-                    rows.Add(TableEntityDumpConverter.MapEntityToDump(entity));
-                }
+                rows.Add(TableEntityDumpConverter.MapEntityToDump(entity));
             }
             manifest.Steps.Add(new DeletionStep
             {
                 Order = order,
                 Table = table,
-                Class = DeletionStepClass.DiscriminatorPkRkSuffix,
-                RowCount = rows.Count,
-                Rows = rows,
-            });
-        }
-
-        private async Task AddDiscriminatorPkRkExactStepAsync(
-            DeletionManifest manifest, int order, string table, string sessionId, string safeTenantId,
-            CancellationToken cancellationToken)
-        {
-            // Server-side: PK prefix scan. Client-side: RK == sessionId.
-            var filter = $"PartitionKey ge '{safeTenantId}_' and PartitionKey lt '{safeTenantId}_~'";
-            var rows = new List<DeletionRowDump>();
-            await foreach (var entity in _reader.QueryAsync(table, filter, cancellationToken))
-            {
-                if (string.Equals(entity.RowKey, sessionId, StringComparison.Ordinal))
-                {
-                    rows.Add(TableEntityDumpConverter.MapEntityToDump(entity));
-                }
-            }
-            manifest.Steps.Add(new DeletionStep
-            {
-                Order = order,
-                Table = table,
-                Class = DeletionStepClass.DiscriminatorPkRkExact,
+                Class = stepClass,
                 RowCount = rows.Count,
                 Rows = rows,
             });

@@ -72,6 +72,25 @@ public class DeletionManifestBuilderTests
     }
 
     [Fact]
+    public async Task Build_lets_the_storage_filter_the_indexes_by_session()
+    {
+        // Reading the tenant's range and filtering here gives the same rows at the price of a scan that grows
+        // with the tenant, once per session of a retention run.
+        var reader = NewReader(seed => seed.WithSessionsRow().WithSessionsIndexRow());
+
+        await NewBuilder(reader).BuildAsync(
+            TenantId, SessionId, "retention_cutoff",
+            new DeletionActor { Type = "maintenance", Actor = "System.Maintenance" },
+            new DeletionRetentionContext());
+
+        var range = $"PartitionKey ge '{TenantId}_' and PartitionKey lt '{TenantId}_~'";
+        Mock.Get(reader).Verify(r => r.QueryAsync(Constants.TableNames.EventTypeIndex, $"{range} and SessionId eq '{SessionId}'", It.IsAny<CancellationToken>()), Times.Once);
+        Mock.Get(reader).Verify(r => r.QueryAsync(Constants.TableNames.EventTypeIndex, It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Once);
+        Mock.Get(reader).Verify(r => r.QueryAsync(Constants.TableNames.CveIndex, $"{range} and RowKey eq '{SessionId}'", It.IsAny<CancellationToken>()), Times.Once);
+        Mock.Get(reader).Verify(r => r.QueryAsync(Constants.TableNames.CveIndex, It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
     public async Task Build_returns_full_row_dumps_for_all_classes()
     {
         // Seed one row in each non-inventory table with a recognisable property so we can

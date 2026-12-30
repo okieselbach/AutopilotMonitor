@@ -454,20 +454,21 @@ namespace AutopilotMonitor.Functions.Services
         /// Run started (timer tick or manual trigger). Emitted after the maintenance lease was
         /// acquired, so a lease-skip never masquerades as an active run — the Session Cleanup
         /// UI banner treats "latest Started newer than latest Completed/Failed" as run-active.
+        /// A long run has several parts, each with its own Started and Completed.
         /// </summary>
-        public Task RecordSessionDeletionMaintenanceStartedAsync(string triggeredBy)
+        public Task RecordSessionDeletionMaintenanceStartedAsync(string triggeredBy, int part)
             => WriteAsync(OpsEventCategory.Maintenance, OpsEventTypes.SessionDeletionMaintenanceStarted, OpsEventSeverity.Info,
-                $"SessionDeletionMaintenance run started (triggered by {triggeredBy})",
-                null, "System.Maintenance", new { triggeredBy });
+                $"SessionDeletionMaintenance run started (triggered by {triggeredBy}{(part > 1 ? $", part {part}" : "")})",
+                null, "System.Maintenance", new { triggeredBy, part });
 
         /// <summary>
-        /// The retention fanout stopped cleanly at the run-budget deadline. Not an error: the
-        /// remaining backlog is picked up by the next run (12h cadence) or a manual trigger.
-        /// Paired with a Completed event whose details carry <c>abortedByBudget=true</c>.
+        /// The run budget ended inside a tenant. Not an error: the rest of that tenant is picked up
+        /// by the next run (12h cadence) or a manual trigger; the tenants behind it go to the next
+        /// part. Paired with a Completed event whose details carry <c>abortedByBudget=true</c>.
         /// </summary>
         public Task RecordSessionDeletionMaintenanceBudgetExceededAsync(int budgetMinutes, int tenantsProcessed, int sessionsEnqueued)
             => WriteAsync(OpsEventCategory.Maintenance, OpsEventTypes.SessionDeletionMaintenanceBudgetExceeded, OpsEventSeverity.Warning,
-                $"SessionDeletionMaintenance stopped at the {budgetMinutes}min run budget — tenants={tenantsProcessed} enqueued={sessionsEnqueued}; remaining backlog resumes on the next run",
+                $"SessionDeletionMaintenance stopped at the {budgetMinutes}min run budget — tenants={tenantsProcessed} enqueued={sessionsEnqueued}; the rest of the tenant it stopped at waits for the next run",
                 null, "System.Maintenance", new { budgetMinutes, tenantsProcessed, sessionsEnqueued });
 
         /// <summary>
@@ -560,21 +561,22 @@ namespace AutopilotMonitor.Functions.Services
         /// <summary>
         /// Run summary of the retention maintenance. Warning instead of Info when
         /// <paramref name="tenantsFailed"/> &gt; 0: those tenants were skipped (nothing deleted), so
-        /// their retention did not run this time.
+        /// their retention did not run this time. The totals are those of one part;
+        /// <paramref name="continuesAtTenantId"/> set means the run goes on with another one.
         /// </summary>
         public Task RecordSessionDeletionMaintenanceCompletedAsync(
             bool killSwitchActive, int tenantsProcessed, int tenantsFailed, int sessionsEnqueued,
             int sessionsSkipped, int rateLimitedTenants, int blobsTtlGced, int preparingRowsCleared,
             int strandedQueuedDetected, int durationMs, bool abortedByKillSwitch, bool abortedByBudget,
-            int tenantRowsPruned)
+            int tenantRowsPruned, int part, string? continuesAtTenantId)
             => WriteAsync(OpsEventCategory.Maintenance, OpsEventTypes.SessionDeletionMaintenanceCompleted,
                 tenantsFailed > 0 ? OpsEventSeverity.Warning : OpsEventSeverity.Info,
-                $"SessionDeletionMaintenance completed in {durationMs}ms — tenants={tenantsProcessed} failed={tenantsFailed} enqueued={sessionsEnqueued} skipped={sessionsSkipped} tenantRowsPruned={tenantRowsPruned} blobsTtlGced={blobsTtlGced} preparingCleared={preparingRowsCleared} stranded={strandedQueuedDetected} killSwitch={killSwitchActive} abortedByBudget={abortedByBudget}",
+                $"SessionDeletionMaintenance {(continuesAtTenantId != null ? $"part {part} completed in {durationMs}ms, part {part + 1} follows" : part > 1 ? $"completed with part {part} in {durationMs}ms" : $"completed in {durationMs}ms")} — tenants={tenantsProcessed} failed={tenantsFailed} enqueued={sessionsEnqueued} skipped={sessionsSkipped} tenantRowsPruned={tenantRowsPruned} blobsTtlGced={blobsTtlGced} preparingCleared={preparingRowsCleared} stranded={strandedQueuedDetected} killSwitch={killSwitchActive} abortedByBudget={abortedByBudget}",
                 null, "System.Maintenance", new {
                     killSwitchActive, tenantsProcessed, tenantsFailed, sessionsEnqueued,
                     sessionsSkipped, rateLimitedTenants, blobsTtlGced, preparingRowsCleared,
                     strandedQueuedDetected, durationMs, abortedByKillSwitch, abortedByBudget,
-                    tenantRowsPruned,
+                    tenantRowsPruned, part, continuesAtTenantId,
                 });
 
         /// <summary>

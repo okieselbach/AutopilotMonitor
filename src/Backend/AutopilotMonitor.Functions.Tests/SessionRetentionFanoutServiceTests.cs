@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Azure;
@@ -22,6 +23,7 @@ public class SessionRetentionFanoutServiceTests
 {
     private const string TenantA = "11111111-1111-1111-1111-111111111111";
     private const string TenantB = "22222222-2222-2222-2222-222222222222";
+    private const string TenantC = "33333333-3333-3333-3333-333333333333";
 
     [Fact]
     public async Task RunAsync_enqueues_v2_cascade_for_old_sessions()
@@ -350,24 +352,89 @@ public class SessionRetentionFanoutServiceTests
     // ────────────────────────────────────────────────────────────────────────── Run budget ─
 
     [Fact]
-    public async Task RunAsync_aborts_immediately_when_deadline_already_passed()
+    public async Task RunAsync_hands_the_tenants_it_has_not_started_to_the_next_part()
+    {
+        var now = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        var harness = new Harness(utcNow: () => now);
+        // Registered out of order: a part can only name where the next one starts if the order is the same every time.
+        harness.WithTenant(TenantC, retentionDays: 30, sessions: new[] { Old("c1", 60) });
+        harness.WithTenant(TenantA, retentionDays: 30, sessions: new[] { Old("a1", 60), Old("a2", 60) });
+        harness.WithTenant(TenantB, retentionDays: 30, sessions: new[] { Old("b1", 60) });
+        // The hand-over time passes while tenant A is worked on: A is finished, B is not started.
+        harness.OnEnqueue = (_, sessionId) => { if (sessionId == "a1") now = now.AddMinutes(21); };
+
+        var first = await harness.RunAsync(handOverAtUtc: now.AddMinutes(20), deadlineUtc: now.AddMinutes(50));
+
+        Assert.Equal(new[] { "a1", "a2" }, harness.Enqueued);
+        Assert.Equal((TenantB, false), (first.ContinueAtTenantId, first.AbortedByBudget));
+
+        harness.Enqueued.Clear();
+        var second = await harness.RunAsync(resumeFrom: first.ContinueAtTenantId, handOverAtUtc: now.AddMinutes(20), deadlineUtc: now.AddMinutes(50));
+
+        Assert.Equal(new[] { "b1", "c1" }, harness.Enqueued);
+        Assert.Null(second.ContinueAtTenantId);
+    }
+
+    [Fact]
+    public async Task RunAsync_gives_every_tenant_exactly_one_turn_however_many_parts_a_run_has()
+    {
+        // 25 tenants with more due sessions than one run takes, a minute per 40 sessions: the run needs several parts,
+        // and the limit per tenant and run still holds.
+        var now = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        var harness = new Harness(utcNow: () => now) { OnEnqueue = (_, _) => now = now.AddSeconds(1.5) };
+        var tenants = Enumerable.Range(1, 25).Select(i => $"{i * 7 % 25:D8}-0000-4000-8000-000000000000").ToList();
+        foreach (var tenant in tenants)
+            harness.WithTenantOverride(tenant, retentionDays: 30, sessions: Enumerable.Range(0, SessionRetentionFanoutService.MaxEnqueuesPerTenantPerRun + 1).Select(i => Summary(tenant, $"{tenant}-{i}")).ToList());
+
+        var parts = 0;
+        string? resumeFrom = null;
+        do
+        {
+            var result = await harness.RunAsync(resumeFrom: resumeFrom, handOverAtUtc: now.AddMinutes(20), deadlineUtc: now.AddMinutes(50));
+            Assert.True(result.ContinueAtTenantId == null || string.CompareOrdinal(result.ContinueAtTenantId, resumeFrom) > 0, "a part has to end further on than it began");
+            resumeFrom = result.ContinueAtTenantId;
+            parts++;
+        } while (resumeFrom != null);
+
+        Assert.Equal(4, parts);
+        Assert.Equal(25 * SessionRetentionFanoutService.MaxEnqueuesPerTenantPerRun, harness.Enqueued.Count);
+        Assert.Equal(harness.Enqueued.Count, harness.Enqueued.Distinct().Count());
+        foreach (var tenant in tenants)
+            harness.MaintenanceRepo.Verify(m => m.GetSessionsOlderThanAsync(tenant, It.IsAny<DateTime>(), It.IsAny<int>(), It.IsAny<bool>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task RunAsync_starts_behind_a_tenant_that_was_offboarded_between_two_parts()
     {
         var harness = new Harness();
-        harness.WithTenant(TenantA, retentionDays: 30, sessions: new[] { Old("s1", 60) });
+        harness.WithTenant(TenantA, retentionDays: 30, sessions: new[] { Old("a1", 60) });
+        harness.WithTenant(TenantC, retentionDays: 30, sessions: new[] { Old("c1", 60) });
 
-        var result = await harness.RunAsync(deadlineUtc: DateTime.UtcNow.AddMinutes(-1));
+        var result = await harness.RunAsync(resumeFrom: TenantB);
 
-        Assert.True(result.AbortedByBudget);
-        Assert.Equal(0, result.TenantsProcessed);
-        Assert.Equal(0, result.SessionsEnqueued);
-        harness.MaintenanceRepo.Verify(m => m.GetSessionsOlderThanAsync(TenantA, It.IsAny<DateTime>(), It.IsAny<int>(), It.IsAny<bool>()), Times.Never);
+        Assert.Equal(new[] { "c1" }, harness.Enqueued);
+        Assert.Null(result.ContinueAtTenantId);
+    }
+
+    [Fact]
+    public async Task RunAsync_leaves_nothing_to_a_next_part_when_the_kill_switch_flips()
+    {
+        var harness = new Harness();
+        harness.WithTenant(TenantA, retentionDays: 30, sessions: new[] { Old("a1", 60) });
+        harness.WithTenant(TenantB, retentionDays: 30, sessions: new[] { Old("b1", 60) });
+        harness.OnEnqueue = (_, _) => harness.AdminConfig.Setup(a => a.IsSessionDeletionKillSwitchActiveAsync()).ReturnsAsync(true);
+
+        var result = await harness.RunAsync();
+
+        Assert.True(result.AbortedByKillSwitch);
+        Assert.Null(result.ContinueAtTenantId);
     }
 
     [Fact]
     public async Task RunAsync_aborts_mid_tenant_when_budget_deadline_crosses()
     {
         // Scripted clock: the deadline crosses between session 1 and session 2 of tenant A —
-        // the remaining sessions of A and all of tenant B must be left untouched.
+        // this part leaves the remaining sessions of A and all of tenant B untouched.
         var baseTime = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
         var deadline = baseTime.AddMinutes(50);
         var clockCalls = 0;
@@ -383,11 +450,28 @@ public class SessionRetentionFanoutServiceTests
         var result = await harness.RunAsync(deadlineUtc: deadline);
 
         Assert.True(result.AbortedByBudget);
+        // The next part starts behind A, whose rest waits for the next run: started again it would get a second
+        // batch, and a tenant that never fits the budget would hold up the ones behind it for good.
+        Assert.Equal(TenantB, result.ContinueAtTenantId);
         Assert.Equal(2, result.SessionsEnqueued); // only s0 and s1 made it through
         Assert.Equal(1, result.TenantsProcessed); // tenant A returned normally, B never started
         harness.Enqueuer.Verify(e => e.EnqueueAsync(TenantA, "s2", It.IsAny<string>(), It.IsAny<DeletionActor>(), It.IsAny<DeletionRetentionContext?>(), It.IsAny<CancellationToken>()), Times.Never);
         harness.Enqueuer.Verify(e => e.EnqueueAsync(TenantB, It.IsAny<string>(), It.IsAny<string>(), It.IsAny<DeletionActor>(), It.IsAny<DeletionRetentionContext?>(), It.IsAny<CancellationToken>()), Times.Never);
         harness.MaintenanceRepo.Verify(m => m.GetSessionsOlderThanAsync(TenantB, It.IsAny<DateTime>(), It.IsAny<int>(), It.IsAny<bool>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task RunAsync_needs_no_next_part_when_the_deadline_cuts_the_last_tenant_off()
+    {
+        var baseTime = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        var now = baseTime;
+        var harness = new Harness(utcNow: () => now) { OnEnqueue = (_, _) => now = baseTime.AddMinutes(51) };
+        harness.WithTenant(TenantA, retentionDays: 30, sessions: new[] { Old("a1", 60), Old("a2", 60) });
+
+        var result = await harness.RunAsync(handOverAtUtc: baseTime.AddMinutes(20), deadlineUtc: baseTime.AddMinutes(50));
+
+        Assert.True(result.AbortedByBudget);
+        Assert.Null(result.ContinueAtTenantId);
     }
 
     [Fact]
@@ -407,7 +491,7 @@ public class SessionRetentionFanoutServiceTests
         for (int i = 0; i < 3; i++) sessions.Add(Summary(TenantA, $"s{i}"));
         harness.WithTenantOverride(TenantA, retentionDays: 30, sessions: sessions);
 
-        await harness.Sut.RunAsync(result, DateTime.UtcNow.AddMinutes(50), CancellationToken.None);
+        await harness.Sut.RunAsync(result, Window(), CancellationToken.None);
 
         Assert.Equal(3, result.SessionsEnqueued);
         // Throttle fires after s0 and s1 (not after the last session) — each snapshot must
@@ -416,6 +500,9 @@ public class SessionRetentionFanoutServiceTests
     }
 
     // ============================================================ Helpers ====
+
+    /// <summary>A part that starts at the front and is far from its end.</summary>
+    private static SessionRetentionFanoutService.FanoutWindow Window() => new(DateTime.UtcNow.AddMinutes(20), DateTime.UtcNow.AddMinutes(50));
 
     private static SessionSummary Summary(string tenantId, string sessionId) =>
         new() { TenantId = tenantId, SessionId = sessionId };
@@ -555,6 +642,10 @@ public class SessionRetentionFanoutServiceTests
         public Mock<AdminConfigurationService> AdminConfig { get; }
         public SessionRetentionFanoutService Sut { get; }
 
+        /// <summary>Session ids in the order they were queued; <see cref="OnEnqueue"/> runs with each.</summary>
+        public List<string> Enqueued { get; } = new();
+        public Action<string, string>? OnEnqueue { get; set; }
+
         private readonly List<string> _tenantIds = new();
 
         public Harness(Func<TimeSpan, CancellationToken, Task>? throttle = null, Func<DateTime>? utcNow = null)
@@ -573,6 +664,11 @@ public class SessionRetentionFanoutServiceTests
             // Default: every enqueue succeeds.
             Enqueuer.Setup(e => e.EnqueueAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
                     It.IsAny<DeletionActor>(), It.IsAny<DeletionRetentionContext?>(), It.IsAny<CancellationToken>()))
+                .Callback((string tenantId, string sessionId, string _, DeletionActor _, DeletionRetentionContext? _, CancellationToken _) =>
+                {
+                    Enqueued.Add(sessionId);
+                    OnEnqueue?.Invoke(tenantId, sessionId);
+                })
                 .ReturnsAsync(new SessionDeletionEnqueueResult
                 {
                     Outcome = SessionDeletionEnqueueOutcome.Enqueued,
@@ -598,12 +694,15 @@ public class SessionRetentionFanoutServiceTests
 
         /// <summary>
         /// Drives <see cref="SessionRetentionFanoutService.RunAsync"/> with a fresh result object
-        /// and a far-away default deadline (the budget is exercised by dedicated tests).
+        /// and a far-away default end (parts and the budget are exercised by dedicated tests).
         /// </summary>
-        public async Task<SessionRetentionFanoutService.FanoutResult> RunAsync(DateTime? deadlineUtc = null)
+        public async Task<SessionRetentionFanoutService.FanoutResult> RunAsync(
+            DateTime? deadlineUtc = null, DateTime? handOverAtUtc = null, string? resumeFrom = null)
         {
             var result = new SessionRetentionFanoutService.FanoutResult();
-            await Sut.RunAsync(result, deadlineUtc ?? DateTime.UtcNow.AddMinutes(50), CancellationToken.None);
+            var window = Window();
+            await Sut.RunAsync(result, new SessionRetentionFanoutService.FanoutWindow(
+                handOverAtUtc ?? deadlineUtc ?? window.HandOverAtUtc, deadlineUtc ?? window.DeadlineUtc, resumeFrom), CancellationToken.None);
             return result;
         }
 

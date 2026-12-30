@@ -10,7 +10,7 @@ using Newtonsoft.Json;
 namespace AutopilotMonitor.Functions.Services.Deletion
 {
     /// <summary>
-    /// Azure-Storage-Queue producer for the manual session-deletion-maintenance trigger.
+    /// Azure-Storage-Queue producer for the session-deletion-maintenance queue.
     /// Mirrors <c>AzureQueueCriticalTableBackupProducer</c>: Managed Identity preferred via
     /// <see cref="QueueClientFactory"/>, fail-hard semantics (SendMessageAsync errors propagate
     /// so the HTTP trigger returns 5xx instead of a hollow 202).
@@ -29,17 +29,17 @@ namespace AutopilotMonitor.Functions.Services.Deletion
             _queueClient = queueFactory.Create(Constants.QueueNames.SessionDeletionMaintenance);
         }
 
-        public async Task EnqueueAsync(SessionDeletionMaintenanceTriggerEnvelope envelope, CancellationToken ct = default)
+        public async Task EnqueueAsync(SessionDeletionMaintenanceTriggerEnvelope envelope, TimeSpan? visibleAfter = null, CancellationToken ct = default)
         {
             if (envelope == null) throw new ArgumentNullException(nameof(envelope));
             if (string.IsNullOrEmpty(envelope.TriggeredBy)) throw new ArgumentException("TriggeredBy required", nameof(envelope));
 
             await EnsureQueueExistsAsync(ct).ConfigureAwait(false);
 
-            // Fail-hard: do NOT swallow. Caller (HTTP trigger) catches and returns 500.
+            // Fail-hard: do NOT swallow. The HTTP trigger answers 500, a run that cannot hand over fails.
             var body = JsonConvert.SerializeObject(envelope);
-            await _queueClient.SendMessageAsync(body, ct).ConfigureAwait(false);
-            _logger.LogInformation("SessionDeletionMaintenance trigger enqueued (triggeredBy={TriggeredBy})", envelope.TriggeredBy);
+            await _queueClient.SendMessageAsync(body, visibilityTimeout: visibleAfter, cancellationToken: ct).ConfigureAwait(false);
+            _logger.LogInformation("SessionDeletionMaintenance trigger enqueued (triggeredBy={TriggeredBy}, part={Part})", envelope.TriggeredBy, envelope.Part ?? 1);
         }
 
         private async Task EnsureQueueExistsAsync(CancellationToken ct)

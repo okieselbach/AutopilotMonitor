@@ -42,6 +42,7 @@ describe("deriveOpsRunStatus", () => {
       kind: "active",
       since: started.timestamp,
       triggeredBy: "ops@example.com",
+      part: 1,
     });
   });
 
@@ -51,6 +52,7 @@ describe("deriveOpsRunStatus", () => {
       kind: "interrupted",
       since: started.timestamp,
       triggeredBy: "Timer",
+      part: 1,
     });
   });
 
@@ -91,6 +93,47 @@ describe("deriveOpsRunStatus", () => {
       kind: "completed",
       at: new Date(NOW - 60_000).toISOString(),
       details: null,
+    });
+  });
+});
+
+describe("deriveOpsRunStatus for a run with several parts", () => {
+  const PARTS: OpsRunLifecycle = {
+    ...LIFECYCLE,
+    parts: { continues: (details) => parseOpsDetails<{ next?: string }>(details).next != null, maxGapMs: 10 * 60_000 },
+  };
+  const startedPart = (minutesAgo: number, part: number) =>
+    event("RunStarted", minutesAgo, { details: JSON.stringify({ triggeredBy: "Timer", part }) });
+  const handedOver = (minutesAgo: number) => event("RunCompleted", minutesAgo, { details: JSON.stringify({ next: "tenant" }) });
+
+  it("stays active between two parts, and names the part once the next one runs", () => {
+    const first = startedPart(21, 1);
+    expect(deriveOpsRunStatus([first, handedOver(1)], PARTS, NOW)).toEqual({
+      kind: "active",
+      since: first.timestamp,
+      triggeredBy: "Timer",
+      part: 1,
+    });
+
+    const second = startedPart(2, 2);
+    expect(deriveOpsRunStatus([first, handedOver(4), second], PARTS, NOW)).toEqual({
+      kind: "active",
+      since: second.timestamp,
+      triggeredBy: "Timer",
+      part: 2,
+    });
+  });
+
+  it("reads a next part that never started as interrupted", () => {
+    expect(deriveOpsRunStatus([startedPart(31, 1), handedOver(11)], PARTS, NOW).kind).toBe("interrupted");
+  });
+
+  it("ends with the part that announces no other", () => {
+    const last = event("RunCompleted", 1, { details: JSON.stringify({ part: 2 }) });
+    expect(deriveOpsRunStatus([startedPart(31, 1), handedOver(11), startedPart(9, 2), last], PARTS, NOW)).toEqual({
+      kind: "completed",
+      at: last.timestamp,
+      details: last.details,
     });
   });
 });
