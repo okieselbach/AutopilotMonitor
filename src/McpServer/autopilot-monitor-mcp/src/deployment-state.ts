@@ -2,7 +2,7 @@
  * Deployment state of the four components in one call — the data half of the operator's
  * "is what I pushed actually live?" question. Every source but one is public/anonymous:
  *
- *   backend  live  GET {AGENT_API}/api/health        → { version, commitHash, buildUtc }
+ *   backend  live  GET {JOBS_API}/api/health         → { version, commitHash, buildUtc }
  *            live  GET {PORTAL_API}/api/health       → the same, from the second Function App
  *            live  GET {PORTAL_API}/api/health/ingest → builds[key=device], as the calling user:
  *                  the Function App for devices takes no request without a TLS client
@@ -23,7 +23,7 @@
  * comparison cannot see. The local-git half (HEAD vs live) stays in the backend-version skill:
  * this server has no checkout.
  */
-import { AGENT_API_BASE_URL, PORTAL_API_BASE_URL, PORTAL_BASE_URL, VERSIONS_BASE_URL, AGENT_DOWNLOAD_BASE_URL } from './config.js';
+import { JOBS_API_BASE_URL, PORTAL_API_BASE_URL, PORTAL_BASE_URL, VERSIONS_BASE_URL, AGENT_DOWNLOAD_BASE_URL } from './config.js';
 import { SERVER_VERSION, BUILD_COMMIT, BUILD_UTC, DOCS_COMMIT } from './build-info.js';
 import type { IngestHealthCheckResponse } from './generated/wire-types.generated.js';
 import type { IngestEndpointKey } from './generated/wire-vocabularies.generated.js';
@@ -50,8 +50,8 @@ export interface ComponentState {
 
 export interface DeploymentState {
   checkedAt: string;
-  /** The Function App that serves devices and runs the background work. */
-  backendAgentApi: ComponentState;
+  /** The background jobs app: the Function App that runs the timers and queue triggers and still serves the legacy device host. */
+  backendJobs: ComponentState;
   /** The Function App that serves the portal and this server. Same build, same manifest. */
   backendPortalApi: ComponentState;
   /** The Function App devices report to. Same build, same manifest; its live half comes through the portal API. */
@@ -82,7 +82,7 @@ const FETCH_TIMEOUT_MS = 10_000;
 
 /** Ordered like the deploy chain: backend → web → mcp, agent last. */
 export const DEPLOYMENT_SOURCES = {
-  backendAgentLive: `${AGENT_API_BASE_URL}/api/health`,
+  backendJobsLive: `${JOBS_API_BASE_URL}/api/health`,
   backendPortalLive: `${PORTAL_API_BASE_URL}/api/health`,
   backendManifest: `${VERSIONS_BASE_URL}/backend.json`,
   webLive: `${PORTAL_BASE_URL}/version.json`,
@@ -178,7 +178,7 @@ export async function collectDeploymentState(readIngestHealth: IngestHealthReade
   if (ingest.status === 'rejected') partialErrors[DEVICE_LIVE_SOURCE] = errorText(ingest.reason);
   else if (!deviceBuild) partialErrors[DEVICE_LIVE_SOURCE] = 'the portal API listed no build for the device endpoint';
 
-  const backendAgentLive = toStamp(got.backendAgentLive ?? null);
+  const backendJobsLive = toStamp(got.backendJobsLive ?? null);
   const backendPortalLive = toStamp(got.backendPortalLive ?? null);
   const backendDeviceLive = toStamp(deviceBuild ? { ...deviceBuild } : null);
   const backendManifest = toStamp(got.backendManifest ?? null);
@@ -193,9 +193,9 @@ export async function collectDeploymentState(readIngestHealth: IngestHealthReade
 
   const state: DeploymentState = {
     checkedAt: new Date().toISOString(),
-    backendAgentApi: component(backendAgentLive, backendManifest),
-    // The manifest is written when the agent API serves the build; a deploy can leave this app out.
-    backendPortalApi: component(backendPortalLive, backendManifest, true, 'the last backend deploy left the portal API on its previous build (agent_only)'),
+    backendJobs: component(backendJobsLive, backendManifest),
+    // The manifest is written when the background jobs app serves the build; a deploy can leave this app out.
+    backendPortalApi: component(backendPortalLive, backendManifest, true, 'the last backend deploy left the portal API on its previous build (devices_only)'),
     // Never left out by a deploy: it works off the queues the other apps write to.
     backendDeviceApi: component(backendDeviceLive, backendManifest),
     web: component(webLive, webManifest),

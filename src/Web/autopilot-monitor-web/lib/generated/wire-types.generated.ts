@@ -3223,6 +3223,8 @@ export interface IngestEndpointBuild {
   key: string;
   /** The app behind the address by its name in the build list, e.g. "Device endpoint". Not always the name of the address's row on the card. */
   endpoint: string;
+  /** What the app does, for one whose name does not say it. Omitted (WhenWritingNull) otherwise. */
+  note?: string;
   version: string;
   /** Omitted (WhenWritingNull) when the health body named none. */
   commitHash?: string;

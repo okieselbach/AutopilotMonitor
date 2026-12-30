@@ -68,12 +68,12 @@ export const GRAPH_URL = "https://graph.microsoft.com";
 export const PORTAL_API_URL_PROD = "https://api.autopilotmonitor.com";
 
 /**
- * Production origin of the agent API app: the address compiled into every shipped agent
- * (Constants.ApiBaseUrl on the C# side), so the TLS-inspection list offers it for the exclusion. It stays
- * in the CSP connect-src next to the portal API: the service worker of a phone paired before the portal
- * API got its own host keeps calling it.
+ * The legacy device host, compiled into every shipped agent (Constants.ApiBaseUrl on the C# side), so the
+ * TLS-inspection list offers it for the exclusion. The background jobs app answers there. It stays in the
+ * CSP connect-src next to the portal API: the service worker of a phone paired before the portal API got its
+ * own host keeps calling it.
  */
-export const AGENT_API_URL_PROD = "https://autopilotmonitor-api-eu.azurewebsites.net";
+export const LEGACY_DEVICE_HOST_URL_PROD = "https://autopilotmonitor-api-eu.azurewebsites.net";
 
 /**
  * Production origin of the device API app (Constants.DeviceApiBaseUrl on the C# side). The browser

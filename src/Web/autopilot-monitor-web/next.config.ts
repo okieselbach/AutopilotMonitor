@@ -1,6 +1,6 @@
 import type { NextConfig } from "next";
 import withBundleAnalyzer from "@next/bundle-analyzer";
-import { AGENT_API_URL_PROD, BLOB_URL_PROD, ENTRA_LOGIN_URL, GRAPH_URL, PORTAL_API_URL_PROD } from "./lib/config";
+import { BLOB_URL_PROD, ENTRA_LOGIN_URL, GRAPH_URL, LEGACY_DEVICE_HOST_URL_PROD, PORTAL_API_URL_PROD } from "./lib/config";
 
 const isDev = process.env.NODE_ENV === "development";
 
@@ -79,7 +79,7 @@ const nextConfig: NextConfig = {
                     "font-src 'self'",
                     "worker-src 'self'",
                     "manifest-src 'self'",
-                    `connect-src 'self' ${PORTAL_API_URL_PROD} ${AGENT_API_URL_PROD} ${BLOB_URL_PROD} ${ENTRA_LOGIN_URL} ${GRAPH_URL} https://*.service.signalr.net wss://*.service.signalr.net https://*.in.applicationinsights.azure.com`,
+                    `connect-src 'self' ${PORTAL_API_URL_PROD} ${LEGACY_DEVICE_HOST_URL_PROD} ${BLOB_URL_PROD} ${ENTRA_LOGIN_URL} ${GRAPH_URL} https://*.service.signalr.net wss://*.service.signalr.net https://*.in.applicationinsights.azure.com`,
                     "frame-ancestors 'none'",
                   ].join("; "),
                 },

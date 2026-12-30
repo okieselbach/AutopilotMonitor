@@ -1,13 +1,13 @@
 name: Sync backend settings
 
-# Backend settings are maintained at the agent API. This copies them, and the CORS list, to the
-# portal API and the device API without a deploy; every backend deploy does the same before it
-# rolls out a build.
+# Backend settings are maintained at the background jobs app. This copies them, and the CORS list,
+# to the portal API and the device API without a deploy; every backend deploy does the same before
+# it rolls out a build.
 on:
   workflow_dispatch:
     inputs:
       force:
-        description: 'Let the agent API win over values that were set by hand at the portal API or the device API'
+        description: 'Let the background jobs app win over values that were set by hand at the portal API or the device API'
         type: boolean
         default: false
 
@@ -21,7 +21,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  AGENT_FUNCTION_APP: autopilotmonitor-api-eu
+  JOBS_FUNCTION_APP: autopilotmonitor-api-eu
   PORTAL_FUNCTION_APP: autopilotmonitor-portal-api-eu
   DEVICE_FUNCTION_APP: autopilotmonitor-device-api-eu
 
@@ -55,7 +55,7 @@ jobs:
         env:
           FORCE: ${{ inputs.force }}
         run: |
-          ./.github/scripts/Sync-RoleAppState.ps1 -SourceApp $env:AGENT_FUNCTION_APP -TargetApp $env:PORTAL_FUNCTION_APP -Role portal `
+          ./.github/scripts/Sync-RoleAppState.ps1 -SourceApp $env:JOBS_FUNCTION_APP -TargetApp $env:PORTAL_FUNCTION_APP -Role portal `
             -Force:($env:FORCE -eq 'true')
 
       - name: Sync device API settings
@@ -63,5 +63,5 @@ jobs:
         env:
           FORCE: ${{ inputs.force }}
         run: |
-          ./.github/scripts/Sync-RoleAppState.ps1 -SourceApp $env:AGENT_FUNCTION_APP -TargetApp $env:DEVICE_FUNCTION_APP -Role device `
+          ./.github/scripts/Sync-RoleAppState.ps1 -SourceApp $env:JOBS_FUNCTION_APP -TargetApp $env:DEVICE_FUNCTION_APP -Role device `
             -Force:($env:FORCE -eq 'true')

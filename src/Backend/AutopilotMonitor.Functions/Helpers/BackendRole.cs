@@ -7,8 +7,8 @@ namespace AutopilotMonitor.Functions.Helpers;
 public enum BackendRole
 {
     /// <summary>
-    /// No role set: every route, the timers, the queue triggers and the reconcile of the built-in
-    /// rule catalogues. The app that owns the settings and whose address every shipped agent has
+    /// No role set, the background jobs app: the timers, the queue triggers, the reconcile of the
+    /// built-in rule catalogues and still every route. The app that owns the settings and whose address every shipped agent has
     /// built in. It runs next to the app for devices, which runs the queue polling workers.
     /// </summary>
     All = 0,

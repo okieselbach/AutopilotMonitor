@@ -42,7 +42,7 @@
     ./Assert-BackendRole.ps1 -BaseUrl $env:DEVICE_API_BASE_URL -Role device
 
 .EXAMPLE
-    ./Assert-BackendRole.ps1 -BaseUrl $env:AGENT_API_BASE_URL -Role all
+    ./Assert-BackendRole.ps1 -BaseUrl $env:JOBS_API_BASE_URL -Role all
 #>
 [CmdletBinding()]
 param(

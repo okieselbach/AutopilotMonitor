@@ -73,10 +73,10 @@
     Resource group of both apps. Without it the apps are looked up by name in the subscription.
 
 .EXAMPLE
-    ./Sync-RoleAppState.ps1 -SourceApp $agentApp -TargetApp $portalApp -Role portal -FunctionsMetadataPath ./publish/functions.metadata
+    ./Sync-RoleAppState.ps1 -SourceApp $jobsApp -TargetApp $portalApp -Role portal -FunctionsMetadataPath ./publish/functions.metadata
 
 .EXAMPLE
-    ./Sync-RoleAppState.ps1 -SourceApp $agentApp -TargetApp $deviceApp -Role device -WhatIf
+    ./Sync-RoleAppState.ps1 -SourceApp $jobsApp -TargetApp $deviceApp -Role device -WhatIf
 #>
 [CmdletBinding(SupportsShouldProcess = $true)]
 param(

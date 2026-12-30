@@ -157,7 +157,7 @@ function HealthCheckCard({ check, operatorView }: { check: HealthCheck; operator
 }
 
 /** One build stamp (operator view only): a component and what it runs. The portal has no version number. */
-function BuildStamp({ component, version, commit, buildUtc }: { component: string; version?: string; commit?: string; buildUtc?: string }) {
+function BuildStamp({ component, note, version, commit, buildUtc }: { component: string; note?: string; version?: string; commit?: string; buildUtc?: string }) {
   const label = "text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase";
   return (
     <div className="bg-white dark:bg-gray-800 rounded-lg shadow border-l-4 border-indigo-500">
@@ -165,6 +165,7 @@ function BuildStamp({ component, version, commit, buildUtc }: { component: strin
         <div>
           <dt className={label}>Component</dt>
           <dd className="mt-1 font-mono text-gray-900 dark:text-gray-100">{component}</dd>
+          {note && <dd className="mt-1 text-xs text-gray-500 dark:text-gray-400">{note}</dd>}
         </div>
         {version && (
           <div>
@@ -462,7 +463,7 @@ export default function HealthCheckPage() {
             <div className="space-y-3">
               <BuildStamp component="Portal API" version={healthResult.version} commit={healthResult.commitHash} buildUtc={healthResult.buildUtc} />
               {ingestEndpointBuilds(ingest.data).map((build) => (
-                <BuildStamp key={build.endpoint} component={build.endpoint} version={build.version} commit={build.commitHash} buildUtc={build.buildUtc} />
+                <BuildStamp key={build.endpoint} component={build.endpoint} note={build.note} version={build.version} commit={build.commitHash} buildUtc={build.buildUtc} />
               ))}
             </div>
           </div>

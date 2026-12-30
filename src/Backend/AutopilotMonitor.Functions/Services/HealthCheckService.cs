@@ -433,7 +433,14 @@ public class HealthCheckService
     /// the row name: that app also runs every timer and queue trigger, and keeps them when the
     /// address retires for devices.
     /// </summary>
-    internal const string LegacyDeviceHostAppName = "Jobs & legacy device host";
+    internal const string BackgroundJobsAppName = "Background Jobs";
+
+    /// <summary>
+    /// What that app does, under its name in the build list. The second sentence goes when the
+    /// address retires for devices; the first one stays.
+    /// </summary>
+    internal const string BackgroundJobsAppNote =
+        "Runs the timers and queue triggers. Still serves the legacy device host until that is retired.";
 
     /// <summary>The row of a reachable device address; both arms keep the word "reachable".</summary>
     internal static string DeviceEndpointReachableRow(long elapsedMs) =>
@@ -469,7 +476,7 @@ public class HealthCheckService
     {
         var endpoints = await Task.WhenAll(
             AskDeviceEndpointAsync(IngestEndpointKeys.Device, DeviceEndpointLabel, DeviceEndpointLabel, Constants.DeviceApiBaseUrl),
-            AskDeviceEndpointAsync(IngestEndpointKeys.Legacy, LegacyDeviceHostLabel, LegacyDeviceHostAppName, Constants.ApiBaseUrl));
+            AskDeviceEndpointAsync(IngestEndpointKeys.Legacy, LegacyDeviceHostLabel, BackgroundJobsAppName, Constants.ApiBaseUrl));
         var failing = endpoints.Where(e => e.Status != "healthy").ToArray();
 
         var details = new Dictionary<string, object>();
@@ -503,6 +510,7 @@ public class HealthCheckService
             {
                 Key = e.Key,
                 Endpoint = e.AppName,
+                Note = e.Key == IngestEndpointKeys.Legacy ? BackgroundJobsAppNote : null,
                 Version = e.Build!.Version,
                 CommitHash = e.Build.CommitHash,
                 // A health body without the field deserializes to the default date: omit it.

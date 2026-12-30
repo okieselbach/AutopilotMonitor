@@ -2,7 +2,7 @@
 
 import type { AdminConfigContextValue } from "../AdminConfigContext";
 import { SectionCardHeader } from "@/components/SectionCardHeader";
-import { AGENT_API_URL_PROD, DEVICE_API_URL_PROD } from "@/lib/config";
+import { DEVICE_API_URL_PROD, LEGACY_DEVICE_HOST_URL_PROD } from "@/lib/config";
 
 const DEVICE_HOST = new URL(DEVICE_API_URL_PROD).host;
 
@@ -204,7 +204,7 @@ export function AdminConfigSettingsSection({
                   Only <code className="text-xs bg-indigo-100 dark:bg-indigo-900 dark:text-indigo-200 px-1 rounded">https://*.azurewebsites.net</code> base
                   URLs are accepted (validated server- AND agent-side). Way back from{" "}
                   <code className="text-xs bg-indigo-100 dark:bg-indigo-900 dark:text-indigo-200 px-1 rounded">{DEVICE_HOST}</code> without a release: enter the
-                  legacy device host, <code className="text-xs bg-indigo-100 dark:bg-indigo-900 dark:text-indigo-200 px-1 rounded">{AGENT_API_URL_PROD}</code>.
+                  legacy device host, <code className="text-xs bg-indigo-100 dark:bg-indigo-900 dark:text-indigo-200 px-1 rounded">{LEGACY_DEVICE_HOST_URL_PROD}</code>.
                 </p>
                 <input
                   type="url"

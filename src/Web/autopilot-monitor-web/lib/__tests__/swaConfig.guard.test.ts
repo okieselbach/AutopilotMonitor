@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { AGENT_API_URL_PROD, BLOB_URL_PROD, DOCS_URL, ENTRA_LOGIN_URL, GRAPH_URL, PORTAL_API_URL_PROD } from "../config";
+import { BLOB_URL_PROD, DOCS_URL, ENTRA_LOGIN_URL, GRAPH_URL, LEGACY_DEVICE_HOST_URL_PROD, PORTAL_API_URL_PROD } from "../config";
 
 /**
  * Guards staticwebapp.config.json — since the static export it carries the
@@ -42,7 +42,7 @@ const ALLOWED_THIRD_PARTY_HOSTS = [
   "*.in.applicationinsights.azure.com",
 ];
 
-const REGISTRY_HOSTS = [DOCS_URL, PORTAL_API_URL_PROD, AGENT_API_URL_PROD, BLOB_URL_PROD, ENTRA_LOGIN_URL, GRAPH_URL].map(
+const REGISTRY_HOSTS = [DOCS_URL, PORTAL_API_URL_PROD, LEGACY_DEVICE_HOST_URL_PROD, BLOB_URL_PROD, ENTRA_LOGIN_URL, GRAPH_URL].map(
   (u) => new URL(u).host,
 );
 

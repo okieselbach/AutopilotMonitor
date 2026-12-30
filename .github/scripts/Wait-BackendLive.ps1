@@ -30,7 +30,7 @@
     without one.
 
 .EXAMPLE
-    ./Wait-BackendLive.ps1 -BaseUrl $env:AGENT_API_BASE_URL -ExpectedVersion 1.5.1400 -ExpectedCommit $env:GITHUB_SHA
+    ./Wait-BackendLive.ps1 -BaseUrl $env:JOBS_API_BASE_URL -ExpectedVersion 1.5.1400 -ExpectedCommit $env:GITHUB_SHA
 #>
 [CmdletBinding()]
 param(

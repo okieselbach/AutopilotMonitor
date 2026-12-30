@@ -51,8 +51,9 @@ $endpoints = [ordered]@{
     LEGACY_AGENT_CONTAINER_URL = "https://$legacyStorageAccount.blob.core.windows.net/agent"
     # Front Door in front of the agent container: what customer scripts download from.
     DOWNLOAD_ALIAS_URL         = 'https://download.autopilotmonitor.com/agent'
-    # The Function App that serves devices and runs the background work.
-    AGENT_API_BASE_URL         = 'https://autopilotmonitor-api-eu.azurewebsites.net'
+    # The background jobs app: the Function App that runs the timers and queue triggers. Its
+    # address is the legacy device host, which it still serves.
+    JOBS_API_BASE_URL          = 'https://autopilotmonitor-api-eu.azurewebsites.net'
     # The Function App that serves the portal and the MCP server: no route on it authenticates
     # by client certificate. The portal build calls it (NEXT_PUBLIC_API_BASE_URL).
     PORTAL_API_BASE_URL        = 'https://api.autopilotmonitor.com'

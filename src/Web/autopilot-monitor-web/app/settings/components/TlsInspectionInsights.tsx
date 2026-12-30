@@ -3,7 +3,7 @@
 import { Fragment, useCallback, useEffect, useState } from "react";
 import { api } from "@/lib/api";
 import { fetchJson } from "@/lib/apiClient";
-import { AGENT_API_URL_PROD, DEVICE_API_URL_PROD, DOCS_URL } from "@/lib/config";
+import { DEVICE_API_URL_PROD, DOCS_URL, LEGACY_DEVICE_HOST_URL_PROD } from "@/lib/config";
 import { DOCS_PATHS } from "@/lib/docsPaths";
 import { formatShortDateTime } from "@/lib/formatting";
 import { TLS_INSPECTION_ANCHOR } from "@/lib/routes";
@@ -21,7 +21,7 @@ const DEVICE_HOST = new URL(DEVICE_API_URL_PROD).host;
  * The legacy device host, which agents installed before the move to the device host still use. It is
  * outside the product domain, so a wildcard rule for that domain does not cover it.
  */
-const LEGACY_DEVICE_HOST = new URL(AGENT_API_URL_PROD).host;
+const LEGACY_DEVICE_HOST = new URL(LEGACY_DEVICE_HOST_URL_PROD).host;
 
 const SUBTITLE =
   "A proxy or security client inspected the TLS connection of these devices. The device certificate cannot pass through TLS inspection, so their monitoring stopped.";

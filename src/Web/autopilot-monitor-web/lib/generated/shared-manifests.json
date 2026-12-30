@@ -15165,6 +15165,15 @@
           "doc": "The app behind the address by its name in the build list, e.g. \"Device endpoint\". Not always the name of the address's row on the card."
         },
         {
+          "name": "note",
+          "type": {
+            "kind": "primitive",
+            "name": "string"
+          },
+          "optional": true,
+          "doc": "What the app does, for one whose name does not say it. Omitted (WhenWritingNull) otherwise."
+        },
+        {
           "name": "version",
           "type": {
             "kind": "primitive",

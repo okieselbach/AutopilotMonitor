@@ -7,14 +7,14 @@
  * device fell back to it, and whether the tenant is pinned by hand. Everything here is pure.
  */
 
-import { AGENT_API_URL_PROD, DEVICE_API_URL_PROD } from "@/lib/config";
+import { DEVICE_API_URL_PROD, LEGACY_DEVICE_HOST_URL_PROD } from "@/lib/config";
 import type { TenantDeviceEndpointItem } from "@/lib/generated/wire-types.generated";
 
 /** The device endpoint, the one every shipped agent has compiled in, or any other backend address. */
 export type EndpointKind = "device" | "previous" | "other";
 
 const DEVICE_HOST = new URL(DEVICE_API_URL_PROD).host;
-const PREVIOUS_HOST = new URL(AGENT_API_URL_PROD).host;
+const PREVIOUS_HOST = new URL(LEGACY_DEVICE_HOST_URL_PROD).host;
 
 export function endpointKind(host: string): EndpointKind {
   return host === DEVICE_HOST ? "device" : host === PREVIOUS_HOST ? "previous" : "other";

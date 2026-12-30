@@ -31,7 +31,8 @@ public class HealthCheckServiceTelemetryIngestTests
     private const string DeviceRow = "Device endpoint";
     private const string LegacyRow = "Legacy device host";
     // The app behind the legacy device host also runs the backend's jobs: its build is not named after the row.
-    private const string LegacyApp = "Jobs & legacy device host";
+    private const string LegacyApp = "Background Jobs";
+    private const string LegacyAppNote = "Runs the timers and queue triggers. Still serves the legacy device host until that is retired.";
     private const string NoAnswer = "did not answer within 10s";
 
     private const string HealthBody =
@@ -264,6 +265,7 @@ public class HealthCheckServiceTelemetryIngestTests
         Assert.Equal(new[] { DeviceRow, LegacyApp }, probe.Builds.Select(b => b.Endpoint));
         // The wire values a caller picks an entry by, whatever the rows and apps are called.
         Assert.Equal(new[] { "device", "legacy" }, probe.Builds.Select(b => b.Key));
+        Assert.Equal(new[] { null, LegacyAppNote }, probe.Builds.Select(b => b.Note));
         var device = probe.Builds[0];
         Assert.Equal("1.5.1371", device.Version);
         // A body without the two fields leaves them out instead of sending an empty commit or the year 1.

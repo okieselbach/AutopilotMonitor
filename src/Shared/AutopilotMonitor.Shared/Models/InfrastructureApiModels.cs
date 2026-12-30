@@ -209,6 +209,8 @@ namespace AutopilotMonitor.Shared.Models
         /// always the name of the address's row on the card.
         /// </summary>
         public string Endpoint { get; set; } = string.Empty;
+        /// <summary>What the app does, for one whose name does not say it. Omitted (WhenWritingNull) otherwise.</summary>
+        public string? Note { get; set; }
         public string Version { get; set; } = string.Empty;
         /// <summary>Omitted (WhenWritingNull) when the health body named none.</summary>
         public string? CommitHash { get; set; }

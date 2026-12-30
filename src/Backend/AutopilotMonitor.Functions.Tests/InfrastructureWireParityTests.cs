@@ -475,8 +475,8 @@ public class InfrastructureWireParityTests
                 builds = new object[]
                 {
                     new { key = "device", endpoint = "Device endpoint", version = "1.2.3", commitHash = "abc1234", buildUtc },
-                    // A health body that named neither: both keys are left out.
-                    new { key = "legacy", endpoint = "Jobs & legacy device host", version = "1.2.2" },
+                    // A health body that named neither commit nor build time: both keys are left out.
+                    new { key = "legacy", endpoint = "Background Jobs", note = "What it does.", version = "1.2.2" },
                 }
             },
             new IngestHealthCheckResponse
@@ -486,7 +486,7 @@ public class InfrastructureWireParityTests
                 Builds = new[]
                 {
                     new IngestEndpointBuild { Key = "device", Endpoint = "Device endpoint", Version = "1.2.3", CommitHash = "abc1234", BuildUtc = buildUtc },
-                    new IngestEndpointBuild { Key = "legacy", Endpoint = "Jobs & legacy device host", Version = "1.2.2" },
+                    new IngestEndpointBuild { Key = "legacy", Endpoint = "Background Jobs", Note = "What it does.", Version = "1.2.2" },
                 }
             });
     }

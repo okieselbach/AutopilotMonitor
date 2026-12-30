@@ -1,7 +1,7 @@
 "use client";
 
 import { useSyncExternalStore } from "react";
-import { AGENT_API_URL_PROD, API_BASE_URL, PORTAL_API_URL_PROD } from "@/lib/config";
+import { API_BASE_URL, LEGACY_DEVICE_HOST_URL_PROD, PORTAL_API_URL_PROD } from "@/lib/config";
 
 /**
  * Whether this browser reaches the API address at all.
@@ -163,8 +163,8 @@ export function createApiReachability(apiOrigin: string, deviceApiOrigin: string
 }
 
 // Only the build that calls the portal API has a second host to compare with: a local build calls its
-// own origin, and a build put back onto the device API host would compare the host with itself.
-const store = createApiReachability(API_BASE_URL, API_BASE_URL === PORTAL_API_URL_PROD ? AGENT_API_URL_PROD : null);
+// own origin, and a build put back onto the legacy device host would compare the host with itself.
+const store = createApiReachability(API_BASE_URL, API_BASE_URL === PORTAL_API_URL_PROD ? LEGACY_DEVICE_HOST_URL_PROD : null);
 
 // Statically prerendered markup assumes a reachable API, like a browser that has not called it yet.
 const getServerSnapshot = (): ApiReachability => REACHABLE;

@@ -12,11 +12,11 @@
 import type { Request } from 'express';
 
 /**
- * The backend runs as three Function Apps from one build. The agent API serves devices and runs
- * every timer and queue trigger; get_platform(view="deployment") reads its live build. The app for devices
- * has no URL here: it takes no request without a client certificate.
+ * The backend runs as three Function Apps from one build. The background jobs app runs every timer
+ * and queue trigger and still serves the legacy device host, which is this address;
+ * get_platform(view="deployment") reads its live build. The app for devices has no URL here: it takes no request without a client certificate.
  */
-export const AGENT_API_BASE_URL = 'https://autopilotmonitor-api-eu.azurewebsites.net';
+export const JOBS_API_BASE_URL = 'https://autopilotmonitor-api-eu.azurewebsites.net';
 
 /**
  * The portal API serves everything that needs no device certificate: the portal and this

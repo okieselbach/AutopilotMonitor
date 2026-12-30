@@ -33,7 +33,7 @@ function stubFetch(
 const BACKEND_BUILD = { status: 'healthy', version: '1.5.1200', commitHash: 'abc1234', buildUtc: '2026-09-04T10:00:00Z' };
 
 const ALL_IN_SYNC = {
-  backendAgentLive: BACKEND_BUILD,
+  backendJobsLive: BACKEND_BUILD,
   backendPortalLive: BACKEND_BUILD,
   backendManifest: { component: 'backend', version: '1.5.1200', commit: 'abc1234', buildUtc: '2026-09-04T10:00:00Z', deployedUtc: '2026-09-04T10:05:00Z', runId: '1' },
   webLive: { component: 'web', commit: 'def5678', buildUtc: '2026-09-04T09:00:00Z' },
@@ -45,7 +45,7 @@ const ALL_IN_SYNC = {
 // GET health/ingest as the backend writes it: one build per device address that sent a health
 // body. The legacy device host is on another build here, so a build picked from the wrong entry shows.
 const DEVICE_BUILD: IngestEndpointBuild = { key: 'device', endpoint: 'Device endpoint', version: '1.5.1200', commitHash: 'abc1234', buildUtc: '2026-09-04T10:00:00Z' };
-const LEGACY_BUILD: IngestEndpointBuild = { key: 'legacy', endpoint: 'Jobs & legacy device host', version: '1.5.1199', commitHash: 'old0000', buildUtc: '2026-09-03T10:00:00Z' };
+const LEGACY_BUILD: IngestEndpointBuild = { key: 'legacy', endpoint: 'Background Jobs', version: '1.5.1199', commitHash: 'old0000', buildUtc: '2026-09-03T10:00:00Z' };
 
 function ingestHealth(builds: IngestEndpointBuild[]): IngestHealthCheckResponse {
   return {
@@ -96,7 +96,7 @@ describe('collectDeploymentState', () => {
 
     expect(fetchMock).toHaveBeenCalledTimes(7);
     expect(readIngest).toHaveBeenCalledTimes(1);
-    for (const app of [state.backendAgentApi, state.backendPortalApi, state.backendDeviceApi]) {
+    for (const app of [state.backendJobs, state.backendPortalApi, state.backendDeviceApi]) {
       expect(app).toMatchObject({ drift: 'in-sync', live: { version: '1.5.1200', commit: 'abc1234' }, manifest: { commit: 'abc1234', runId: '1' } });
     }
     expect(state.web).toMatchObject({ drift: 'in-sync', live: { commit: 'def5678' }, manifest: { commit: 'def5678' } });
@@ -112,29 +112,29 @@ describe('collectDeploymentState', () => {
   it('reports drift when the live commit differs from the verified manifest', async () => {
     const state = await collectDeploymentState(BOTH_BUILDS, stubFetch({
       ...ALL_IN_SYNC,
-      backendAgentLive: { version: '1.5.1199', commitHash: 'old0000', buildUtc: 'x' },
+      backendJobsLive: { version: '1.5.1199', commitHash: 'old0000', buildUtc: 'x' },
     }) as never);
 
-    expect(state.backendAgentApi.drift).toBe('drifted');
-    expect(state.backendAgentApi.note).toContain('old0000 ≠ manifest commit abc1234');
-    expect(state.backendAgentApi.note).not.toContain('agent_only');
+    expect(state.backendJobs.drift).toBe('drifted');
+    expect(state.backendJobs.note).toContain('old0000 ≠ manifest commit abc1234');
+    expect(state.backendJobs.note).not.toContain('devices_only');
     // The other apps are judged on their own live build.
     expect(state.backendPortalApi.drift).toBe('in-sync');
     expect(state.backendDeviceApi.drift).toBe('in-sync');
   });
 
   it('each backend app reads its own host, and a portal API left behind names the deploy that skips it', async () => {
-    expect(new URL(DEPLOYMENT_SOURCES.backendAgentLive).host).not.toBe(new URL(DEPLOYMENT_SOURCES.backendPortalLive).host);
+    expect(new URL(DEPLOYMENT_SOURCES.backendJobsLive).host).not.toBe(new URL(DEPLOYMENT_SOURCES.backendPortalLive).host);
 
     const state = await collectDeploymentState(BOTH_BUILDS, stubFetch({
       ...ALL_IN_SYNC,
       backendPortalLive: { version: '1.5.1199', commitHash: 'old0000', buildUtc: 'x' },
     }) as never);
 
-    expect(state.backendAgentApi.drift).toBe('in-sync');
+    expect(state.backendJobs.drift).toBe('in-sync');
     expect(state.backendPortalApi.drift).toBe('drifted');
     expect(state.backendPortalApi.note).toContain('old0000 ≠ manifest commit abc1234');
-    expect(state.backendPortalApi.note).toContain('agent_only');
+    expect(state.backendPortalApi.note).toContain('devices_only');
   });
 
   it('the device app is judged on the build under its own key, wherever the list holds it', async () => {
@@ -152,8 +152,8 @@ describe('collectDeploymentState', () => {
 
     expect(state.backendDeviceApi.drift).toBe('drifted');
     expect(state.backendDeviceApi.note).toContain('old0000 ≠ manifest commit abc1234');
-    expect(state.backendDeviceApi.note).not.toContain('agent_only');
-    expect(state.backendAgentApi.drift).toBe('in-sync');
+    expect(state.backendDeviceApi.note).not.toContain('devices_only');
+    expect(state.backendJobs.drift).toBe('in-sync');
   });
 
   it('an answer without a build for the device endpoint is unknown with the gap listed', async () => {
@@ -171,7 +171,7 @@ describe('collectDeploymentState', () => {
 
     expect(state.backendDeviceApi).toMatchObject({ drift: 'unknown', live: null });
     expect(state.partialErrors).toEqual({ backendDeviceLive: 'the portal API listed no build for the device endpoint' });
-    expect(state.backendAgentApi.drift).toBe('in-sync');
+    expect(state.backendJobs.drift).toBe('in-sync');
   });
 
   it('a refused read of the device build is listed and hides no other component', async () => {
@@ -182,7 +182,7 @@ describe('collectDeploymentState', () => {
 
     expect(state.backendDeviceApi).toMatchObject({ drift: 'unknown', live: null });
     expect(state.partialErrors).toEqual({ backendDeviceLive: 'API error 404: ' });
-    expect(state.backendAgentApi.drift).toBe('in-sync');
+    expect(state.backendJobs.drift).toBe('in-sync');
     expect(state.backendPortalApi.drift).toBe('in-sync');
     expect(state.web.drift).toBe('in-sync');
   });
@@ -193,7 +193,7 @@ describe('collectDeploymentState', () => {
     expect(state.web).toMatchObject({ drift: 'unknown', manifest: null, live: { commit: 'def5678' } });
     expect(state.web.note).toContain('404');
     expect(state.partialErrors).toEqual({ webManifest: 'HTTP 404' });
-    expect(state.backendAgentApi.drift).toBe('in-sync');
+    expect(state.backendJobs.drift).toBe('in-sync');
   });
 
   it('an unreachable live endpoint is unknown with the failure listed', async () => {
@@ -202,9 +202,9 @@ describe('collectDeploymentState', () => {
 
     const state = await collectDeploymentState(BOTH_BUILDS, fetchMock as never);
 
-    expect(state.backendAgentApi.drift).toBe('unknown');
-    expect(state.backendAgentApi.live).toBeNull();
-    expect(state.partialErrors?.backendAgentLive).toBe('fetch failed');
+    expect(state.backendJobs.drift).toBe('unknown');
+    expect(state.backendJobs.live).toBeNull();
+    expect(state.partialErrors?.backendJobsLive).toBe('fetch failed');
     expect(state.backendPortalApi.drift).toBe('in-sync');
   });
 });
