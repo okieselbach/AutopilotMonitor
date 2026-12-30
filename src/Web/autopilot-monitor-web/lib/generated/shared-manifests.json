@@ -12258,6 +12258,23 @@
         }
       ]
     },
+    "GetOffboardedTenantsResponse": {
+      "kind": "object",
+      "doc": "Response of GET global/metrics/offboarded-tenants: every completed tenant offboarding, from the audit trail that outlives the tenant's data. Whether a tenant signed up again is not part of it: the caller tells that from the tenants that exist. Operator-only (Global Admin and Global Reader).",
+      "fields": [
+        {
+          "name": "offboardings",
+          "type": {
+            "kind": "array",
+            "element": {
+              "kind": "ref",
+              "name": "OffboardedTenantItem"
+            }
+          },
+          "doc": "One entry per offboarding, oldest first; a tenant that left twice has two."
+        }
+      ]
+    },
     "GetPlatformStatsResponse": {
       "kind": "object",
       "doc": "Landing-page platform stats envelope (GetPlatformStats, unauthenticated). When no stats row has been computed yet, the zero shape is served: all counters 0 with TotalSignedUpTenants and LastUpdated absent.",
@@ -18713,6 +18730,51 @@
           },
           "optional": true,
           "doc": "UTC timestamp before which the worker MUST NOT start Phase 2. Drives the cache-drain-barrier countdown UI. Absent on the idempotent-Completed/Failed branches."
+        }
+      ]
+    },
+    "OffboardedTenantItem": {
+      "kind": "object",
+      "doc": "One completed offboarding.",
+      "fields": [
+        {
+          "name": "tenantId",
+          "type": {
+            "kind": "primitive",
+            "name": "string"
+          }
+        },
+        {
+          "name": "domainName",
+          "type": {
+            "kind": "primitive",
+            "name": "string"
+          },
+          "doc": "The tenant's domain when it left; empty when its configuration held none."
+        },
+        {
+          "name": "offboardedAt",
+          "type": {
+            "kind": "primitive",
+            "name": "string"
+          },
+          "doc": "When the offboarding was started (UTC)."
+        },
+        {
+          "name": "sessions",
+          "type": {
+            "kind": "primitive",
+            "name": "number"
+          },
+          "doc": "Sessions the tenant still had when it left. Sessions its retention had deleted before are not counted."
+        },
+        {
+          "name": "enrolled",
+          "type": {
+            "kind": "primitive",
+            "name": "boolean"
+          },
+          "doc": "Whether the tenant ever enrolled a device; true with 0 sessions when all of them had aged out."
         }
       ]
     },

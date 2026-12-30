@@ -120,6 +120,16 @@ namespace AutopilotMonitor.Functions.DataAccess.TableStorage
             return _tableClient.UpsertEntityAsync(StoreHistory(history), TableUpdateMode.Replace, ct);
         }
 
+        public async IAsyncEnumerable<OffboardingHistoryEntry> QueryHistoryAsync(
+            [EnumeratorCancellation] CancellationToken ct = default)
+        {
+            var filter = $"PartitionKey eq '{Constants.OffboardingPartitionKeys.History}'";
+            await foreach (var entity in _tableClient.QueryAsync<TableEntity>(filter, cancellationToken: ct))
+            {
+                yield return MapHistory(entity);
+            }
+        }
+
         // ── ByTenant Pointer ────────────────────────────────────────────────────
 
         public async Task<(OffboardingByTenantPointer? Pointer, string? ETag)> TryGetByTenantPointerAsync(

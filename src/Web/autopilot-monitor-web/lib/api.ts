@@ -364,6 +364,8 @@ export const api = {
       `${API_BASE_URL}/api/global/metrics/tenant-activity${qs({ days: String(days) })}`,
     // Which backend address every tenant's devices report to (operator-only; GlobalReadOrAdmin).
     globalTenantDeviceEndpoints: () => `${API_BASE_URL}/api/global/metrics/tenant-device-endpoints`,
+    // Every tenant that was offboarded, with the sessions it had stored by then (operator-only; GlobalReadOrAdmin).
+    globalOffboardedTenants: () => `${API_BASE_URL}/api/global/metrics/offboarded-tenants`,
     geographic: (tenantId: string, days: number, groupBy: string) =>
       `${API_BASE_URL}/api/metrics/geographic${qs({ tenantId, days: String(days), groupBy })}`,
     globalGeographic: (days: number, groupBy: string, tenantId?: string) =>

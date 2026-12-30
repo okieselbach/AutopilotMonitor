@@ -1385,6 +1385,41 @@ public class MetricsWireParityTests
             new GetTenantDeviceEndpointsResponse { Endpoints = new List<TenantDeviceEndpointItem>() });
     }
 
+    // ---------- GET global/metrics/offboarded-tenants ----------
+
+    [Fact]
+    public void GetOffboardedTenantsResponse_matches_the_shape()
+    {
+        AssertParity(new
+        {
+            offboardings = new[]
+            {
+                new { tenantId = ActivityTenantId, domainName = "contoso.example", offboardedAt = EndpointSeenAt, sessions = 16, enrolled = true },
+            },
+        }, new GetOffboardedTenantsResponse
+        {
+            Offboardings = new List<OffboardedTenantItem>
+            {
+                new() { TenantId = ActivityTenantId, DomainName = "contoso.example", OffboardedAt = EndpointSeenAt, Sessions = 16, Enrolled = true },
+            },
+        });
+    }
+
+    [Fact]
+    public void GetOffboardedTenantsResponse_keeps_every_key_of_a_tenant_that_never_enrolled()
+    {
+        AssertParity(new
+        {
+            offboardings = new[]
+            {
+                new { tenantId = ActivityTenantId, domainName = "", offboardedAt = EndpointSeenAt, sessions = 0, enrolled = false },
+            },
+        }, new GetOffboardedTenantsResponse
+        {
+            Offboardings = new List<OffboardedTenantItem> { new() { TenantId = ActivityTenantId, OffboardedAt = EndpointSeenAt } },
+        });
+    }
+
     // ---- GetPeerBenchmark --------------------------------------------------------------------
 
     private static PeerBenchmarkMetric BenchmarkMetric(double own) => new()

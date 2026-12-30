@@ -636,6 +636,9 @@ public static class EndpointAccessPolicyCatalog
         // Operator view of every tenant's use (enrollments, lifecycle stage, portal users); no tenant parameter,
         // so a delegated (MSP) reader never reaches it.
         new("GET",    "global/metrics/tenant-activity", EndpointPolicy.GlobalReadOrAdmin),
+        // Operator view of the tenants that left (names, dates, sessions); no tenant parameter, so a delegated
+        // (MSP) reader never reaches it.
+        new("GET",    "global/metrics/offboarded-tenants", EndpointPolicy.GlobalReadOrAdmin),
         // Operator view of the backend address every tenant's devices use; no tenant parameter, so a
         // delegated (MSP) reader never reaches it.
         new("GET",    "global/metrics/tenant-device-endpoints", EndpointPolicy.GlobalReadOrAdmin),

@@ -2545,6 +2545,12 @@ export interface GetMyMcpUsageResponse {
   records: UserUsageRecord[];
 }
 
+/** Response of GET global/metrics/offboarded-tenants: every completed tenant offboarding, from the audit trail that outlives the tenant's data. Whether a tenant signed up again is not part of it: the caller tells that from the tenants that exist. Operator-only (Global Admin and Global Reader). */
+export interface GetOffboardedTenantsResponse {
+  /** One entry per offboarding, oldest first; a tenant that left twice has two. */
+  offboardings: OffboardedTenantItem[];
+}
+
 /** Landing-page platform stats envelope (GetPlatformStats, unauthenticated). When no stats row has been computed yet, the zero shape is served: all counters 0 with TotalSignedUpTenants and LastUpdated absent. */
 export interface GetPlatformStatsResponse {
   totalEnrollments: number;
@@ -3989,6 +3995,19 @@ export interface OffboardResponse {
   message: string;
   /** UTC timestamp before which the worker MUST NOT start Phase 2. Drives the cache-drain-barrier countdown UI. Absent on the idempotent-Completed/Failed branches. */
   earliestProcessingAt?: string;
+}
+
+/** One completed offboarding. */
+export interface OffboardedTenantItem {
+  tenantId: string;
+  /** The tenant's domain when it left; empty when its configuration held none. */
+  domainName: string;
+  /** When the offboarding was started (UTC). */
+  offboardedAt: string;
+  /** Sessions the tenant still had when it left. Sessions its retention had deleted before are not counted. */
+  sessions: number;
+  /** Whether the tenant ever enrolled a device; true with 0 sessions when all of them had aged out. */
+  enrolled: boolean;
 }
 
 export interface OpsEventEntry {

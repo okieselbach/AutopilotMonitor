@@ -40,6 +40,9 @@ namespace AutopilotMonitor.Shared.DataAccess
         Task<OffboardingHistoryEntry?> TryGetHistoryAsync(string historyRowKey, CancellationToken ct = default);
         Task UpsertHistoryAsync(OffboardingHistoryEntry history, CancellationToken ct = default);
 
+        /// <summary>Enumerates ALL history rows, oldest first — one per offboarding attempt since the trail exists.</summary>
+        IAsyncEnumerable<OffboardingHistoryEntry> QueryHistoryAsync(CancellationToken ct = default);
+
         // ── Pointer (O(1) re-onboarding index) ──────────────────────────────────
         //
         // Plan §4.4 update protocol is strictly Read-Modify-Write with ETag-CAS:

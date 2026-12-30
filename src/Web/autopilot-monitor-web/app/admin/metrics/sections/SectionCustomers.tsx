@@ -12,13 +12,25 @@ import { CardSkeleton } from "@/components/skeletons/PageSkeleton";
 import { chartColors } from "@/components/charts/chartTheme";
 import { useWindowDays } from "@/hooks/useWindowDays";
 import { PLATFORM_MAX_WINDOW_DAYS, WINDOW_PRESET_OPTIONS } from "@/lib/timeWindow";
-import type { TenantConfiguration } from "@/lib/generated/wire-types.generated";
+import type {
+  GetOffboardedTenantsResponse,
+  OffboardedTenantItem,
+  TenantConfiguration,
+} from "@/lib/generated/wire-types.generated";
 import { editionLabel, effectiveEdition, facetOption } from "../../components/tenantFilters";
 import { regionOverview } from "../../components/tenantRegions";
 import { RegionBreakdown } from "../../components/RegionBreakdown";
 import { formatDayKey } from "../lib/format";
 import { customerGrowth, isSignupRow, type GrowthBucket } from "./customerGrowthLogic";
+import { CustomersLost } from "./CustomersLost";
+import { SelectedColumnHeader } from "./listParts";
 import { Stat } from "./Stat";
+
+interface CustomersSnapshot {
+  tenants: TenantConfiguration[];
+  offboardings: { rows: OffboardedTenantItem[]; error: null } | { rows: null; error: string };
+  nowMs: number;
+}
 
 function ChartPlaceholder() {
   return <div className="flex h-64 items-center justify-center text-sm text-gray-400">Loading chart…</div>;
@@ -66,7 +78,7 @@ function CustomersContent() {
   // Platform roles may request up to 365 days; the section has no tenant of its own.
   const { days, setDays } = useWindowDays({ defaultDays: DEFAULT_WINDOW_DAYS, tenantId: undefined });
   // The rows and the clock they were read at, set together so a render never mixes two fetches.
-  const [snapshot, setSnapshot] = useState<{ tenants: TenantConfiguration[]; nowMs: number } | null>(null);
+  const [snapshot, setSnapshot] = useState<CustomersSnapshot | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   // The clicked column, tied to the window it was clicked in: another window shows no list.
@@ -76,9 +88,16 @@ function CustomersContent() {
     setLoading(true);
     setError(null);
     try {
-      // config/all is a bare array of tenant configurations (deliberately untyped, D-043).
-      const tenants = await fetchJson<TenantConfiguration[]>(api.config.all(), getAccessToken);
-      setSnapshot({ tenants, nowMs: Date.now() });
+      const [tenants, offboardings] = await Promise.all([
+        // config/all is a bare array of tenant configurations (deliberately untyped, D-043).
+        fetchJson<TenantConfiguration[]>(api.config.all(), getAccessToken),
+        // Without the offboarding trail only its own card is empty; the signups stay readable.
+        fetchJson<GetOffboardedTenantsResponse>(api.metrics.globalOffboardedTenants(), getAccessToken).then(
+          (response) => ({ rows: response.offboardings, error: null }),
+          (err: unknown) => ({ rows: null, error: apiErrorText(err, "Failed to load offboarded tenants") }),
+        ),
+      ]);
+      setSnapshot({ tenants, offboardings, nowMs: Date.now() });
     } catch (err) {
       setError(apiErrorText(err, "Failed to load tenants"));
     } finally {
@@ -231,6 +250,15 @@ function CustomersContent() {
               />
             </div>
           </div>
+
+          <CustomersLost
+            offboardings={snapshot.offboardings.rows}
+            error={snapshot.offboardings.error}
+            tenants={snapshot.tenants}
+            windowStartKey={growth.startKey}
+            days={days}
+            nowMs={snapshot.nowMs}
+          />
         </>
       )}
     </div>
@@ -263,17 +291,11 @@ function BucketSignups({
 }) {
   return (
     <div className="mt-4 border-t border-gray-100 pt-4">
-      <div className="mb-2 flex flex-wrap items-center gap-2">
-        <button
-          onClick={onClose}
-          title="Close the list"
-          className="inline-flex items-center gap-1 rounded-full bg-gray-100 px-2.5 py-1 text-xs font-medium text-gray-700 hover:bg-gray-200"
-        >
-          <span aria-hidden="true">×</span>
-          <span>{bucketTitle(bucket, weekly)}</span>
-        </button>
-        <span className="text-xs text-gray-500">{bucket.count === 1 ? "1 new customer" : `${bucket.count} new customers`}</span>
-      </div>
+      <SelectedColumnHeader
+        title={bucketTitle(bucket, weekly)}
+        summary={bucket.count === 1 ? "1 new customer" : `${bucket.count} new customers`}
+        onClose={onClose}
+      />
       <ul className="divide-y divide-gray-100">
         {bucket.signups.map(({ row, atMs }) => {
           const edition = effectiveEdition(row, nowMs);

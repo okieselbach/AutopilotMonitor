@@ -4,7 +4,7 @@ import type { ReactNode } from "react";
 import { editionLabel, facetOption, type PlanEdition } from "../../components/tenantFilters";
 import type { SortDir } from "../lib/useListState";
 
-/** Building blocks of the GA metrics lists (MCP Usage, Tenant Activity). */
+/** Building blocks of the GA metrics lists (MCP Usage, Tenant Activity, Customers). */
 
 /** A disclosure arrow that turns when its row opens. */
 export function Chevron({ open }: { open: boolean }) {
@@ -113,6 +113,23 @@ export function TenantNameCell({
         </div>
         {companyName && <div className="text-xs text-gray-500 truncate">{companyName}</div>}
       </div>
+    </div>
+  );
+}
+
+/** The head of the list a clicked chart column opens: a chip with the column's period that closes the list, and its count. */
+export function SelectedColumnHeader({ title, summary, onClose }: { title: string; summary: string; onClose: () => void }) {
+  return (
+    <div className="mb-2 flex flex-wrap items-center gap-2">
+      <button
+        onClick={onClose}
+        title="Close the list"
+        className="inline-flex items-center gap-1 rounded-full bg-gray-100 px-2.5 py-1 text-xs font-medium text-gray-700 hover:bg-gray-200"
+      >
+        <span aria-hidden="true">×</span>
+        <span>{title}</span>
+      </button>
+      <span className="text-xs text-gray-500">{summary}</span>
     </div>
   );
 }

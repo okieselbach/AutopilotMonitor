@@ -88,6 +88,21 @@ internal sealed class FakeOffboardingAuditRepository : IOffboardingAuditReposito
         return Task.CompletedTask;
     }
 
+    /// <summary>When set, the history enumeration throws — a storage outage on the read of the whole trail.</summary>
+    public Exception? ThrowOnHistoryQuery { get; set; }
+
+    public async IAsyncEnumerable<OffboardingHistoryEntry> QueryHistoryAsync(
+        [EnumeratorCancellation] CancellationToken ct = default)
+    {
+        if (ThrowOnHistoryQuery is { } ex)
+            throw ex;
+        foreach (var entry in History.Values)
+        {
+            yield return Clone(entry);
+        }
+        await Task.CompletedTask;
+    }
+
     /// <summary>When set, every pointer read throws — a storage outage on the re-onboarding lookup.</summary>
     public Exception? ThrowOnPointerRead { get; set; }
 
