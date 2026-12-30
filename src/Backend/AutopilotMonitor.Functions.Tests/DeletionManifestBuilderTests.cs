@@ -72,7 +72,7 @@ public class DeletionManifestBuilderTests
     }
 
     [Fact]
-    public async Task Build_lets_the_storage_filter_the_indexes_by_session()
+    public async Task Build_lets_the_storage_select_the_rows_of_the_session()
     {
         // Reading the tenant's range and filtering here gives the same rows at the price of a scan that grows
         // with the tenant, once per session of a retention run.
@@ -88,6 +88,9 @@ public class DeletionManifestBuilderTests
         Mock.Get(reader).Verify(r => r.QueryAsync(Constants.TableNames.EventTypeIndex, It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Once);
         Mock.Get(reader).Verify(r => r.QueryAsync(Constants.TableNames.CveIndex, $"{range} and RowKey eq '{SessionId}'", It.IsAny<CancellationToken>()), Times.Once);
         Mock.Get(reader).Verify(r => r.QueryAsync(Constants.TableNames.CveIndex, It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Once);
+        Mock.Get(reader).Verify(r => r.QueryAsync(Constants.TableNames.AppInstallSummaries,
+            $"PartitionKey eq '{TenantId}' and RowKey ge '{SessionId}_' and RowKey lt '{SessionId}`'", It.IsAny<CancellationToken>()), Times.Once);
+        Mock.Get(reader).Verify(r => r.QueryAsync(Constants.TableNames.AppInstallSummaries, It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Once);
     }
 
     [Fact]
@@ -692,7 +695,7 @@ public class DeletionManifestBuilderTests
             var rows = new List<TableEntity>(n);
             for (int i = 0; i < n; i++)
             {
-                var e = new TableEntity(TenantId, $"app{i}")
+                var e = new TableEntity(TenantId, $"{SessionId}_app{i}")
                 {
                     ["SessionId"] = SessionId,
                     ["Marker"]    = propValue,

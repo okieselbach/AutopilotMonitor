@@ -223,13 +223,6 @@ namespace AutopilotMonitor.Functions.Services
         }
 
         /// <summary>
-        /// OData range over one session's AppInstallSummaries rows: every RowKey starts with
-        /// "{SessionId}_", and '`' is the character after '_'. Both ids are validated GUIDs.
-        /// </summary>
-        private static string SessionAppRowsFilter(string tenantId, string sessionId)
-            => $"PartitionKey eq '{tenantId}' and RowKey ge '{sessionId}_' and RowKey lt '{sessionId}`'";
-
-        /// <summary>
         /// Reconciles an incoming per-batch <see cref="AppInstallSummary"/> against the stored row
         /// before the Merge-mode upsert. Extracted as an internal static seam so the cross-batch
         /// contract (earliest StartedAt wins, terminal status is sticky, out-of-order duration
@@ -471,7 +464,7 @@ namespace AutopilotMonitor.Functions.Services
                     return 0;
 
                 var tableClient = _tableServiceClient.GetTableClient(Constants.TableNames.AppInstallSummaries);
-                var filter = SessionAppRowsFilter(tenantId, sessionId);
+                var filter = Deletion.SessionRowFilters.For(Constants.TableNames.AppInstallSummaries, tenantId, sessionId);
                 var query = tableClient.QueryAsync<TableEntity>(
                     filter: filter,
                     select: new[] { "PartitionKey", "RowKey", "Source", "AppId", "EspBlocking", "AppIdCollision" });
@@ -539,7 +532,7 @@ namespace AutopilotMonitor.Functions.Services
                 SecurityValidator.EnsureValidGuid(sessionId, nameof(sessionId));
 
                 var tableClient = _tableServiceClient.GetTableClient(Constants.TableNames.AppInstallSummaries);
-                var filter = SessionAppRowsFilter(tenantId, sessionId);
+                var filter = Deletion.SessionRowFilters.For(Constants.TableNames.AppInstallSummaries, tenantId, sessionId);
                 var query = tableClient.QueryAsync<TableEntity>(
                     filter: filter,
                     select: new[] { "PartitionKey", "RowKey", "Source", "AppId", "AppIdCollision", "Status", "FailureCode", "LastAttemptStartedAt", "StartedAt" });
@@ -653,7 +646,7 @@ namespace AutopilotMonitor.Functions.Services
                 SecurityValidator.EnsureValidGuid(sessionId, nameof(sessionId));
 
                 var tableClient = _tableServiceClient.GetTableClient(Constants.TableNames.AppInstallSummaries);
-                var filter = SessionAppRowsFilter(tenantId, sessionId);
+                var filter = Deletion.SessionRowFilters.For(Constants.TableNames.AppInstallSummaries, tenantId, sessionId);
                 var query = tableClient.QueryAsync<TableEntity>(
                     filter: filter,
                     select: new[] { "PartitionKey", "RowKey", "Status", "CompletedAt" });

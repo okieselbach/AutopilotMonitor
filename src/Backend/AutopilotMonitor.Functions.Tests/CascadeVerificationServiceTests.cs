@@ -59,7 +59,7 @@ public class CascadeVerificationServiceTests
     }
 
     [Fact]
-    public async Task PropTenantPk_uses_partition_and_sessionid_filter()
+    public async Task PropTenantPk_uses_the_session_key_range()
     {
         var reader = new FakeReader();
         var sut = new CascadeVerificationService(reader, NullLogger<CascadeVerificationService>.Instance);
@@ -76,7 +76,7 @@ public class CascadeVerificationServiceTests
         await sut.VerifyAsync(manifest);
 
         var call = Assert.Single(reader.QueryCalls);
-        Assert.Equal($"PartitionKey eq '{TenantId}' and SessionId eq '{SessionId}'", call.Filter);
+        Assert.Equal($"PartitionKey eq '{TenantId}' and RowKey ge '{SessionId}_' and RowKey lt '{SessionId}`'", call.Filter);
     }
 
     [Fact]

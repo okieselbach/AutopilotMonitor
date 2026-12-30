@@ -49,9 +49,10 @@ public class SessionRowFiltersTests
     }
 
     [Fact]
-    public void AppInstallSummaries_filter_on_the_SessionId_column()
+    public void AppInstallSummaries_filter_on_the_session_key_range()
     {
-        Assert.Equal($"PartitionKey eq '{TenantId}' and SessionId eq '{SessionId}'",
+        // The SessionId column matches the same rows, but the storage then reads every app row of the tenant.
+        Assert.Equal($"PartitionKey eq '{TenantId}' and RowKey ge '{SessionId}_' and RowKey lt '{SessionId}`'",
             SessionRowFilters.For(Constants.TableNames.AppInstallSummaries, TenantId, SessionId));
     }
 

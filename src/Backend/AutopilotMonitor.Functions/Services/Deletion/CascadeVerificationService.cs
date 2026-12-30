@@ -107,28 +107,6 @@ namespace AutopilotMonitor.Functions.Services.Deletion
 
             switch (step.Class)
             {
-                case DeletionStepClass.PkBySession:
-                {
-                    var filter = $"PartitionKey eq '{safeTenantId}_{safeSessionId}'";
-                    await foreach (var entity in _reader.QueryAsync(table, filter, ct))
-                    {
-                        found.Add(new CascadeResidualKey(table, entity.PartitionKey ?? string.Empty, entity.RowKey ?? string.Empty));
-                        if (found.Count >= MaxResidualSampleSize) break;
-                    }
-                    break;
-                }
-
-                case DeletionStepClass.PropTenantPk:
-                {
-                    var filter = $"PartitionKey eq '{safeTenantId}' and SessionId eq '{safeSessionId}'";
-                    await foreach (var entity in _reader.QueryAsync(table, filter, ct))
-                    {
-                        found.Add(new CascadeResidualKey(table, entity.PartitionKey ?? string.Empty, entity.RowKey ?? string.Empty));
-                        if (found.Count >= MaxResidualSampleSize) break;
-                    }
-                    break;
-                }
-
                 case DeletionStepClass.PkRkExact:
                 {
                     // The manifest stamped (PK, RK) at preflight; verification is the same lookup.
@@ -145,6 +123,8 @@ namespace AutopilotMonitor.Functions.Services.Deletion
                     break;
                 }
 
+                case DeletionStepClass.PkBySession:
+                case DeletionStepClass.PropTenantPk:
                 case DeletionStepClass.DiscriminatorPkRkSuffix:
                 {
                     var filter = SessionRowFilters.For(table, tenantId, sessionId);

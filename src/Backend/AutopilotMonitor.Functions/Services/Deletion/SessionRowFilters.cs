@@ -9,9 +9,9 @@ namespace AutopilotMonitor.Functions.Services.Deletion
     /// <summary>
     /// The OData filter that selects every row of ONE session in a table: the key shape of the
     /// table's writer. The orphan sweep clears its tables through it (a session without a Sessions
-    /// row has no manifest); the manifest build and the cascade verification read the two indexes
-    /// through it that are partitioned by event type and by CVE. Pure, so the shapes are
-    /// unit-tested against the writers once instead of trusted per call.
+    /// row has no manifest); the manifest build, the cascade verification and the per-session updates
+    /// of the app rows read through it. Pure, so the shapes are unit-tested against the writers once
+    /// instead of trusted per call.
     /// </summary>
     public static class SessionRowFilters
     {
@@ -62,9 +62,10 @@ namespace AutopilotMonitor.Functions.Services.Deletion
                 case Constants.TableNames.SessionTimeBreakdowns:
                     return $"PartitionKey eq '{t}' and RowKey eq '{s}'";
 
-                // Tenant partition, session in a column.
+                // Tenant partition, RK {sessionId}_{app}: a key range, '`' is the character after '_'.
+                // Matching the SessionId column finds the same rows by reading every app row of the tenant.
                 case Constants.TableNames.AppInstallSummaries:
-                    return $"PartitionKey eq '{t}' and SessionId eq '{s}'";
+                    return $"PartitionKey eq '{t}' and RowKey ge '{s}_' and RowKey lt '{s}`'";
 
                 // PK {tenantId}_{eventType}, RK {invertedTicks}_{sessionId}: the RowKey is not
                 // reconstructible, also with a Sessions row (a row can still stand under a former start
