@@ -206,6 +206,7 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     environment: production
+    timeout-minutes: 15
 
     steps:
       # For staticwebapp.config.json and the CLI's lockfile.
@@ -234,10 +235,12 @@ jobs:
 
       # Upload only -- out/ is already built. --swa-config-location points at the app root,
       # where staticwebapp.config.json lives (next export does not copy it into out/).
+      # Without a token the CLI starts an interactive Azure sign-in and waits for it.
       - name: Deploy to Static Web App
         env:
           SWA_CLI_DEPLOYMENT_TOKEN: ${{ secrets.AZURE_SWA_DEPLOY_TOKEN }}
         run: |
+          test -n "$SWA_CLI_DEPLOYMENT_TOKEN" || { echo "::error::AZURE_SWA_DEPLOY_TOKEN is empty"; exit 1; }
           tools/swa-cli/node_modules/.bin/swa deploy \
             --app-location "$WEB_DIR" \
             --output-location out \
