@@ -153,10 +153,19 @@ public class PushPairingServiceTests
         var token = redeemed.Value!.DeviceToken;
 
         Assert.NotNull(await h.Sut.ResolveDeviceAsync(token));
-        Assert.Null(await h.Sut.ResolveDeviceAsync(token[..^2] + "AA"));
+        Assert.Null(await h.Sut.ResolveDeviceAsync(WithAnotherSecret(token)));
         Assert.Null(await h.Sut.ResolveDeviceAsync("platform." + token.Split('.')[1] + "." + token.Split('.')[2]));
         Assert.Null(await h.Sut.ResolveDeviceAsync("garbage"));
         Assert.Null(await h.Sut.ResolveDeviceAsync(null));
+    }
+
+    /// <summary>The token with one bit of its secret flipped. Text written over the random secret could match what is already there.</summary>
+    private static string WithAnotherSecret(string token)
+    {
+        var parts = token.Split('.');
+        var secret = System.Buffers.Text.Base64Url.DecodeFromChars(parts[2]);
+        secret[0] ^= 1;
+        return $"{parts[0]}.{parts[1]}.{System.Buffers.Text.Base64Url.EncodeToString(secret)}";
     }
 
     [Fact]
