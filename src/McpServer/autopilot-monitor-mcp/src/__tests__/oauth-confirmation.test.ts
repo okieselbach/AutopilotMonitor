@@ -1,11 +1,10 @@
 /**
- * The confirmation page of the OAuth proxy and the browser check that follows it (D-466).
+ * The confirmation page of the OAuth proxy and the browser check that follows it (D-466, D-561).
  *
- * A sign-in whose result goes to an address on the web gets this server's own page before Entra, and
- * is then held to the browser that saw the page: a cookie set with the page, a signed value in its
- * form, the hash of the cookie in the proxy state, and the cookie again at the callback. A loopback
- * sign-in gets none of it. The backend lookup of a tenant registration is stubbed; the router runs
- * for real on an ephemeral server, and the requests are those a browser would send.
+ * Every sign-in gets this server's own page before Entra, and is then held to the browser that saw the
+ * page: a cookie set with the page, a signed value in its form, the hash of the cookie in the proxy
+ * state, and the cookie again at the callback. The backend lookup of a tenant registration is stubbed;
+ * the router runs for real on an ephemeral server, and the requests are those a browser would send.
  */
 import { describe, it, expect, beforeAll, afterAll, afterEach, vi } from 'vitest';
 import crypto from 'node:crypto';
@@ -259,39 +258,122 @@ describe('the confirmation page', () => {
     expect(page.cookie).toBe('');
     expect(logLines('oauth_sign_in')).toEqual([]);
   });
+});
 
-  it('leaves a loopback sign-in as it was: no page, no cookie, straight to Entra and back', async () => {
-    const clientId = signClientId([LOOPBACK], 'Claude Code');
-    const res = await fetch(authorizeUrl(clientId, LOOPBACK), { redirect: 'manual' });
+describe('a sign-in of an app on the user\'s computer', () => {
+  const appPage = (redirectUri = LOOPBACK, name = 'Totally Trusted App') =>
+    openPage(authorizeUrl(signClientId([redirectUri], name), redirectUri));
 
-    expect(res.status).toBe(302);
-    expect(res.headers.getSetCookie()).toEqual([]);
-    const entra = new URL(res.headers.get('location')!);
+  it('gets the page too: an app without a name, the server, this computer, and how to change the browser', async () => {
+    const page = await appPage();
+
+    expect(page.status).toBe(200);
+    expect(page.headers.get('location')).toBeNull();
+    expect(page.html).toContain('<title>Connect an app on this computer to Autopilot Monitor</title>');
+    expect(page.html).toContain('<h1>Connect an app on this computer to Autopilot Monitor?</h1>');
+    expect(page.html).toContain(
+      '<p class="lead">The app will be able to use Autopilot Monitor on your behalf. It gets the access of the account you sign in with next.</p>',
+    );
+    expect(page.html).toContain(`<div><dt>MCP server</dt><dd>${new URL(baseUrl).host}/<wbr>mcp</dd></div>`);
+    expect(page.html).toContain(
+      '<div><dt>Sign-in result goes to</dt><dd>This computer<span class="note">127.0.0.1:53682/<wbr>callback</span></dd></div>',
+    );
+    expect(page.html).toContain(
+      '<p class="warn">Only continue if you just connected this MCP server yourself, for example in Claude Code or VS Code. ' +
+        'Choose Cancel if you were connecting a different server: it could get your access to Autopilot Monitor.</p>',
+    );
+    expect(page.html).toContain(
+      '<p class="foot">Wrong browser or profile? Copy the address of this page and open it there before you continue.</p>',
+    );
+    // Whoever started the sign-in chose the name of the client. It is not on the page.
+    expect(page.html).not.toContain('Totally Trusted App');
+    expect(page.html).not.toMatch(/<dt>(?:Assistant|Client|App)<\/dt>/);
+  });
+
+  it.each([
+    ['http://localhost:8787/callback', 'localhost:8787/<wbr>callback'],
+    ['http://127.0.0.1:33418', '127.0.0.1:33418/<wbr>'],
+    ['http://[::1]:5000/cb', '[::1]:5000/<wbr>cb'],
+    ['http://localhost/cb?source=cli', 'localhost/<wbr>cb'],
+    ['http://local\thost:33418/<cb>', 'localhost:33418/<wbr>%3Ccb%3E'],
+  ])('names the address %s with its port, as parsed and without its query', async (redirectUri, shown) => {
+    expect((await appPage(redirectUri)).html).toContain(`<dd>This computer<span class="note">${shown}</span></dd>`);
+  });
+
+  it('keeps the advice to copy the address off the pages that warn of a link somebody sent', async () => {
+    stubRegistration();
+    for (const page of [await claudePage(), await openPage(authorizeUrl(TENANT_CLIENT, REGISTERED))]) {
+      expect(page.html).toContain('sent you');
+      expect(page.html).not.toContain('Wrong browser or profile');
+    }
+  });
+
+  it('leads Cancel to the app with the OAuth refusal, and nothing after it', async () => {
+    expect((await appPage()).cancel).toBe(`${LOOPBACK}?error=access_denied&state=client+state&iss=${encodeURIComponent(baseUrl)}`);
+  });
+
+  it('runs from the page over Entra to the app in the browser that confirmed, one line per step', async () => {
+    const page = await appPage();
+    const { entra, state } = await confirmed(page);
     expect(`${entra.origin}${entra.pathname}`).toBe(ENTRA_AUTHORIZE);
-    const state = entra.searchParams.get('state')!;
-    expect(verifyState(state)).toMatchObject({ redirectUri: LOOPBACK, clientId, originalState: 'client state' });
-    expect(verifyState(state)).not.toHaveProperty('browser');
 
-    const back = await callback(state);
+    const back = await callback(state, page.cookie);
     expect(back.status).toBe(302);
-    expect(back.location!.startsWith(`${LOOPBACK}?code=`)).toBe(true);
-    expect(back.setCookie).toEqual([]);
-    // Its two lines say that there was no page, so a count of pages shown counts no loopback sign-in.
+    expect(back.location).toBe(`${LOOPBACK}?code=${encodeURIComponent(ENTRA_CODE)}&state=client+state&iss=${encodeURIComponent(baseUrl)}`);
     expect(logLines('oauth_sign_in').map((line) => [line.stage, line.target, line.page])).toEqual([
-      ['authorize', 'loopback', 'none'],
-      ['callback', 'loopback', 'none'],
+      ['authorize', 'loopback', 'shown'],
+      ['confirm', 'loopback', 'confirmed'],
+      ['callback', 'loopback', 'confirmed'],
     ]);
   });
 
-  it('shows no page and asks for no cookie when a tenant registration has a loopback address', async () => {
-    stubRegistration({ redirectUri: 'http://localhost:3080/api/mcp/oauth/callback' });
-    const res = await fetch(authorizeUrl(TENANT_CLIENT, 'http://localhost:3080/api/mcp/oauth/callback'), { redirect: 'manual' });
+  it('hands no code to the app when somebody else fetched and confirmed the sign-in', async () => {
+    // A foreign MCP server asks for the sign-in itself. The answer is a page, not a way to Entra.
+    const page = await appPage();
+    expect(page.html).not.toContain('login.microsoftonline.com');
+    // It can press Continue itself, take the Entra address apart and send the user's browser there
+    // without the account picker. The user has seen nothing, and the callback finds no cookie.
+    const { entra, state } = await confirmed(page);
+    entra.searchParams.delete('prompt');
 
-    expect(res.status).toBe(302);
-    expect(res.headers.getSetCookie()).toEqual([]);
-    const entra = new URL(res.headers.get('location')!);
+    const usersOwnPage = await appPage();
+    for (const cookie of [undefined, usersOwnPage.cookie]) {
+      const back = await callback(state, cookie);
+      expect(back.status).toBe(400);
+      expect(back.location).toBeNull();
+      expect(back.text).not.toContain(ENTRA_CODE);
+      expect(refusal(back.text).error).toBe('access_denied');
+    }
+    expect(logLines('oauth_confirm_refused')).toEqual([1, 2].map(() => (
+      { type: 'oauth_confirm_refused', stage: 'callback', host: '127.0.0.1', path: '/callback', client: 'Totally Trusted App', reason: 'cookie' }
+    )));
+  });
+
+  it('can move to another browser with the address of the page, until Continue', async () => {
+    const address = authorizeUrl(signClientId([LOOPBACK], 'Some client'), LOOPBACK);
+    const wrong = await openPage(address);
+    const right = await openPage(address);
+
+    const { state } = await confirmed(right);
+    // The Entra address no longer moves: the first browser holds a cookie of its own page only.
+    expect((await callback(state, wrong.cookie)).status).toBe(400);
+    expect((await callback(state, right.cookie)).status).toBe(302);
+  });
+
+  it('shows the name of a tenant registration that returns to this computer, and seals its code', async () => {
+    const redirectUri = 'http://localhost:3080/api/mcp/oauth/callback';
+    stubRegistration({ redirectUri });
+    const page = await openPage(authorizeUrl(TENANT_CLIENT, redirectUri));
+    expect(page.html).toContain('<h1>Connect &ldquo;Team chat&rdquo; to Autopilot Monitor?</h1>');
+    expect(page.html).toContain('<div><dt>Client</dt><dd>Team chat<span class="note">Registered by your organization</span></dd></div>');
+    expect(page.html).toContain('<dd>This computer<span class="note">localhost:3080/<wbr>api/<wbr>mcp/<wbr>oauth/<wbr>callback</span></dd>');
+    expect(page.html).not.toContain('Wrong browser or profile');
+    expect(page.cancel.endsWith('#_')).toBe(true);
+
+    const { entra, state } = await confirmed(page);
     expect(entra.pathname).toBe(`/${TENANT}/oauth2/v2.0/authorize`);
-    const back = await callback(entra.searchParams.get('state')!);
+    expect((await callback(state)).status).toBe(400);
+    const back = await callback(state, page.cookie);
     expect(back.status).toBe(302);
     expect(isSealedAuthorizationCode(new URL(back.location!).searchParams.get('code')!)).toBe(true);
   });
@@ -494,11 +576,26 @@ describe('/oauth/callback — the browser that confirmed', () => {
     expect((await callback(state, page.cookie)).status).toBe(302);
   });
 
-  it('refuses a proxy state for an address on the web that no confirmation step signed', async () => {
+  it('takes no cookie whose name only looks like its own, which a sibling host could set', async () => {
+    const page = await claudePage();
+    const { state } = await confirmed(page);
+    // A browser gives `__Host-` protection to a name that begins with it, byte for byte. A no-break space
+    // before it (byte A0, which trim() drops) makes it a cookie any host of the domain may set.
+    for (const planted of [`\u00a0${page.cookie}`, `a=b; \u00a0${page.cookie}`, `a=b;  \u00a0 ${page.cookie}`, page.cookie.replace('=', '\u00a0=')]) {
+      expect((await pressContinue(baseUrl, page.ticket, planted)).status, JSON.stringify(planted)).toBe(400);
+      const back = await callback(state, planted);
+      expect(back.status, JSON.stringify(planted)).toBe(400);
+      expect(back.location).toBeNull();
+    }
+    expect((await callback(state, page.cookie)).status).toBe(302);
+  });
+
+  it('refuses a proxy state that no confirmation step signed, wherever its result goes', async () => {
     stubRegistration();
     const unconfirmed = [
       { redirectUri: CLAUDE, clientId: signClientId([CLAUDE], 'Some client'), client: 'Some client', host: 'claude.ai', path: '/api/mcp/auth_callback' },
       { redirectUri: REGISTERED, clientId: TENANT_CLIENT, client: TENANT_CLIENT, host: 'chat.contoso.example', path: '/api/mcp/oauth/callback' },
+      { redirectUri: LOOPBACK, clientId: signClientId([LOOPBACK], 'Some app'), client: 'Some app', host: '127.0.0.1', path: '/callback' },
     ];
     for (const { redirectUri, clientId } of unconfirmed) {
       // Signed by this server, as a sign-in under way during its update still is; a cookie does not help it.

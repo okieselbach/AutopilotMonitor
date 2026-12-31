@@ -1,9 +1,9 @@
 /**
- * The confirmation page of the OAuth proxy: what a browser sees before a sign-in whose result goes to
- * an address on the web (a vendor's callback or a tenant registration's own), never for a loopback
- * address. Every client of this proxy signs in through one Entra app, so Entra's own consent names
- * that app and never the client. This page names it, the MCP server the sign-in is for, and where the
- * result goes (D-466).
+ * The confirmation page of the OAuth proxy: what a browser sees before every sign-in, whether its
+ * result goes to an address on the web (a vendor's callback or a tenant registration's own) or to an
+ * app on the user's computer. Every client of this proxy signs in through one Entra app, so Entra's own
+ * consent names that app and never the client. This page says what is connected, the MCP server the
+ * sign-in is for, and where the result goes (D-466, D-561).
  *
  * The page is text and one form. It runs no script and loads nothing, its only style is the sheet
  * below, admitted by hash. What it shows comes from the redirect list or from the registration and is
@@ -12,14 +12,16 @@
 import crypto from 'node:crypto';
 
 export interface ConfirmationPage {
-  /** The assistant as the redirect list names it, or the name a tenant registration carries. */
-  name: string;
-  /** A tenant registration: the page says who registered the client instead of vouching for the name. */
-  registered: boolean;
+  /**
+   * What is connected: an assistant as the redirect list names it, a tenant registration under the name
+   * it carries, or an app on the user's computer. Such an app has only the name it gives itself, which
+   * whoever started the sign-in chose, so the page shows none.
+   */
+  client: { kind: 'listed' | 'registered'; name: string } | { kind: 'app' };
   /** The MCP server this sign-in grants access through: this server's own address, host and path. */
   server: { host: string; path: string };
-  /** Where the sign-in result goes: host and path, never the query. */
-  target: { host: string; path: string };
+  /** Where the sign-in result goes: host and path, never the query. `local` is an address on the user's computer. */
+  target: { host: string; path: string; local: boolean };
   /** The signed value Continue posts back. */
   ticket: string;
   /** The checked redirect address carrying the OAuth refusal: where Cancel leads. */
@@ -52,6 +54,7 @@ h1{margin:0 0 12px;font-size:1.25rem;line-height:1.3;font-weight:600}
 .actions a:hover{background:#f3f4f6}
 .actions button:focus-visible,.actions a:focus-visible{outline:2px solid #16a34a;outline-offset:2px}
 .foot{margin:20px 0 0;font-size:.8125rem;color:#6b7280}
+.foot+.foot{margin-top:8px}
 @media (prefers-color-scheme:dark){
 body{background:#111827;color:#f3f4f6}
 .card{background:#1f2937;border-color:#374151;box-shadow:none}
@@ -116,21 +119,60 @@ export const CONFIRMATION_PAGE_HEADERS: Readonly<Record<string, string>> = {
   'Cache-Control': 'no-store',
 };
 
+/** The parts of the page that depend on what is connected. Every value is markup, encoded here. */
+interface ClientTexts {
+  /** What is connected, inside the title and the heading. */
+  shown: string;
+  /** What is connected, at the start of the sentence on what it may do. */
+  subject: string;
+  /** Its row in the list of facts; an app on the user's computer has none. */
+  row: string;
+  /**
+   * A foreign MCP server that names this one as its authorization server sends its user to this same
+   * page; the server address is what tells the two apart. The user of a tenant registration added no
+   * server: the admin who registered the client set it up for this one.
+   */
+  warn: string;
+  /** A line under the buttons, before the one every page has. */
+  hint: string;
+}
+
+function clientTexts(client: ConfirmationPage['client']): ClientTexts {
+  if (client.kind === 'app') {
+    return {
+      shown: 'an app on this computer',
+      subject: 'The app',
+      row: '',
+      warn: 'Only continue if you just connected this MCP server yourself, for example in Claude Code or VS Code. Choose Cancel if you were connecting a different server: it could get your access to Autopilot Monitor.',
+      // The page is the last point where a sign-in can move to another browser: Continue binds it to
+      // this one. The other pages warn of a link somebody sent and give no such advice.
+      hint: '<p class="foot">Wrong browser or profile? Copy the address of this page and open it there before you continue.</p>\n',
+    };
+  }
+  if (client.kind === 'registered') {
+    const name = escapeHtml(registeredName(client.name));
+    return {
+      shown: `&ldquo;${name}&rdquo;`,
+      subject: 'This client',
+      row: `<div><dt>Client</dt><dd>${name}<span class="note">Registered by your organization</span></dd></div>\n`,
+      warn: 'Only continue if you just started this connection yourself in that client. If someone sent you a link to this page, choose Cancel.',
+      hint: '',
+    };
+  }
+  const name = escapeHtml(client.name);
+  return {
+    shown: name,
+    subject: name,
+    row: `<div><dt>Assistant</dt><dd>${name}</dd></div>\n`,
+    warn: `Only continue if you just started this connection yourself in ${name}. Choose Cancel if someone sent you a link to this page, or if the server you added in ${name} has a different address.`,
+    hint: '',
+  };
+}
+
 export function renderConfirmationPage(page: ConfirmationPage): string {
-  const name = escapeHtml(page.registered ? registeredName(page.name) : page.name);
-  const shown = page.registered ? `&ldquo;${name}&rdquo;` : name;
-  const lead = page.registered
-    ? 'This client will be able to use Autopilot Monitor on your behalf.'
-    : `${name} will be able to use Autopilot Monitor on your behalf.`;
-  const client = page.registered
-    ? `<div><dt>Client</dt><dd>${name}<span class="note">Registered by your organization</span></dd></div>`
-    : `<div><dt>Assistant</dt><dd>${name}</dd></div>`;
-  // A foreign MCP server that names this one as its authorization server sends its user to this same
-  // page; the server address is what tells the two apart. The user of a tenant registration added no
-  // server: the admin who registered the client set it up for this one.
-  const warn = page.registered
-    ? 'Only continue if you just started this connection yourself in that client. If someone sent you a link to this page, choose Cancel.'
-    : `Only continue if you just started this connection yourself in ${name}. Choose Cancel if someone sent you a link to this page, or if the server you added in ${name} has a different address.`;
+  const { shown, subject, row, warn, hint } = clientTexts(page.client);
+  const address = addressHtml(page.target);
+  const target = page.target.local ? `This computer<span class="note">${address}</span>` : address;
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -144,11 +186,10 @@ export function renderConfirmationPage(page: ConfirmationPage): string {
 <main class="card">
 <p class="brand">${BRAND_MARK}<span>Autopilot Monitor</span></p>
 <h1>Connect ${shown} to Autopilot Monitor?</h1>
-<p class="lead">${lead} It gets the access of the account you sign in with next.</p>
+<p class="lead">${subject} will be able to use Autopilot Monitor on your behalf. It gets the access of the account you sign in with next.</p>
 <dl class="facts">
-${client}
-<div><dt>MCP server</dt><dd>${addressHtml(page.server)}</dd></div>
-<div><dt>Sign-in result goes to</dt><dd>${addressHtml(page.target)}</dd></div>
+${row}<div><dt>MCP server</dt><dd>${addressHtml(page.server)}</dd></div>
+<div><dt>Sign-in result goes to</dt><dd>${target}</dd></div>
 </dl>
 <p class="warn">${warn}</p>
 <form method="post" action="${CONFIRM_PATH}">
@@ -158,7 +199,7 @@ ${client}
 <a href="${escapeHtml(page.cancelUrl)}">Cancel</a>
 </div>
 </form>
-<p class="foot">You sign in at Microsoft in the next step. Autopilot Monitor never sees your password.</p>
+${hint}<p class="foot">You sign in at Microsoft in the next step. Autopilot Monitor never sees your password.</p>
 </main>
 </body>
 </html>

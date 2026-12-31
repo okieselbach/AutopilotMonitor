@@ -14,7 +14,9 @@ import { setClientMetadataDepsForTests } from '../cimd.js';
 process.env.AUTOPILOT_ENTRA_CLIENT_ID ??= '00000000-0000-0000-0000-000000000000';
 process.env.MCP_OAUTH_RATE_LIMIT_PER_MINUTE = '100000';
 process.env.MCP_OAUTH_TOKEN_RATE_LIMIT_PER_MINUTE = '100000';
-const { createOAuthRouter, signClientId, signState } = await import('../oauth.js');
+const oauth = await import('../oauth.js');
+const { createOAuthRouter, signClientId } = oauth;
+const { confirmedState, openPage, pressContinue } = await import('./sign-in-page.js');
 
 const CLIENT_ID = 'https://app.example.test/oauth/client.json';
 const CHALLENGE = 'E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM';
@@ -52,10 +54,11 @@ beforeEach(() => {
 });
 
 /** A sign-in that names this server as its resource, as every client but a tenant registration must. */
-function authorize(params: Record<string, string>) {
+function authorizeUrl(params: Record<string, string>): string {
   const q = new URLSearchParams({ response_type: 'code', code_challenge: CHALLENGE, code_challenge_method: 'S256', resource: `${baseUrl}/mcp`, ...params });
-  return fetch(`${baseUrl}/oauth/authorize?${q}`, { redirect: 'manual' });
+  return `${baseUrl}/oauth/authorize?${q}`;
 }
+const authorize = (params: Record<string, string>) => fetch(authorizeUrl(params), { redirect: 'manual' });
 
 describe('RFC 8414 metadata', () => {
   it('advertises client_id_metadata_document_supported next to the (fallback) registration_endpoint', async () => {
@@ -73,10 +76,12 @@ describe('RFC 8414 metadata', () => {
 });
 
 describe('/oauth/authorize with a metadata-document client_id', () => {
-  it('fetches the document and redirects to Entra when the redirect_uri is listed and allow-listed', async () => {
+  it('fetches the document and goes on over the page to Entra when the redirect_uri is listed and allow-listed', async () => {
     fetchImpl.mockResolvedValue(doc(['http://127.0.0.1:3000/callback']));
-    const res = await authorize({ client_id: CLIENT_ID, redirect_uri: 'http://127.0.0.1:49152/callback', state: 'xyz' });
-    expect(res.status).toBe(302);
+    const page = await openPage(authorizeUrl({ client_id: CLIENT_ID, redirect_uri: 'http://127.0.0.1:49152/callback', state: 'xyz' }));
+    expect(page.status).toBe(200);
+    const res = await pressContinue(baseUrl, page.ticket, page.cookie);
+    expect(res.status).toBe(303);
     const location = new URL(res.headers.get('location') ?? '');
     expect(location.pathname).toMatch(/\/oauth2\/v2\.0\/authorize$/);
     expect(location.searchParams.get('code_challenge')).toBe(CHALLENGE);
@@ -121,10 +126,10 @@ describe('/oauth/authorize with a metadata-document client_id', () => {
     const spy = vi.spyOn(console, 'error').mockImplementation(() => {});
     try {
       const res = await authorize({ client_id: CLIENT_ID, redirect_uri: 'http://127.0.0.1:3000/callback', resource: `${baseUrl}/mcp` });
-      expect(res.status).toBe(302);
+      expect(res.status).toBe(200);
       const line = spy.mock.calls.map((call) => String(call[0])).find((l) => l.startsWith('{"type":"oauth_sign_in"'));
       expect(JSON.parse(line ?? '{}')).toEqual({
-        type: 'oauth_sign_in', stage: 'authorize', clientType: 'cimd', client: 'Example', target: 'loopback', host: '127.0.0.1', path: '/callback', resource: 'own', page: 'none',
+        type: 'oauth_sign_in', stage: 'authorize', clientType: 'cimd', client: 'Example', target: 'loopback', host: '127.0.0.1', path: '/callback', resource: 'own', page: 'shown',
       });
     } finally {
       spy.mockRestore();
@@ -163,7 +168,7 @@ describe('/oauth/authorize with a metadata-document client_id', () => {
 
   it('still accepts a dynamically registered (HMAC) client_id next to CIMD', async () => {
     const res = await authorize({ client_id: signClientId(['http://127.0.0.1:3000/callback'], 'dcr'), redirect_uri: 'http://127.0.0.1:3000/callback' });
-    expect(res.status).toBe(302);
+    expect(res.status).toBe(200);
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 });
@@ -171,8 +176,8 @@ describe('/oauth/authorize with a metadata-document client_id', () => {
 describe('/oauth/callback with a metadata-document client_id in the signed state', () => {
   it('re-checks the document (cache) and forwards code + iss to the registered redirect_uri', async () => {
     fetchImpl.mockResolvedValue(doc(['http://127.0.0.1:3000/callback']));
-    const state = signState({ originalState: 'orig', redirectUri: 'http://127.0.0.1:3000/callback', clientId: CLIENT_ID, resource: 'own' });
-    const res = await fetch(`${baseUrl}/oauth/callback?code=abc&state=${encodeURIComponent(state)}`, { redirect: 'manual' });
+    const { state, cookie } = confirmedState(oauth, { originalState: 'orig', redirectUri: 'http://127.0.0.1:3000/callback', clientId: CLIENT_ID });
+    const res = await fetch(`${baseUrl}/oauth/callback?code=abc&state=${encodeURIComponent(state)}`, { redirect: 'manual', headers: { Cookie: cookie } });
     expect(res.status).toBe(302);
     const location = new URL(res.headers.get('location') ?? '');
     expect(location.origin + location.pathname).toBe('http://127.0.0.1:3000/callback');
@@ -183,8 +188,8 @@ describe('/oauth/callback with a metadata-document client_id in the signed state
 
   it('fails closed when the document no longer lists the redirect_uri', async () => {
     fetchImpl.mockResolvedValue(doc(['http://127.0.0.1:3000/elsewhere']));
-    const state = signState({ redirectUri: 'http://127.0.0.1:3000/callback', clientId: CLIENT_ID, resource: 'own' });
-    const res = await fetch(`${baseUrl}/oauth/callback?code=abc&state=${encodeURIComponent(state)}`, { redirect: 'manual' });
+    const { state, cookie } = confirmedState(oauth, { redirectUri: 'http://127.0.0.1:3000/callback', clientId: CLIENT_ID });
+    const res = await fetch(`${baseUrl}/oauth/callback?code=abc&state=${encodeURIComponent(state)}`, { redirect: 'manual', headers: { Cookie: cookie } });
     expect(res.status).toBe(400);
     expect(((await res.json()) as { error: string }).error).toBe('invalid_request');
   });

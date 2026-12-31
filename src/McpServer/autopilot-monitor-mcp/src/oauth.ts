@@ -14,7 +14,8 @@
  *           validate the document on demand (cimd.ts) — no registration call
  *        b. POST /oauth/register → dynamic client registration (RFC 7591, deprecated
  *           in the 2026-07-28 revision, kept as the fallback for older clients)
- *   5. Claude Code → GET /oauth/authorize → 302 to Entra ID /authorize
+ *   5. Claude Code → GET /oauth/authorize → this server's confirmation page in the browser;
+ *      Continue → POST /oauth/authorize/confirm → 303 to Entra ID /authorize
  *   6. User authenticates at Entra ID
  *   7. Entra ID → GET /oauth/callback → 302 back to Claude Code with code
  *   8. Claude Code → POST /oauth/token → proxied to Entra ID /token
@@ -211,8 +212,8 @@ interface ProxyStatePayload {
   redirectUri: string;
   clientId: string;
   /**
-   * The hash of the cookie the callback must find. Set by the confirmation step, so every sign-in
-   * that passed the confirmation page carries it and no loopback sign-in does (see newBrowserBinding).
+   * The hash of the cookie the callback must find. Only the confirmation step sets it, so a state
+   * without it is one no user confirmed, and the callback refuses it (see newBrowserBinding).
    */
   browser?: string;
   /**
@@ -403,7 +404,7 @@ interface ListedRedirect {
   label: string;
   /**
    * A dynamic registration may carry this address only on its own. A desktop app that registers it
-   * next to its loopback address is refused and stays on loopback, where the code never leaves the machine.
+   * next to its loopback address is refused and signs in over loopback.
    */
   standalone?: boolean;
 }
@@ -975,15 +976,13 @@ const assistantName = (entry: AllowedRedirectEntry) => entry.label ?? entry.host
  * The line of a sign-in that passed every check of its step: at authorize, at the confirmation step
  * and at the callback. Next to the refusal lines it shows which clients sign in over which address,
  * whether they name this server as `resource` (only a tenant registration may sign in without it),
- * and how far each sign-in got: `page` is `shown` at authorize, `confirmed` at the two steps after
- * it, and `none` for a loopback sign-in, which has no page.
+ * and how far each sign-in got: `page` is `shown` at authorize and `confirmed` at the two steps after it.
  */
 function logSignIn(
   stage: OAuthStage,
   client: { kind: string; name: string },
   redirectUri: string,
   target: RedirectMatch,
-  page: 'shown' | 'confirmed' | 'none',
   resource?: 'own' | 'absent',
 ): void {
   const loopback = target.ok && target.loopback;
@@ -996,7 +995,7 @@ function logSignIn(
     ...(listed ? { assistant: assistantName(listed) } : {}),
     ...hostAndPath(redirectUri),
     ...(resource ? { resource } : {}),
-    page,
+    page: stage === 'authorize' ? 'shown' : 'confirmed',
   });
 }
 
@@ -1054,6 +1053,8 @@ function entraAuthorizeUrl(baseUrl: string, proxyState: string, codeChallenge: s
     // already closed by then (ERR_CONNECTION_REFUSED). select_account lets
     // the user choose the correct account in the same browser the client
     // opened, keeping the loopback callback alive.
+    // A help for the user and no protection: whoever holds a proxy state can
+    // build this URL without it. What protects is the browser check at the callback.
     prompt: 'select_account',
   });
 
@@ -1085,11 +1086,15 @@ function clientReturnUrl(redirectUri: string, params: Record<string, string>, re
 
 // ---- Confirmation page and browser binding ---------------------------------
 //
-// A sign-in whose result goes to an address on the web — a listed vendor callback or a tenant
-// registration's own — passes this server's own page first (confirmation-page.ts) and is then held to
-// the browser that saw it. Entra does neither: every client signs in through this server's one Entra
-// app, so Entra's consent names that app and never the client, and a link to Entra works in whatever
-// browser it is sent to.
+// Every sign-in passes this server's own page first (confirmation-page.ts) and is then held to the
+// browser that saw it. Entra does neither: every client signs in through this server's one Entra app,
+// so Entra's consent names that app and never the client, and a link to Entra works in whatever browser
+// it is sent to.
+//
+// A loopback address is no exception. The code does reach an app on the user's own computer, but that
+// app hands it on to the token endpoint its MCP server named. A foreign server that asked
+// /oauth/authorize itself and sent the user's browser straight to Entra would be that endpoint, and with
+// a session at Entra the user would have seen nothing (D-561).
 //
 // Three steps, and nothing kept on the server:
 //   1. /oauth/authorize answers the page and sets a cookie with a random value, under a name of its
@@ -1100,10 +1105,12 @@ function clientReturnUrl(redirectUri: string, params: Record<string, string>, re
 //      the code go on. Without the cookie the sign-in ends there.
 // A link to this server therefore shows the page. A link to Entra built around a proxy state ends at
 // step 3 in every browser but the one that confirmed. A form posted from another site arrives without
-// the cookie (SameSite) and has no value signed for it, and a framed page is not shown at all. A
-// loopback sign-in gets none of this: its result never leaves the user's machine.
+// the cookie (SameSite) and has no value signed for it, and a framed page is not shown at all.
 
-/** `__Host-`: only this origin sets it, over https, for this host alone. No other site and no sibling host can plant or replace it. */
+/**
+ * `__Host-`: only this origin sets it, over https, for this host alone. No other site and no sibling host
+ * can plant or replace it, as long as the server takes no other name for this one (see fromBoundBrowser).
+ */
 const SIGN_IN_COOKIE_PREFIX = '__Host-amc-signin-';
 const SIGN_IN_COOKIE = { httpOnly: true, secure: true, sameSite: 'lax', path: '/' } as const;
 /**
@@ -1130,9 +1137,13 @@ function fromBoundBrowser(req: import('express').Request, browser: unknown): boo
   if (typeof browser !== 'string' || browser === '') return false;
   const name = signInCookieName(browser);
   for (const part of (req.headers.cookie ?? '').split(';')) {
-    const eq = part.indexOf('=');
+    // Only the spaces a browser puts between two cookies go. `trim()` would also drop a no-break space
+    // (byte A0), and to a browser a name that begins with one has no `__Host-` prefix: any sibling host
+    // may set such a cookie for the whole domain.
+    const pair = part.replace(/^ +/, '');
+    const eq = pair.indexOf('=');
     // Compared as hashes. The reference travels in the signed value and is no secret; the cookie is.
-    if (eq > 0 && part.slice(0, eq).trim() === name) return browserHash(part.slice(eq + 1).trim()) === browser;
+    if (eq > 0 && pair.slice(0, eq) === name) return browserHash(pair.slice(eq + 1)) === browser;
   }
   return false;
 }
@@ -1176,8 +1187,8 @@ type ConfirmationRefusal = 'ticket' | 'expired' | 'cookie' | 'unbound';
  * Ends a sign-in at the confirmation step or at the browser check of the callback: one line, one
  * answer. `ticket` and `expired` are a form this server did not sign, or one left open too long.
  * `cookie` is the browser check itself: another browser, or one that did not keep this server's
- * cookie. `unbound` is a proxy state for an address on the web that no confirmation step signed, which
- * only a sign-in under way during an update of this server still carries. Lines with `cookie` for one
+ * cookie. `unbound` is a proxy state that no confirmation step signed, which only a sign-in under way
+ * during an update of this server still carries. Lines with `cookie` for one
  * client, right after its page was shown, mean that its sign-in window loses cookies and that the page
  * locks it out.
  */
@@ -1450,20 +1461,10 @@ export function createOAuthRouter(): Router {
       return;
     }
 
-    // A loopback address is on the user's own machine: the sign-in goes straight on to Entra.
-    if (target.ok && target.loopback) {
-      logSignIn('authorize', registered, redirect_uri, target, 'none', resource.state);
-      // HMAC-signed state: tampering or replay (>10 min) fails verification at
-      // /oauth/callback. The original client state is preserved inside the
-      // signed payload and re-emitted to the client unchanged.
-      const proxyState = signState({ originalState: state, redirectUri: redirect_uri, clientId: client_id, resource: resource.state });
-      res.redirect(entraAuthorizeUrl(baseUrl, proxyState, code_challenge, registered.tenantId));
-      return;
-    }
-
-    // Every other address gets the confirmation page (see "Confirmation page and browser binding").
-    // The page says where the sign-in result goes, so an address it cannot name plainly gets no page
-    // and no sign-in. A listed address always can; a tenant registration's own might not.
+    // No sign-in goes to Entra from here: each gets the confirmation page first, a loopback one too
+    // (see "Confirmation page and browser binding"). The page says where the sign-in result goes, so an
+    // address it cannot name plainly gets no page and no sign-in. A listed or a loopback address always
+    // can; a tenant registration's own might not.
     const shown = hostAndPath(redirect_uri);
     if (!shown.host) {
       console.error(`[oauth/authorize] redirect_uri cannot be shown on the confirmation page: ${sanitizeForLog(redirect_uri)}`);
@@ -1474,6 +1475,7 @@ export function createOAuthRouter(): Router {
       return;
     }
     const listed = listedEntry(registered.kind, target);
+    const local = target.ok && target.loopback;
     const binding = newBrowserBinding();
     const ticket = signConfirmation({
       clientId: client_id,
@@ -1485,18 +1487,20 @@ export function createOAuthRouter(): Router {
       resource: resource.state,
       browser: binding.browser,
     });
-    logSignIn('authorize', registered, redirect_uri, target, 'shown', resource.state);
+    logSignIn('authorize', registered, redirect_uri, target, resource.state);
     res.cookie(binding.cookieName, binding.cookieValue, { ...SIGN_IN_COOKIE, maxAge: SIGN_IN_COOKIE_MAX_AGE_SECONDS * 1000 });
     res.set(CONFIRMATION_PAGE_HEADERS);
     res.type('html').send(renderConfirmationPage({
-      // The assistant's name is this server's own. A name a client gives itself is never shown as one.
-      name: listed ? assistantName(listed) : registered.name,
-      registered: !listed,
+      // The assistant's name is this server's own. A name a client gives itself is never shown.
+      client: registered.kind === 'tenant'
+        ? { kind: 'registered', name: registered.name }
+        : listed ? { kind: 'listed', name: assistantName(listed) } : { kind: 'app' },
       server: serverShown(baseUrl),
-      target: shown,
+      // An address on the user's computer is told apart by its port.
+      target: { host: local ? new URL(redirect_uri).host : shown.host, path: shown.path, local },
       ticket,
       // Cancel is the OAuth refusal at the checked address (RFC 6749 §4.1.2.1), with the issuer like every answer.
-      cancelUrl: clientReturnUrl(redirect_uri, { error: 'access_denied', ...(state ? { state } : {}), iss: baseUrl }, !listed),
+      cancelUrl: clientReturnUrl(redirect_uri, { error: 'access_denied', ...(state ? { state } : {}), iss: baseUrl }, registered.kind === 'tenant'),
     }));
   });
 
@@ -1517,8 +1521,10 @@ export function createOAuthRouter(): Router {
       refuseConfirmation(res, 'confirm', 'cookie', redirectUri, clientId);
       return;
     }
-    logSignIn('confirm', client, redirectUri, matchRedirectUri(redirectUri), 'confirmed', resource);
-    // The proxy state of a confirmed sign-in carries the hash, and the callback asks for the cookie.
+    logSignIn('confirm', client, redirectUri, matchRedirectUri(redirectUri), resource);
+    // The only place that signs a proxy state. It carries the hash, and the callback asks for the
+    // cookie. HMAC-signed: tampering or replay (>10 min) fails verification at /oauth/callback. The
+    // client's own state is preserved inside and re-emitted to the client unchanged.
     const proxyState = signState({ originalState, redirectUri, clientId, browser, resource });
     res.redirect(303, entraAuthorizeUrl(baseUrl, proxyState, codeChallenge, tenantId));
   });
@@ -1581,11 +1587,10 @@ export function createOAuthRouter(): Router {
       res.status(400).json({ error: 'invalid_target', error_description: RESOURCE_UNCHECKED_TEXT });
       return;
     }
-    // The browser check, before anything is looked up or sent on: a sign-in whose result goes to an
-    // address on the web ends here unless this is the browser that confirmed it. Null for a loopback
-    // sign-in, which is asked for nothing.
-    const browser = target.ok && target.loopback ? null : decoded.browser;
-    if (browser !== null && !fromBoundBrowser(req, browser)) {
+    // The browser check, before anything is looked up or sent on: a sign-in ends here unless this is
+    // the browser that confirmed it, wherever its result goes.
+    const { browser } = decoded;
+    if (!browser || !fromBoundBrowser(req, browser)) {
       refuseConfirmation(res, 'callback', browser ? 'cookie' : 'unbound', redirectUri, clientId);
       return;
     }
@@ -1627,9 +1632,9 @@ export function createOAuthRouter(): Router {
       iss: baseUrl,
     };
 
-    logSignIn('callback', registered, redirectUri, target, browser ? 'confirmed' : 'none');
+    logSignIn('callback', registered, redirectUri, target);
     // The cookie has done its work. Without it this proxy state opens nothing a second time.
-    if (browser) res.clearCookie(signInCookieName(browser), SIGN_IN_COOKIE);
+    res.clearCookie(signInCookieName(browser), SIGN_IN_COOKIE);
     res.redirect(clientReturnUrl(redirectUri, callbackParams, boundRegistrationId !== null));
   });
 
