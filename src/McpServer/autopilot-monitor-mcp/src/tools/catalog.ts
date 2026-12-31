@@ -187,9 +187,10 @@ export function catalogSpecs(ctx: CatalogContext): ToolSpec[] {
           notes:
             'Candidate event types are chosen semantically and lexically, then each event is scored by prefix- and ' +
             'synonym-aware keyword matching blended with its type\'s relevance, so intent-only queries hit without ' +
-            'literal overlap. semanticOnly flags hits without a keyword match. Problem wording (error, fail, stuck, ' +
-            'timeout) lifts failure and Warning events; among equal hits those of the event types closest to the ' +
-            'question come first, across sessions then the newest. An event ' +
+            'literal overlap. semanticOnly flags hits without a keyword match; matchedData quotes the payload where ' +
+            'only it holds the words (key: excerpt; in full with mode="timeline", fields="data.<key>"). Problem ' +
+            'wording (error, fail, stuck, timeout) lifts failure and Warning events; among equal hits those of the ' +
+            'event types closest to the question come first, across sessions then the newest. An event ' +
             'with an error code the query names leads, in any spelling (0x80070002 = -2147024894); errorCodes counts the ' +
             'scanned events per code. The words of a script\'s name count when the search covers one tenant or session. ' +
             'Only the top topK return: compare resultCount with eventsMatched; matchedSessionIds are the sessions to drill into. Without sessionId, recall is driven by ' +

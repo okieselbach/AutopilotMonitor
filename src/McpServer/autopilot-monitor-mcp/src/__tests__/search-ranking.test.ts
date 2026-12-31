@@ -4,6 +4,7 @@
  *    a code no scanned event carries is said, instead of hits for the other words passing as the answer;
  *  - the strength of a match decides beyond the visible score of 1, and among equals across sessions the newest leads
  *    (every failure of a type used to tie at 1.0, and the oldest one the scan met came first);
+ *  - a hit whose words stand only in its payload quotes the passage, or it reads as unrelated to the question;
  *  - the time of a hit is when the event happened, not when its row was written;
  *  - eventType and days/from/to limit the scan.
  * Pure unit tests: fetch is stubbed, and the registered tool handler is invoked directly.
@@ -11,8 +12,8 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { runWithCaller } from '../client.js';
 import {
-  compileConcepts, errorCodeHits, errorCodeOf, isProblemIntentKeyword, matchConcepts, normalizeRawEvent, orderByRelevance,
-  rankEvents, relatedTypes, scoreEvent, selectEventTypeCandidates,
+  compileConcepts, errorCodeHits, errorCodeOf, isProblemIntentKeyword, matchConcepts, matchedDataOf, MAX_EXCERPT_CHARS,
+  normalizeRawEvent, orderByRelevance, rankEvents, relatedTypes, resolveQueryKeywords, scoreEvent, selectEventTypeCandidates,
 } from '../tools/search.js';
 import { callTool, resultText, ROLES } from './helpers/catalog-harness.js';
 
@@ -129,6 +130,80 @@ describe('errorCodeHits', () => {
   });
 });
 
+/** What PowerShell writes for two failed commands; the message of the event names neither. */
+const KEY_BACKUP_STDERR = [
+  'Resume-BitLocker : Group Policy settings require that a recovery password be specified before encrypting the drive. (Ex',
+  'ception from HRESULT: 0x8031002C)',
+  'At C:\\Program Files (x86)\\Microsoft Intune Management Extension\\Policies\\Scripts\\script.ps1:71 char:5',
+  '+     ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~',
+  '    + FullyQualifiedErrorId : System.Runtime.InteropServices.COMException,Resume-BitLocker',
+  ' ',
+  "BackupToAAD-BitLockerKeyProtector : Cannot validate argument on parameter 'KeyProtectorId'. The argument is null.",
+  'At C:\\Program Files (x86)\\Microsoft Intune Management Extension\\Policies\\Scripts\\script.ps1:74 char:72',
+].join('\n');
+
+describe('the payload text behind a hit', () => {
+  const quote = (query: string, data: Record<string, unknown>, message = 'Platform script p1: Failed (exit: 0)') =>
+    matchedDataOf({ eventType: 'script_failed', severity: 'Error', source: 'ImeLogTracker', message, data }, compileConcepts(resolveQueryKeywords(query)));
+
+  it('is the passage that holds most of the words, on one line', () => {
+    const quoted = quote('BitLocker recovery key backup failed', { policyId: 'p1', exitCode: '0', stderr: KEY_BACKUP_STDERR });
+
+    expect(Object.keys(quoted!)).toEqual(['stderr']);
+    expect(quoted!.stderr).toContain("BackupToAAD-BitLockerKeyProtector : Cannot validate argument on parameter 'KeyProtectorId'");
+    expect(quoted!.stderr).toMatch(/^….*…$/);
+    expect(quoted!.stderr.length).toBeLessThanOrEqual(MAX_EXCERPT_CHARS + 2);
+  });
+
+  it('shows what stands before and after the words', () => {
+    const around = (words: string) => quote(words, { stderr: `${'before '.repeat(50)}${words}${' after'.repeat(50)}` })!.stderr;
+    for (const words of ['bitlocker', '0x8031002c']) {
+      const [before, after] = around(words).split(words);
+      expect([before.length, after.length].every((n) => n >= 50), around(words)).toBe(true);
+    }
+    // At either end of the value there is only one side to show.
+    expect(quote('bitlocker', { log: `bitlocker ${'after '.repeat(80)}` })!.log).toMatch(/^bitlocker after.*…$/);
+    expect(quote('bitlocker', { log: `${'before '.repeat(80)}bitlocker` })!.log).toMatch(/^….*before bitlocker$/);
+  });
+
+  it('is left out when the other fields already show every word', () => {
+    expect(quote('platform script failed', { result: 'Failed', scriptType: 'platform' })).toBeUndefined();
+    expect(quote('hello pin', { result: 'Failed' })).toBeUndefined();
+    expect(matchedDataOf({ message: 'no payload' }, compileConcepts(['payload', 'missing']))).toBeUndefined();
+  });
+
+  it('is the whole value when that is short, whatever its type, and names a word that stands in the key', () => {
+    expect(quote('wifi signal', { wifiSignal: 42 })).toEqual({ wifiSignal: '42' });
+    expect(quote('contoso vpn', { app: { name: 'Contoso VPN', size: 3 } })).toEqual({ app: '{"name":"Contoso VPN","size":3}' });
+  });
+
+  it('finds an error code in the spelling the event has', () => {
+    expect(quote('0x80248007', { attempt: 1, NewValue: -2145091577 })).toEqual({ NewValue: '-2145091577' });
+  });
+
+  it('takes the key with the most words first, a second one only for what is still missing, never a third', () => {
+    const data = { a: 'proxy', b: 'proxy certificate', c: 'certificate', d: 'tunnel', e: 'gateway' };
+    expect(quote('proxy certificate', data)).toEqual({ b: 'proxy certificate' });
+    expect(quote('proxy certificate tunnel gateway', data)).toEqual({ b: 'proxy certificate', d: 'tunnel' });
+  });
+
+  it('never loses the words between two excerpts and never cuts a word', () => {
+    const words = new Set(['filler', 'bitlocker', 'recovery', ...Array.from({ length: 10 }, (_, i) => 'x'.repeat(i + 1))]);
+    for (let shift = 0; shift < 10; shift++) {
+      for (let before = 0; before < 40; before++) {
+        const text = `${'x'.repeat(shift + 1)} ${'filler '.repeat(before)}bitlocker recovery ${'filler '.repeat(60)}`;
+        const { log } = quote('bitlocker recovery', { log: text })!;
+        expect(log).toContain('bitlocker recovery');
+        expect(log.replace(/^…|…$/g, '').split(' ').filter((w) => !words.has(w)), log).toEqual([]);
+      }
+    }
+  });
+
+  it('is found in a value without a single break', () => {
+    expect(quote('bitlocker', { blob: `${'A'.repeat(5000)}bitlocker${'A'.repeat(5000)}` })!.blob).toContain('bitlocker');
+  });
+});
+
 describe('the types a search walks for an error code', () => {
   it('are the ones that carry codes, before the rest', async () => {
     const { candidates } = await selectEventTypeCandidates('0x80248007', ['0x80248007']);
@@ -158,7 +233,7 @@ describe('the time and tenant of a raw row', () => {
 // ── Through the registered handler ──────────────────────────────────────
 
 type RawRow = Record<string, unknown>;
-interface Hit { eventType: string; sessionId: string; timestamp: string; tenantId?: string; scriptName?: string; errorCode?: string; errorText?: string; matchedKeywords: string[]; bestFields: string[] }
+interface Hit { eventType: string; sessionId: string; timestamp: string; tenantId?: string; scriptName?: string; matchedData?: Record<string, string>; errorCode?: string; errorText?: string; matchedKeywords: string[]; bestFields: string[] }
 interface Body {
   results: Hit[]; window?: { from?: string; to?: string }; eventTypeNote?: string;
   errorCodes?: { hitsInScan: Record<string, number>; note?: string };
@@ -240,6 +315,21 @@ describe('query_events(mode="search")', () => {
     const { results } = await search({ query: 'script failed' });
 
     expect(results[0].scriptName).toBe('Backup key');
+  });
+
+  it('quotes the payload that makes an event a hit, and only then', async () => {
+    const script = (session: string, stderr: string): RawRow => ({
+      PartitionKey: `${TENANT}_${session}`, OccurredUtc: '2026-12-22T10:46:00Z', Message: 'Platform script p1: Failed (exit: 0)',
+      DataJson: JSON.stringify({ policyId: 'p1', scriptType: 'platform', result: 'Failed', stderr }),
+    });
+    stubRawEvents({ script_failed: [script('s-other', 'Access denied'), script('s-key', KEY_BACKUP_STDERR)] });
+
+    const { results } = await search({ query: 'BitLocker recovery key backup failed' });
+
+    expect(results[0].sessionId).toBe('s-key');
+    expect(results[0].bestFields).toContain('data');
+    expect(results[0].matchedData!.stderr).toContain('BackupToAAD-BitLockerKeyProtector');
+    expect(results.find((r) => r.sessionId === 's-other')).not.toHaveProperty('matchedData');
   });
 
   it('finds a script by the words of its name when one tenant is behind the search', async () => {

@@ -1377,6 +1377,57 @@ export function matchConcepts(e: EventEntry, { concepts, termsByKey, rules }: Co
   return fieldOf;
 }
 
+const DATA_FIELD = SCORED_FIELDS.findIndex((f) => f.name === 'data');
+/** Payload keys quoted per hit; the words of a query rarely spread over more. */
+const MAX_QUOTED_KEYS = 2;
+/** Longest excerpt of one payload value. */
+export const MAX_EXCERPT_CHARS = 240;
+/** A third of an excerpt, ended before a word where one ends in reach, so that no word is cut into another one's prefix. */
+const EXCERPT_THIRD = new RegExp(`[^]{1,${MAX_EXCERPT_CHARS / 3}}(?![\\p{L}\\p{N}])|[^]{1,${MAX_EXCERPT_CHARS / 3}}`, 'gu');
+
+/** The part of `text` that `countIn` finds the most in, the first of equals; the whole text where it is short enough. */
+function excerptOf(text: string, countIn: (part: string) => number): string {
+  if (text.length <= MAX_EXCERPT_CHARS) return text;
+  const thirds = text.match(EXCERPT_THIRD) ?? [];
+  // Excerpts overlap by two thirds: words that stand close together are never split between two.
+  const parts = thirds.slice(0, Math.max(1, thirds.length - 2)).map((_, i) => thirds.slice(i, i + 3).join(''));
+  const counts = parts.map(countIn);
+  const most = counts.reduce((max, count) => Math.max(max, count), 0);
+  const first = counts.indexOf(most);
+  // Words in one third are found by three excerpts in a row. The middle one shows text on both sides of them: an
+  // error text gives its reason after the name of a command, but before a code.
+  const at = counts[first + 1] === most && counts[first + 2] === most ? first + 1 : first;
+  return `${at > 0 ? '…' : ''}${parts[at].trim()}${at < parts.length - 1 ? '…' : ''}`;
+}
+
+/**
+ * Where a hit's payload holds the words that no other field shows, by top-level data key: the reason the event is a
+ * hit. Without it "Platform script …: Failed (exit: 0)" reads as unrelated to the question its stderr answers. Words
+ * are found by matchConcepts, the rule the score was given by; undefined when the shown fields hold every word.
+ */
+export function matchedDataOf(e: EventEntry, matcher: ConceptMatcher): Record<string, string> | undefined {
+  let open = matchConcepts(e, matcher).flatMap((field, concept) => (field === DATA_FIELD ? [concept] : []));
+  const foundIn = (key: string, value: string): number[] => {
+    const fieldOf = matchConcepts({ data: { [key]: value } }, matcher);
+    return open.filter((concept) => fieldOf[concept] >= 0);
+  };
+  const values = Object.entries(e.data ?? {}).map(([key, value]) =>
+    [key, (typeof value === 'string' ? value : JSON.stringify(value) ?? '').replace(/\s+/g, ' ').trim()] as const);
+  const quoted: Record<string, string> = {};
+  while (open.length > 0 && Object.keys(quoted).length < MAX_QUOTED_KEYS) {
+    let best: { key: string; value: string; found: number[] } | undefined;
+    for (const [key, value] of values) {
+      const found = foundIn(key, value);
+      if (found.length > (best?.found.length ?? 0)) best = { key, value, found };
+    }
+    if (!best) break;
+    const { key, value, found } = best;
+    quoted[key] = excerptOf(value, (part) => foundIn(key, part).length);
+    open = open.filter((concept) => !found.includes(concept));
+  }
+  return Object.keys(quoted).length > 0 ? quoted : undefined;
+}
+
 /** Rank an event gains per error code of the query it carries: more than any event without the code can reach. */
 const ERROR_CODE_RANK = 2;
 /** What is left of the rank of an event that carries none of the error codes the query names. */
@@ -1938,6 +1989,7 @@ export function addSearchOperations(reg: OperationRegistry, ctx: CatalogContext)
       const top = diversifyBySession(scored, topK, RESULTS_PER_SESSION, guaranteedTopRanked);
       const topEvents = top.map((s) => s.event);
       const shown = oneTenant ? topEvents : await withScriptNames(topEvents, tenantId);
+      const matcher = compileConcepts(queryKeywords);
       const results = top.map((s, i) => ({
         score: Math.round(s.score * 1000) / 1000,
         matchedKeywords: s.matchedKeywords,
@@ -1953,6 +2005,7 @@ export function addSearchOperations(reg: OperationRegistry, ctx: CatalogContext)
         timestamp: s.event.timestamp,
         message: s.event.message,
         scriptName: shown[i].scriptName,
+        matchedData: matchedDataOf(s.event, matcher),
         ...keyEventErrorCode(s.event.data, s.event.source),
       }));
 
