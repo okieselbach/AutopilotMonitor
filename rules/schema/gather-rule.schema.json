@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://raw.githubusercontent.com/OliverKieselbach/Autopilot-Monitor/main/rules/schema/gather-rule.schema.json",
+  "$id": "https://raw.githubusercontent.com/okieselbach/AutopilotMonitor/main/rules/schema/gather-rule.schema.json",
   "title": "Autopilot Monitor Gather Rule",
   "description": "Defines what data the agent should collect from a Windows device during Autopilot enrollment.",
   "oneOf": [

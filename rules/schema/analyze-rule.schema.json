@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://raw.githubusercontent.com/OliverKieselbach/Autopilot-Monitor/main/rules/schema/analyze-rule.schema.json",
+  "$id": "https://raw.githubusercontent.com/okieselbach/AutopilotMonitor/main/rules/schema/analyze-rule.schema.json",
   "title": "Autopilot Monitor Analyze Rule",
   "description": "Defines how to analyze collected events to detect issues during Autopilot enrollment.",
   "oneOf": [

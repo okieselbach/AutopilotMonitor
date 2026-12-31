@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://raw.githubusercontent.com/OliverKieselbach/Autopilot-Monitor/main/rules/schema/guardrails.schema.json",
+  "$id": "https://raw.githubusercontent.com/okieselbach/AutopilotMonitor/main/rules/schema/guardrails.schema.json",
   "title": "Autopilot Monitor Gather-Rule Guardrails",
   "description": "Agent-side collection allowlists/blocklists. Every string is emitted verbatim into generated TypeScript (web + MCP), so values are single-line and must not contain control characters or the U+2028/U+2029 line terminators.",
   "type": "object",

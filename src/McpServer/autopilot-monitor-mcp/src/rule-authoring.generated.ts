@@ -11,7 +11,7 @@
 /** JSON Schema (2020-12) for gather rules — rules/schema/gather-rule.schema.json verbatim. */
 export const GATHER_RULE_SCHEMA: Record<string, unknown> = {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://raw.githubusercontent.com/OliverKieselbach/Autopilot-Monitor/main/rules/schema/gather-rule.schema.json",
+  "$id": "https://raw.githubusercontent.com/okieselbach/AutopilotMonitor/main/rules/schema/gather-rule.schema.json",
   "title": "Autopilot Monitor Gather Rule",
   "description": "Defines what data the agent should collect from a Windows device during Autopilot enrollment.",
   "oneOf": [
@@ -223,7 +223,7 @@ export const GATHER_RULE_SCHEMA: Record<string, unknown> = {
 /** JSON Schema (2020-12) for analyze rules — rules/schema/analyze-rule.schema.json verbatim. */
 export const ANALYZE_RULE_SCHEMA: Record<string, unknown> = {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://raw.githubusercontent.com/OliverKieselbach/Autopilot-Monitor/main/rules/schema/analyze-rule.schema.json",
+  "$id": "https://raw.githubusercontent.com/okieselbach/AutopilotMonitor/main/rules/schema/analyze-rule.schema.json",
   "title": "Autopilot Monitor Analyze Rule",
   "description": "Defines how to analyze collected events to detect issues during Autopilot enrollment.",
   "oneOf": [
