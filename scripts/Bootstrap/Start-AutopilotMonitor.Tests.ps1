@@ -480,13 +480,13 @@ Describe 'publish contract' {
 
     # Everything of ours lives under ProgramData, so the copy the MSI installs does too, where
     # the installer removes it. A standard user could have created that folder first, so the
-    # action never runs the file as such: it checks the signature on the bytes it read and runs
+    # action never runs the file as such: it compares the hash of the bytes it read and runs
     # those bytes, from System32.
     It 'is installed by the bootstrap MSI under ProgramData and run only after the check' {
         $wxs = Get-Content (Join-Path $PSScriptRoot '..\..\src\Agent\AutopilotMonitor.BootstrapMsi\Package.wxs') -Raw
         $wxs | Should -Match '<StandardDirectory Id="CommonAppDataFolder">'
         $wxs | Should -Not -Match 'ProgramFiles'
-        $wxs.Contains('Get-AuthenticodeSignature -Content $b -SourcePathOrExtension ''.ps1''') | Should -BeTrue
+        $wxs.Contains('if ($h -eq ''$(var.LoaderSha256)'') [\{]') | Should -BeTrue
         $wxs.Contains('Directory="System64Folder"') | Should -BeTrue
     }
 }

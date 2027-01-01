@@ -70,8 +70,8 @@ function global:HarnessInvokeRestMethod {
 
 function global:HarnessGetAuthenticodeSignature {
     [CmdletBinding()]
-    param([string]$FilePath, [byte[]]$Content, [string[]]$SourcePathOrExtension)
-    Write-HarnessTrace 'Get-AuthenticodeSignature' $(if ($Content) { "content:$($Content.Length)" } else { $FilePath })
+    param([string]$FilePath)
+    Write-HarnessTrace 'Get-AuthenticodeSignature' $FilePath
     return [pscustomobject]@{
         Status            = $global:HarnessOptions.SignatureStatus
         SignerCertificate = [pscustomobject]@{ Subject = $global:HarnessOptions.SignerSubject; Thumbprint = 'HARNESS' }
@@ -734,7 +734,7 @@ Describe 'bootstrap MSI layouts, started in the folder the MSI installed' {
 }
 
 # The MSI installs the loader copy under <base>\Msi and runs this command as SYSTEM from
-# System32: read the copy once, check hash and signature of those bytes, run those bytes. The
+# System32: read the copy once, compare the hash of those bytes, run those bytes. The
 # command is taken from Package.wxs and formatted as Windows Installer formats it (measured
 # on the built MSI, 2026-10-23); the wrapper runs it where the stubs apply.
 Describe 'bootstrap MSI 1.5: the action checks the loader copy and runs what it read' {
@@ -785,7 +785,6 @@ Describe 'bootstrap MSI 1.5: the action checks the loader copy and runs what it 
         $run.ExitCode | Should -Be 0
         $run.StdErr | Should -BeNullOrEmpty
         Get-Tree $s.ProgramData | Should -Be (Join-Tree ($script:installedTree + 'AutopilotMonitor\Logs\bootstrap-msi.log' + 'AutopilotMonitor\Logs\bootstrap-script.log'))
-        @($run.Trace | Where-Object { $_ -like 'Get-AuthenticodeSignature|content:*' }).Count | Should -Be 1
         @($run.Trace | Where-Object { $_ -like 'Get-BootstrapDecision|*' }).Count | Should -Be 1
         $run.StdOut | Should -Match 'Bootstrap Completed Successfully'
         Get-Content -LiteralPath (Join-Path $s.Base 'Logs\bootstrap-msi.log') -Raw | Should -Match '=== Autopilot Monitor bootstrap loader v1\.5 started'
@@ -828,20 +827,15 @@ Describe 'bootstrap MSI 1.5: the action checks the loader copy and runs what it 
         @($run.Trace | Where-Object { $_ -like 'Invoke-AgentInstallMode|*' }).Count | Should -Be 0
     }
 
-    It 'runs nothing it cannot verify: <Case>' -TestCases @(
-        @{ Case = 'unsigned'; Options = @{ SignatureStatus = 'NotSigned' }; Append = $null }
-        @{ Case = 'changed after signing'; Options = @{ SignatureStatus = 'HashMismatch' }; Append = $null }
-        @{ Case = 'not the loader the package embeds, however validly signed'; Options = @{}; Append = "`r`n# one more line" }
-    ) {
+    It 'runs nothing but the loader the package embeds, however validly signed' {
         $s = New-Scenario
         Add-MsiCopy $s
-        if ($Append) { [System.IO.File]::AppendAllText((Join-Path $s.Base 'Msi\Start-AutopilotMonitor.ps1'), $Append) }
-        $run = Invoke-MsiAction $s -Options $Options
+        [System.IO.File]::AppendAllText((Join-Path $s.Base 'Msi\Start-AutopilotMonitor.ps1'), ' ')
+        $run = Invoke-MsiAction $s
 
         $run.ExitCode | Should -Be 0
         $run.StdErr | Should -BeNullOrEmpty
         Get-Tree $s.ProgramData | Should -Be (Join-Tree $script:copyOnlyTree)
-        @($run.Trace | Where-Object { $_ -like 'Get-AuthenticodeSignature|content:*' }).Count | Should -Be 1
         @($run.Trace | Where-Object { $_ -like 'Invoke-WebRequest|*' }).Count | Should -Be 0
         @($run.Trace | Where-Object { $_ -like 'Get-BootstrapDecision|*' }).Count | Should -Be 0
     }
