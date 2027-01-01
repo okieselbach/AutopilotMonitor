@@ -414,17 +414,18 @@ namespace AutopilotMonitor.Shared
         public const string AgentDirectory = @"%ProgramData%\AutopilotMonitor\Agent";
 
         /// <summary>
-        /// Publisher pin for everything the release pipeline signs: a <c>-like</c> pattern on the
-        /// Authenticode signer's subject, never a thumbprint (certificates are renewed, deployed
-        /// verifiers are not). The bootstrap loader and installer carry the same literal as
+        /// Publisher pin for everything the release pipeline signs: the attributes the Authenticode
+        /// signer's subject must carry, each exactly once and with exactly this value (letter case
+        /// aside). Never a thumbprint, an issuer or a registration number: certificates are renewed,
+        /// deployed verifiers are not. The bootstrap loader and installer carry the same literal as
         /// <c>$ExpectedPublisher</c>; a parity test keeps all three in step.
         /// </summary>
-        public const string CodeSigningPublisherPattern = "*O=glueckkanja AG*";
+        public const string CodeSigningPublisher = "O=glueckkanja AG, C=DE";
 
         /// <summary>
         /// Signed catalog at the root of every agent ZIP, holding the SHA-256 of every other file
         /// in the payload. Installer, OOBE bootstrap script and self-updater accept a payload only
-        /// when this catalog is signed by <see cref="CodeSigningPublisherPattern"/> and matches the
+        /// when this catalog is signed by <see cref="CodeSigningPublisher"/> and matches the
         /// extracted files exactly: nothing missing, changed or extra.
         /// </summary>
         public const string AgentPayloadCatalogFileName = "AutopilotMonitor.Agent.cat";

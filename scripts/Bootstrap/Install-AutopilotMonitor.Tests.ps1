@@ -14,6 +14,12 @@
 #
 # This file MUST remain pure ASCII (PS 5.1 reads BOM-less files as ANSI).
 
+BeforeDiscovery {
+    # The list the loader's and the agent's tests read as well: one rule, three verifiers.
+    $publisherSubjects = @((Get-Content (Join-Path $PSScriptRoot 'TestData\publisher-subjects.json') -Raw | ConvertFrom-Json) |
+        ForEach-Object { @{ Case = $_.case; Subject = $_.subject; Accepted = $_.accepted; WindowsWritesIt = ($_.windowsWritesIt -ne $false) } })
+}
+
 BeforeAll {
     $script:InstallerPath = Join-Path $PSScriptRoot 'Install-AutopilotMonitor.ps1'
     . $script:InstallerPath
@@ -995,6 +1001,11 @@ Describe 'Get-AgentPayloadRejections' {
         (Get-AgentPayloadRejections -Path $script:dir -ExpectedPublisher $ExpectedPublisher).Count | Should -Be 1
     }
 
+    It 'judges a valid catalog signature by its exact publisher: <Case>' -TestCases $publisherSubjects {
+        Mock Test-FileCatalog { New-FakeCatalogResult -Signature (New-FakeSignature -Status 'Valid' -Subject $Subject) }
+        @(Get-AgentPayloadRejections -Path $script:dir -ExpectedPublisher $ExpectedPublisher | Where-Object { $_ }).Count | Should -Be $(if ($Accepted) { 0 } else { 1 })
+    }
+
     It 'refuses a validly signed catalog from another publisher' {
         Mock Test-FileCatalog { New-FakeCatalogResult -Signature (New-FakeSignature -Status 'Valid' -Subject 'CN=Somebody Else, O=Somebody Else Ltd, C=US') }
         $r = Get-AgentPayloadRejections -Path $script:dir -ExpectedPublisher $ExpectedPublisher
@@ -1269,7 +1280,7 @@ Describe 'script text' {
 
     It 'declares the role and version the loader checks, one line each' {
         ([regex]::Matches($script:text, '(?m)^\$ScriptRole = "AutopilotMonitor-Installer"\s*$')).Count | Should -Be 1
-        ([regex]::Matches($script:text, '(?m)^\$ScriptVersion = "2\.9"\s*$')).Count | Should -Be 1
+        ([regex]::Matches($script:text, '(?m)^\$ScriptVersion = "2\.10"\s*$')).Count | Should -Be 1
     }
 
     It 'never stages anything in the shared temp folder' {
@@ -1295,9 +1306,25 @@ Describe 'script text' {
 }
 
 Describe 'publisher pin' {
-    It 'pins the expected publisher by subject, not by thumbprint' {
-        $ExpectedPublisher | Should -Be '*O=glueckkanja AG*'
-        $ExpectedPublisher | Should -Not -Match '^[0-9A-Fa-f]{40}$'
+    It 'pins the expected publisher by organization and country, not by thumbprint' {
+        $ExpectedPublisher | Should -Be 'O=glueckkanja AG, C=DE'
+    }
+
+    # The verifiers compare the text Windows makes of a certificate's subject, so the cases
+    # have to be texts Windows makes.
+    It 'tests subjects as Windows writes them: <Case>' -TestCases @($publisherSubjects | Where-Object { $_.WindowsWritesIt }) {
+        $written = (New-Object System.Security.Cryptography.X509Certificates.X500DistinguishedName($Subject)).Name
+        [string]::Equals($written, $Subject, [System.StringComparison]::Ordinal) | Should -BeTrue -Because "Windows writes $written"
+    }
+
+    # Loaders before 1.5 look for this text in the subject, and customers keep running them.
+    It 'accepts nothing that older loaders would refuse: <Case>' -TestCases @($publisherSubjects | Where-Object { $_.Accepted }) {
+        $Subject | Should -BeLike '*O=glueckkanja AG*'
+    }
+
+    It 'accepts nothing when the pin itself is no list of attributes' {
+        Test-PublisherSubject -Subject 'CN=glueckkanja AG, O=glueckkanja AG, C=DE' -Expected '' | Should -BeFalse
+        Test-PublisherSubject -Subject 'CN=glueckkanja AG, O=glueckkanja AG, C=DE' -Expected '*O=glueckkanja AG*' | Should -BeFalse
     }
 
     It 'names the payload catalog the release pipeline signs' {

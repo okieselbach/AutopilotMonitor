@@ -27,11 +27,10 @@ env:
   STABLE_MSI: AutopilotMonitor-Bootstrap.msi
   # Authenticode via Azure Key Vault; identity and vault come from repository variables, the
   # timestamp server (CODE_SIGN_TIMESTAMP_URL) from the endpoint registry like every host here.
-  # CODE_SIGN_EXPECTED_SUBJECT is optional and pins the publisher in the verify steps.
+  # The publisher every verify step expects is the installer's own pin (Assert-SignedByUs.ps1).
   CODE_SIGN_CLIENT_ID: ${{ vars.CODE_SIGN_CLIENT_ID }}
   CODE_SIGN_CERTIFICATE_NAME: ${{ vars.CODE_SIGN_CERTIFICATE_NAME }}
   CODE_SIGN_KEY_VAULT_URL: ${{ vars.CODE_SIGN_KEY_VAULT_URL }}
-  CODE_SIGN_EXPECTED_SUBJECT: ${{ vars.CODE_SIGN_EXPECTED_SUBJECT }}
 
 jobs:
   # The loader executes as SYSTEM on every enrolling device, and the MSI's custom action runs
@@ -120,13 +119,7 @@ jobs:
             $env:RUNNER_SCRIPT
           if ($LASTEXITCODE -ne 0) { throw "azuresigntool failed with exit code $LASTEXITCODE" }
 
-          $sig = Get-AuthenticodeSignature -FilePath $env:RUNNER_SCRIPT
-          if ($sig.Status -ne 'Valid') { throw "Signature on $env:RUNNER_SCRIPT is '$($sig.Status)', expected 'Valid'." }
-          if (-not $sig.TimeStamperCertificate) { throw "Signature on $env:RUNNER_SCRIPT carries no timestamp." }
-          if ($env:CODE_SIGN_EXPECTED_SUBJECT -and $sig.SignerCertificate.Subject -notlike $env:CODE_SIGN_EXPECTED_SUBJECT) {
-            throw "$env:RUNNER_SCRIPT was signed by '$($sig.SignerCertificate.Subject)', expected '$env:CODE_SIGN_EXPECTED_SUBJECT'."
-          }
-          Write-Host "$env:RUNNER_SCRIPT : Valid, timestamped, signer $($sig.SignerCertificate.Subject.Split(',')[0])"
+          ./.github/scripts/Assert-SignedByUs.ps1 -Path $env:RUNNER_SCRIPT | Out-Null
 
       - name: Upload signed loader
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -200,7 +193,7 @@ jobs:
   # MSI from the build, its action checks the loader copy and runs it, the loader fetches the
   # published installer, which finds the deployment marker set here and removes the copy. The
   # marker is the installer's first guard, so no agent is ever installed on the runner. Needs
-  # the published installer to be 2.9 or later, which removes the copy in every outcome.
+  # the published installer to be 2.10 or later: the loader runs no older one.
   smoke:
     name: Install on a runner (${{ matrix.os }})
     needs: build
@@ -378,13 +371,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "azuresigntool failed with exit code $LASTEXITCODE" }
 
           # The loader was verified in sign-loader; here the MSI, before anything is published.
-          $sig = Get-AuthenticodeSignature -FilePath $env:STABLE_MSI
-          if ($sig.Status -ne 'Valid') { throw "Signature on $env:STABLE_MSI is '$($sig.Status)', expected 'Valid'." }
-          if (-not $sig.TimeStamperCertificate) { throw "Signature on $env:STABLE_MSI carries no timestamp." }
-          if ($env:CODE_SIGN_EXPECTED_SUBJECT -and $sig.SignerCertificate.Subject -notlike $env:CODE_SIGN_EXPECTED_SUBJECT) {
-            throw "$env:STABLE_MSI was signed by '$($sig.SignerCertificate.Subject)', expected '$env:CODE_SIGN_EXPECTED_SUBJECT'."
-          }
-          Write-Host "$env:STABLE_MSI : Valid, timestamped, signer $($sig.SignerCertificate.Subject.Split(',')[0])"
+          ./.github/scripts/Assert-SignedByUs.ps1 -Path $env:STABLE_MSI | Out-Null
 
           Write-Host "SHA-256: $((Get-FileHash $env:STABLE_MSI -Algorithm SHA256).Hash.ToLowerInvariant())"
 

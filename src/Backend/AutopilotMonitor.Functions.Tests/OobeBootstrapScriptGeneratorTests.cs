@@ -85,6 +85,7 @@ public class OobeBootstrapScriptGeneratorTests
         var end = installer.IndexOf('\n', installer.IndexOf(OobeBootstrapScriptGenerator.SharedBlockEnd, StringComparison.Ordinal));
         var block = installer.Substring(begin, end - begin);
 
+        Assert.Contains("function Test-PublisherSubject", block);
         Assert.Contains("function Get-AgentPayloadRejections", block);
         Assert.Contains("function Install-VerifiedAgentPayload", block);
         Assert.Contains("function Initialize-AgentBase", block);
@@ -130,7 +131,7 @@ public class OobeBootstrapScriptGeneratorTests
     {
         var script = Generate();
 
-        Assert.Contains($"$ExpectedPublisher = '{Constants.CodeSigningPublisherPattern}'", script);
+        Assert.Contains($"$ExpectedPublisher = '{Constants.CodeSigningPublisher}'", script);
         Assert.Contains($"$AgentCatalogName  = '{Constants.AgentPayloadCatalogFileName}'", script);
     }
 

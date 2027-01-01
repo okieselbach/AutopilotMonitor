@@ -16,7 +16,7 @@ namespace AutopilotMonitor.Agent.V2.Core.Security
     /// (<see cref="Constants.AgentPayloadCatalogFileName"/>) with Windows PowerShell's own
     /// <c>Test-FileCatalog</c>, the cmdlet the bootstrap installer and the OOBE script run as well,
     /// so all three verifiers share one semantics: the catalog must carry a valid signature from
-    /// <see cref="Constants.CodeSigningPublisherPattern"/>, and every file of the payload must match
+    /// <see cref="Constants.CodeSigningPublisher"/>, and every file of the payload must match
     /// it, with nothing missing, changed or extra.
     /// <para>
     /// A reimplementation of the catalog format (WinVerifyTrust plus the CryptCAT APIs) was the
@@ -84,7 +84,7 @@ namespace AutopilotMonitor.Agent.V2.Core.Security
                             signerSubject: signature?.SignerCertificate?.Subject,
                             catalogItems: ToStringMap(info.Properties["CatalogItems"]?.Value),
                             pathItems: ToStringMap(info.Properties["PathItems"]?.Value)),
-                            Constants.CodeSigningPublisherPattern);
+                            Constants.CodeSigningPublisher);
                     }
                 }
             }
@@ -100,7 +100,7 @@ namespace AutopilotMonitor.Agent.V2.Core.Security
         /// unsigned catalog over matching files reports <c>Valid</c>, which is why the signature is
         /// judged on its own.
         /// </summary>
-        internal static PayloadCatalogVerdict Evaluate(PayloadCatalogFacts facts, string publisherPattern)
+        internal static PayloadCatalogVerdict Evaluate(PayloadCatalogFacts facts, string expectedPublisher)
         {
             var reasons = new List<string>();
 
@@ -108,9 +108,9 @@ namespace AutopilotMonitor.Agent.V2.Core.Security
             {
                 reasons.Add($"catalog signature status {facts.SignatureStatus ?? "unknown"}");
             }
-            else if (!MatchesPublisherPattern(facts.SignerSubject, publisherPattern))
+            else if (!IsSignedBy(facts.SignerSubject, expectedPublisher))
             {
-                reasons.Add($"catalog publisher '{facts.SignerSubject}' does not match {publisherPattern}");
+                reasons.Add($"catalog publisher '{facts.SignerSubject}' does not match {expectedPublisher}");
             }
 
             if (!string.Equals(facts.Status, "Valid", StringComparison.Ordinal))
@@ -122,15 +122,33 @@ namespace AutopilotMonitor.Agent.V2.Core.Security
         }
 
         /// <summary>
-        /// PowerShell's case-insensitive <c>-like</c> for the two wildcards the pin uses (<c>*</c>,
-        /// <c>?</c>), without loading the PowerShell engine. Bracket classes are not supported;
-        /// <c>CodeSigningParityTests</c> pins the pattern's shape.
+        /// The bootstrap scripts' <c>Test-PublisherSubject</c> in C#: each attribute of
+        /// <paramref name="expected"/> must appear exactly once in the subject with that value.
+        /// <c>CodeSigningParityTests</c> keeps the attribute pattern in step with the scripts.
         /// </summary>
-        internal static bool MatchesPublisherPattern(string subject, string pattern)
+        internal static bool IsSignedBy(string subject, string expected)
         {
-            if (string.IsNullOrEmpty(subject) || string.IsNullOrEmpty(pattern)) return false;
-            var regex = "^" + Regex.Escape(pattern).Replace(@"\*", ".*").Replace(@"\?", ".") + "$";
-            return Regex.IsMatch(subject, regex, RegexOptions.IgnoreCase | RegexOptions.Singleline | RegexOptions.CultureInvariant);
+            var actual = ParseSubject(subject);
+            var required = ParseSubject(expected);
+            if (actual == null || required == null) return false;
+
+            return required.All(attribute =>
+            {
+                var values = actual.Where(a => string.Equals(a.Key, attribute.Key, StringComparison.Ordinal)).ToList();
+                return values.Count == 1 && string.Equals(values[0].Value, attribute.Value, StringComparison.OrdinalIgnoreCase);
+            });
+        }
+
+        private static readonly Regex SubjectAttribute = new Regex(
+            @"\G(?:^|, | \+ )(?<name>[^=,""+]+)=(?<value>""(?:[^""]|"""")*""|[^,""+]*)", RegexOptions.CultureInvariant);
+
+        // Null unless the whole text is a list of attributes: a quoted value counts as one value,
+        // so nothing inside it can pass for an attribute.
+        private static List<KeyValuePair<string, string>> ParseSubject(string subject)
+        {
+            var matches = SubjectAttribute.Matches(subject ?? string.Empty).Cast<Match>().ToList();
+            if (matches.Count == 0 || matches.Sum(m => m.Length) != subject.Length) return null;
+            return matches.Select(m => new KeyValuePair<string, string>(m.Groups["name"].Value, m.Groups["value"].Value)).ToList();
         }
 
         private static string DescribeDifference(

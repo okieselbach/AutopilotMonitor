@@ -63,10 +63,6 @@
     unsigned customer script is not something this repo publishes. Together with
     -KeyVaultUrl and -CertificateName.
 
-.PARAMETER ExpectedPublisher
-    Optional -like pattern the signer subject must match after signing. Pins the publisher
-    instead of accepting any trusted signature; the loader on the device pins the same way.
-
 .PARAMETER SignedOutputDir
     Optional directory that receives a copy of every published file exactly as uploaded.
     Used by CI to offer the signed scripts as a build artifact for local inspection.
@@ -90,7 +86,6 @@ param(
     [string]$SigningToken,
     [string]$KeyVaultUrl,
     [string]$CertificateName,
-    [string]$ExpectedPublisher,
     [string]$SignedOutputDir,
     [ValidateSet('release', 'dev')]
     [string]$Channel = 'release',
@@ -234,18 +229,9 @@ function Set-PublishSetSignature {
 
     foreach ($item in $Items) {
         $path = Join-Path $WorkDir $item.BlobName
-        $sig = Get-AuthenticodeSignature -FilePath $path
-        if ($sig.Status -ne 'Valid') {
-            throw "Signature on $($item.BlobName) is '$($sig.Status)', expected 'Valid'."
-        }
-        # Without a timestamp the signature dies with the certificate, and these scripts sit
-        # on customer devices far longer than a certificate lifetime.
-        if (-not $sig.TimeStamperCertificate) {
-            throw "Signature on $($item.BlobName) carries no timestamp."
-        }
-        if ($ExpectedPublisher -and $sig.SignerCertificate.Subject -notlike $ExpectedPublisher) {
-            throw "$($item.BlobName) was signed by '$($sig.SignerCertificate.Subject)', expected '$ExpectedPublisher'."
-        }
+        # Without a timestamp the signature dies with the certificate, and these scripts sit on
+        # customer devices far longer than a certificate lifetime: the check includes it.
+        $sig = & (Join-Path $PSScriptRoot 'Assert-SignedByUs.ps1') -Path $path
         # Plain assignment, NO comma operator: the ',' elsewhere in this file exists because
         # PowerShell unrolls an array RETURNED from a function, which is not what a property
         # assignment does -- here it would wrap the byte[] in an Object[] of length 1 and the
@@ -322,6 +308,10 @@ function Assert-LoaderAcceptsInstaller {
     $path = Join-Path $WorkDir $Item.BlobName
     [System.IO.File]::WriteAllBytes($path, [byte[]]$Item.Bytes)
     . $LoaderSource
+    # Unsigned only in a dry run without a token.
+    if ($SigningEnabled -and -not (Test-BootstrapSignature -Path $path)) {
+        throw "The loader would refuse the signature on $($Item.BlobName). Nothing was uploaded."
+    }
     if (-not (Test-InstallerIdentity -Path $path)) {
         throw "The loader would refuse $($Item.BlobName) (role or minimum version). Nothing was uploaded."
     }

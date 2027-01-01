@@ -79,11 +79,10 @@ env:
   PAYLOAD_CATALOG: AutopilotMonitor.Agent.cat
   # Authenticode via Azure Key Vault; identity and vault come from repository variables, the
   # timestamp server (CODE_SIGN_TIMESTAMP_URL) from the endpoint registry like every host here.
-  # CODE_SIGN_EXPECTED_SUBJECT is optional and pins the publisher in the verify step.
+  # The publisher every verify step expects is the installer's own pin (Assert-SignedByUs.ps1).
   CODE_SIGN_CLIENT_ID: ${{ vars.CODE_SIGN_CLIENT_ID }}
   CODE_SIGN_CERTIFICATE_NAME: ${{ vars.CODE_SIGN_CERTIFICATE_NAME }}
   CODE_SIGN_KEY_VAULT_URL: ${{ vars.CODE_SIGN_KEY_VAULT_URL }}
-  CODE_SIGN_EXPECTED_SUBJECT: ${{ vars.CODE_SIGN_EXPECTED_SUBJECT }}
 
 jobs:
   # Runs only this repository's scripts. The deploy identity trusts the `production`
@@ -448,7 +447,8 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $allowedVendors = @('Microsoft Corporation', 'Json.NET (.NET Foundation)')
+          . (Resolve-Path $env:BOOTSTRAP_SOURCE).Path   # Test-PublisherSubject, the devices' own comparison
+          $allowedVendors = @('O=Microsoft Corporation', 'O=Json.NET (.NET Foundation)')
 
           $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" -ErrorAction SilentlyContinue |
             Where-Object { $_.Directory.Parent.Name -match '^\d+(\.\d+){1,3}$' } |
@@ -475,9 +475,9 @@ jobs:
               continue
             }
             $subject = [System.Security.Cryptography.X509Certificates.X509Certificate]::CreateFromSignedFile($file.FullName).Subject
-            $vendor = if ($subject -match '(?:^|,\s*)O=("[^"]*"|[^,]*)') { $Matches[1].Trim('"') } else { '' }
-            if ($vendor -notin $allowedVendors) {
-              Write-Host "::error file=$($file.Name)::Signed by '$subject' -- vendor '$vendor' is not on the allowlist."
+            $vendor = $allowedVendors | Where-Object { Test-PublisherSubject -Subject $subject -Expected $_ }
+            if (-not $vendor) {
+              Write-Host "::error file=$($file.Name)::Signed by '$subject' -- not a vendor on the allowlist."
               $failed = $true
               continue
             }
@@ -584,38 +584,12 @@ jobs:
             throw "Expected signed binaries in staging/agent, found $($files.Count)."
           }
 
-          $failed = $false
-          $thumbprints = @{}
-          foreach ($file in $files) {
-            $sig = Get-AuthenticodeSignature -FilePath $file.FullName
-            if ($sig.Status -ne 'Valid') {
-              Write-Host "::error file=$($file.Name)::Signature status is '$($sig.Status)' -- expected 'Valid'."
-              $failed = $true
-              continue
-            }
-            if (-not $sig.TimeStamperCertificate) {
-              Write-Host "::error file=$($file.Name)::Signature carries no RFC-3161 timestamp -- it would expire with the certificate."
-              $failed = $true
-              continue
-            }
-            if (-not [string]::IsNullOrWhiteSpace($env:CODE_SIGN_EXPECTED_SUBJECT) -and
-                $sig.SignerCertificate.Subject -notlike $env:CODE_SIGN_EXPECTED_SUBJECT) {
-              Write-Host "::error file=$($file.Name)::Signed by '$($sig.SignerCertificate.Subject)', expected '$env:CODE_SIGN_EXPECTED_SUBJECT'."
-              $failed = $true
-              continue
-            }
-            $thumbprints[$sig.SignerCertificate.Thumbprint] = $true
-            Write-Host "$($file.Name): Valid, timestamped $($sig.TimeStamperCertificate.Subject.Split(',')[0]), signer $($sig.SignerCertificate.Subject)"
+          $signatures = @(./.github/scripts/Assert-SignedByUs.ps1 -Path $files.FullName)
+          $thumbprints = @($signatures.SignerCertificate.Thumbprint | Sort-Object -Unique)
+          if ($thumbprints.Count -ne 1) {
+            throw "Staged binaries carry $($thumbprints.Count) different signing certificates -- expected exactly one. Nothing was published."
           }
-
-          if ($thumbprints.Count -gt 1) {
-            Write-Host "::error::Staged binaries carry $($thumbprints.Count) different signing certificates -- expected exactly one."
-            $failed = $true
-          }
-          if ($failed) {
-            throw "Signature verification failed. Nothing was published."
-          }
-          Write-Host "All $($files.Count) binaries signed with certificate $($thumbprints.Keys -join ', ')"
+          Write-Host "All $($files.Count) binaries signed with certificate $($thumbprints[0])"
 
       # The devices' check, run on the FINAL ZIP rather than the staging folder: whatever the
       # archiver did (Compress-Archive skips hidden files) fails here instead of on a device.
@@ -634,9 +608,6 @@ jobs:
           [System.IO.Compression.ZipFile]::ExtractToDirectory((Resolve-Path $env:RELEASE_ZIP).Path, $payload)
 
           . (Resolve-Path $env:BOOTSTRAP_SOURCE).Path
-          if (-not [string]::IsNullOrWhiteSpace($env:CODE_SIGN_EXPECTED_SUBJECT) -and $ExpectedPublisher -ne $env:CODE_SIGN_EXPECTED_SUBJECT) {
-            throw "Installer pin '$ExpectedPublisher' differs from CODE_SIGN_EXPECTED_SUBJECT '$env:CODE_SIGN_EXPECTED_SUBJECT'."
-          }
           if ($AgentCatalogName -ne $env:PAYLOAD_CATALOG) {
             throw "Installer catalog name '$AgentCatalogName' differs from PAYLOAD_CATALOG '$env:PAYLOAD_CATALOG'."
           }
@@ -738,8 +709,7 @@ jobs:
               -LegacySasToken '${{ secrets.AZURE_BLOB_AGENT_LEGACY_SAS_TOKEN }}' `
               -SigningToken $env:CODE_SIGN_AKV_ACCESS_TOKEN `
               -KeyVaultUrl $env:CODE_SIGN_KEY_VAULT_URL `
-              -CertificateName $env:CODE_SIGN_CERTIFICATE_NAME `
-              -ExpectedPublisher $env:CODE_SIGN_EXPECTED_SUBJECT
+              -CertificateName $env:CODE_SIGN_CERTIFICATE_NAME
           }
 
           # Update AdminConfiguration LatestAgentV2* -- ONLY on stable cutover. The hash-oracle

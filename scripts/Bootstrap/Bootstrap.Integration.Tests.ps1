@@ -394,7 +394,7 @@ exit $LASTEXITCODE
     )
 }
 
-Describe 'loader 1.4' {
+Describe 'loader 1.5' {
     AfterEach { Assert-PromiseOfLastRun }
     It 'installs and leaves only the agent folder, with its log carried over' {
         $s = New-Scenario
@@ -411,7 +411,7 @@ Describe 'loader 1.4' {
         @($run.Trace | Where-Object { $_ -like 'Test-FileCatalog|*' }).Count | Should -Be 1
         @($run.Trace | Where-Object { $_ -like 'Invoke-AgentInstallMode|*\AutopilotMonitor\Agent\AutopilotMonitor.Agent.exe --install exists=True' }).Count | Should -Be 1
         $run.StdOut | Should -Match 'Bootstrap Completed Successfully'
-        Get-Content -LiteralPath (Join-Path $s.Base 'Logs\bootstrap-loader.log') -Raw | Should -Match '=== Autopilot Monitor bootstrap loader v1\.4 started'
+        Get-Content -LiteralPath (Join-Path $s.Base 'Logs\bootstrap-loader.log') -Raw | Should -Match '=== Autopilot Monitor bootstrap loader v1\.5 started'
         if ($script:isElevated) {
             (Get-Item -LiteralPath $s.Base).GetAccessControl('Owner').GetOwner([System.Security.Principal.SecurityIdentifier]).Value | Should -Be 'S-1-5-32-544'
         }
@@ -498,7 +498,8 @@ Describe 'loader 1.4' {
     It 'runs nothing it cannot verify: <Case>' -TestCases @(
         @{ Case = 'unsigned'; Options = @{ SignatureStatus = 'NotSigned' }; Edit = $null }
         @{ Case = 'another publisher'; Options = @{ SignerSubject = 'CN=Somebody Else, O=Somebody Else Ltd, C=US' }; Edit = $null }
-        @{ Case = 'an installer below 2.8'; Options = @{}; Edit = @('$ScriptVersion = "2.9"', '$ScriptVersion = "2.7"') }
+        @{ Case = 'a look-alike publisher'; Options = @{ SignerSubject = 'CN=glueckkanja AG Holding, O=glueckkanja AG Holding, C=DE' }; Edit = $null }
+        @{ Case = 'an installer below 2.10'; Options = @{}; Edit = @('$ScriptVersion = "2.10"', '$ScriptVersion = "2.9"') }
         @{ Case = 'not the installer'; Options = @{}; Edit = @('$ScriptRole = "AutopilotMonitor-Installer"', '$ScriptRole = "AutopilotMonitor-Other"') }
     ) {
         $s = New-Scenario
@@ -732,11 +733,11 @@ Describe 'bootstrap MSI layouts, started in the folder the MSI installed' {
     }
 }
 
-# MSI 1.4 installs the loader copy under <base>\Msi and runs this command as SYSTEM from
-# System32: read the copy once, check our signature on those bytes, run those bytes. The
+# The MSI installs the loader copy under <base>\Msi and runs this command as SYSTEM from
+# System32: read the copy once, check hash and signature of those bytes, run those bytes. The
 # command is taken from Package.wxs and formatted as Windows Installer formats it (measured
 # on the built MSI, 2026-10-23); the wrapper runs it where the stubs apply.
-Describe 'bootstrap MSI 1.4: the action checks the loader copy and runs what it read' {
+Describe 'bootstrap MSI 1.5: the action checks the loader copy and runs what it read' {
     AfterEach { Assert-PromiseOfLastRun }
     BeforeAll {
         $wxs = [xml][System.IO.File]::ReadAllText((Join-Path $script:repoRoot 'src\Agent\AutopilotMonitor.BootstrapMsi\Package.wxs'))
@@ -787,7 +788,7 @@ Describe 'bootstrap MSI 1.4: the action checks the loader copy and runs what it 
         @($run.Trace | Where-Object { $_ -like 'Get-AuthenticodeSignature|content:*' }).Count | Should -Be 1
         @($run.Trace | Where-Object { $_ -like 'Get-BootstrapDecision|*' }).Count | Should -Be 1
         $run.StdOut | Should -Match 'Bootstrap Completed Successfully'
-        Get-Content -LiteralPath (Join-Path $s.Base 'Logs\bootstrap-msi.log') -Raw | Should -Match '=== Autopilot Monitor bootstrap loader v1\.4 started'
+        Get-Content -LiteralPath (Join-Path $s.Base 'Logs\bootstrap-msi.log') -Raw | Should -Match '=== Autopilot Monitor bootstrap loader v1\.5 started'
     }
 
     It 'skips and leaves nothing behind' {
@@ -830,7 +831,6 @@ Describe 'bootstrap MSI 1.4: the action checks the loader copy and runs what it 
     It 'runs nothing it cannot verify: <Case>' -TestCases @(
         @{ Case = 'unsigned'; Options = @{ SignatureStatus = 'NotSigned' }; Append = $null }
         @{ Case = 'changed after signing'; Options = @{ SignatureStatus = 'HashMismatch' }; Append = $null }
-        @{ Case = 'another publisher'; Options = @{ SignerSubject = 'CN=Somebody Else, O=Somebody Else Ltd, C=US' }; Append = $null }
         @{ Case = 'not the loader the package embeds, however validly signed'; Options = @{}; Append = "`r`n# one more line" }
     ) {
         $s = New-Scenario
@@ -936,9 +936,9 @@ Describe 'publish pipeline and dev channel' {
     }
 
     It 'refuses to publish an installer the loader would refuse: <Case>' -TestCases @(
-        @{ Case = 'below the minimum version'; Old = '$ScriptVersion = "2.9"'; New = '$ScriptVersion = "2.7"' }
+        @{ Case = 'below the minimum version'; Old = '$ScriptVersion = "2.10"'; New = '$ScriptVersion = "2.9"' }
         @{ Case = 'without its role line'; Old = '$ScriptRole = "AutopilotMonitor-Installer"'; New = '# no role' }
-        @{ Case = 'with a second version line'; Old = '$ScriptVersion = "2.9"'; New = "`$ScriptVersion = `"2.9`"`n`$ScriptVersion = `"3.0`"" }
+        @{ Case = 'with a second version line'; Old = '$ScriptVersion = "2.10"'; New = "`$ScriptVersion = `"2.10`"`n`$ScriptVersion = `"3.0`"" }
     ) {
         $root = Join-Path $TestDrive ('repo' + [guid]::NewGuid().ToString('N').Substring(0, 6))
         New-Item -ItemType Directory -Path (Join-Path $root 'scripts\Bootstrap') -Force | Out-Null
@@ -985,7 +985,7 @@ Describe 'publish pipeline and dev channel' {
 
         $run.ExitCode | Should -Be 0
         $run.StdErr | Should -BeNullOrEmpty
-        $run.StdOut | Should -Match 'Installer accepted: AutopilotMonitor-Installer v2\.9'
+        $run.StdOut | Should -Match 'Installer accepted: AutopilotMonitor-Installer v2\.10'
         $run.StdOut | Should -Match 'Bootstrap Completed Successfully'
     }
 }

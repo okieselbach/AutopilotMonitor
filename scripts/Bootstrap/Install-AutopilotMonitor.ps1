@@ -54,11 +54,12 @@ param(
 )
 
 # The loader checks these two lines before it runs this script.
-$ScriptVersion = "2.9"
+$ScriptVersion = "2.10"
 $ScriptRole = "AutopilotMonitor-Installer"
 
-# Signer of the agent's file catalog; a subject pattern, so certificate renewals keep working.
-$ExpectedPublisher = "*O=glueckkanja AG*"
+# Signer of the agent's file catalog: organization and country, not a thumbprint, so
+# certificate renewals keep working.
+$ExpectedPublisher = "O=glueckkanja AG, C=DE"
 $AgentCatalogName = "AutopilotMonitor.Agent.cat"
 
 $AgentBasePath = "$env:ProgramData\AutopilotMonitor"
@@ -466,6 +467,36 @@ function Initialize-AgentBase {
     }
 }
 
+# The attributes of a certificate subject; $null unless the whole text is a list of them. A
+# quoted value counts as one value, so nothing inside it can pass for an attribute.
+function Get-SubjectAttributes {
+    param([string]$Subject)
+    $found = [regex]::Matches($Subject, '\G(?:^|, | \+ )(?<name>[^=,"+]+)=(?<value>"(?:[^"]|"")*"|[^,"+]*)')
+    $length = 0
+    foreach ($attribute in $found) { $length += $attribute.Length }
+    if ($found.Count -eq 0 -or $length -ne $Subject.Length) { return $null }
+    return $found
+}
+
+# Each attribute of the expected publisher, "O=..., C=...", must appear exactly once in the
+# subject with that value. Ordinal comparison, never -eq: -eq skips invisible characters, so a
+# different name that contains one would pass.
+function Test-PublisherSubject {
+    param([string]$Subject, [string]$Expected)
+    $actual = Get-SubjectAttributes $Subject
+    $required = Get-SubjectAttributes $Expected
+    if ($null -eq $actual -or $null -eq $required) { return $false }
+    foreach ($attribute in $required) {
+        $values = @()
+        foreach ($candidate in $actual) {
+            if ([string]::Equals($candidate.Groups['name'].Value, $attribute.Groups['name'].Value, [StringComparison]::Ordinal)) { $values += $candidate.Groups['value'].Value }
+        }
+        if ($values.Count -ne 1) { return $false }
+        if (-not [string]::Equals($values[0], $attribute.Groups['value'].Value, [StringComparison]::OrdinalIgnoreCase)) { return $false }
+    }
+    return $true
+}
+
 # Why the extracted payload must not run; empty when it matches its signed catalog. The
 # catalog Status covers the hashes only, so the signer is checked on its own. The comma keeps
 # a single rejection an array.
@@ -497,7 +528,7 @@ function Get-AgentPayloadRejections {
         $status = if ($null -eq $signature) { 'missing' } else { "$($signature.Status)" }
         $rejected += "catalog signature status $status"
     }
-    elseif ($null -eq $signature.SignerCertificate -or $signature.SignerCertificate.Subject -notlike $ExpectedPublisher) {
+    elseif ($null -eq $signature.SignerCertificate -or -not (Test-PublisherSubject -Subject $signature.SignerCertificate.Subject -Expected $ExpectedPublisher)) {
         $subject = if ($null -eq $signature.SignerCertificate) { '' } else { $signature.SignerCertificate.Subject }
         $rejected += "catalog publisher '$subject' does not match $ExpectedPublisher"
     }

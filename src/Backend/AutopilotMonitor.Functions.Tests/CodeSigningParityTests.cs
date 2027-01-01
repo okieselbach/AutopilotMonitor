@@ -25,17 +25,28 @@ public class CodeSigningParityTests
         var matches = ExpectedPublisherLine.Matches(source);
 
         Assert.Single(matches);
-        Assert.Equal(Constants.CodeSigningPublisherPattern, matches[0].Groups["pin"].Value);
+        Assert.Equal(Constants.CodeSigningPublisher, matches[0].Groups["pin"].Value);
     }
 
+    // Whole attributes, no wildcard, and nothing a certificate renewal changes: a deployed loader
+    // cannot be updated. The agent and Pester tests run the comparison itself.
     [Fact]
-    public void Pin_is_a_subject_pattern_not_a_thumbprint()
+    public void Pin_names_organization_and_country_and_nothing_else()
     {
-        Assert.StartsWith("*O=", Constants.CodeSigningPublisherPattern);
-        Assert.EndsWith("*", Constants.CodeSigningPublisherPattern);
-        Assert.DoesNotMatch("^[0-9A-Fa-f]{40}$", Constants.CodeSigningPublisherPattern.Trim('*'));
-        // The agent's matcher implements -like for * and ? only (PayloadCatalogVerifier).
-        Assert.DoesNotContain("[", Constants.CodeSigningPublisherPattern);
+        Assert.Matches("^O=[^,*?\"+]+, C=[A-Z]{2}$", Constants.CodeSigningPublisher);
+    }
+
+    // The agent parses a subject with its own copy of the scripts' pattern.
+    [Fact]
+    public void Agent_and_installer_parse_a_subject_with_the_same_pattern()
+    {
+        var installer = File.ReadAllText(Path.Combine(FindRepoRoot(), "scripts", "Bootstrap", "Install-AutopilotMonitor.ps1"));
+        var agent = File.ReadAllText(Path.Combine(FindRepoRoot(), "src", "Agent", "AutopilotMonitor.Agent.V2.Core", "Security", "PayloadCatalogVerifier.cs"));
+
+        var inScript = Assert.Single(Regex.Matches(installer, @"\[regex\]::Matches\(\$Subject, '(?<pattern>[^']+)'\)"));
+        var inAgent = Assert.Single(Regex.Matches(agent, "SubjectAttribute = new Regex\\(\\s*@\"(?<pattern>(?:[^\"]|\"\")+)\""));
+
+        Assert.Equal(inScript.Groups["pattern"].Value, inAgent.Groups["pattern"].Value.Replace("\"\"", "\""));
     }
 
     [Fact]

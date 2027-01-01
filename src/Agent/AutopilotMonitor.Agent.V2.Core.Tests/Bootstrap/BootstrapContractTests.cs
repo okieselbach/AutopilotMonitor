@@ -116,7 +116,7 @@ namespace AutopilotMonitor.Agent.V2.Core.Tests.Bootstrap
             Assert.Contains("-NonInteractive", exeCommand);
             Assert.Contains("[\\[]System.IO.File[\\]]::ReadAllBytes('[INSTALLFOLDER]Start-AutopilotMonitor.ps1')", command);
             Assert.Contains("Get-AuthenticodeSignature -Content $b -SourcePathOrExtension '.ps1'", command);
-            Assert.Contains("$h -eq '$(var.LoaderSha256)' -and $s.Status -eq 'Valid' -and $s.SignerCertificate.Subject -like '" + Assignment(Loader, "ExpectedPublisher") + "'", command);
+            Assert.Contains("if ($h -eq '$(var.LoaderSha256)' -and $s.Status -eq 'Valid') [\\{]", command);
             // The hash is baked in by the build from the loader it embeds; a package built without it must not exist.
             Assert.Contains("<?ifndef var.LoaderSha256 ?>", Wxs);
             var workflow = File.ReadAllText(Path.Combine(RepoPaths.Root(), ".github", "workflows", "build-msi.yml"));

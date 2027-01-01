@@ -10,6 +10,12 @@
 #
 # This file MUST remain pure ASCII (PS 5.1 reads BOM-less files as ANSI).
 
+BeforeDiscovery {
+    # The list the installer's and the agent's tests read as well: one rule, three verifiers.
+    $publisherSubjects = @((Get-Content (Join-Path $PSScriptRoot 'TestData\publisher-subjects.json') -Raw | ConvertFrom-Json) |
+        ForEach-Object { @{ Case = $_.case; Subject = $_.subject; Accepted = $_.accepted } })
+}
+
 BeforeAll {
     . (Join-Path $PSScriptRoot 'Start-AutopilotMonitor.ps1')
 
@@ -68,6 +74,11 @@ Describe 'Test-BootstrapSignature' {
     It 'refuses a signature whose chain does not validate' {
         Mock Get-AuthenticodeSignature { New-FakeSignature -Status 'UnknownError' -Subject 'CN=glueckkanja AG, O=glueckkanja AG, C=DE' }
         Test-BootstrapSignature -Path 'TestDrive:\x.ps1' | Should -BeFalse
+    }
+
+    It 'judges a valid signature by its exact publisher: <Case>' -TestCases $publisherSubjects {
+        Mock Get-AuthenticodeSignature { New-FakeSignature -Status 'Valid' -Subject $Subject }
+        Test-BootstrapSignature -Path 'TestDrive:\x.ps1' | Should -Be $Accepted
     }
 
     # The whole point of the pinned publisher: a validly signed script from someone else
@@ -132,7 +143,7 @@ Describe 'Test-InstallerIdentity' {
         $script:candidate = Join-Path $TestDrive ("installer-" + [guid]::NewGuid().ToString('N') + '.ps1')
     }
 
-    It 'accepts version <Version>' -TestCases @(@{ Version = '2.8' }, @{ Version = '2.10' }, @{ Version = '3.0.1' }) {
+    It 'accepts version <Version>' -TestCases @(@{ Version = '2.10' }, @{ Version = '2.11' }, @{ Version = '3.0.1' }) {
         [System.IO.File]::WriteAllText($script:candidate, "`$ScriptVersion = `"$Version`"`n`$ScriptRole = `"AutopilotMonitor-Installer`"`n")
         Test-InstallerIdentity -Path $script:candidate | Should -BeTrue
     }
@@ -140,14 +151,14 @@ Describe 'Test-InstallerIdentity' {
     # Every installer the publisher ever signed keeps a valid signature; the minimum keeps the
     # older ones from running.
     It 'refuses an installer below the minimum version' {
-        [System.IO.File]::WriteAllText($script:candidate, "`$ScriptVersion = `"2.7`"`n`$ScriptRole = `"AutopilotMonitor-Installer`"`n")
+        [System.IO.File]::WriteAllText($script:candidate, "`$ScriptVersion = `"2.9`"`n`$ScriptRole = `"AutopilotMonitor-Installer`"`n")
         Test-InstallerIdentity -Path $script:candidate | Should -BeFalse
-        Should -Invoke Write-Log -ParameterFilter { $Message -like '*below the minimum 2.8*' }
+        Should -Invoke Write-Log -ParameterFilter { $Message -like '*below the minimum 2.10*' }
     }
 
     # The publisher signs other scripts too.
     It 'refuses another role' {
-        [System.IO.File]::WriteAllText($script:candidate, "`$ScriptVersion = `"2.8`"`n`$ScriptRole = `"AutopilotMonitor-Uninstaller`"`n")
+        [System.IO.File]::WriteAllText($script:candidate, "`$ScriptVersion = `"2.10`"`n`$ScriptRole = `"AutopilotMonitor-Uninstaller`"`n")
         Test-InstallerIdentity -Path $script:candidate | Should -BeFalse
     }
 
@@ -397,10 +408,10 @@ Describe 'loader contract' {
         @($script:loader.Ast.ParamBlock.Parameters.Attributes | Where-Object { $_.TypeName.Name -eq 'Parameter' }) | Should -BeNullOrEmpty
     }
 
-    # The six functions also run in the installer and, embedded, in the OOBE script.
+    # These functions also run in the installer and, embedded, in the OOBE script.
     It 'carries the shared functions word for word as the installer has them' {
         $installer = Get-ScriptAst $script:installerPath
-        foreach ($name in @('Test-IsElevated', 'New-ProtectedDirectorySecurity', 'Test-IsReparsePoint', 'Test-IsOwnedByUs', 'New-RunFolderName', 'New-RunFolder')) {
+        foreach ($name in @('Test-IsElevated', 'New-ProtectedDirectorySecurity', 'Test-IsReparsePoint', 'Test-IsOwnedByUs', 'New-RunFolderName', 'New-RunFolder', 'Get-SubjectAttributes', 'Test-PublisherSubject')) {
             $mine = $script:loader.Ast.Find({ param($a) $a -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $a.Name -eq $name }, $true)
             $theirs = $installer.Ast.Find({ param($a) $a -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $a.Name -eq $name }, $true)
             $mine | Should -Not -BeNullOrEmpty -Because $name
@@ -452,8 +463,8 @@ Describe 'publish contract' {
         $script:loaderText -match '(?m)^\$ScriptVersion = "\d+(\.\d+){1,3}"\r?$' | Should -BeTrue
     }
 
-    It 'pins the expected publisher by subject, not by thumbprint' {
-        $script:loaderText -match '\$ExpectedPublisher\s*=\s*"\*O=' | Should -BeTrue
+    It 'pins the expected publisher by organization and country, not by thumbprint' {
+        $script:loaderText -match '(?m)^\$ExpectedPublisher = "O=glueckkanja AG, C=DE"\r?$' | Should -BeTrue
     }
 
     # The bootstrap MSI installs this same file and runs it with -LogFileName so the delivery

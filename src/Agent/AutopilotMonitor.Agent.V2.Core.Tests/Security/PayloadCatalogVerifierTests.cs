@@ -1,7 +1,10 @@
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using AutopilotMonitor.Agent.V2.Core.Security;
+using AutopilotMonitor.Agent.V2.Core.Tests.Harness;
 using AutopilotMonitor.Shared;
+using Newtonsoft.Json.Linq;
 using Xunit;
 
 namespace AutopilotMonitor.Agent.V2.Core.Tests.Security
@@ -28,7 +31,7 @@ namespace AutopilotMonitor.Agent.V2.Core.Tests.Security
                 catalog ?? Files("a.dll", "AA"), path ?? Files("a.dll", "AA"));
 
         private static PayloadCatalogVerdict Evaluate(PayloadCatalogFacts facts)
-            => PayloadCatalogVerifier.Evaluate(facts, Constants.CodeSigningPublisherPattern);
+            => PayloadCatalogVerifier.Evaluate(facts, Constants.CodeSigningPublisher);
 
         [Fact]
         public void Signed_by_us_and_matching_is_accepted()
@@ -100,23 +103,27 @@ namespace AutopilotMonitor.Agent.V2.Core.Tests.Security
             Assert.Contains("extra: x.dll", verdict.Reason);
         }
 
+        // The list the loader's and the installer's tests read as well: one rule, three verifiers.
+        public static IEnumerable<object[]> PublisherSubjects() =>
+            JArray.Parse(File.ReadAllText(Path.Combine(RepoPaths.Root(), "scripts", "Bootstrap", "TestData", "publisher-subjects.json")))
+                .Select(c => new object[] { (string)c["case"]!, (string)c["subject"]!, (bool)c["accepted"]! });
+
         [Theory]
-        [InlineData(OurSubject, true)]
-        [InlineData("cn=glueckkanja ag, o=glueckkanja ag, c=de", true)]   // -like is case-insensitive
-        [InlineData("CN=x, O=glueckkanja AG Holding, C=DE", true)]        // the pattern is open-ended by design
-        [InlineData("CN=glueckkanja AG, O=Contoso, C=DE", false)]
-        [InlineData("", false)]
-        [InlineData(null, false)]
-        public void Publisher_pattern_behaves_like_powershell_like(string? subject, bool expected)
+        [MemberData(nameof(PublisherSubjects))]
+        public void Only_our_own_subject_is_accepted(string name, string subject, bool accepted)
         {
-            Assert.Equal(expected, PayloadCatalogVerifier.MatchesPublisherPattern(subject, Constants.CodeSigningPublisherPattern));
+            var verdict = Evaluate(Facts(subject: subject));
+
+            Assert.True(accepted == verdict.Accepted, $"{name}: {verdict.Reason ?? "accepted"}");
         }
 
         [Fact]
-        public void Regex_metacharacters_in_the_pattern_are_literal()
+        public void A_missing_subject_or_an_unreadable_pin_accepts_nothing()
         {
-            Assert.True(PayloadCatalogVerifier.MatchesPublisherPattern("O=Json.NET (.NET Foundation)", "*O=Json.NET (.NET Foundation)*"));
-            Assert.False(PayloadCatalogVerifier.MatchesPublisherPattern("O=JsonXNET (.NET Foundation)", "*O=Json.NET (.NET Foundation)*"));
+            Assert.False(PayloadCatalogVerifier.IsSignedBy(null, Constants.CodeSigningPublisher));
+            Assert.False(PayloadCatalogVerifier.IsSignedBy(OurSubject, null));
+            Assert.False(PayloadCatalogVerifier.IsSignedBy(OurSubject, ""));
+            Assert.False(PayloadCatalogVerifier.IsSignedBy(OurSubject, "*O=glueckkanja AG*"));
         }
 
         [Fact]

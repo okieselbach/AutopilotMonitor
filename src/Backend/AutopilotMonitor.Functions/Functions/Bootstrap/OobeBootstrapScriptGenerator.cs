@@ -65,7 +65,7 @@ namespace AutopilotMonitor.Functions.Functions.Bootstrap
                 .Replace("__BOOTSTRAP_TOKEN__", values.Token)
                 .Replace("__TENANT_ID__", values.TenantId)
                 .Replace("__PORTAL_URL__", Constants.PortalBaseUrl)
-                .Replace("__EXPECTED_PUBLISHER__", Constants.CodeSigningPublisherPattern)
+                .Replace("__EXPECTED_PUBLISHER__", Constants.CodeSigningPublisher)
                 .Replace("__PAYLOAD_CATALOG__", Constants.AgentPayloadCatalogFileName)
                 .Replace("__SHARED_INSTALL_HELPERS__", SharedInstallHelpers.Value);
         }
